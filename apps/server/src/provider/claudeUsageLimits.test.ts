@@ -65,6 +65,28 @@ describe("claudeUsageResponseToLimits", () => {
     });
   });
 
+  it("reads the per-model weeks from CLIs that report them as dedicated fields", () => {
+    const { limits, names } = claudeUsageResponseToLimits({
+      checkedAt,
+      response: {
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 12, resets_at: "2026-07-18T14:39:00Z" },
+          seven_day: { utilization: 40, resets_at: "2026-07-24T08:59:00Z" },
+          seven_day_opus: { utilization: 61, resets_at: "2026-07-24T08:59:00Z" },
+          seven_day_sonnet: { utilization: 9, resets_at: null },
+        },
+      },
+    });
+    expect(limits.windows.map((w) => [w.id, w.label, w.usedPercent])).toEqual([
+      ["five_hour", "Session", 12],
+      ["seven_day", "Weekly", 40],
+      ["seven_day_opus", "Weekly · Opus", 61],
+      ["seven_day_sonnet", "Weekly · Sonnet", 9],
+    ]);
+    expect(names.overageIncluded).toBeUndefined();
+  });
+
   it("names the overage-included bucket only from a scoped entry that drew a row", () => {
     expect(
       claudeUsageResponseToLimits({
