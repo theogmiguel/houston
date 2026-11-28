@@ -7,7 +7,7 @@ import {
   type ServerProviderUsageWindow,
 } from "@houston-app/contracts";
 import type { Atom } from "effect/reactivity";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 const presentations = vi.hoisted(() => ({
@@ -40,8 +40,9 @@ import { SidebarProvider } from "../ui/sidebar";
 import { TooltipProvider } from "../ui/tooltip";
 import { SidebarChromeFooter } from "./SidebarChrome";
 
-const CHECKED_AT = new Date(Date.now() - 2 * 60_000).toISOString();
-const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+const NOW = Date.parse("2026-10-31T12:00:00.000Z");
+const CHECKED_AT = new Date(NOW - 2 * 60_000).toISOString();
+const inHours = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString();
 
 const session = (usedPercent: number): ServerProviderUsageWindow => ({
   id: "five_hour",
@@ -109,13 +110,26 @@ const popup = () => document.querySelector<HTMLElement>('[data-slot="tooltip-pop
 const usageButton = (screen: Awaited<ReturnType<typeof showFooter>>) =>
   screen.getByRole("button", { name: "Usage" }).element();
 
-afterEach(async () => {
-  presentations.phone = false;
-  await page.viewport(1280, 720);
-});
+/** Fixes the clock the tooltip reads and puts the window and phone flag back when the test ends. */
+async function enter(
+  options: { readonly phone?: boolean; readonly viewport?: [number, number] } = {},
+) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  presentations.phone = options.phone ?? false;
+  if (options.viewport) await page.viewport(...options.viewport);
+  return {
+    async [Symbol.asyncDispose]() {
+      vi.useRealTimers();
+      presentations.phone = false;
+      await page.viewport(1280, 720);
+    },
+  };
+}
 
 describe("the Usage button", () => {
   it("sits beside Settings and the theme button", async () => {
+    await using _env = await enter();
     await using screen = await showFooter([]);
     const rect = (name: string | RegExp) =>
       screen.getByRole("button", { name }).element().getBoundingClientRect();
@@ -128,13 +142,14 @@ describe("the Usage button", () => {
   });
 
   it("opens Settings ▸ Usage on a desktop", async () => {
+    await using _env = await enter();
     await using screen = await showFooter([]);
     await userEvent.click(usageButton(screen));
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/usage"));
   });
 
   it("opens the Usage page on a phone", async () => {
-    presentations.phone = true;
+    await using _env = await enter({ phone: true });
     await using screen = await showFooter([]);
     await userEvent.click(usageButton(screen));
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/usage"));
@@ -143,12 +158,14 @@ describe("the Usage button", () => {
 
 describe("the Usage tooltip", () => {
   it("is only the label when no provider reports limits", async () => {
+    await using _env = await enter();
     await using screen = await showFooter([]);
     await userEvent.hover(usageButton(screen));
     await vi.waitFor(() => expect(popup()?.textContent).toBe("Usage"));
   });
 
   it("is only the label when a provider's limits could not be read", async () => {
+    await using _env = await enter();
     const failed = {
       ...account("work", []),
       usageLimits: {
@@ -163,6 +180,7 @@ describe("the Usage tooltip", () => {
   });
 
   it("opens on keyboard focus and summarises one account", async () => {
+    await using _env = await enter();
     await using screen = await showFooter([
       account("work", [session(12), weekly(70)], { email: "work@example.com" }),
     ]);
@@ -182,6 +200,7 @@ describe("the Usage tooltip", () => {
   });
 
   it("cuts to four rows and counts the rest", async () => {
+    await using _env = await enter();
     await using screen = await showFooter(
       ["a", "b", "c"].map((id) => account(id, [session(10), weekly(20)])),
     );
@@ -191,7 +210,7 @@ describe("the Usage tooltip", () => {
   });
 
   it("stays inside a short window, with fewer rows", async () => {
-    await page.viewport(900, 360);
+    await using _env = await enter({ viewport: [900, 360] });
     await using screen = await showFooter(
       ["a", "b", "c"].map((id) => account(id, [session(10), weekly(20)])),
     );
@@ -204,6 +223,7 @@ describe("the Usage tooltip", () => {
   });
 
   it("truncates long account names instead of widening", async () => {
+    await using _env = await enter();
     await using screen = await showFooter([
       account("work", [session(10)], { label: "Claude Max Subscription for a very long plan" }),
       {
