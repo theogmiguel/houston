@@ -51,9 +51,24 @@ applies to both cache lifetimes.
 **Limits** shows the subscription windows each provider reports: remaining allowance,
 reset time and whether you are ahead of, on or under pace. It also shows shared or external
 usage, such as ChatGPT shared usage, when the provider exposes it. A provider that reports
-no limits is omitted rather than shown as unlimited. Antigravity reports no limits through
-its ACP runtime, so it is omitted; Houston does not use your Google sign-in outside it. Its
-tokens and cost still come from Antigravity's local history.
+no limits is named in a line under the windows rather than shown as unlimited, and an account
+whose limits could not be read is named with the reason. Antigravity reports no limits through
+its ACP runtime; Houston does not use your Google sign-in outside it. Its tokens and cost
+still come from Antigravity's local history.
+
+Each account of a provider is listed with its own plan. Claude shows the session window, the
+weekly window for all models and a weekly window for each model with its own limit. A window
+whose reset time passed after the last reading shows as empty of use until the next reading
+reports its new period. Reset countdowns advance every minute without a refresh.
+
+### Usage button
+
+The **Usage** button in the sidebar footer, beside **Settings** and the theme button, opens
+**Settings ▸ Usage** (the Usage page on a phone). Hovering it, or focusing it with the
+keyboard, shows the remaining allowance of each account: the window, the share left, a bar and
+the time to reset. The tooltip lists at most four rows, fewer in a short window or at a larger
+interface font, and ends with **and N more** when rows were left out. An email in an account
+name is redacted. With no limit source or no readable limits, the tooltip reads **Usage**.
 
 Limits come from the provider account. Houston does not throttle, stop or extend a provider
 limit; a limited thread is reported and can be held or resumed from **Settings ▸ Threads**
