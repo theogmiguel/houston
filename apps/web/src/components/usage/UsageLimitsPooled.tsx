@@ -4,6 +4,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   collectLimitPools,
+  collectProvidersWithoutLimits,
   cursorUsageWindowDetails,
   displayLimitWindows,
   formatResetsIn,
@@ -619,9 +620,10 @@ export function UsageLimitsPooled({
 }) {
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
-  const pools = collectLimitPools(collectLimitAccounts(presentations), now);
+  const pools = collectLimitPools(collectLimitAccounts(presentations, now), now);
   const notices = collectLimitNotices(presentations);
   const externalLinks = collectExternalUsageLinks(presentations);
+  const withoutLimits = collectProvidersWithoutLimits(presentations);
   const cursorPromptAt =
     Math.max(
       pools.findIndex((pool) => pool.driver === "codex"),
@@ -629,7 +631,11 @@ export function UsageLimitsPooled({
     ) + 1;
   return (
     <div className="flex flex-col gap-8">
-      {pools.length === 0 && notices.length === 0 && !cursorPrompt && externalLinks.length === 0 ? (
+      {pools.length === 0 &&
+      notices.length === 0 &&
+      !cursorPrompt &&
+      externalLinks.length === 0 &&
+      withoutLimits.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No provider on the selected environments reports subscription limits.
         </p>
@@ -690,7 +696,25 @@ export function UsageLimitsPooled({
         </section>
       ))}
       <LimitNotices notices={notices} />
+      <ProvidersWithoutLimits providers={withoutLimits} />
     </div>
+  );
+}
+
+export function ProvidersWithoutLimits({
+  providers,
+}: {
+  readonly providers: ReturnType<typeof collectProvidersWithoutLimits>;
+}) {
+  if (providers.length === 0) return null;
+  const names = providers.map(
+    (provider) => providerClients.get(provider.driver)?.label ?? provider.name,
+  );
+  return (
+    <p className="text-xs text-muted-foreground">
+      {names.join(", ")} {names.length === 1 ? "does" : "do"} not report subscription limits to
+      Houston.
+    </p>
   );
 }
 

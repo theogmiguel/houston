@@ -243,7 +243,28 @@ export interface LimitAccount {
 
 const JSON_SUFFIX = /\.json$/i;
 
-export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
+/**
+ * A reset that passed after the limits were read means the reported percentage belongs to the
+ * previous period; the new one starts empty and has no reset clock until the next read.
+ */
+export function settleRolledOverWindow(
+  window: ServerProviderUsageWindow,
+  checkedAt: string,
+  now: number,
+): ServerProviderUsageWindow {
+  const resetsAt = resetMillis(window);
+  const read = Date.parse(checkedAt);
+  if (resetsAt === null || !Number.isFinite(read) || resetsAt <= read || resetsAt > now) {
+    return window;
+  }
+  const { resetsAt: _elapsed, windowDurationMins: _length, ...rest } = window;
+  return { ...rest, usedPercent: 0 };
+}
+
+export function collectLimitAccounts(
+  presentations: LimitPresentations,
+  now?: number,
+): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
@@ -366,7 +387,16 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       }
     }
   }
-  return [...accounts.values()];
+  return [...accounts.values()].map((account) =>
+    now === undefined ? account : { ...account, limits: settleLimits(account.limits, now) },
+  );
+}
+
+function settleLimits(limits: ServerProviderUsageLimits, now: number): ServerProviderUsageLimits {
+  return {
+    ...limits,
+    windows: limits.windows.map((window) => settleRolledOverWindow(window, limits.checkedAt, now)),
+  };
 }
 
 export function collectLimitNotices(presentations: LimitPresentations): readonly string[] {
@@ -390,6 +420,31 @@ export function collectLimitNotices(presentations: LimitPresentations): readonly
     }
   }
   return notices;
+}
+
+/**
+ * Enabled, signed-in providers whose driver reads no subscription limits at all. They would
+ * otherwise be absent from the screen without a word, as if they had unlimited use.
+ */
+export function collectProvidersWithoutLimits(
+  presentations: LimitPresentations,
+): ReadonlyArray<{ readonly driver: ServerProvider["driver"]; readonly name: string }> {
+  const found = new Map<ServerProvider["driver"], string>();
+  for (const presentation of presentations.values()) {
+    for (const provider of presentation.serverConfig?.providers ?? []) {
+      if (
+        provider.usageLimits !== undefined ||
+        !provider.enabled ||
+        !provider.installed ||
+        !isProviderAvailable(provider) ||
+        provider.auth.status === "unauthenticated"
+      ) {
+        continue;
+      }
+      if (!found.has(provider.driver)) found.set(provider.driver, String(provider.driver));
+    }
+  }
+  return [...found].map(([driver, name]) => ({ driver, name }));
 }
 
 export interface LimitPoolMember {
@@ -825,7 +880,7 @@ export function collectProviderUsageLimits(
       ...(provider.displayName ? { displayName: provider.displayName } : {}),
       ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
       ...(provider.auth.email ? { email: provider.auth.email } : {}),
-      limits: shownCredits ? { ...limits, resetCredits: shownCredits } : limits,
+      limits: settleLimits(shownCredits ? { ...limits, resetCredits: shownCredits } : limits, now),
     });
   }
   for (const source of sources) {
@@ -849,7 +904,7 @@ export function collectProviderUsageLimits(
           : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(account.email ? { email: account.email } : {}),
-        limits: account.usageLimits,
+        limits: settleLimits(account.usageLimits, now),
       });
     }
     if (source.error && (matching.length > 0 || source.accounts.length === 0)) {

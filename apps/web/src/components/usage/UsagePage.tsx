@@ -39,6 +39,7 @@ import {
 import { cn } from "../../lib/utils";
 import { isDesktopHost } from "../../env";
 import { usePrimarySettings } from "../../hooks/useSettings";
+import { useNowMinuteMs } from "../../hooks/useNowMinute";
 import { resolveHour12 } from "../../timestampFormat";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
@@ -217,7 +218,10 @@ export function UsagePage({ embedded = false }: { readonly embedded?: boolean } 
   const metric = preferences.metric;
   const showingLimits = metric === "limits";
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [limitsNow, setLimitsNow] = useState(() => Date.now());
+  const [limitsRefreshedAt, setLimitsNow] = useState(() => Date.now());
+  // Reset countdowns and elapsed windows keep moving between refreshes.
+  const minuteNow = useNowMinuteMs();
+  const limitsNow = Math.max(limitsRefreshedAt, minuteNow);
   const refreshingRef = useRef(false);
   const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =

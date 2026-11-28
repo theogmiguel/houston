@@ -356,7 +356,7 @@ export function ResetCredits({
   );
 }
 
-/** Advance now only on explicit refresh to avoid page repaints from ticking. */
+/** The caller advances `now` on each refresh and each minute. */
 export function UsageLimitsSection({
   selectedEnvironmentIds,
   hiddenProviders,
