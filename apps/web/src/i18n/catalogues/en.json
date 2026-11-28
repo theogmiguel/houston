@@ -1103,5 +1103,8 @@
   "Error copied": "Error copied",
   "Could not copy the error": "Could not copy the error",
   "Retry": "Retry",
-  "Dismiss error": "Dismiss error"
+  "Dismiss error": "Dismiss error",
+  "Bot": "Bot",
+  "No bot": "No bot",
+  "Bots": "Bots"
 }

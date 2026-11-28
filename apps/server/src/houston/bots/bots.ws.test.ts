@@ -409,17 +409,29 @@ const layerSocketRuns = Layer.effect(
   }),
 );
 
-const layerServer = (file?: string) =>
+const layerServer = (
+  file?: string,
+  options: {
+    readonly accounts?: Parameters<typeof layerTestAccounts>[0];
+    readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
+  } = {},
+) =>
   layerSocketRuns.pipe(
     Layer.provideMerge(layerBots),
     Layer.provideMerge(
-      Layer.mergeAll(layerUnusedRpcServices, layerTestProjects, layerTestAccounts),
+      Layer.mergeAll(
+        layerUnusedRpcServices,
+        layerTestProjects,
+        layerTestAccounts(options.accounts),
+      ),
     ),
     Layer.provideMerge(
       Layer.mergeAll(
         Keybindings.layer,
         ServerSettings.layer.pipe(
-          Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+          Layer.provide(
+            Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest(options.managedPolicy)),
+          ),
         ),
       ).pipe(
         Layer.provideMerge(
@@ -442,12 +454,17 @@ type ServerServices = Layer.Success<ReturnType<typeof layerServer>>;
 
 const withServer = <A, E>(
   body: Effect.Effect<A, E, ServerServices | import("effect/Scope").Scope>,
-  options: { readonly file?: string; readonly on?: boolean } = {},
+  options: {
+    readonly file?: string;
+    readonly on?: boolean;
+    readonly accounts?: Parameters<typeof layerTestAccounts>[0];
+    readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
+  } = {},
 ) =>
   Effect.gen(function* () {
     if (options.on !== false) yield* setSwitch(true);
     return yield* body;
-  }).pipe(Effect.scoped, Effect.provide(layerServer(options.file)), Effect.scoped);
+  }).pipe(Effect.scoped, Effect.provide(layerServer(options.file, options)), Effect.scoped);
 
 describe("bots over /ws", () => {
   it.effect("create, edit, restore, switch and delete, each naming its client", () =>
@@ -684,6 +701,118 @@ describe("with Labs ▸ Bots off", () => {
         }
         assert.deepEqual(yield* storedBots, before);
       }),
+    ),
+  );
+});
+
+describe("what a bot may be started with", () => {
+  const setLaunchArgs = (launchArgs: string) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        providerInstances: {
+          [CLAUDE]: { driver: "claudeAgent", config: { launchArgs } },
+        },
+      } as never);
+    });
+
+  it.effect("carries the account's usage limit so the composer can say limited until", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        assert.equal(bot.limitedUntil, "2026-12-01T00:00:00.000Z");
+      }),
+      {
+        accounts: {
+          usageLimits: {
+            windows: [
+              {
+                id: "five_hour",
+                usedPercent: 100,
+                resetsAt: "2026-12-01T00:00:00.000Z",
+              },
+            ],
+          },
+        },
+      },
+    ),
+  );
+
+  it.effect("refuses a launch argument that changes an unattended bot run at save", () =>
+    withServer(
+      Effect.gen(function* () {
+        yield* setLaunchArgs("--dangerously-skip-permissions");
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const failure = failureOf(yield* laptop.call(WS_METHODS.houstonBotsSave, botInput()));
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "--dangerously-skip-permissions");
+        assert.include(failure?.message, "Settings ▸ Providers");
+        assert.include(failure?.message, "Digest writer");
+      }),
+    ),
+  );
+
+  it.effect("keeps the launch arguments the specification allows", () =>
+    withServer(
+      Effect.gen(function* () {
+        yield* setLaunchArgs("--verbose --add-dir /tmp/work --thinking-display summarized");
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        assert.isFalse(bot.enabled);
+      }),
+    ),
+  );
+
+  it.effect("refuses a launch argument that changes an unattended bot run at switch-on", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        yield* setLaunchArgs("--dangerously-skip-permissions");
+        const failure = failureOf(
+          yield* laptop.call(WS_METHODS.houstonBotsSetEnabled, { botId: bot.id, enabled: true }),
+        );
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "--dangerously-skip-permissions");
+      }),
+    ),
+  );
+
+  it.effect("refuses to switch a bot on when its account does not offer Auto", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        const failure = failureOf(
+          yield* laptop.call(WS_METHODS.houstonBotsSetEnabled, { botId: bot.id, enabled: true }),
+        );
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "Claude work");
+        assert.include(failure?.message, "does not offer Auto");
+      }),
+      { accounts: { supportedRuntimeModes: ["approval-required"] } },
+    ),
+  );
+
+  it.effect("refuses to switch a bot on below an administrator's Auto ceiling", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        const failure = failureOf(
+          yield* laptop.call(WS_METHODS.houstonBotsSetEnabled, { botId: bot.id, enabled: true }),
+        );
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "Acme");
+        assert.include(failure?.message, "Acme limits threads to");
+      }),
+      {
+        managedPolicy: {
+          organization: "Acme",
+          limits: { maxRuntimeMode: "approval-required" },
+        } as never,
+      },
     ),
   );
 });

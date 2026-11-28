@@ -1,10 +1,10 @@
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@houston-app/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import { QuickComposerView } from "./QuickComposerView";
-import type { QuickComposerProjectOption } from "./quickComposer.logic";
+import type { QuickComposerBotOption, QuickComposerProjectOption } from "./quickComposer.logic";
 
 const settings = vi.hoisted(() => ({ sendShortcut: "enter" as ClientSettings["sendShortcut"] }));
 
@@ -32,15 +32,42 @@ const projects: ReadonlyArray<QuickComposerProjectOption> = [
     projectId: "houston" as QuickComposerProjectOption["projectId"],
     title: "Houston",
   },
+  {
+    key: "env:web",
+    environmentId: "env" as QuickComposerProjectOption["environmentId"],
+    projectId: "web" as QuickComposerProjectOption["projectId"],
+    title: "Web",
+  },
+  {
+    key: "env:other",
+    environmentId: "env" as QuickComposerProjectOption["environmentId"],
+    projectId: "other" as QuickComposerProjectOption["projectId"],
+    title: "Other",
+  },
 ];
 
-function screenFor(onSubmit: Parameters<typeof QuickComposerView>[0]["onSubmit"]) {
+const bots: ReadonlyArray<QuickComposerBotOption> = [
+  {
+    id: "bot-1",
+    environmentId: "env" as QuickComposerBotOption["environmentId"],
+    name: "Digest writer",
+    defaultProjectKey: "env:houston",
+    projectKeys: ["env:houston", "env:web"],
+    limitedUntil: "2026-12-01T15:45:00.000Z",
+  },
+];
+
+function screenFor(
+  onSubmit: Parameters<typeof QuickComposerView>[0]["onSubmit"],
+  composerBots: ReadonlyArray<QuickComposerBotOption> = [],
+) {
   const onClose = vi.fn();
   return {
     onClose,
     screen: render(
       <QuickComposerView
         projects={projects}
+        bots={composerBots}
         initialProjectKey={projects[0]!.key}
         onSubmit={onSubmit}
         onClose={onClose}
@@ -110,4 +137,45 @@ it("keeps Enter as a line break and starts the thread on Ctrl+Enter when the sen
   await userEvent.keyboard("{Control>}{Enter}{/Control}");
   expect(onSubmit).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).toContain("Ctrl/Cmd+Enter starts the thread");
+});
+
+it("shows no Bot picker when the environment has no switched-on bot", async () => {
+  const onSubmit = vi.fn().mockResolvedValue({ ok: true });
+  const { screen } = screenFor(onSubmit);
+  await using mounted = await screen;
+  expect(mounted.container.querySelector('[aria-label="Bot"]')).toBeNull();
+});
+
+it("picks a bot, narrows Project to its projects and asks it", async () => {
+  const onSubmit = vi.fn().mockResolvedValue({ ok: true });
+  const { screen } = screenFor(onSubmit, bots);
+  await using _mounted = await screen;
+
+  await userEvent.click(page.getByRole("combobox", { name: "Bot" }));
+  await userEvent.click(page.getByRole("option", { name: "Digest writer" }));
+  await expect
+    .element(page.getByRole("combobox", { name: "Project" }))
+    .toHaveTextContent("Houston");
+  expect(document.body.textContent).toContain("limited until");
+
+  await userEvent.click(page.getByRole("combobox", { name: "Project" }));
+  const projectOptions = [...document.querySelectorAll('[role="option"]')].map(
+    (option) => option.textContent,
+  );
+  expect(projectOptions).toContain("Web");
+  expect(projectOptions).not.toContain("Other");
+  await userEvent.keyboard("{Escape}");
+
+  await typePrompt("Summarise the open pull requests");
+  const start = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === "Start thread",
+  );
+  await act(async () => start!.click());
+  expect(onSubmit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      bot: expect.objectContaining({ id: "bot-1" }),
+      project: expect.objectContaining({ projectId: "houston" }),
+      prompt: "Summarise the open pull requests",
+    }),
+  );
 });

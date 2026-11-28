@@ -21,6 +21,7 @@ export type SettingsPath =
   | "/settings/voice"
   | "/settings/appearance"
   | "/settings/chat"
+  | "/settings/bots"
   | "/settings/diffs"
   | "/settings/keybindings"
   | "/settings/snap-shot"
@@ -69,6 +70,8 @@ export interface SettingsSearchItem {
   readonly peerLinksOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
+  /** A row of the Bots settings page, shown only while Labs ▸ Bots is on. */
+  readonly requiresBots?: boolean;
 }
 
 export interface SettingsSearchAvailability {
@@ -80,6 +83,7 @@ export interface SettingsSearchAvailability {
   readonly isWslSettingsRowVisible: boolean;
   readonly hasThreadAutoSettlement: boolean;
   readonly hasPeerLinkHost?: boolean;
+  readonly hasBots?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -89,6 +93,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/voice": "Voice",
   "/settings/appearance": "Appearance",
   "/settings/chat": "Chat",
+  "/settings/bots": "Bots",
   "/settings/diffs": "Diffs & pull requests",
   "/settings/keybindings": "Keybindings",
   "/settings/snap-shot": "SnapShots",
@@ -119,6 +124,7 @@ export const SETTINGS_SECTION_DESCRIPTIONS: Readonly<Record<SettingsPath, string
   "/settings/voice": "Dictation shortcut, microphone and transcription models.",
   "/settings/appearance": "Theme, contrast, chat width and motion.",
   "/settings/chat": "Composer behavior, send shortcut and slash menu.",
+  "/settings/bots": "The bots you can ask, their instructions and their last runs.",
   "/settings/diffs": "How changes and pull requests are shown.",
   "/settings/keybindings": "Keyboard shortcuts for commands.",
   "/settings/snap-shot": "Capture shortcut and what a SnapShot includes.",
@@ -168,6 +174,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
+      "/settings/bots",
     ],
   },
   {
@@ -251,6 +258,22 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
   .join(" ");
 
 export const SETTINGS_SEARCH_ITEMS = [
+  {
+    id: "bots-editor",
+    title: "Bots and their instructions",
+    to: "/settings/bots",
+    scope: "environment",
+    requiresBots: true,
+    searchTerms: [
+      "bot bots ask instructions revision restore compare account project enabled switch on off last runs",
+    ],
+  },
+  {
+    id: "labs-bots",
+    title: "Bots (Labs)",
+    to: "/settings/labs",
+    searchTerms: ["bots labs beta experiment ask bot enable disable"],
+  },
   {
     id: "inference-servers",
     title: "Inference servers",
@@ -1365,6 +1388,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/voice": null,
   "/settings/appearance": null,
   "/settings/chat": null,
+  "/settings/bots": "environment",
   "/settings/diffs": null,
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
@@ -1507,6 +1531,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.localEnvironmentOnly || !availability.localEnvironmentDisabled) &&
       (!item.wslAvailableOnly || availability.isWslSettingsRowVisible) &&
       (!item.requiresThreadAutoSettlement || availability.hasThreadAutoSettlement) &&
+      (!item.requiresBots || availability.hasBots === true) &&
       (!item.peerLinksOnly || availability.hasPeerLinkHost === true),
   );
 }

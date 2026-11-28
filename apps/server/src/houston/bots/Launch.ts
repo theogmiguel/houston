@@ -9,6 +9,7 @@ import {
   ProjectId,
   RuntimeMode,
   ThreadId,
+  ChatAttachment,
 } from "@houston-app/contracts";
 import {
   HOUSTON_BOT_LIMITS,
@@ -23,12 +24,19 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
+import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
+import { persistChatAttachments } from "../../orchestration-v2/AttachmentUpload.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
@@ -52,6 +60,7 @@ const PendingLaunch = Schema.Struct({
   runtimeMode: RuntimeMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   text: Schema.String,
+  attachments: Schema.Array(ChatAttachment).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 type PendingLaunch = typeof PendingLaunch.Type;
 const PendingLaunchJson = Schema.fromJsonString(PendingLaunch);
@@ -81,6 +90,10 @@ export const makeLaunch = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const accounts = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const launcher = yield* ThreadLaunch.ThreadLaunchService;
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const documents = yield* DocumentText.DocumentText;
   const management = yield* ThreadManagement.ThreadManagementService;
   const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -152,42 +165,52 @@ export const makeLaunch = Effect.gen(function* () {
       return;
     }
     const launch: PendingLaunch = pending.value;
-    yield* launcher
-      .launch({
-        commandId: CommandId.make(`houston-bot-run:${row.id}`),
-        threadId: ThreadId.make(row.thread_id),
-        projectId: launch.projectId,
-        title: launch.title,
-        modelSelection: launch.modelSelection,
-        runtimeMode: launch.runtimeMode,
-        interactionMode: "default",
-        workspaceStrategy: launch.workspaceStrategy,
-        initialMessage: {
-          messageId: MessageId.make(`bot-run:${row.id}`),
-          text: launch.text,
-          attachments: [],
-        },
-        createdBy: "user",
-        creationSource: "server",
-        houstonBot: { botId: row.bot_id, botRunId: row.id, kind: "asked" },
-      })
-      .pipe(
-        Effect.flatMap(() =>
-          run(sql`UPDATE houston_bot_runs SET launch_json = NULL WHERE id = ${row.id}`),
-        ),
-        Effect.catch((error) =>
-          Effect.andThen(
-            fail(row.id, error.message),
-            Effect.fail(
-              refuse(
-                "invalid",
-                OPERATION,
-                `the thread did not start: ${applyCredentialRules(error.message, MASK)}`,
-              ),
+    const launchInput = {
+      commandId: CommandId.make(`houston-bot-run:${row.id}`),
+      threadId: ThreadId.make(row.thread_id),
+      projectId: launch.projectId,
+      title: launch.title,
+      modelSelection: launch.modelSelection,
+      runtimeMode: launch.runtimeMode,
+      interactionMode: "default" as const,
+      workspaceStrategy: launch.workspaceStrategy,
+      initialMessage: {
+        messageId: MessageId.make(`bot-run:${row.id}`),
+        text: launch.text,
+        attachments: launch.attachments,
+      },
+      createdBy: "user" as const,
+      creationSource: "server" as const,
+      houstonBot: { botId: row.bot_id, botRunId: row.id, kind: "asked" as const },
+    };
+    yield* (
+      launch.attachments.length === 0
+        ? launcher.launch(launchInput)
+        : ThreadMessageIntake.launchThread(launchInput).pipe(
+            Effect.provideService(ThreadLaunch.ThreadLaunchService, launcher),
+            Effect.provideService(ThreadManagement.ThreadManagementService, management),
+            Effect.provideService(ServerConfig.ServerConfig, serverConfig),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(DocumentText.DocumentText, documents),
+          )
+    ).pipe(
+      Effect.flatMap(() =>
+        run(sql`UPDATE houston_bot_runs SET launch_json = NULL WHERE id = ${row.id}`),
+      ),
+      Effect.catch((error) =>
+        Effect.andThen(
+          fail(row.id, error.message),
+          Effect.fail(
+            refuse(
+              "invalid",
+              OPERATION,
+              `the thread did not start: ${applyCredentialRules(error.message, MASK)}`,
             ),
           ),
         ),
-      );
+      ),
+    );
   });
 
   const byRequest = (requestId: string) =>
@@ -283,6 +306,28 @@ export const makeLaunch = Effect.gen(function* () {
     }
     const id = yield* randomUuidV4;
     const threadId = threadIdOf(id);
+    const uploads = input.attachments ?? [];
+    yield* AttachmentClaims.validateAttachmentLimits(uploads).pipe(
+      Effect.catchTags({
+        AttachmentClaimError: (error) => Effect.fail(refuse("invalid", OPERATION, error.message)),
+      }),
+    );
+    const attachments =
+      uploads.length === 0
+        ? []
+        : yield* persistChatAttachments({
+            threadId,
+            messageId: `bot-run:${id}`,
+            attachments: uploads,
+          }).pipe(
+            Effect.provideService(ServerConfig.ServerConfig, serverConfig),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.catchTags({
+              PersistChatAttachmentsError: (error) =>
+                Effect.fail(refuse("invalid", OPERATION, error.message)),
+            }),
+          );
     const launch: PendingLaunch = {
       projectId,
       title: titleOf(bot.name, ownerText),
@@ -300,6 +345,7 @@ export const makeLaunch = Effect.gen(function* () {
         instructions: revision.text,
         ownerText,
       }),
+      attachments,
     };
     const row: LaunchRow = {
       id,

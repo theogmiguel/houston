@@ -20,6 +20,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -215,7 +216,11 @@ export interface BotHarnessOptions extends TaskRunsKit.RunsOptions {
 const layerBotRuns = (harness: BotHarness, options: BotHarnessOptions) => {
   const base = Layer.merge(
     TaskRunsKit.layerRuns(harness, options),
-    Layer.merge(layerWorkspaceGit, layerWorkspaceFolders(harness)),
+    Layer.mergeAll(
+      layerWorkspaceGit,
+      layerWorkspaceFolders(harness),
+      Layer.mock(DocumentText.DocumentText)({}),
+    ),
   );
   const runs = Runs.layer.pipe(
     Layer.provide(

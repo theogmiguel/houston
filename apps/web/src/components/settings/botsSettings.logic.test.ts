@@ -1,0 +1,110 @@
+import type { HoustonBot } from "@houston-app/contracts/houston/bots";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  botDraftFrom,
+  botSaveInput,
+  diffInstructionLines,
+  EMPTY_BOT_DRAFT,
+  initialComparison,
+  settingsNavGroupsFor,
+  validateBotDraft,
+} from "./botsSettings.logic";
+
+const bot = (overrides: Partial<HoustonBot> = {}): HoustonBot =>
+  ({
+    id: "bot-1",
+    slug: "digest-writer",
+    name: "Digest writer",
+    mark: "📰",
+    job: "Writes the digest",
+    defaultProjectId: "project-api",
+    otherProjectIds: ["project-web"],
+    modelSelection: { instanceId: "claude-work", model: "opus" },
+    askedMode: "auto",
+    unattendedFullAccess: false,
+    maxAtOnce: 1,
+    maxStartsPerDay: 6,
+    maxMinutes: 20,
+    enabled: true,
+    readyMade: null,
+    instructions: {
+      n: 2,
+      sha256: "0".repeat(64),
+      acceptedAt: "2026-01-02T00:00:00.000Z",
+      acceptedByLabel: "Laptop",
+      restoredFrom: null,
+    },
+    recentChanges: [],
+    rowRevision: 2,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    ...overrides,
+  }) as HoustonBot;
+
+describe("the bot editor's draft", () => {
+  it("keeps the bot's fields and the newest instructions", () => {
+    const draft = botDraftFrom(bot(), "Newest text", ["project-api", "project-web"]);
+    expect(draft.name).toBe("Digest writer");
+    expect(draft.instructions).toBe("Newest text");
+    expect(draft.otherProjectIds).toEqual(["project-web"]);
+    expect(draft.askedMode).toBe("auto");
+  });
+
+  it("saves the live row as the target and drops the default from other projects", () => {
+    const input = botSaveInput(
+      { ...EMPTY_BOT_DRAFT, name: "Digest", defaultProjectId: "p1", otherProjectIds: ["p1", "p2"] },
+      { botId: "bot-1", expectedRevision: 4 },
+    );
+    expect(input.target).toEqual({ botId: "bot-1", expectedRevision: 4 });
+    expect(input.otherProjectIds).toEqual(["p2"]);
+  });
+
+  it("names the field, the value and the bound before the server sees it", () => {
+    expect(validateBotDraft(EMPTY_BOT_DRAFT)).toContain("A bot needs a name.");
+    const over = {
+      ...EMPTY_BOT_DRAFT,
+      name: "Digest",
+      defaultProjectId: "p1",
+      modelSelection: { instanceId: "claude-work", model: "opus" } as never,
+      job: "x".repeat(200),
+      maxMinutes: 0,
+    };
+    const errors = validateBotDraft(over);
+    expect(errors.join("\n")).toContain("The job line is 200 characters; the limit is 160.");
+    expect(errors.join("\n")).toContain("Minutes per run must be 1 to 240.");
+  });
+});
+
+describe("the instructions difference", () => {
+  it("marks the lines a save added and removed, and keeps the rest", () => {
+    expect(diffInstructionLines("one\ntwo\nthree", "one\nTWO\nthree")).toEqual([
+      { kind: "same", text: "one" },
+      { kind: "removed", text: "two" },
+      { kind: "added", text: "TWO" },
+      { kind: "same", text: "three" },
+    ]);
+  });
+
+  it("shows a wholly new set as removals then additions", () => {
+    expect(diffInstructionLines("old", "new")).toEqual([
+      { kind: "removed", text: "old" },
+      { kind: "added", text: "new" },
+    ]);
+  });
+
+  it("starts a comparison with the newest revision against the one before it", () => {
+    expect(initialComparison([{ n: 3 }, { n: 2 }, { n: 1 }])).toEqual({ from: 2, to: 3 });
+    expect(initialComparison([{ n: 1 }])).toEqual({ from: 1, to: 1 });
+    expect(initialComparison([])).toEqual({ from: null, to: null });
+  });
+});
+
+describe("the settings navigation", () => {
+  it("has no Bots section while Labs ▸ Bots is off, and one when it is on", () => {
+    const paths = (enabled: boolean) =>
+      settingsNavGroupsFor(enabled).flatMap((group) => group.paths);
+    expect(paths(false)).not.toContain("/settings/bots");
+    expect(paths(true)).toContain("/settings/bots");
+  });
+});

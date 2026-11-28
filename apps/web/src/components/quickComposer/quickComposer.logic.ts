@@ -7,6 +7,7 @@ import type {
   ServerProvider,
   ServerSettings,
 } from "@houston-app/contracts";
+import type { HoustonBot } from "@houston-app/contracts/houston/bots";
 import type { EnvironmentProject } from "@houston-app/client-runtime/state/shell";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@houston-app/shared/usageLimits";
@@ -18,6 +19,16 @@ export interface QuickComposerProjectOption {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly title: string;
+}
+
+export interface QuickComposerBotOption {
+  readonly id: string;
+  readonly environmentId: EnvironmentId;
+  readonly name: string;
+  readonly defaultProjectKey: string | null;
+  /** Every project the bot may work in, as composer keys. */
+  readonly projectKeys: ReadonlyArray<string>;
+  readonly limitedUntil: string | null;
 }
 
 export interface QuickComposerImage {
@@ -87,4 +98,60 @@ export function resolveQuickComposerStart(input: {
     runtimeMode: resolved.settings.defaultRuntimeMode,
     interactionMode: "default",
   };
+}
+
+/** The picker's bots: only switched-on bots of an environment with labs on, each with its projects. */
+export function quickComposerBotOptions(input: {
+  readonly bots: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly bot: HoustonBot;
+  }>;
+  readonly projects: ReadonlyArray<QuickComposerProjectOption>;
+}): ReadonlyArray<QuickComposerBotOption> {
+  return input.bots
+    .filter(({ bot }) => bot.enabled)
+    .map(({ environmentId, bot }) => {
+      const projectKeys = [bot.defaultProjectId, ...bot.otherProjectIds].map((projectId) =>
+        quickComposerProjectKey(environmentId, projectId),
+      );
+      const available = projectKeys.filter((key) =>
+        input.projects.some((project) => project.key === key),
+      );
+      return {
+        id: bot.id,
+        environmentId,
+        name: bot.name,
+        defaultProjectKey: available[0] ?? null,
+        projectKeys: available,
+        limitedUntil: bot.limitedUntil ?? null,
+      };
+    })
+    .filter((bot) => bot.defaultProjectKey !== null)
+    .toSorted((left, right) => left.name.localeCompare(right.name));
+}
+
+/** The projects a bot may use, in the order the composer lists them. */
+export function quickComposerProjectsForBot(
+  projects: ReadonlyArray<QuickComposerProjectOption>,
+  bot: QuickComposerBotOption | null,
+): ReadonlyArray<QuickComposerProjectOption> {
+  if (bot === null) return projects;
+  const allowed = new Set(bot.projectKeys);
+  return projects.filter((project) => allowed.has(project.key));
+}
+
+/** "limited until 3:45 PM", or null when the account is not limited. */
+export function formatLimitedUntil(
+  limitedUntil: string | null,
+  now: number = Date.now(),
+): string | null {
+  if (limitedUntil === null) return null;
+  const at = Date.parse(limitedUntil);
+  if (!Number.isFinite(at)) return null;
+  const time = new Intl.DateTimeFormat(undefined, {
+    ...(at - now > 24 * 60 * 60_000 ? { month: "short", day: "numeric" } : {}),
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(at));
+  return `limited until ${time}`;
 }

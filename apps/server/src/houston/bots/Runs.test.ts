@@ -542,6 +542,41 @@ describe("bot runs over real threads", () => {
       ),
   );
 
+  it.effect("an ask stores the owner's images under its bot thread", () =>
+    harnessed("ask-attachments", (context) =>
+      Effect.gen(function* () {
+        const bot = yield* context.makeBot();
+        const asked = yield* context.runs.ask({
+          requestId: "click-image",
+          botId: bot.id,
+          ownerText: "What is in this screenshot?",
+          attachments: [
+            {
+              type: "image",
+              name: "screen.png",
+              mimeType: "image/png",
+              sizeBytes: 5,
+              dataUrl: "data:image/png;base64,aGVsbG8=",
+            },
+          ],
+        });
+        const { messages } = yield* context.orchestrator.getThreadRecords(
+          ThreadId.make(asked.threadId),
+          ["messages"],
+          { messageRoles: ["user"] },
+        );
+        const [attachment] = messages[0]?.attachments ?? [];
+        assert.deepInclude(attachment, {
+          type: "image",
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 5,
+        });
+        assert.match(String(attachment?.id), /^bot-/);
+      }),
+    ),
+  );
+
   it.effect(
     "an ask is refused by name: bot off, another project, another provider, changed text",
     () =>

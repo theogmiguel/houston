@@ -66,6 +66,18 @@ export function createBotEnvironmentAtoms<R, E>(
       staleTimeMs: 5_000,
       idleTtlMs: 60_000,
     }),
+    runsList: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:bots:runs",
+      tag: WS_METHODS.houstonBotsRunsList,
+      staleTimeMs: 5_000,
+      idleTtlMs: 60_000,
+    }),
+    ask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bots:ask",
+      tag: WS_METHODS.houstonBotsAsk,
+      scheduler,
+      concurrency,
+    }),
     save: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:bots:save",
       tag: WS_METHODS.houstonBotsSave,

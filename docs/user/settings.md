@@ -6,7 +6,7 @@ the settings sidebar finds a page, a section or a single setting by name.
 | Group       | Pages                                                                           |
 | ----------- | ------------------------------------------------------------------------------- |
 | —           | General, Appearance, Chat, Voice, Diffs & pull requests, Keybindings, SnapShots |
-| Agents      | Providers, Inference, Usage, Threads, Browser, Devices, Scheduled tasks         |
+| Agents      | Providers, Inference, Usage, Threads, Browser, Devices, Scheduled tasks, Bots   |
 | Code        | Projects, Source control, Worktrees                                             |
 | Connections | Environments, Task sources, Sharing & access, Secrets                           |
 | —           | Maintenance, Labs, About, Archive                                               |
@@ -161,6 +161,27 @@ on a Windows machine, run Houston there and connect to its environment.
 
 Prompts that run on a schedule or a webhook, with their project, provider, model, next run
 and delivery history. See [Tasks](tasks.md#scheduled-tasks).
+
+## Bots
+
+Bots are named agents with standing instructions. **Settings ▸ Labs ▸ Bots** turns the
+feature on; it is off by default, and while it is off no bot page, picker or request is
+available. Bots are kept per environment and use a Claude account only; another provider is
+refused by name.
+
+**Settings ▸ Bots** lists each bot with its mark, name, job, account and on/off switch. The
+editor sets the name, mark, job, instructions, default and other projects, account with model
+and effort, the mode of runs you start, and the limits. Saving changed instructions makes a new
+numbered revision that records when it was accepted and by which client. Any two revisions can
+be compared line by line, and **Restore** makes a new revision with an earlier revision's text.
+The editor also lists the bot's last ten runs with their state, reason, revision and a link to
+the thread.
+
+With Bots on, the quick composer has a **Bot** picker beside **Project**. Choosing a bot limits
+the project list to that bot's projects and selects its default. The bot's thread opens like any
+other thread; later messages continue the same conversation and do not start a new bot run.
+When the account is inside a usage-limit window, the picker says **limited until** a time before
+you ask; asking still starts, as it does in your own threads.
 
 ## Projects
 

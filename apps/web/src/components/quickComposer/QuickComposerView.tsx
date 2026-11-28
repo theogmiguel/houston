@@ -32,16 +32,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { quickComposerEnterSubmits, quickComposerHint } from "./quickComposerKeys";
 import { useT } from "~/i18n/useT";
 import type {
+  QuickComposerBotOption,
   QuickComposerImage,
   QuickComposerProjectOption,
   QuickComposerSubmitResult,
 } from "./quickComposer.logic";
+import { formatLimitedUntil, quickComposerProjectsForBot } from "./quickComposer.logic";
 
 export interface QuickComposerViewProps {
   readonly projects: ReadonlyArray<QuickComposerProjectOption>;
+  readonly bots?: ReadonlyArray<QuickComposerBotOption>;
   readonly initialProjectKey: string | null;
   readonly onSubmit: (input: {
     readonly project: QuickComposerProjectOption;
+    readonly bot: QuickComposerBotOption | null;
     readonly prompt: string;
     readonly images: ReadonlyArray<QuickComposerImage>;
   }) => Promise<QuickComposerSubmitResult>;
@@ -50,11 +54,13 @@ export interface QuickComposerViewProps {
 
 export function QuickComposerView({
   projects,
+  bots = [],
   initialProjectKey,
   onSubmit,
   onClose,
 }: QuickComposerViewProps) {
   const t = useT();
+  const [botId, setBotId] = useState("none");
   const [projectKey, setProjectKey] = useState(initialProjectKey ?? projects[0]?.key ?? "");
   const [prompt, setPrompt] = useState("");
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
@@ -63,10 +69,14 @@ export function QuickComposerView({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const editorRef = useRef<ComposerPromptEditorHandle>(null);
-  const selectedProjectKey = projects.some((candidate) => candidate.key === projectKey)
+  const bot = bots.find((candidate) => candidate.id === botId) ?? null;
+  const availableProjects = quickComposerProjectsForBot(projects, bot);
+  const selectedProjectKey = availableProjects.some((candidate) => candidate.key === projectKey)
     ? projectKey
-    : (projects[0]?.key ?? "");
-  const project = projects.find((candidate) => candidate.key === selectedProjectKey) ?? null;
+    : (bot?.defaultProjectKey ?? availableProjects[0]?.key ?? "");
+  const project =
+    availableProjects.find((candidate) => candidate.key === selectedProjectKey) ?? null;
+  const limitedUntil = formatLimitedUntil(bot?.limitedUntil ?? null);
   const canSubmit =
     (prompt.trim().length > 0 || images.length > 0) && !submitting && project !== null;
 
@@ -133,6 +143,7 @@ export function QuickComposerView({
     setError(null);
     const result = await onSubmit({
       project,
+      bot,
       prompt,
       images,
     }).catch((cause: unknown) => ({
@@ -210,17 +221,50 @@ export function QuickComposerView({
           }}
         >
           <SelectTrigger size="compact" className="min-w-0 flex-1" aria-label={t("Project")}>
-            <SelectValue placeholder={t("Choose a project")} />
+            <SelectValue>{project?.title ?? t("Choose a project")}</SelectValue>
           </SelectTrigger>
           <SelectContent alignItemWithTrigger={false} matchTriggerWidth>
-            {projects.map((option) => (
+            {availableProjects.map((option) => (
               <SelectItem key={option.key} value={option.key} className="w-full">
                 <span className="truncate">{option.title}</span>
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {bots.length > 0 ? (
+          <Select
+            value={botId}
+            onValueChange={(value) => {
+              if (typeof value !== "string") return;
+              setBotId(value);
+              const next = bots.find((candidate) => candidate.id === value);
+              if (next?.defaultProjectKey !== null && next?.defaultProjectKey !== undefined) {
+                setProjectKey(next.defaultProjectKey);
+              }
+            }}
+          >
+            {" "}
+            <SelectTrigger size="compact" className="min-w-0 flex-1" aria-label={t("Bot")}>
+              <SelectValue>{bot?.name ?? t("No bot")}</SelectValue>
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false} matchTriggerWidth>
+              <SelectItem value="none" className="w-full">
+                <span className="truncate">{t("No bot")}</span>
+              </SelectItem>
+              {bots.map((option) => (
+                <SelectItem key={option.id} value={option.id} className="w-full">
+                  <span className="truncate">{option.name}</span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
       </div>
+      {limitedUntil !== null ? (
+        <p className="text-xs text-muted-foreground" data-quick-composer-limited>
+          {limitedUntil}
+        </p>
+      ) : null}
 
       <QuickComposerEditorFrame onKeyDownCapture={onEditorKeyDown}>
         <ComposerPromptEditorTiptap
