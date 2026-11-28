@@ -230,6 +230,12 @@ receiver you choose, to Datadog, or to a Datadog Agent on this machine. See
 Linked environments (beta), Simlock device hosts (alpha), and optional composer features that
 are off by default: plan mode and the context window indicator.
 
+**Bots** (off by default) run a saved instruction set as an ordinary thread you can open,
+steer and stop. A bot thread runs with the provider's own memory and timers off. Houston
+refuses to start a subagent whose own definition turns provider memory on, and one whose
+definition it cannot read, because that memory cannot be shown off; the bot run can keep what
+it needs in its thread instead.
+
 **Tool calls in chat** controls how much of the agent's work a thread shows. It applies to this
 device only.
 

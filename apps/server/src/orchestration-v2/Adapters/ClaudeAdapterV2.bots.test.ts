@@ -1,9 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off - writes an agent definition in a temporary directory.
 import type { HookInput, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { assert, describe, it } from "@effect/vitest";
 import { ClaudeSettings, ProviderInstanceId, type ModelSelection } from "@houston-app/contracts";
 import type { HoustonBotProviderPolicy } from "@houston-app/contracts/houston/bots";
 import { HOUSTON_ORCHESTRATION_INSTRUCTIONS } from "@houston-app/provider-core/server/orchestrationInstructions";
 import * as Schema from "effect/Schema";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { expect } from "vite-plus/test";
 
 import { policyFor } from "../../houston/bots/kinds.ts";
@@ -151,9 +155,13 @@ describe("a bot thread's Claude options", () => {
 });
 
 describe("a bot thread's tool check", () => {
-  const check = (policy: HoustonBotProviderPolicy, decisions = new ClaudeBotToolDecisions()) => ({
+  const check = (
+    policy: HoustonBotProviderPolicy,
+    decisions = new ClaudeBotToolDecisions(),
+    options?: { readonly homeDir: string },
+  ) => ({
     decisions,
-    hook: makeClaudeBotToolCheck(policy, decisions),
+    hook: makeClaudeBotToolCheck(policy, decisions, options),
   });
   const run = (hook: ReturnType<typeof makeClaudeBotToolCheck>, input: HookInput) =>
     hook(input, undefined, { signal: new AbortController().signal });
@@ -176,6 +184,54 @@ describe("a bot thread's tool check", () => {
     assert.isTrue(decisions.has("use-mcp__sample__send_item"));
     assert.isTrue(decisions.has("use-Read"));
     assert.isFalse(decisions.has("use-other"));
+  });
+
+  it("refuses Agent with a type whose definition keeps its own memory", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-bot-agent-memory-"));
+    try {
+      const cwd = NodePath.join(root, "project");
+      const agents = NodePath.join(cwd, ".claude", "agents");
+      NodeFS.mkdirSync(agents, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(agents, "proof-memory.md"),
+        "---\nname: proof-memory\ndescription: Proof.\nmemory: project\n---\nBody\n",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(agents, "reader.md"),
+        "---\nname: reader\ndescription: Proof.\n---\nBody\n",
+      );
+      const { hook } = check(providerPolicy("asked"), undefined, {
+        homeDir: NodePath.join(root, "home"),
+      });
+      const denied = await run(
+        hook,
+        preToolUse("Agent", { subagent_type: "proof-memory" }, { cwd }),
+      );
+      assert.strictEqual(
+        (denied as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
+          ?.permissionDecision,
+        "deny",
+      );
+      assert.deepEqual(
+        await run(hook, preToolUse("Agent", { subagent_type: "reader" }, { cwd })),
+        {},
+      );
+      assert.deepEqual(
+        await run(hook, preToolUse("Agent", { subagent_type: "general-purpose" }, { cwd })),
+        {},
+      );
+      const unknown = await run(
+        hook,
+        preToolUse("Agent", { subagent_type: "some-plugin-agent" }, { cwd }),
+      );
+      assert.strictEqual(
+        (unknown as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
+          ?.permissionDecision,
+        "deny",
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("decides a subagent's calls the same way", async () => {

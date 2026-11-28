@@ -1,11 +1,13 @@
 // Houston: how a bot thread's rules reach Claude Code. Two mechanisms refuse each call on their
 // own (the refused names, and a blocking tool check), and a call that starts with no decision
 // from the check stops the bot run.
-import type { HookCallback, SDKMessage, Settings } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, HookInput, SDKMessage, Settings } from "@anthropic-ai/claude-agent-sdk";
 import type { HoustonBotProviderPolicy } from "@houston-app/contracts/houston/bots";
 import { parseCliArgs } from "@houston-app/shared/cliArgs";
+import * as NodeOS from "node:os";
 
 import { decideToolCall } from "../../houston/bots/toolRules.ts";
+import { readClaudeAgentDefinition } from "./claudeAgentMemory.ts";
 
 export const NOBODY_WATCHING_MESSAGE =
   "Nobody is watching this bot run. Continue without this, or hand back a question.";
@@ -99,10 +101,29 @@ export class ClaudeBotToolDecisions {
   }
 }
 
+/** What Houston can read of the agent definition an `Agent` call names, in the thread's project. */
+const claudeAgentDefinition = (
+  input: Extract<HookInput, { readonly hook_event_name: "PreToolUse" }>,
+  homeDir: string | undefined,
+) => {
+  if (input.tool_name !== "Agent" && input.tool_name !== "Task") return undefined;
+  const subagentType =
+    typeof input.tool_input === "object" && input.tool_input !== null
+      ? Reflect.get(input.tool_input, "subagent_type")
+      : undefined;
+  if (typeof subagentType !== "string" || subagentType.trim() === "") return undefined;
+  return readClaudeAgentDefinition({
+    cwd: input.cwd,
+    homeDir: homeDir ?? NodeOS.homedir(),
+    subagentType,
+  });
+};
+
 /** The blocking PreToolUse check of a bot thread, in the main thread and in subagents. */
 export function makeClaudeBotToolCheck(
   policy: HoustonBotProviderPolicy,
   decisions: ClaudeBotToolDecisions,
+  options?: { readonly homeDir?: string },
 ): HookCallback {
   return (input) => {
     if (input.hook_event_name !== "PreToolUse") return Promise.resolve({});
@@ -113,6 +134,7 @@ export function makeClaudeBotToolCheck(
       toolName: input.tool_name,
       toolInput: input.tool_input,
       mcpServer: input.mcp_server,
+      agentDefinition: claudeAgentDefinition(input, options?.homeDir),
     });
     return Promise.resolve(
       decision.allow
