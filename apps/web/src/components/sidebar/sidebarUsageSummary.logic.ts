@@ -84,3 +84,12 @@ export function fitUsageSummary(
   }
   return { shown: [], hidden: total };
 }
+
+const PLAN_PROVIDER_PREFIX = /^(?:claude|chatgpt|codex|cursor|grok|opencode)\s+/i;
+const PLAN_SUBSCRIPTION_SUFFIX = /\s+subscription$/i;
+
+/** The provider is already in the heading, so "Claude Max Subscription" reads as "Max". */
+export function compactPlan(plan: string): string {
+  const compact = plan.replace(PLAN_PROVIDER_PREFIX, "").replace(PLAN_SUBSCRIPTION_SUFFIX, "");
+  return compact.trim() === "" ? plan : compact;
+}

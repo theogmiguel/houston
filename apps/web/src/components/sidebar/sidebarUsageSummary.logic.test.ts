@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   collectUsageSummaryGroups,
+  compactPlan,
   fitUsageSummary,
   MAX_SUMMARY_ROWS,
 } from "./sidebarUsageSummary.logic";
@@ -131,5 +132,17 @@ describe("fitUsageSummary", () => {
     const { shown } = fitUsageSummary(many, { height: 2000, fontScale: 1 });
     expect(shown).toHaveLength(2);
     expect(shown.every((group) => group.rows.length > 0)).toBe(true);
+  });
+});
+
+describe("compactPlan", () => {
+  it.each([
+    ["Claude Max Subscription", "Max"],
+    ["ChatGPT Pro", "Pro"],
+    ["Pro", "Pro"],
+    ["Claude", "Claude"],
+    ["Team Subscription", "Team"],
+  ])("shortens %s to %s", (plan, expected) => {
+    expect(compactPlan(plan)).toBe(expected);
   });
 });

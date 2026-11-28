@@ -28,25 +28,38 @@ import { usageRemainingFill } from "../usage/usageRemaining";
 import { useT } from "~/i18n/useT";
 import {
   collectUsageSummaryGroups,
+  compactPlan,
   fitUsageSummary,
   type UsageSummaryGroup,
 } from "./sidebarUsageSummary.logic";
 
-function GroupHeading({ account }: { readonly account: UsageSummaryGroup["account"] }) {
-  const provider = providerClients.get(account.driver)?.label ?? String(account.driver);
-  const name = account.displayName ?? provider;
+function Redacted({ value }: { readonly value: string }) {
+  return <span className={USAGE_SUMMARY_EMAIL_CLS}>{redactedPlaceholder(value)}</span>;
+}
+
+/** An email names the account only where several accounts of one provider need telling apart. */
+function GroupHeading({
+  account,
+  showEmail,
+}: {
+  readonly account: UsageSummaryGroup["account"];
+  readonly showEmail: boolean;
+}) {
+  const label = account.displayName ?? providerClients.get(account.driver)?.label ?? account.driver;
   return (
     <div className={USAGE_SUMMARY_HEADING_CLS}>
       <span className={USAGE_SUMMARY_NAME_CLS}>
-        {name}
-        {account.email && !account.displayName ? (
-          <span className={USAGE_SUMMARY_EMAIL_CLS}>
+        {label.includes("@") ? <Redacted value={label} /> : label}
+        {showEmail && account.email && !account.displayName ? (
+          <>
             {" · "}
-            {redactedPlaceholder(account.email)}
-          </span>
+            <Redacted value={account.email} />
+          </>
         ) : null}
       </span>
-      {account.plan ? <span className={USAGE_SUMMARY_PLAN_CLS}>{account.plan}</span> : null}
+      {account.plan ? (
+        <span className={USAGE_SUMMARY_PLAN_CLS}>{compactPlan(account.plan)}</span>
+      ) : null}
     </div>
   );
 }
@@ -68,7 +81,12 @@ export function SidebarUsageSummary() {
     <div className={USAGE_SUMMARY_CLS}>
       {shown.map((group) => (
         <div key={group.key} className={USAGE_SUMMARY_GROUP_CLS}>
-          <GroupHeading account={group.account} />
+          <GroupHeading
+            account={group.account}
+            showEmail={groups.some(
+              (other) => other !== group && other.account.driver === group.account.driver,
+            )}
+          />
           {group.rows.map((row) => (
             <div key={row.id} className={USAGE_SUMMARY_ROW_CLS}>
               <div className={USAGE_SUMMARY_ROW_HEAD_CLS}>

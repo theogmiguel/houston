@@ -172,7 +172,8 @@ describe("the Usage tooltip", () => {
     await vi.waitFor(() => expect(popup()?.textContent).toContain("88% left"));
     const text = popup()!.textContent!;
     expect(text).toContain("Claude");
-    expect(text).toContain("Claude Max Subscription");
+    expect(text).toContain("Max");
+    expect(text).not.toContain("Subscription");
     expect(text).toContain("Session");
     expect(text).toContain("30% left");
     expect(text).toContain("resets in");
