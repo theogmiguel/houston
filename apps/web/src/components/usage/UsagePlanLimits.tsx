@@ -18,6 +18,11 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
 import { providerClients } from "../settings/providerDriverMeta";
 import { cn } from "../../lib/utils";
+import {
+  USAGE_PLAN_ACCOUNT_CLS,
+  USAGE_PLAN_ACCOUNT_PLAN_CLS,
+  USAGE_PLAN_NOTE_CLS,
+} from "../ui/usage-limits-recipes";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { limitPresentationsFor } from "./UsageLimits";
 import { ProvidersWithoutLimits } from "./UsageLimitsPooled";
@@ -27,7 +32,7 @@ const PACE_TEXT = { ahead: "ahead of pace", on: "on pace", under: "under pace" }
 
 function AccountHeading({ account }: { readonly account: LimitAccount }) {
   return (
-    <span className="mt-1 flex min-w-0 items-center gap-2 text-xs text-[var(--t2)]">
+    <span className={USAGE_PLAN_ACCOUNT_CLS}>
       {account.displayName || !account.email ? (
         <span className="truncate">
           {account.displayName ?? providerClients.get(account.driver)?.label ?? account.driver}
@@ -41,7 +46,7 @@ function AccountHeading({ account }: { readonly account: LimitAccount }) {
           className="max-w-full truncate"
         />
       )}
-      {account.plan ? <span className="shrink-0 text-[var(--houston)]">{account.plan}</span> : null}
+      {account.plan ? <span className={USAGE_PLAN_ACCOUNT_PLAN_CLS}>{account.plan}</span> : null}
     </span>
   );
 }
@@ -65,7 +70,7 @@ export function UsagePlanLimits({
   const notes = (
     <>
       {notices.map((notice) => (
-        <p key={notice} className="mt-3 text-xs break-words text-[var(--houston)]">
+        <p key={notice} className={USAGE_PLAN_NOTE_CLS}>
           {notice}
         </p>
       ))}

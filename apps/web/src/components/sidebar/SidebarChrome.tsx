@@ -1,10 +1,11 @@
-import { MonitorIcon, MoonIcon, SettingsIcon, SunIcon } from "lucide-react";
+import { ChartNoAxesColumnIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { memo } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
+import { useIsPhone } from "../../mobile/usePhone";
 import { cn } from "../../lib/utils";
 import { HoustonWordmark } from "../HoustonWordmark";
 import {
@@ -23,6 +24,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { nextRailThemeMode, railThemeLabel } from "./railTheme";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+import { SidebarUsageSummary } from "./SidebarUsageSummary";
 import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { SidebarUpdatesButton } from "./SidebarUpdatesButton";
 import { observeResize } from "~/lib/observeResize";
@@ -133,7 +135,7 @@ function SidebarUtilityItem({
   icon: ReactNode;
   label: string;
   /** The hover label; the name with its shortcut when one opens it. */
-  tooltip?: string;
+  tooltip?: ReactNode;
   onClick: (source: Element) => void;
 }) {
   return (
@@ -168,6 +170,13 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const cycleTheme = (source: Element) => {
     setAppearanceMode(nextRailThemeMode(appearanceMode), source);
   };
+  const isPhone = useIsPhone();
+  const handleUsageClick = () => {
+    if (isMobile) {
+      setOpenMobile(false);
+    }
+    void navigate({ to: isPhone ? "/usage" : "/settings/usage" });
+  };
   const handleSettingsClick = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -181,6 +190,12 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         icon={<SettingsIcon />}
         label={t("Settings")}
         onClick={handleSettingsClick}
+      />
+      <SidebarUtilityItem
+        icon={<ChartNoAxesColumnIcon />}
+        label={t("Usage")}
+        tooltip={<SidebarUsageSummary />}
+        onClick={handleUsageClick}
       />
       <SidebarUtilityItem
         icon={<ThemeIcon />}

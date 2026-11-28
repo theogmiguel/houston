@@ -38,6 +38,7 @@ import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
 import { Alert, AlertTitle } from "../ui/alert";
+import { USAGE_LIMITS_NOTE_CLS } from "../ui/usage-limits-recipes";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   PaceIcon,
@@ -711,7 +712,7 @@ export function ProvidersWithoutLimits({
     (provider) => providerClients.get(provider.driver)?.label ?? provider.name,
   );
   return (
-    <p className="text-xs text-muted-foreground">
+    <p className={USAGE_LIMITS_NOTE_CLS}>
       {names.join(", ")} {names.length === 1 ? "does" : "do"} not report subscription limits to
       Houston.
     </p>

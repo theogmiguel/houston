@@ -128,19 +128,21 @@ it("heads each account of one provider with its own plan and a redacted email", 
 });
 
 it("shows a window that reset since the last read as empty, not as spent", async () => {
-  const stale = provider();
-  stale.usageLimits = {
-    checkedAt: "2026-10-31T10:00:00.000Z",
-    windows: [
-      {
-        id: "session",
-        kind: "session",
-        label: "Session",
-        usedPercent: 90,
-        resetsAt: "2026-10-31T11:00:00.000Z",
-        windowDurationMins: 300,
-      },
-    ],
+  const stale: ServerProvider = {
+    ...provider(),
+    usageLimits: {
+      checkedAt: "2026-10-31T10:00:00.000Z",
+      windows: [
+        {
+          id: "session",
+          kind: "session",
+          label: "Session",
+          usedPercent: 90,
+          resetsAt: "2026-10-31T11:00:00.000Z",
+          windowDurationMins: 300,
+        },
+      ],
+    },
   };
   await using screen = await show([stale]);
 
@@ -148,19 +150,21 @@ it("shows a window that reset since the last read as empty, not as spent", async
 });
 
 it("names a provider whose limits could not be read and one that has no reader", async () => {
-  const failed = provider();
-  failed.usageLimits = {
-    checkedAt: CHECKED_AT,
-    windows: [],
-    unavailable: { reason: "probeFailed", message: "Could not read limits." },
-  };
-  const kiro: ServerProvider = {
+  const failed: ServerProvider = {
     ...provider(),
+    usageLimits: {
+      checkedAt: CHECKED_AT,
+      windows: [],
+      unavailable: { reason: "probeFailed", message: "Could not read limits." },
+    },
+  };
+  const { usageLimits: _none, ...codex } = provider();
+  const kiro: ServerProvider = {
+    ...codex,
     instanceId: ProviderInstanceId.make("kiro"),
     driver: ProviderDriverKind.make("kiro"),
     displayName: undefined,
   };
-  delete kiro.usageLimits;
   await using screen = await show([failed, kiro]);
 
   await expect.element(screen.getByText(/ChatGPT Work: Could not read limits\./)).toBeVisible();
