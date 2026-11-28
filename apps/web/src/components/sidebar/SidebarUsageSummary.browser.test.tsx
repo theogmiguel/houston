@@ -114,7 +114,6 @@ const usageButton = (screen: Awaited<ReturnType<typeof showFooter>>) =>
 async function enter(
   options: { readonly phone?: boolean; readonly viewport?: [number, number] } = {},
 ) {
-  vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   presentations.phone = options.phone ?? false;
   if (options.viewport) await page.viewport(...options.viewport);
