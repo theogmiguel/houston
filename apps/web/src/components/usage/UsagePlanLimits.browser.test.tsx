@@ -7,6 +7,7 @@ import {
 } from "@houston-app/contracts";
 import type { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 const presentations = vi.hoisted(() => ({
   atom: null as unknown as Atom.Writable<unknown>,
@@ -22,6 +23,7 @@ vi.mock(import("../../state/presentation"), async () => {
   } as never;
 });
 
+import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { render } from "../../../test/render";
 import { UsagePlanLimits } from "./UsagePlanLimits";
@@ -171,4 +173,19 @@ it("names a provider whose limits could not be read and one that has no reader",
   await expect
     .element(screen.getByText(/does not report subscription limits to Houston\./))
     .toBeVisible();
+});
+
+it("keeps the bar and the reset time inside the card on a phone", async () => {
+  await page.viewport(380, 760);
+  using _restore = { [Symbol.dispose]: () => void page.viewport(1280, 720) };
+  await using screen = await show([provider()]);
+
+  const card = screen.container.querySelector("section")!.getBoundingClientRect();
+  const bar = screen.container.querySelector('[role="group"] span.block')!.getBoundingClientRect();
+  const reset = screen
+    .getByText(/Resets in 1h 0m/)
+    .element()
+    .getBoundingClientRect();
+  expect(bar.width).toBeGreaterThan(100);
+  expect(reset.right).toBeLessThanOrEqual(card.right);
 });

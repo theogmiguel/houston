@@ -20,6 +20,12 @@ import { providerClients } from "../settings/providerDriverMeta";
 import { cn } from "../../lib/utils";
 import {
   USAGE_PLAN_ACCOUNT_CLS,
+  USAGE_PLAN_BAR_CLS,
+  USAGE_PLAN_FILL_CLS,
+  USAGE_PLAN_LABEL_CLS,
+  USAGE_PLAN_PERCENT_CLS,
+  USAGE_PLAN_RESET_CLS,
+  USAGE_PLAN_ROW_CLS,
   USAGE_PLAN_ACCOUNT_PLAN_CLS,
   USAGE_PLAN_NOTE_CLS,
 } from "../ui/usage-limits-recipes";
@@ -162,15 +168,11 @@ export function UsagePlanLimits({
                   const resets = formatResetsIn(window, now);
                   const low = usageRemainingTone(remaining) === "low";
                   return (
-                    <div
-                      key={`${account.key}:${window.id}`}
-                      className="grid grid-cols-[120px_minmax(0,1fr)_44px_220px] items-center gap-x-3.5"
-                      style={{ height: 30 }}
-                    >
-                      <span className="truncate text-xs text-[var(--t2)]">{window.label}</span>
-                      <span className="block h-1 w-full overflow-hidden rounded-full bg-border">
+                    <div key={`${account.key}:${window.id}`} className={USAGE_PLAN_ROW_CLS}>
+                      <span className={USAGE_PLAN_LABEL_CLS}>{window.label}</span>
+                      <span className={USAGE_PLAN_BAR_CLS}>
                         <span
-                          className="block h-full rounded-full"
+                          className={USAGE_PLAN_FILL_CLS}
                           style={{
                             width: `${remaining}%`,
                             backgroundColor: usageRemainingFill(remaining),
@@ -179,13 +181,13 @@ export function UsagePlanLimits({
                       </span>
                       <span
                         className={cn(
-                          "text-right text-xs tabular-nums",
+                          USAGE_PLAN_PERCENT_CLS,
                           low ? "font-semibold text-[var(--t1)]" : "font-medium text-[var(--t2)]",
                         )}
                       >
                         {remaining}%
                       </span>
-                      <span className="truncate text-xs text-[var(--houston)]">
+                      <span className={USAGE_PLAN_RESET_CLS}>
                         {resets ? resets.replace(RESETS_IN_PREFIX, "Resets in ") : ""}
                         {resets && pace ? " · " : ""}
                         {pace ? PACE_TEXT[pace] : ""}
