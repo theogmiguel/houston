@@ -419,7 +419,7 @@
 8 apps/web/src/components/ThreadHoverCard.tsx
 5 apps/web/src/components/ThreadNotificationCoordinator.tsx
 10 apps/web/src/components/ThreadSearchMatch.tsx
-31 apps/web/src/components/ThreadStatusIndicators.tsx
+30 apps/web/src/components/ThreadStatusIndicators.tsx
 64 apps/web/src/components/ThreadTerminalDrawer.tsx
 23 apps/web/src/components/usage/UsageActivity.tsx
 30 apps/web/src/components/usage/UsageLimits.tsx
