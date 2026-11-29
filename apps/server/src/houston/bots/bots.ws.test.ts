@@ -37,6 +37,8 @@ import * as Stream from "effect/Stream";
 import { Headers, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import { RpcMessage, RpcServer } from "effect/rpc";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as AgentSessionImporter from "../../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../../project/AgentSessionScanner.ts";
@@ -161,6 +163,8 @@ import {
 import { layerBots } from "./layer.ts";
 import { BOTS_OFF_MESSAGE, refuse } from "./rules.ts";
 import { HoustonBotRuns } from "./Runs.ts";
+import { type BotObserve, layerObservedSql } from "./runs.testkit.ts";
+import { HoustonBotService } from "./Service.ts";
 import { HoustonBotStore } from "./Store.ts";
 
 // Build the production RPC layer; unrelated capabilities fail if these tests call them.
@@ -409,24 +413,42 @@ const layerSocketRuns = Layer.effect(
   }),
 );
 
-const layerServer = (file?: string) =>
+const layerServer = (
+  file?: string,
+  options: {
+    readonly accounts?: Parameters<typeof layerTestAccounts>[0];
+    readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
+    /** Counts the bot service's own `houston_bot_runs` SELECTs, as `runs.testkit` does for a follower. */
+    readonly observe?: BotObserve;
+  } = {},
+) =>
   layerSocketRuns.pipe(
     Layer.provideMerge(layerBots),
     Layer.provideMerge(
-      Layer.mergeAll(layerUnusedRpcServices, layerTestProjects, layerTestAccounts),
+      Layer.mergeAll(
+        layerUnusedRpcServices,
+        layerTestProjects,
+        layerTestAccounts(options.accounts),
+      ),
     ),
     Layer.provideMerge(
       Layer.mergeAll(
         Keybindings.layer,
         ServerSettings.layer.pipe(
-          Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+          Layer.provide(
+            Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest(options.managedPolicy)),
+          ),
         ),
       ).pipe(
         Layer.provideMerge(
-          Layer.fresh(
-            file === undefined
-              ? SqlitePersistence.layerMemory
-              : SqlitePersistence.layerFromPath(file),
+          layerObservedSql(options.observe).pipe(
+            Layer.provide(
+              Layer.fresh(
+                file === undefined
+                  ? SqlitePersistence.layerMemory
+                  : SqlitePersistence.layerFromPath(file),
+              ),
+            ),
           ),
         ),
       ),
@@ -442,12 +464,28 @@ type ServerServices = Layer.Success<ReturnType<typeof layerServer>>;
 
 const withServer = <A, E>(
   body: Effect.Effect<A, E, ServerServices | import("effect/Scope").Scope>,
-  options: { readonly file?: string; readonly on?: boolean } = {},
+  options: {
+    readonly file?: string;
+    readonly on?: boolean;
+    readonly accounts?: Parameters<typeof layerTestAccounts>[0];
+    readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
+    readonly observe?: BotObserve;
+    /** Runs the layer on a test clock, for a test that advances the one-second poll. */
+    readonly testClock?: boolean;
+  } = {},
 ) =>
   Effect.gen(function* () {
     if (options.on !== false) yield* setSwitch(true);
     return yield* body;
-  }).pipe(Effect.scoped, Effect.provide(layerServer(options.file)), Effect.scoped);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      options.testClock === true
+        ? Layer.merge(layerServer(options.file, options), TestClock.layer())
+        : layerServer(options.file, options),
+    ),
+    Effect.scoped,
+  );
 
 describe("bots over /ws", () => {
   it.effect("create, edit, restore, switch and delete, each naming its client", () =>
@@ -621,6 +659,39 @@ describe("bots over /ws", () => {
     ),
   );
 
+  it.effect("pages revisions older than twenty and restores the oldest as a new one", () =>
+    withServer(
+      Effect.gen(function* () {
+        const client = yield* makeWsClient();
+        let bot = yield* saveBot(client);
+        for (let n = 2; n <= 25; n += 1) {
+          bot = yield* saveBot(client, editOf(bot, { instructions: `Line ${n}` }));
+        }
+        const read = (before?: number) =>
+          client.call(
+            WS_METHODS.houstonBotsRevisions,
+            before === undefined ? { botId: bot.id } : { botId: bot.id, before },
+          ) as Effect.Effect<HoustonBotRevisionsResult>;
+        const newest = yield* read();
+        assert.strictEqual(newest.revisions.length, 20);
+        assert.strictEqual(newest.revisions[0]?.n, 25);
+        assert.isTrue(newest.hasMore);
+        const older = yield* read(newest.revisions.at(-1)!.n);
+        assert.deepEqual(
+          older.revisions.map((revision) => revision.n),
+          [5, 4, 3, 2, 1],
+        );
+        assert.isFalse(older.hasMore);
+        const restored = (yield* client.call(WS_METHODS.houstonBotsRestoreRevision, {
+          botId: bot.id,
+          n: 1,
+          expectedRevision: bot.rowRevision,
+        })) as HoustonBot;
+        assert.deepInclude(restored.instructions, { n: 26, restoredFrom: 1 });
+      }),
+    ),
+  );
+
   it.effect("bots survive a restart of the server", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -670,6 +741,89 @@ describe("with Labs ▸ Bots off", () => {
     ),
   );
 
+  it.effect("sends the count of running unattended runs while it is off", () =>
+    withServer(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO houston_bot_runs (
+            id, bot_id, bot_name, kind, origin, project_id, thread_id, revision_n,
+            revision_sha256, template, policy_json, state, started_at
+          ) VALUES (
+            'run-stop-1', 'bot-1', 'Digest writer', 'unattended', 'routine', 'project-api',
+            'bot-run-stop-1', 1, 'sha', 'template', '{}', 'running', '2026-11-28T09:00:00.000Z'
+          )
+        `;
+        const listener = yield* makeWsClient();
+        yield* listener.send(WS_METHODS.houstonBotsSubscribe, {});
+        assert.deepEqual(yield* Queue.take(listener.responses), { off: true, stopping: 1 });
+      }),
+      { on: false },
+    ),
+  );
+
+  const STOPPING_COUNT = /COUNT\(\*\) AS count FROM houston_bot_runs/u;
+
+  it.effect("subscribing while Labs is on makes no houston_bot_runs count query", () => {
+    const statements: Array<string> = [];
+    return withServer(
+      Effect.gen(function* () {
+        const service = yield* HoustonBotService;
+        const events = yield* Queue.unbounded<HoustonBotStreamEvent>();
+        yield* Effect.forkScoped(
+          Stream.runForEach(service.subscribe, (event) => Queue.offer(events, event)),
+        );
+        assert.deepEqual(yield* Queue.take(events), { snapshot: { bots: [] } });
+        for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        for (let tick = 0; tick < 5; tick += 1) {
+          yield* TestClock.adjust("1 second");
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        }
+        assert.deepEqual(
+          statements.filter((sql) => STOPPING_COUNT.test(sql)),
+          [],
+        );
+        assert.equal(yield* Queue.size(events), 0);
+      }),
+      { observe: { onRunsSelect: (statement) => statements.push(statement) }, testClock: true },
+    );
+  });
+
+  it.effect("switching Labs on cancels a poll already counting while off", () => {
+    const statements: Array<string> = [];
+    return withServer(
+      Effect.gen(function* () {
+        const service = yield* HoustonBotService;
+        const events = yield* Queue.unbounded<HoustonBotStreamEvent>();
+        yield* Effect.forkScoped(
+          Stream.runForEach(service.subscribe, (event) => Queue.offer(events, event)),
+        );
+        assert.deepEqual(yield* Queue.take(events), { off: true, stopping: 0 });
+        for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        const counting = statements.filter((sql) => STOPPING_COUNT.test(sql)).length;
+        assert.isAtLeast(counting, 1);
+        for (let tick = 0; tick < 3; tick += 1) {
+          yield* TestClock.adjust("1 second");
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        }
+        assert.equal(statements.filter((sql) => STOPPING_COUNT.test(sql)).length, counting + 3);
+        yield* setSwitch(true);
+        assert.deepEqual(yield* Queue.take(events), { snapshot: { bots: [] } });
+        const atOn = statements.filter((sql) => STOPPING_COUNT.test(sql)).length;
+        for (let tick = 0; tick < 5; tick += 1) {
+          yield* TestClock.adjust("1 second");
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        }
+        assert.equal(statements.filter((sql) => STOPPING_COUNT.test(sql)).length, atOn);
+      }),
+      {
+        on: false,
+        observe: { onRunsSelect: (statement) => statements.push(statement) },
+        testClock: true,
+      },
+    );
+  });
+
   it.effect("turning it off refuses every request and keeps the stored bot", () =>
     withServer(
       Effect.gen(function* () {
@@ -684,6 +838,124 @@ describe("with Labs ▸ Bots off", () => {
         }
         assert.deepEqual(yield* storedBots, before);
       }),
+    ),
+  );
+});
+
+describe("what a bot may be started with", () => {
+  const setLaunchArgs = (launchArgs: string) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        providerInstances: {
+          [CLAUDE]: { driver: "claudeAgent", config: { launchArgs } },
+        },
+      } as never);
+    });
+
+  it.effect("carries the account's usage limit on the subscription and every change", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        assert.equal(bot.limitedUntil, "2026-12-01T00:00:00.000Z");
+        const listener = yield* makeWsClient();
+        yield* listener.send(WS_METHODS.houstonBotsSubscribe, {});
+        assert.deepEqual(yield* Queue.take(listener.responses), { snapshot: { bots: [bot] } });
+        const edited = yield* saveBot(laptop, editOf(bot, { job: "Writes the evening digest" }));
+        assert.equal(edited.limitedUntil, "2026-12-01T00:00:00.000Z");
+        assert.deepEqual(yield* Queue.take(listener.responses), { upserted: edited });
+      }),
+      {
+        accounts: {
+          usageLimits: {
+            windows: [
+              {
+                id: "five_hour",
+                usedPercent: 100,
+                resetsAt: "2026-12-01T00:00:00.000Z",
+              },
+            ],
+          },
+        },
+      },
+    ),
+  );
+
+  it.effect("refuses a launch argument that changes an unattended bot run at save", () =>
+    withServer(
+      Effect.gen(function* () {
+        yield* setLaunchArgs("--dangerously-skip-permissions");
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const failure = failureOf(yield* laptop.call(WS_METHODS.houstonBotsSave, botInput()));
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "--dangerously-skip-permissions");
+        assert.include(failure?.message, "Settings ▸ Providers");
+        assert.include(failure?.message, "Digest writer");
+      }),
+    ),
+  );
+
+  it.effect("keeps the launch arguments the specification allows", () =>
+    withServer(
+      Effect.gen(function* () {
+        yield* setLaunchArgs("--verbose --add-dir /tmp/work --thinking-display summarized");
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        assert.isFalse(bot.enabled);
+      }),
+    ),
+  );
+
+  it.effect("refuses a launch argument that changes an unattended bot run at switch-on", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        yield* setLaunchArgs("--dangerously-skip-permissions");
+        const failure = failureOf(
+          yield* laptop.call(WS_METHODS.houstonBotsSetEnabled, { botId: bot.id, enabled: true }),
+        );
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "--dangerously-skip-permissions");
+      }),
+    ),
+  );
+
+  it.effect("refuses to switch a bot on when its account does not offer Auto", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        const failure = failureOf(
+          yield* laptop.call(WS_METHODS.houstonBotsSetEnabled, { botId: bot.id, enabled: true }),
+        );
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "Claude work");
+        assert.include(failure?.message, "does not offer Auto");
+      }),
+      { accounts: { supportedRuntimeModes: ["approval-required"] } },
+    ),
+  );
+
+  it.effect("refuses to switch a bot on below an administrator's Auto ceiling", () =>
+    withServer(
+      Effect.gen(function* () {
+        const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
+        const bot = yield* saveBot(laptop);
+        const failure = failureOf(
+          yield* laptop.call(WS_METHODS.houstonBotsSetEnabled, { botId: bot.id, enabled: true }),
+        );
+        assert.deepInclude(failure, { _tag: "HoustonBotError", kind: "unsupported" });
+        assert.include(failure?.message, "Acme");
+        assert.include(failure?.message, "Acme limits threads to");
+      }),
+      {
+        managedPolicy: {
+          organization: "Acme",
+          limits: { maxRuntimeMode: "approval-required" },
+        } as never,
+      },
     ),
   );
 });

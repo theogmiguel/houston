@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   HoustonBot,
+  HoustonBotAskInput,
   HoustonBotRunSummary,
   HoustonBotSaveInput,
   HoustonBotStreamEvent,
@@ -12,6 +13,7 @@ const decodeBot = Schema.decodeUnknownSync(HoustonBot);
 const decodeEvent = Schema.decodeUnknownSync(HoustonBotStreamEvent);
 const decodeSave = Schema.decodeUnknownExit(HoustonBotSaveInput);
 const decodeRunSummary = Schema.decodeUnknownSync(HoustonBotRunSummary);
+const decodeAsk = Schema.decodeUnknownSync(HoustonBotAskInput);
 
 const bot = {
   id: "bot-1",
@@ -89,6 +91,16 @@ describe("bot contracts", () => {
     };
     expect(decodeSave(save)._tag).toBe("Success");
     expect(decodeSave({ ...save, askedMode: "yolo" })._tag).toBe("Failure");
+  });
+
+  it("decodes a bot's usage limit and an ask with no images", () => {
+    expect(decodeBot({ ...bot, limitedUntil: null }).limitedUntil).toBeNull();
+    expect(decodeBot({ ...bot, limitedUntil: "2026-01-01T00:00:00.000Z" }).limitedUntil).toBe(
+      "2026-01-01T00:00:00.000Z",
+    );
+    expect(decodeAsk({ requestId: "r", botId: "bot-1", ownerText: "Go" })).toMatchObject({
+      attachments: [],
+    });
   });
 
   it("decodes a bot run's kind and state this build does not know as other", () => {

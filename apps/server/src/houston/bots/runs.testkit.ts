@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
@@ -20,6 +21,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -42,7 +44,24 @@ const layerAccounts = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegist
   getInstance: (instanceId) =>
     Effect.succeed(
       instanceId === "claudeAgent" || instanceId === "codex"
-        ? ({ instanceId, driverKind: instanceId } as never)
+        ? ({
+            instanceId,
+            driverKind: instanceId,
+            // An exhausted window: an owner's ask still starts; only a routine waits.
+            snapshot: {
+              getSnapshot: Effect.succeed({
+                usageLimits: {
+                  windows: [
+                    {
+                      id: "five_hour",
+                      usedPercent: 100,
+                      resetsAt: "2026-12-01T00:00:00.000Z",
+                    },
+                  ],
+                },
+              }),
+            },
+          } as never)
         : undefined,
     ),
 });
@@ -57,32 +76,35 @@ export const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
 export interface BotObserve {
   readonly onShell?: (threadId: ThreadId) => void;
   readonly onPolicy?: (threadId: ThreadId) => void;
-  /** The follower's own `houston_bot_runs` SELECT, which a known thread must never make. */
-  readonly onRunsSelect?: () => void;
+  /** Each execution of the follower's own `houston_bot_runs` SELECT, with its statement. */
+  readonly onRunsSelect?: (statement: string) => void;
 }
 
 const RUNS_SELECT = /houston_bot_runs/u;
 
 // The follower's statements go through this client; the test's own reads keep the real one.
-const layerObservedSql = (observe: BotObserve | undefined) =>
+export const layerObservedSql = (observe: BotObserve | undefined) =>
   Layer.effect(
     SqlClient.SqlClient,
     Effect.map(SqlClient.SqlClient, (sql) => {
-      const count = (strings: unknown) => {
-        if (!Array.isArray(strings)) return;
-        if (RUNS_SELECT.test(strings.join("?"))) observe?.onRunsSelect?.();
+      // Count where the statement runs, not where the Effect is built: the service builds
+      // `countStopping` once and runs the same Effect on each tick.
+      const observed = <A, E, R>(statement: unknown, effect: Effect.Effect<A, E, R>) => {
+        if (!Array.isArray(statement)) return effect;
+        const text = statement.join("?");
+        if (!RUNS_SELECT.test(text) || observe?.onRunsSelect === undefined) return effect;
+        return Effect.tap(effect, () => Effect.sync(() => observe.onRunsSelect?.(text)));
       };
       return new Proxy(sql, {
-        apply: (target, _thisArg, args) => {
-          count(args[0]);
-          return Reflect.apply(target, target, args);
-        },
+        apply: (target, _thisArg, args) =>
+          observed(
+            args[0],
+            Reflect.apply(target, target, args) as Effect.Effect<object, SqlError.SqlError>,
+          ),
         get: (target, property, receiver) => {
           if (property === "unsafe") {
-            return (text: string, params?: ReadonlyArray<unknown>) => {
-              if (RUNS_SELECT.test(text)) observe?.onRunsSelect?.();
-              return target.unsafe(text, params);
-            };
+            return (text: string, params?: ReadonlyArray<unknown>) =>
+              observed(text, target.unsafe(text, params));
           }
           const value = Reflect.get(target, property, receiver);
           return typeof value === "function" ? value.bind(target) : value;
@@ -215,7 +237,11 @@ export interface BotHarnessOptions extends TaskRunsKit.RunsOptions {
 const layerBotRuns = (harness: BotHarness, options: BotHarnessOptions) => {
   const base = Layer.merge(
     TaskRunsKit.layerRuns(harness, options),
-    Layer.merge(layerWorkspaceGit, layerWorkspaceFolders(harness)),
+    Layer.mergeAll(
+      layerWorkspaceGit,
+      layerWorkspaceFolders(harness),
+      Layer.mock(DocumentText.DocumentText)({}),
+    ),
   );
   const runs = Runs.layer.pipe(
     Layer.provide(

@@ -1,7 +1,7 @@
 // Bots over one database, with stand-in projects and provider accounts.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProjectId, ProviderInstanceId } from "@houston-app/contracts";
+import { ProjectId, ProviderInstanceId, type RuntimeMode } from "@houston-app/contracts";
 import type { HoustonBot, HoustonBotSaveInput } from "@houston-app/contracts/houston/bots";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -84,24 +84,58 @@ export const layerTestProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
   listShells: () => Effect.succeed([]),
 });
 
-export const layerTestAccounts = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-  getInstance: (instanceId) =>
-    Effect.succeed(
-      instanceId === CLAUDE
-        ? ({ instanceId, driverKind: "claudeAgent" } as never)
-        : instanceId === CODEX
-          ? ({ instanceId, driverKind: "codex" } as never)
-          : undefined,
-    ),
+export interface TestAccountOptions {
+  /** The modes the Claude account declares; absent leaves the snapshot's list unset. */
+  readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+  /** The Claude account's usage windows, for a bot's "limited until". */
+  readonly usageLimits?: { readonly windows: ReadonlyArray<unknown> };
+}
+
+const claudeSnapshot = (options: TestAccountOptions) => ({
+  supportedRuntimeModes: options.supportedRuntimeModes,
+  usageLimits: options.usageLimits,
 });
 
-export const layerBotsTest = (options: { readonly on?: boolean; readonly file?: string } = {}) =>
+export const layerTestAccounts = (options: TestAccountOptions = {}) =>
+  Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+    getInstance: (instanceId) =>
+      Effect.succeed(
+        instanceId === CLAUDE
+          ? ({
+              instanceId,
+              driverKind: "claudeAgent",
+              displayName: "Claude work",
+              snapshot: { getSnapshot: Effect.succeed(claudeSnapshot(options)) },
+            } as never)
+          : instanceId === CODEX
+            ? ({
+                instanceId,
+                driverKind: "codex",
+                displayName: "Codex work",
+                snapshot: { getSnapshot: Effect.succeed({}) },
+              } as never)
+            : undefined,
+      ),
+  });
+
+export const layerBotsTest = (
+  options: {
+    readonly on?: boolean;
+    readonly file?: string;
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+    readonly accounts?: TestAccountOptions;
+    readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  } = {},
+) =>
   layerBots.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         layerTestProjects,
-        layerTestAccounts,
-        ServerSettings.layerTest({ botsEnabled: options.on ?? true }),
+        layerTestAccounts(options.accounts),
+        ServerSettings.layerTest(
+          { botsEnabled: options.on ?? true, ...options.settings },
+          options.managedPolicy,
+        ),
       ),
     ),
     Layer.provideMerge(

@@ -1,7 +1,9 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { IsoDateTime, NonNegativeInt, PositiveInt, ProjectId } from "../baseSchemas.ts";
+import { UploadChatAttachment } from "../chatAttachment.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import { RuntimeMode } from "../providerPolicy.ts";
 
@@ -98,6 +100,8 @@ export const HoustonBot = Schema.Struct({
   instructions: HoustonBotRevisionInfo,
   /** Newest first. */
   recentChanges: Schema.Array(HoustonBotChange),
+  /** When the bot's account is out of usage; absent when it is not, null when no reset is known. */
+  limitedUntil: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   rowRevision: PositiveInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -310,6 +314,10 @@ export const HoustonBotAskInput = Schema.Struct({
   /** The bot's default project when absent. */
   projectId: Schema.optional(ProjectId),
   ownerText: Schema.String,
+  /** Images the owner attached; stored under the bot run's thread before it starts. */
+  attachments: Schema.optionalKey(
+    Schema.Array(UploadChatAttachment).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  ),
 });
 export type HoustonBotAskInput = typeof HoustonBotAskInput.Type;
 

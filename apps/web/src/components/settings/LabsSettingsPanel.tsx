@@ -8,6 +8,9 @@ import { searchableSetting } from "./settingsSearch";
 import { ComposerFeaturesSection } from "./SettingsPanels";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import { BotsRow } from "./bots/LabsBotsRow";
+
+export { BotsRow };
 
 /** Optional features that are off by default. */
 export function LabsSettingsPanel() {
@@ -24,6 +27,9 @@ export function LabsSettingsPanel() {
       <SettingsSection id="labs-chat" title="Chat">
         <PromptSuggestionsRow />
         <ToolCallVisibilityRow />
+      </SettingsSection>
+      <SettingsSection id="labs-bots" title="Bots">
+        <BotsRow />
       </SettingsSection>
       <ComposerFeaturesSection />
     </SettingsPageContainer>
