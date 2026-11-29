@@ -51,7 +51,7 @@ import { cn } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
-import { SidebarProviderStack, type SidebarProviderEntry } from "./SidebarThreadRow";
+import { SidebarProviderStack, type SidebarProviderEntry } from "./SidebarProviderStack";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { MOTION_FEEDBACK, MOTION_FEEDBACK_OPACITY } from "../ui/motion-recipes";
 import { RowMeta, RowMetaItem, RowMetaSpacer } from "../ui/sidebar-row-meta";

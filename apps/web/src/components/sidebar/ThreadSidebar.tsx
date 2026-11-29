@@ -161,7 +161,7 @@ import { isAppModalPage } from "./mainAppLocation";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./SidebarChrome";
 import { openCommandPalette } from "../../commandPaletteBus";
 import { SidebarRailNav } from "./SidebarRailNav";
-import type { SidebarProviderEntry } from "./SidebarThreadRow";
+import type { SidebarProviderEntry } from "./SidebarProviderStack";
 import { EMPTY_PROVIDER_ENTRIES, sidebarProviderEntriesAtom } from "./sidebarProviderEntries";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS, useSnoozeWakeClock } from "../Sidebar.logic";
 import { resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";

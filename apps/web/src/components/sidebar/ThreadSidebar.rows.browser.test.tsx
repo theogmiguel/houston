@@ -8,7 +8,7 @@ import { beginThreadDragAt, endThreadDrag, useThreadDropTarget } from "../../thr
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { act, render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
-import type { SidebarProviderEntry } from "./SidebarThreadRow";
+import type { SidebarProviderEntry } from "./SidebarProviderStack";
 import { ThreadCard } from "./ThreadCard";
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
