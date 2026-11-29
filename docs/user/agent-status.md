@@ -37,7 +37,7 @@ registry agents do not report retries, so this limit does not apply to them.
 
 A child thread that is delegated work reports to its parent as well as appearing in its own
 tab. Its question or approval request shows in the parent's pending approvals; the parent
-answers there.
+answers there. With **Show Needs you** on, the parent's row answers it in place as well.
 
 Background work ends with the agent process that started it. When a Claude process exits on its
 own while its thread is idle, Houston records the background work it took with it, and a thread
@@ -49,6 +49,13 @@ After **Stop**, **Resume** in the composer asks the agent to continue with "Cont
 you left off." When the provider had not yet received the stopped message, Resume sends
 that message again, with its context and attachments. A stopped compaction is not offered
 for Resume; run it again.
+
+With **Settings ▸ Threads ▸ Hold agent messages after Stop** on, a Stop you press also holds
+every automatic run the thread would start later: agent messages, scheduled tasks, merge-queue
+notes and anything else you did not start. Each held run waits in the composer's queued list
+with the reason, and **Send now** starts it at once. Press **Resume** or send a message to
+release them in order, behind your own run. A stop an agent makes through its MCP tools holds
+nothing, and provider output is never held.
 
 A message you sent that the provider had not confirmed receiving when Houston restarted waits
 in the queue instead of being cancelled. The agent may already have acted on it, so check

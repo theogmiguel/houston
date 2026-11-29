@@ -26,6 +26,8 @@ import {
   type ProjectId,
   type EnvironmentMachineKind,
   type FilesystemBrowseEntry,
+  type HoustonProjectFolderMatch,
+  type HoustonProjectFolderPlace,
   type KeybindingCommand,
   type SourceControlDiscoveryResult,
   type ScopedThreadRef,
@@ -825,6 +827,59 @@ export function commandPaletteEmptyStateMessage(input: {
   return undefined;
 }
 
+/** Folder search results use the picker's existing row shape, inside its submenu view. */
+export function buildAddProjectFolderGroups(input: {
+  readonly query: string;
+  readonly places: ReadonlyArray<HoustonProjectFolderPlace>;
+  readonly folders: ReadonlyArray<HoustonProjectFolderMatch>;
+  readonly placeIcon: ReactNode;
+  readonly folderIcon: ReactNode;
+  readonly gitFolderIcon: ReactNode;
+  readonly runPlace: (place: HoustonProjectFolderPlace) => void | Promise<void>;
+  readonly runFolder: (folder: HoustonProjectFolderMatch) => void | Promise<void>;
+}): CommandPaletteGroup[] {
+  if (input.query.trim().length === 0) {
+    if (input.places.length === 0) return [];
+    return [
+      {
+        value: "folder-places",
+        label: "Places to start",
+        items: input.places.map((place) => ({
+          kind: "action",
+          value: `folder-place:${place.kind}:${place.path}`,
+          searchTerms: [place.label, place.path],
+          title: place.label,
+          description: place.path,
+          icon: input.placeIcon,
+          keepOpen: true,
+          run: async () => {
+            await input.runPlace(place);
+          },
+        })),
+      },
+    ];
+  }
+
+  if (input.folders.length === 0) return [];
+  return [
+    {
+      value: "folder-results",
+      label: "Folders",
+      items: input.folders.map((folder) => ({
+        kind: "action",
+        value: `folder-result:${folder.path}`,
+        searchTerms: [folder.name, folder.path],
+        title: folder.name,
+        description: folder.path,
+        icon: folder.gitRepository ? input.gitFolderIcon : input.folderIcon,
+        run: async () => {
+          await input.runFolder(folder);
+        },
+      })),
+    },
+  ];
+}
+
 export function buildBrowseGroups(input: {
   browseEntries: ReadonlyArray<FilesystemBrowseEntry>;
   browseQuery: string;
@@ -1046,28 +1101,6 @@ export function resolveCommandPaletteProject<TProject>(
   projectId: ProjectId | null,
 ) {
   return environmentId && projectId ? projects.get(`${environmentId}:${projectId}`) : undefined;
-}
-
-/**
- * Where "No project" goes among the new-thread picker's real projects: at the
- * scratch project's own place when it is pinned or current, else after the
- * pinned projects and the first unpinned one.
- */
-export function newThreadNoProjectIndex(
-  entries: ReadonlyArray<{
-    readonly isScratch: boolean;
-    readonly pinned: boolean;
-    readonly isPreferred: boolean;
-  }>,
-): number {
-  const projects = entries.filter((entry) => !entry.isScratch);
-  const scratchAt = entries.findIndex((entry) => entry.isScratch);
-  const scratch = entries[scratchAt];
-  if (scratch && (scratch.pinned || scratch.isPreferred)) {
-    return entries.slice(0, scratchAt).filter((entry) => !entry.isScratch).length;
-  }
-  const pinnedCount = projects.filter((entry) => entry.pinned).length;
-  return Math.min(pinnedCount + 1, projects.length);
 }
 
 /** Margin kept under a snapped list so its last row does not touch the panel edge; matches the list's top padding. */

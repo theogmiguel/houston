@@ -26,6 +26,11 @@ const WINDOWS: Readonly<
   seven_day: { kind: "weekly", label: "Weekly", windowDurationMins: WEEK_MINS },
 };
 
+const LEGACY_MODEL_WEEKS = [
+  ["seven_day_opus", "Opus"],
+  ["seven_day_sonnet", "Sonnet"],
+] as const;
+
 /** Reuse probed display names for streamed bucket types so mid-turn updates target the same row. */
 const OVERAGE_INCLUDED_EVENT_TYPE = "seven_day_overage_included";
 
@@ -196,12 +201,22 @@ export function claudeUsageResponseToLimits(input: {
   }
   // The CLI's overage allowlist currently has one model; events refer to its first entry.
   let overageIncluded: string | undefined;
+  let scopedRows = 0;
   for (const entry of readModelScoped(response.rate_limits)) {
     if (typeof entry.utilization !== "number") continue;
     windows.push(
       scopedWindow(entry.display_name, entry.utilization, isoFromString(entry.resets_at)),
     );
     overageIncluded ??= entry.display_name;
+    scopedRows += 1;
+  }
+  // CLIs without `model_scoped` report the per-model weeks as dedicated fields.
+  if (scopedRows === 0) {
+    for (const [field, displayName] of LEGACY_MODEL_WEEKS) {
+      const legacy = response.rate_limits[field];
+      if (!legacy || typeof legacy.utilization !== "number") continue;
+      windows.push(scopedWindow(displayName, legacy.utilization, isoFromString(legacy.resets_at)));
+    }
   }
   const spendPercent = readSpendPercent(response.rate_limits);
   if (spendPercent !== undefined) {

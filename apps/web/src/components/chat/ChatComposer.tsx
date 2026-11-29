@@ -248,6 +248,7 @@ import { useIsPhone } from "../../mobile/usePhone";
 import { getTraitsSectionVisibility, readPromptUltrathink } from "./TraitsPicker";
 import {
   availableTerminalCommandEntries,
+  providerCommandsLeftToProvider,
   resolveTerminalCommand,
   type TerminalActionId,
 } from "../../composerTerminalCommands";
@@ -843,6 +844,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const previewFile = composerFiles.find((file) => file.id === previewFileId);
   const composerContextActions = {
     environmentId,
+    threadRef: routeThreadRef,
     cwd: gitCwd ?? undefined,
     projectId: activeProjectId ?? undefined,
     expandImage: (imageId: string) => {
@@ -1097,7 +1099,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SKILLS;
-  const selectedProviderSlashCommands = selectedProviderStatus
+  const reportedProviderSlashCommands = selectedProviderStatus
     ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SLASH_COMMANDS;
   const { refresh: refreshWorkspaceSnapshotOnTyping, scanning: workspaceSkillsScanning } =
@@ -1321,6 +1323,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ...(terminalTraitsVisibility?.showFastMode ? (["fast"] as const) : []),
     ...(compatibleRuntimeModeOptions.length > 1 ? (["permissions"] as const) : []),
   ]);
+  const selectedProviderSlashCommands = providerCommandsLeftToProvider(
+    reportedProviderSlashCommands,
+    { provider: selectedProvider, availableActions: availableTerminalActions },
+  );
   const providerCommandNames = selectedProviderSlashCommands.flatMap((command) => [
     command.name,
     ...(command.aliases ?? []),
@@ -3917,7 +3923,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         {showChangedFilesTray && changedFiles !== null ? (
           <div data-composer-changes-tray="true" className={CHANGED_FILES_TRAY_CLS}>
             {changesExpanded ? (
-              <ChangedFilesList summary={changedFiles.summary} onReview={changedFiles.onReview} />
+              <ChangedFilesList
+                summary={changedFiles.summary}
+                onReview={changedFiles.onReview}
+                threadRef={routeThreadRef}
+                workspaceRoot={gitCwd ?? undefined}
+              />
             ) : null}
             <div className={CHANGED_FILES_TRAY_ROW_CLS}>
               <ChangedFilesBar

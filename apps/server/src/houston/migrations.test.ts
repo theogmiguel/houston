@@ -49,9 +49,10 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [32, "ProviderNativeSessions"],
   [33, "ProjectRepositories"],
   [34, "TaskFolders"],
-  [35, "Bots"],
-  [36, "BotRuns"],
-  [37, "BotTurns"],
+  [35, "LimitWindows"],
+  [36, "Bots"],
+  [37, "BotRuns"],
+  [38, "BotTurns"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -1151,7 +1152,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 37 and ends without the table",
+    "a file database at the main track's head applies 18 to 38 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1176,9 +1177,10 @@ describe("the grids removal migration", () => {
               [32, "ProviderNativeSessions"],
               [33, "ProjectRepositories"],
               [34, "TaskFolders"],
-              [35, "Bots"],
-              [36, "BotRuns"],
-              [37, "BotTurns"],
+              [35, "LimitWindows"],
+              [36, "Bots"],
+              [37, "BotRuns"],
+              [38, "BotTurns"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);

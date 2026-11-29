@@ -76,6 +76,7 @@
 1 apps/web/src/components/chat/OpenInPicker.tsx
 5 apps/web/src/components/chat/PanelLayoutControls.tsx
 2 apps/web/src/components/chat/PierreEntryIcon.tsx
+14 apps/web/src/components/chat/ProjectRequestCard.tsx
 14 apps/web/src/components/chat/ProposedPlanCard.tsx
 16 apps/web/src/components/chat/ProviderInstanceIcon.tsx
 3 apps/web/src/components/chat/ProviderModelPicker.tsx
@@ -427,7 +428,7 @@
 11 apps/web/src/components/usage/UsageModelDialog.tsx
 24 apps/web/src/components/usage/UsageModelRow.tsx
 196 apps/web/src/components/usage/UsagePage.tsx
-46 apps/web/src/components/usage/UsagePlanLimits.tsx
+35 apps/web/src/components/usage/UsagePlanLimits.tsx
 33 apps/web/src/components/usage/UsagePriceOverrides.tsx
 26 apps/web/src/components/usage/UsageProviderChart.tsx
 9 apps/web/src/components/usage/UsageShareBar.tsx

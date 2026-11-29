@@ -369,6 +369,30 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  it.effect("keeps the per-model weeks a hub account reports as dedicated fields", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        accounts: [{ ...accounts[0]!, provider: "claude" }],
+        upstream: () => ({
+          status: 200,
+          body: {
+            five_hour: { utilization: 10, resets_at: null },
+            seven_day: { utilization: 50, resets_at: null },
+            seven_day_opus: { utilization: 70, resets_at: null },
+          },
+        }),
+      });
+      const result = yield* (yield* test.api).readAccounts(config);
+      expect(
+        result[0]?.usageLimits.windows.map((window) => [window.id, window.usedPercent]),
+      ).toEqual([
+        ["five_hour", 10],
+        ["seven_day", 50],
+        ["seven_day_opus", 70],
+      ]);
+    }),
+  );
+
   it.effect.each([
     {
       name: "spend budget",

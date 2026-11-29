@@ -55,6 +55,8 @@ const ClaudeWindow = Schema.Struct({
 const ClaudeUsage = Schema.Struct({
   five_hour: Schema.optional(Schema.NullOr(ClaudeWindow)),
   seven_day: Schema.optional(Schema.NullOr(ClaudeWindow)),
+  seven_day_opus: Schema.optional(Schema.NullOr(ClaudeWindow)),
+  seven_day_sonnet: Schema.optional(Schema.NullOr(ClaudeWindow)),
   spend: Schema.optional(Schema.Unknown),
   extra_usage: Schema.optional(
     Schema.NullOr(
@@ -298,6 +300,8 @@ export const makeCliproxyApi = Effect.gen(function* () {
         const rateLimits = {
           five_hour: usage.five_hour ?? null,
           seven_day: usage.seven_day ?? null,
+          seven_day_opus: usage.seven_day_opus ?? null,
+          seven_day_sonnet: usage.seven_day_sonnet ?? null,
           model_scoped,
           spend: usage.spend,
           extra_usage: usage.extra_usage ?? null,
