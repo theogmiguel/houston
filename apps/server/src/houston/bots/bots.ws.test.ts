@@ -38,6 +38,7 @@ import { Headers, HttpServer, HttpServerRequest, HttpServerResponse } from "effe
 import * as NetAddress from "effect/net/NetAddress";
 import { RpcMessage, RpcServer } from "effect/rpc";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as AgentSessionImporter from "../../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../../project/AgentSessionScanner.ts";
@@ -162,6 +163,8 @@ import {
 import { layerBots } from "./layer.ts";
 import { BOTS_OFF_MESSAGE, refuse } from "./rules.ts";
 import { HoustonBotRuns } from "./Runs.ts";
+import { type BotObserve, layerObservedSql } from "./runs.testkit.ts";
+import { HoustonBotService } from "./Service.ts";
 import { HoustonBotStore } from "./Store.ts";
 
 // Build the production RPC layer; unrelated capabilities fail if these tests call them.
@@ -415,6 +418,8 @@ const layerServer = (
   options: {
     readonly accounts?: Parameters<typeof layerTestAccounts>[0];
     readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
+    /** Counts the bot service's own `houston_bot_runs` SELECTs, as `runs.testkit` does for a follower. */
+    readonly observe?: BotObserve;
   } = {},
 ) =>
   layerSocketRuns.pipe(
@@ -436,10 +441,14 @@ const layerServer = (
         ),
       ).pipe(
         Layer.provideMerge(
-          Layer.fresh(
-            file === undefined
-              ? SqlitePersistence.layerMemory
-              : SqlitePersistence.layerFromPath(file),
+          layerObservedSql(options.observe).pipe(
+            Layer.provide(
+              Layer.fresh(
+                file === undefined
+                  ? SqlitePersistence.layerMemory
+                  : SqlitePersistence.layerFromPath(file),
+              ),
+            ),
           ),
         ),
       ),
@@ -460,12 +469,23 @@ const withServer = <A, E>(
     readonly on?: boolean;
     readonly accounts?: Parameters<typeof layerTestAccounts>[0];
     readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
+    readonly observe?: BotObserve;
+    /** Runs the layer on a test clock, for a test that advances the one-second poll. */
+    readonly testClock?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
     if (options.on !== false) yield* setSwitch(true);
     return yield* body;
-  }).pipe(Effect.scoped, Effect.provide(layerServer(options.file, options)), Effect.scoped);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      options.testClock === true
+        ? Layer.merge(layerServer(options.file, options), TestClock.layer())
+        : layerServer(options.file, options),
+    ),
+    Effect.scoped,
+  );
 
 describe("bots over /ws", () => {
   it.effect("create, edit, restore, switch and delete, each naming its client", () =>
@@ -741,6 +761,68 @@ describe("with Labs ▸ Bots off", () => {
       { on: false },
     ),
   );
+
+  const STOPPING_COUNT = /COUNT\(\*\) AS count FROM houston_bot_runs/u;
+
+  it.effect("subscribing while Labs is on makes no houston_bot_runs count query", () => {
+    const statements: Array<string> = [];
+    return withServer(
+      Effect.gen(function* () {
+        const service = yield* HoustonBotService;
+        const events = yield* Queue.unbounded<HoustonBotStreamEvent>();
+        yield* Effect.forkScoped(
+          Stream.runForEach(service.subscribe, (event) => Queue.offer(events, event)),
+        );
+        assert.deepEqual(yield* Queue.take(events), { snapshot: { bots: [] } });
+        for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        for (let tick = 0; tick < 5; tick += 1) {
+          yield* TestClock.adjust("1 second");
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        }
+        assert.deepEqual(
+          statements.filter((sql) => STOPPING_COUNT.test(sql)),
+          [],
+        );
+        assert.equal(yield* Queue.size(events), 0);
+      }),
+      { observe: { onRunsSelect: (statement) => statements.push(statement) }, testClock: true },
+    );
+  });
+
+  it.effect("switching Labs on cancels a poll already counting while off", () => {
+    const statements: Array<string> = [];
+    return withServer(
+      Effect.gen(function* () {
+        const service = yield* HoustonBotService;
+        const events = yield* Queue.unbounded<HoustonBotStreamEvent>();
+        yield* Effect.forkScoped(
+          Stream.runForEach(service.subscribe, (event) => Queue.offer(events, event)),
+        );
+        assert.deepEqual(yield* Queue.take(events), { off: true, stopping: 0 });
+        for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        const counting = statements.filter((sql) => STOPPING_COUNT.test(sql)).length;
+        assert.isAtLeast(counting, 1);
+        for (let tick = 0; tick < 3; tick += 1) {
+          yield* TestClock.adjust("1 second");
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        }
+        assert.equal(statements.filter((sql) => STOPPING_COUNT.test(sql)).length, counting + 3);
+        yield* setSwitch(true);
+        assert.deepEqual(yield* Queue.take(events), { snapshot: { bots: [] } });
+        const atOn = statements.filter((sql) => STOPPING_COUNT.test(sql)).length;
+        for (let tick = 0; tick < 5; tick += 1) {
+          yield* TestClock.adjust("1 second");
+          for (let turn = 0; turn < 5; turn += 1) yield* Effect.yieldNow;
+        }
+        assert.equal(statements.filter((sql) => STOPPING_COUNT.test(sql)).length, atOn);
+      }),
+      {
+        on: false,
+        observe: { onRunsSelect: (statement) => statements.push(statement) },
+        testClock: true,
+      },
+    );
+  });
 
   it.effect("turning it off refuses every request and keeps the stored bot", () =>
     withServer(
