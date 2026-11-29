@@ -2,8 +2,13 @@ import type { HoustonBot } from "@houston-app/contracts/houston/bots";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  botAccountLabel,
   botAccountOptions,
   botDraftFrom,
+  botEffortLabel,
+  botModeLabel,
+  botModelLabel,
+  botProjectLabel,
   botSaveInput,
   claudeBotAccounts,
   diffInstructionLines,
@@ -100,6 +105,37 @@ describe("the instructions difference", () => {
     expect(initialComparison([{ n: 3 }, { n: 2 }, { n: 1 }])).toEqual({ from: 2, to: 3 });
     expect(initialComparison([{ n: 1 }])).toEqual({ from: 1, to: 1 });
     expect(initialComparison([])).toEqual({ from: null, to: null });
+  });
+});
+
+describe("the editor's labels", () => {
+  const accounts = [{ instanceId: "claudeAgent", displayName: "Claude" }];
+  const models = [{ slug: "claude-opus-5-5", name: "Opus 5.5" }];
+  const efforts = [{ id: "medium", label: "Medium" }];
+  const projects = [{ id: "8f7c4e1a-0b2d-4c3e-9f1a-2b3c4d5e6f70", title: "Sample API" }];
+
+  it("names the account, model, effort, mode and project instead of their wire values", () => {
+    expect(botAccountLabel(accounts, "claudeAgent")).toBe("Claude");
+    expect(botModelLabel(models, "claude-opus-5-5")).toBe("Opus 5.5");
+    expect(botEffortLabel(efforts, "medium")).toBe("Medium");
+    expect(botModeLabel("auto")).toBe("Auto");
+    expect(botProjectLabel(projects, "8f7c4e1a-0b2d-4c3e-9f1a-2b3c4d5e6f70")).toBe("Sample API");
+  });
+
+  it("keeps a current value that is not in the list visible as it is", () => {
+    expect(botAccountLabel(accounts, "claude-removed")).toBe("claude-removed");
+    expect(botModelLabel(models, "claude-opus-9-9")).toBe("claude-opus-9-9");
+    expect(botEffortLabel(efforts, "turbo")).toBe("turbo");
+    expect(botModeLabel("ask-first")).toBe("ask-first");
+    expect(botProjectLabel(projects, "project-removed")).toBe("project-removed");
+  });
+
+  it("treats a blank label as missing", () => {
+    expect(botAccountLabel([{ instanceId: "claudeAgent", displayName: " " }], "claudeAgent")).toBe(
+      "claudeAgent",
+    );
+    expect(botModelLabel([{ slug: "opus", name: "" }], "opus")).toBe("opus");
+    expect(botEffortLabel([{ id: "medium", label: "" }], "medium")).toBe("medium");
   });
 });
 

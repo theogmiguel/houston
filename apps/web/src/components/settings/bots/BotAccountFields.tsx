@@ -6,7 +6,14 @@ import { getCustomModelOptionsByInstance } from "../../../modelSelection";
 import type { ProviderInstanceEntry } from "../../../providerInstances";
 import { EMPTY_SERVER_PROVIDERS } from "../../../state/server";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
-import { RUNTIME_MODE_LABELS, type BotDraft } from "../botsSettings.logic";
+import {
+  botAccountLabel,
+  botEffortLabel,
+  botModeLabel,
+  botModelLabel,
+  RUNTIME_MODE_LABELS,
+  type BotDraft,
+} from "../botsSettings.logic";
 import { Field } from "./shared";
 
 type ProviderEntries = ReadonlyArray<ProviderInstanceEntry>;
@@ -30,6 +37,14 @@ export function BotAccountFields({
       selection.instanceId,
     ) ?? [];
   const effort = effortDescriptor(providers, selection);
+  const effortValue =
+    effort === null
+      ? ""
+      : (optionValue(draft.modelSelection.options, effort.id) ??
+        effort.currentValue ??
+        effort.options.find((option) => option.isDefault)?.id ??
+        effort.options[0]?.id ??
+        "");
 
   const chooseAccount = (instanceId: string) => {
     const entry = entries.find((candidate) => candidate.instanceId === instanceId);
@@ -53,7 +68,9 @@ export function BotAccountFields({
             }}
           >
             <SelectTrigger size="sm" aria-label="Account">
-              <SelectValue placeholder="Choose an account" />
+              <SelectValue placeholder="Choose an account">
+                {botAccountLabel(entries, selection.instanceId)}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               {entries.map((entry) => (
@@ -79,7 +96,9 @@ export function BotAccountFields({
             }}
           >
             <SelectTrigger size="sm" aria-label="Model">
-              <SelectValue placeholder="Choose a model" />
+              <SelectValue placeholder="Choose a model">
+                {botModelLabel(modelOptions, selection.model)}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               {modelOptions.map((model) => (
@@ -93,13 +112,7 @@ export function BotAccountFields({
         {effort === null ? null : (
           <Field label="Effort">
             <Select
-              value={
-                optionValue(draft.modelSelection.options, effort.id) ??
-                effort.currentValue ??
-                effort.options.find((option) => option.isDefault)?.id ??
-                effort.options[0]?.id ??
-                ""
-              }
+              value={effortValue}
               onValueChange={(value) => {
                 if (typeof value !== "string") return;
                 onChange({
@@ -109,7 +122,9 @@ export function BotAccountFields({
               }}
             >
               <SelectTrigger size="sm" aria-label="Effort">
-                <SelectValue placeholder="Choose effort" />
+                <SelectValue placeholder="Choose effort">
+                  {botEffortLabel(effort.options, effortValue)}
+                </SelectValue>
               </SelectTrigger>
               <SelectPopup>
                 {effort.options.map((option) => (
@@ -134,7 +149,7 @@ export function BotAccountFields({
           }}
         >
           <SelectTrigger size="sm" aria-label="Mode of runs you start">
-            <SelectValue placeholder="Choose a mode" />
+            <SelectValue placeholder="Choose a mode">{botModeLabel(draft.askedMode)}</SelectValue>
           </SelectTrigger>
           <SelectPopup>
             {(Object.keys(RUNTIME_MODE_LABELS) as ReadonlyArray<RuntimeMode>).map((mode) => (

@@ -234,3 +234,40 @@ export const RUNTIME_MODE_LABELS: Readonly<Record<RuntimeMode, string>> = {
   auto: "Auto",
   "full-access": "Full access",
 };
+
+/** A selected value's name, or the value itself when the list no longer has it. */
+export function botAccountLabel(
+  entries: ReadonlyArray<{ readonly instanceId: string; readonly displayName: string }>,
+  instanceId: string,
+): string {
+  const label = entries.find((entry) => entry.instanceId === instanceId)?.displayName.trim();
+  return label ? label : instanceId;
+}
+
+export function botModelLabel(
+  options: ReadonlyArray<{ readonly slug: string; readonly name: string }>,
+  slug: string,
+): string {
+  const label = options.find((option) => option.slug === slug)?.name.trim();
+  return label ? label : slug;
+}
+
+export function botEffortLabel(
+  options: ReadonlyArray<{ readonly id: string; readonly label: string }>,
+  id: string,
+): string {
+  const label = options.find((option) => option.id === id)?.label.trim();
+  return label ? label : id;
+}
+
+export function botModeLabel(mode: string): string {
+  return RUNTIME_MODE_LABELS[mode as RuntimeMode] ?? mode;
+}
+
+export function botProjectLabel(
+  projects: ReadonlyArray<{ readonly id: string; readonly title: string }>,
+  projectId: string,
+): string {
+  const label = projects.find((project) => project.id === projectId)?.title.trim();
+  return label ? label : projectId;
+}

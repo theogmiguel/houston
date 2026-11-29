@@ -13,6 +13,7 @@ import { SettingsSection } from "../settingsLayout";
 import {
   botAccountOptions,
   botDraftFrom,
+  botProjectLabel,
   botSaveInput,
   initialComparison,
   newBotDraft,
@@ -232,7 +233,9 @@ export function BotEditor({
             }}
           >
             <SelectTrigger size="sm" aria-label="Default project">
-              <SelectValue placeholder="Choose a project" />
+              <SelectValue placeholder="Choose a project">
+                {botProjectLabel(projects, draft.defaultProjectId)}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup>
               {projects.map((project) => (
