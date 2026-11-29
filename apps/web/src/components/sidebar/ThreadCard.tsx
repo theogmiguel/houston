@@ -398,6 +398,7 @@ export function ThreadCard({
     shelf === null && !closedInPlace && (threadHasStatus(thread, state) || state === "back");
   const backShown = statusShown && state === "back";
 
+  const layout = useSidebarRowLayout();
   const rowCls = cn(
     sidebarThreadRowCls({
       dragging,
@@ -405,13 +406,13 @@ export function ThreadCard({
       selected,
       highlighted: searchHighlight.highlighted,
       active,
+      sameHeight: layout.keepLines.length > 0,
     }),
     MOTION_FEEDBACK,
     FOCUS_ROW_CLS,
     SIDEBAR_THREAD_ROW_INDENT_CLS,
     ROW_SCROLL_MARGIN_CLS,
   );
-  const layout = useSidebarRowLayout();
   const environmentInfo = useThreadEnvironmentInfo(thread);
   const terminalIds = useThreadRunningTerminalIds({
     environmentId: thread.environmentId,

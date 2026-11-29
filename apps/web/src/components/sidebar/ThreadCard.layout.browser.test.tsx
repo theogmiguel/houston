@@ -282,6 +282,9 @@ describe("ThreadCard layout", () => {
     expect(fit.container.querySelector('[data-thread-line="bottom"]')).toBeNull();
     // The provider follows the title when its own line folds.
     expect(lineOrder(fit.container, "middle")).toEqual(["title", "provider"]);
+    const fitHeight = fit.container
+      .querySelector("[data-thread-row]")!
+      .getBoundingClientRect().height;
     await fit[Symbol.asyncDispose]();
 
     useLayout({
@@ -293,6 +296,12 @@ describe("ThreadCard layout", () => {
     });
     await using same = await render(card(bare));
     expect(same.container.querySelector('[data-thread-line="bottom"]')).not.toBeNull();
+    // A folded line gives its height back; cards of one height keep three lines' worth.
+    const sameHeight = same.container
+      .querySelector("[data-thread-row]")!
+      .getBoundingClientRect().height;
+    expect(sameHeight).toBe(76);
+    expect(fitHeight).toBeLessThan(sameHeight);
   });
 
   it("lets a long title wrap in the form the layout stores", async () => {
