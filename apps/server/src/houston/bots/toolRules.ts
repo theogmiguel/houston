@@ -5,12 +5,17 @@ export type BotToolDecision =
   | { readonly allow: true }
   | { readonly allow: false; readonly reason: string };
 
+/** What Houston read of the agent definition an `Agent` call names. */
+export type BotAgentDefinition = "memory" | "no-memory" | "cannot-read";
+
 const ALLOW: BotToolDecision = { allow: true };
 const refuse = (reason: string): BotToolDecision => ({ allow: false, reason });
 
 const HOUSTON_PREFIX = "mcp__houston__";
 const BROWSER_SERVER = "claude-in-chrome";
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["Bash", "PowerShell"]);
+/** `Task` is the older name of `Agent`. */
+const AGENT_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task"]);
 
 const READ_VERBS: ReadonlySet<string> = new Set(
   "get list read search fetch query find lookup view describe".split(" "),
@@ -185,10 +190,34 @@ export function decideToolCall(input: {
   readonly toolInput: unknown;
   /** The server the provider says the tool came from. */
   readonly mcpServer?: { readonly name: string } | undefined;
+  /** Reads what the `Agent` type this call names has; run only when the tool is decided. */
+  readonly readAgentDefinition?: (() => BotAgentDefinition | undefined) | undefined;
 }): BotToolDecision {
   const { rules, toolName } = input;
   if (input.refusedTools.includes(toolName)) {
     return refuse(`${toolName} is not available in this bot thread.`);
+  }
+  // A subagent whose definition keeps its own memory would write it even when provider memory
+  // is off, so the fallback is to refuse the type Houston cannot show memory off for.
+  if (AGENT_TOOLS.has(toolName)) {
+    const subagentType =
+      typeof input.toolInput === "object" && input.toolInput !== null
+        ? Reflect.get(input.toolInput, "subagent_type")
+        : undefined;
+    if (typeof subagentType === "string" && subagentType.trim() !== "") {
+      // The definition is read only now: a refused name never reaches the filesystem.
+      const agentDefinition = input.readAgentDefinition?.();
+      if (agentDefinition === "memory") {
+        return refuse(
+          `${subagentType} keeps its own memory, which Houston cannot turn off, so ${toolName} is not available in this bot thread.`,
+        );
+      }
+      if (agentDefinition === "cannot-read") {
+        return refuse(
+          `Houston cannot read ${subagentType}'s definition, so ${toolName} is not available in this bot thread.`,
+        );
+      }
+    }
   }
   // Any server can be called houston, so only the name decides, never the server.
   if (toolName.startsWith(HOUSTON_PREFIX)) {

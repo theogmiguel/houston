@@ -1,7 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import { policyFor } from "./kinds.ts";
-import { connectorCallReads, decideToolCall, ghCommandReads } from "./toolRules.ts";
+import {
+  connectorCallReads,
+  decideToolCall,
+  ghCommandReads,
+  type BotAgentDefinition,
+} from "./toolRules.ts";
 
 const bot = { askedMode: "auto", unattendedFullAccess: false, maxMinutes: 20 } as const;
 const unattended = policyFor({ kind: "unattended", bot });
@@ -168,6 +173,50 @@ describe("built-in tools", () => {
     const decision = decide(unattended, "Monitor");
     assert.isFalse(decision.allow);
     if (!decision.allow) assert.include(decision.reason, "Monitor");
+  });
+});
+
+describe("Agent and an agent definition's own memory", () => {
+  const agentCall = (definition: BotAgentDefinition | undefined, type = "proof-memory") =>
+    decideToolCall({
+      refusedTools: asked.refusedTools,
+      rules: asked.rules,
+      toolName: "Agent",
+      toolInput: { subagent_type: type, prompt: "sample" },
+      ...(definition === undefined ? {} : { readAgentDefinition: () => definition }),
+    });
+
+  it("refuses a type whose definition keeps its own memory, in an asked bot run", () => {
+    const decision = agentCall("memory");
+    assert.isFalse(decision.allow);
+    if (!decision.allow) {
+      assert.include(decision.reason, "proof-memory");
+      assert.include(decision.reason, "memory");
+    }
+  });
+
+  it("refuses a type whose definition Houston cannot read", () => {
+    const decision = agentCall("cannot-read");
+    assert.isFalse(decision.allow);
+    if (!decision.allow) assert.include(decision.reason, "cannot read");
+  });
+
+  it("allows a type shown to have no memory of its own", () => {
+    assert.isTrue(agentCall("no-memory").allow);
+    assert.isTrue(agentCall("no-memory", "Explore").allow);
+    assert.isTrue(decide(asked, "Agent", { subagent_type: "general-purpose" }).allow);
+    assert.isTrue(decide(asked, "Agent", { prompt: "no type" }).allow);
+  });
+
+  it("applies to the older name of the Agent tool too", () => {
+    const decision = decideToolCall({
+      refusedTools: asked.refusedTools,
+      rules: asked.rules,
+      toolName: "Task",
+      toolInput: { subagent_type: "proof-memory" },
+      readAgentDefinition: () => "memory",
+    });
+    assert.isFalse(decision.allow);
   });
 });
 
