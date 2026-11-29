@@ -29,6 +29,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -64,6 +65,7 @@ import {
   ROW_EDITOR_CHOICE_CLS,
   ROW_EDITOR_CHOICE_OFF_CLS,
   ROW_EDITOR_CHOICE_ON_CLS,
+  ROW_EDITOR_FORM_TRIGGER_CLS,
   ROW_EDITOR_HANDLE_CLS,
   ROW_EDITOR_LANE_CLS,
   ROW_EDITOR_LANE_HIDDEN_CLS,
@@ -484,17 +486,29 @@ function DraggableChip(props: {
   const t = useT();
   const label = useItemLabel();
   const { attributes, listeners, setNodeRef } = useDraggable({ id: props.token.key });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const chipRef = useRef<HTMLSpanElement>(null);
   const name = label(props.token.id);
   const isSpacer = props.token.id === "spacer";
+  const hasForms = sidebarRowItemForms(props.token.id).length > 0;
   const handle = (
     <span
       ref={setNodeRef}
       {...attributes}
       {...listeners}
-      onKeyDown={(event) => props.onKeyMove(props.token.key, event)}
+      onKeyDown={(event) => {
+        // The chip's menu is its only pointer-free way to move to a line by name.
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          setMenuOpen(true);
+          return;
+        }
+        props.onKeyMove(props.token.key, event);
+      }}
       data-layout-key={props.token.key}
       data-layout-item-line={props.line}
       aria-label={t("Move {item}", { item: name })}
+      aria-haspopup="menu"
       className={cn(ROW_EDITOR_HANDLE_CLS)}
     >
       <ItemChip token={props.token} joined />
@@ -502,6 +516,11 @@ function DraggableChip(props: {
   );
   return (
     <span
+      ref={chipRef}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenuOpen(true);
+      }}
       className={cn(
         ROW_EDITOR_CHIP_CLS,
         isSpacer && ROW_EDITOR_CHIP_SPACER_CLS,
@@ -521,18 +540,29 @@ function DraggableChip(props: {
         token={props.token}
         line={props.line}
         name={name}
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+        anchor={chipRef}
+        hasForms={hasForms}
         onMoveTo={props.onMoveTo}
       />
     </span>
   );
 }
 
-/** Show as (items with forms) and Move to, so a chip needs no pointer to change. */
+/**
+ * Show as (items with forms) and Move to. An item with forms opens it from its form label; every
+ * chip opens it from its context menu, so nothing needs a pointer to change.
+ */
 function ItemMenu(props: {
   layout: SidebarRowLayout;
   token: SidebarRowToken;
   line: SidebarRowLine;
   name: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  anchor: RefObject<HTMLElement | null>;
+  hasForms: boolean;
   onMoveTo: (key: string, target: DropTarget) => void;
 }) {
   const t = useT();
@@ -540,20 +570,17 @@ function ItemMenu(props: {
   const forms = sidebarRowItemForms(props.token.id);
   const spacer = props.token.id === "spacer";
   return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost-muted"
-            aria-label={t("Options for {item}", { item: props.name })}
-          />
-        }
-      >
-        <ChevronDownIcon aria-hidden />
-      </MenuTrigger>
-      <MenuPopup align="start">
+    <Menu open={props.open} onOpenChange={props.onOpenChange}>
+      {props.hasForms ? (
+        <MenuTrigger
+          render={<button type="button" className={ROW_EDITOR_FORM_TRIGGER_CLS} />}
+          aria-label={t("Options for {item}", { item: props.name })}
+        >
+          {props.token.form ? <span>{formLabelOf(t, props.token.form)}</span> : null}
+          <ChevronDownIcon aria-hidden className="size-3.5 shrink-0" />
+        </MenuTrigger>
+      ) : null}
+      <MenuPopup align="start" anchor={props.hasForms ? undefined : props.anchor}>
         {forms.length > 0 ? (
           <>
             <MenuGroup>
@@ -613,12 +640,7 @@ function ItemChip(props: { token: SidebarRowToken; lifted?: boolean; joined?: bo
   const t = useT();
   const label = useItemLabel();
   if (props.token.id === "spacer") {
-    return (
-      <span className={ROW_EDITOR_SPACER_FACE_CLS}>
-        <GripVerticalIcon aria-hidden className="size-3 shrink-0" />
-        {t("Spacer")}
-      </span>
-    );
+    return <span className={ROW_EDITOR_SPACER_FACE_CLS}>{t("space")}</span>;
   }
   const Icon = ITEM_ICONS[props.token.id];
   return (
@@ -632,7 +654,8 @@ function ItemChip(props: { token: SidebarRowToken; lifted?: boolean; joined?: bo
       <GripVerticalIcon aria-hidden className={cn("size-3 shrink-0", ROW_EDITOR_MUTED_CLS)} />
       <Icon aria-hidden className={cn("size-3.5 shrink-0", ROW_EDITOR_MUTED_CLS)} />
       <span className="min-w-0 truncate">{label(props.token.id)}</span>
-      {props.token.form ? (
+      {/* A joined chip shows its form label in the menu trigger beside it. */}
+      {props.token.form && !props.joined ? (
         <span className={cn("shrink-0", ROW_EDITOR_MUTED_CLS)}>
           {formLabelOf(t, props.token.form)}
         </span>

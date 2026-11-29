@@ -147,16 +147,52 @@ describe("sidebar row layout editor", () => {
     const added = laneKeys("bottom")
       .filter((key) => key?.startsWith("spacer"))
       .at(-1)!;
-    await userEvent.click(
-      chip(added).parentElement!.parentElement!.querySelector<HTMLElement>(
-        'button[aria-label="Options for Spacer"]',
-      )!,
-    );
+    chip(added).focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
     await userEvent.click(page.getByRole("menuitem", { name: "Remove spacer" }));
     await vi.waitFor(() =>
       expect(laneKeys("bottom").filter((key) => key?.startsWith("spacer"))).toHaveLength(1),
     );
     expect(added).toMatch(/^spacer-/);
+  });
+
+  it("gives a chevron only to chips that have forms", async () => {
+    await using _screen = await open();
+    for (const name of ["Thread title", "Branch and worktree", "Environment"]) {
+      await expect.element(page.getByRole("button", { name: `Options for ${name}` })).toBeVisible();
+    }
+    expect(document.querySelectorAll('button[aria-label^="Options for"]')).toHaveLength(3);
+    expect(chip("tags").parentElement!.querySelector("svg.lucide-chevron-down")).toBeNull();
+    const spacer = chip("spacer-0").parentElement!;
+    expect(spacer.textContent).toBe("space");
+    expect(spacer.querySelector("svg, button")).toBeNull();
+  });
+
+  it("moves a chip without forms from its context menu", async () => {
+    await using _screen = await open();
+    chip("tags").dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
+    );
+    await userEvent.click(page.getByRole("menuitem", { name: "Move to Top" }));
+    await vi.waitFor(() => expect(stored().top).toContain("tags"));
+  });
+
+  it("opens the context menu from the keyboard on a chip without forms", async () => {
+    await using _screen = await open();
+    chip("tags").focus();
+    await userEvent.keyboard("{ContextMenu}");
+    await userEvent.click(page.getByRole("menuitem", { name: "Move to Middle" }));
+    await vi.waitFor(() => expect(stored().middle).toContain("tags"));
+  });
+
+  it("offers Move to inside the form menu and from a form chip's context menu", async () => {
+    await using _screen = await open();
+    chip("title").focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await expect
+      .element(page.getByRole("menuitemradio", { name: "Wrap to two lines" }))
+      .toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Move to Top" })).toBeVisible();
   });
 
   it("changes the form of an item from its menu", async () => {

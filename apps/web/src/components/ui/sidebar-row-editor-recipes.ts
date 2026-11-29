@@ -24,7 +24,10 @@ export const ROW_EDITOR_CHIP_DRAGGING_CLS = "opacity-40";
 export const ROW_EDITOR_CHIP_LIFTED_CLS =
   "rounded-(--r-ctl) border border-border bg-(--raised) shadow-(--shadow-1)";
 export const ROW_EDITOR_SPACER_FACE_CLS =
-  "flex h-6 w-full items-center gap-1.5 ps-1 text-xs text-muted-foreground";
+  "flex h-6 w-full items-center justify-center px-2 text-xs text-muted-foreground";
+/** The muted form label and chevron that open an item's menu, at the end of a chip. */
+export const ROW_EDITOR_FORM_TRIGGER_CLS =
+  "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-(--r-badge) ps-1 pe-1 text-xs text-muted-foreground outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-hover";
 
 export const ROW_EDITOR_CHOICE_CLS =
   "flex cursor-pointer items-center gap-3 rounded-(--r-group) border p-2.5 text-sm";
