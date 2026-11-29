@@ -169,6 +169,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { NeedsYouAnswerBlock } from "../ui/needs-you-answer";
 import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
+import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
 import type { ThreadActionMenuWorkspaceInput } from "../../hooks/useThreadActionMenu";
 import {
@@ -264,18 +265,12 @@ export function ThreadSidebar({
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const threadSort = useClientSettings((settings) => settings.sidebarGridThreadSortOrder);
-  const showBranch = useClientSettings((settings) => settings.sidebarRowShowBranch);
-  const showPullRequest = useClientSettings((settings) => settings.sidebarRowShowPullRequest);
-  const showSubagents = useClientSettings((settings) => settings.sidebarRowShowSubagents);
   const isPhone = useIsPhone();
   const showNeedsYouChoice = useClientSettings((settings) => settings.sidebarShowNeedsYou);
   // Unset follows the device: the phone home shows Needs you, the desktop rail does not.
   const showNeedsYou = showNeedsYouChoice ?? isPhone;
   const sidebarOptions: SidebarMenuOptions = {
     threadSort,
-    showBranch,
-    showPullRequest,
-    showSubagents,
     showNeedsYou,
   };
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -296,6 +291,7 @@ export function ThreadSidebar({
   const wakeClock = useSnoozeWakeClock(threads);
   const nowIso = new Date(wakeClock).toISOString();
 
+  const [rowLayoutOpen, setRowLayoutOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
   const [selection, setSelection] = useState<ThreadSelection>(clearThreadSelection);
@@ -1032,6 +1028,7 @@ export function ThreadSidebar({
                             sidebarShowNeedsYou: isPhone,
                           })
                         }
+                        onCustomizeRows={() => setRowLayoutOpen(true)}
                         onNewWorkspace={startCreatingWorkspace}
                       />
                     }
@@ -1153,6 +1150,7 @@ export function ThreadSidebar({
                                 ...SIDEBAR_OPTIONS_DEFAULTS,
                                 sidebarShowNeedsYou: isPhone,
                               }),
+                            onCustomizeRows: () => setRowLayoutOpen(true),
                             onNewWorkspace: startCreatingWorkspace,
                           },
                         }
@@ -1308,6 +1306,7 @@ export function ThreadSidebar({
                 </div>
               ) : null}
               {isPage ? null : <SidebarChromeFooter />}
+              <SidebarRowLayoutDialog open={rowLayoutOpen} onOpenChange={setRowLayoutOpen} />
               {dragging !== null ? (
                 <span aria-hidden className="sr-only">
                   Dragging thread
@@ -1323,19 +1322,11 @@ export function ThreadSidebar({
 
 const SIDEBAR_OPTIONS_DEFAULTS = {
   sidebarGridThreadSortOrder: DEFAULT_SIDEBAR_GRID_THREAD_SORT_ORDER,
-  sidebarRowShowBranch: true,
-  sidebarRowShowPullRequest: true,
-  sidebarRowShowSubagents: true,
 } as const;
 
 export function sidebarOptionsPatch(patch: Partial<SidebarMenuOptions>) {
   return {
     ...(patch.threadSort === undefined ? {} : { sidebarGridThreadSortOrder: patch.threadSort }),
-    ...(patch.showBranch === undefined ? {} : { sidebarRowShowBranch: patch.showBranch }),
-    ...(patch.showPullRequest === undefined
-      ? {}
-      : { sidebarRowShowPullRequest: patch.showPullRequest }),
-    ...(patch.showSubagents === undefined ? {} : { sidebarRowShowSubagents: patch.showSubagents }),
     ...(patch.showNeedsYou === undefined ? {} : { sidebarShowNeedsYou: patch.showNeedsYou }),
   };
 }
@@ -1414,6 +1405,7 @@ export function SidebarWorkspacesHeader({
     options: SidebarMenuOptions;
     onChange: (patch: Partial<SidebarMenuOptions>) => void;
     onReset: () => void;
+    onCustomizeRows: () => void;
     onNewWorkspace: () => void;
   };
 }) {
@@ -1436,6 +1428,7 @@ export function SidebarWorkspacesHeader({
                 options={phoneControls.options}
                 onChange={phoneControls.onChange}
                 onReset={phoneControls.onReset}
+                onCustomizeRows={phoneControls.onCustomizeRows}
               />
               <NewWorkspaceButton onClick={phoneControls.onNewWorkspace} />
               <SidebarAddProjectButton />
@@ -1455,11 +1448,13 @@ export function SidebarToolbarActions({
   options,
   onChange,
   onReset,
+  onCustomizeRows,
   onNewWorkspace,
 }: {
   options: SidebarMenuOptions;
   onChange: (patch: Partial<SidebarMenuOptions>) => void;
   onReset: () => void;
+  onCustomizeRows: () => void;
   onNewWorkspace: () => void;
 }) {
   const t = useT();
@@ -1484,6 +1479,7 @@ export function SidebarToolbarActions({
         options={options}
         onChange={onChange}
         onReset={onReset}
+        onCustomizeRows={onCustomizeRows}
         onNewWorkspace={onNewWorkspace}
         toolbar
       />

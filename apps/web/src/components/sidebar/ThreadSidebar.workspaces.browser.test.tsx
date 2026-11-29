@@ -813,28 +813,29 @@ describe("workspace group", () => {
 describe("View options", () => {
   const defaults = {
     threadSort: "grid",
-    showBranch: true,
-    showPullRequest: true,
-    showSubagents: true,
     showNeedsYou: false,
   } as const;
 
-  it("offers sorts, row fields and a reset, and reports each pick", async () => {
+  it("offers sorts, the row editor and a reset, and reports each pick", async () => {
     const onChange = vi.fn();
     const onReset = vi.fn();
+    const onCustomizeRows = vi.fn();
     await using screen = await render(
-      <SidebarOptionsMenu options={defaults} onChange={onChange} onReset={onReset} />,
+      <SidebarOptionsMenu
+        options={defaults}
+        onChange={onChange}
+        onReset={onReset}
+        onCustomizeRows={onCustomizeRows}
+      />,
       { router: false },
     );
 
     await userEvent.click(screen.getByRole("button", { name: "View options" }));
     await expect.element(page.getByText("Sort threads")).toBeVisible();
-    await expect.element(page.getByText("Rows show")).toBeVisible();
+    expect(page.getByText("Rows show").elements()).toHaveLength(0);
+    expect(page.getByRole("menuitemcheckbox", { name: "Branch" }).elements()).toHaveLength(0);
     await expect
       .element(page.getByRole("menuitemradio", { name: "Workspace order" }))
-      .toHaveAttribute("aria-checked", "true");
-    await expect
-      .element(page.getByRole("menuitemcheckbox", { name: "Branch" }))
       .toHaveAttribute("aria-checked", "true");
     await expect
       .element(page.getByRole("menuitemcheckbox", { name: "Show Needs you" }))
@@ -845,15 +846,16 @@ describe("View options", () => {
 
     await userEvent.click(page.getByRole("menuitemradio", { name: "Created" }));
     expect(onChange).toHaveBeenCalledWith({ threadSort: "created_at" });
-    await userEvent.click(page.getByRole("menuitemcheckbox", { name: "Subagents" }));
-    expect(onChange).toHaveBeenCalledWith({ showSubagents: false });
+    await userEvent.click(page.getByRole("menuitem", { name: "Customize rows…" }));
+    expect(onCustomizeRows).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "View options" }));
     await userEvent.click(page.getByRole("menuitemcheckbox", { name: "Show Needs you" }));
     expect(onChange).toHaveBeenCalledWith({ showNeedsYou: true });
     await userEvent.click(page.getByRole("menuitem", { name: "Reset to defaults" }));
     expect(onReset).toHaveBeenCalledTimes(1);
   });
 
-  it("hides the branch line when Rows show leaves Branch off", async () => {
+  it("hides the branch while no layout is stored and the old Branch setting is off", async () => {
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     try {
       {
@@ -868,7 +870,7 @@ describe("View options", () => {
     }
   });
 
-  it("badges a merged pull request on the row and drops the badge when Rows show hides it", async () => {
+  it("badges a merged pull request on the row and drops the badge while no layout is stored and the old setting is off", async () => {
     const merged = {
       number: 88,
       url: "https://github.com/acme/app/pull/88",
