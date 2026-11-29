@@ -1,20 +1,21 @@
-import type { EnvironmentId, ModelSelection, ProjectId } from "@houston-app/contracts";
+import type { EnvironmentId, ProjectId } from "@houston-app/contracts";
 import type { HoustonBot, HoustonBotRevision } from "@houston-app/contracts/houston/bots";
 import type { UnifiedSettings } from "@houston-app/contracts/settings";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { useBotRuns, botEnvironment } from "../../../state/bots";
+import { useBotRevisions, useBotRuns, botEnvironment } from "../../../state/bots";
 import { providerInstanceEntriesFor } from "../../../providerInstances";
 import type { EMPTY_SERVER_PROVIDERS } from "../../../state/server";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { SettingsSection } from "../settingsLayout";
 import {
+  botAccountOptions,
   botDraftFrom,
   botSaveInput,
-  EMPTY_BOT_DRAFT,
   initialComparison,
+  newBotDraft,
   validateBotDraft,
   type BotDraft,
 } from "../botsSettings.logic";
@@ -28,6 +29,7 @@ export function BotEditor({
   bot,
   instructions,
   revisions,
+  revisionsHasMore,
   onRevisionsRefresh,
   projects,
   settings,
@@ -39,6 +41,7 @@ export function BotEditor({
   readonly bot: HoustonBot | null;
   readonly instructions: string;
   readonly revisions: ReadonlyArray<HoustonBotRevision>;
+  readonly revisionsHasMore: boolean;
   readonly onRevisionsRefresh: () => void;
   readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
   readonly settings: UnifiedSettings;
@@ -49,15 +52,7 @@ export function BotEditor({
   const projectIds = projects.map((project) => project.id as string);
   const [draft, setDraft] = useState<BotDraft>(() =>
     bot === null
-      ? {
-          ...EMPTY_BOT_DRAFT,
-          defaultProjectId: projectIds[0] ?? "",
-          modelSelection: {
-            instanceId: (providerInstanceEntriesFor(providers, settings, null)[0]?.instanceId ??
-              "") as ModelSelection["instanceId"],
-            model: providerInstanceEntriesFor(providers, settings, null)[0]?.models[0]?.slug ?? "",
-          },
-        }
+      ? newBotDraft(projectIds, providerInstanceEntriesFor(providers, settings, null))
       : botDraftFrom(bot, instructions, projectIds),
   );
   const [error, setError] = useState<string | null>(null);
@@ -67,14 +62,42 @@ export function BotEditor({
   const restore = useAtomCommand(botEnvironment.restoreRevision, { reportFailure: false });
   const remove = useAtomCommand(botEnvironment.delete, { reportFailure: false });
   const runs = useBotRuns(environmentId, bot?.id ?? null);
-  const entries = providerInstanceEntriesFor(
-    providers,
-    settings,
-    draft.defaultProjectId ? (draft.defaultProjectId as ProjectId) : null,
+  const entries = botAccountOptions(
+    providerInstanceEntriesFor(
+      providers,
+      settings,
+      draft.defaultProjectId ? (draft.defaultProjectId as ProjectId) : null,
+    ),
+    draft.modelSelection.instanceId,
   );
   const comparison = initialComparison(revisions);
   const [fromN, setFromN] = useState<number | null>(comparison.from);
   const [toN, setToN] = useState<number | null>(comparison.to);
+  const [olderPages, setOlderPages] = useState<
+    ReadonlyArray<{
+      readonly revisions: ReadonlyArray<HoustonBotRevision>;
+      readonly hasMore: boolean;
+    }>
+  >([]);
+  const [olderBefore, setOlderBefore] = useState<number | null>(null);
+  const olderPage = useBotRevisions(
+    environmentId,
+    olderBefore === null ? null : (bot?.id ?? null),
+    olderBefore,
+  );
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- a fetched page of older revisions is appended to the list already shown
+  useEffect(() => {
+    if (olderBefore === null || olderPage.data === null) return;
+    const page = olderPage.data;
+    // oxlint-disable-next-line react/set-state-in-effect -- a fetched page is appended to the list the owner is reading
+    setOlderPages((pages) => [...pages, page]);
+    setOlderBefore(null);
+  }, [olderBefore, olderPage.data]);
+  const allRevisions = [...revisions, ...olderPages.flatMap((page) => page.revisions)]
+    .filter((revision, index, all) => all.findIndex((other) => other.n === revision.n) === index)
+    .toSorted((left, right) => right.n - left.n);
+  const olderHasMore = olderPages.at(-1)?.hasMore ?? revisionsHasMore;
+  const canLoadOlder = olderBefore === null && olderHasMore;
 
   const submit = async () => {
     setError(null);
@@ -97,7 +120,12 @@ export function BotEditor({
       setError(failure);
       return;
     }
-    if (result._tag === "Success") onSaved(result.value.id);
+    if (result._tag === "Success") {
+      setOlderPages([]);
+      setOlderBefore(null);
+      onRevisionsRefresh();
+      onSaved(result.value.id);
+    }
   };
 
   const restoreRevision = async (n: number) => {
@@ -114,6 +142,8 @@ export function BotEditor({
     }
     const old = revisions.find((revision) => revision.n === n);
     if (old !== undefined) setDraft({ ...draft, instructions: old.text });
+    setOlderPages([]);
+    setOlderBefore(null);
     onRevisionsRefresh();
   };
 
@@ -296,13 +326,16 @@ export function BotEditor({
       {bot === null ? null : (
         <>
           <BotInstructions
-            revisions={revisions}
+            revisions={allRevisions}
             currentN={bot.instructions.n}
             fromN={fromN}
             toN={toN}
+            hasMore={canLoadOlder}
+            loadingOlder={olderBefore !== null}
             onFromN={setFromN}
             onToN={setToN}
             onRestore={(n) => void restoreRevision(n)}
+            onLoadOlder={() => setOlderBefore(allRevisions.at(-1)?.n ?? null)}
           />
 
           <SettingsSection title="Last runs">

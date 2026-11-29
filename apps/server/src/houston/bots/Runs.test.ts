@@ -20,12 +20,15 @@ import type { HoustonBotAskInput } from "@houston-app/contracts/houston/bots";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import { USER_STOP_REASON } from "../../orchestration-v2/RunExecutionService.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { commitLines, git } from "../tasks/taskRuns.testkit.ts";
 import { createProject } from "../tasks/tasks.testkit.ts";
@@ -542,23 +545,28 @@ describe("bot runs over real threads", () => {
       ),
   );
 
-  it.effect("an ask stores the owner's images under its bot thread", () =>
+  it.effect("an ask stores the owner's images under its own new bot thread", () =>
     harnessed("ask-attachments", (context) =>
       Effect.gen(function* () {
         const bot = yield* context.makeBot();
-        const asked = yield* context.runs.ask({
-          requestId: "click-image",
+        const image = {
+          type: "image" as const,
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 5,
+          dataUrl: "data:image/png;base64,aGVsbG8=",
+        };
+        const first = yield* context.runs.ask({
+          requestId: "click-image-1",
           botId: bot.id,
-          ownerText: "What is in this screenshot?",
-          attachments: [
-            {
-              type: "image",
-              name: "screen.png",
-              mimeType: "image/png",
-              sizeBytes: 5,
-              dataUrl: "data:image/png;base64,aGVsbG8=",
-            },
-          ],
+          ownerText: "What is in this first screenshot?",
+          attachments: [image],
+        });
+        const asked = yield* context.runs.ask({
+          requestId: "click-image-2",
+          botId: bot.id,
+          ownerText: "What is in this second screenshot?",
+          attachments: [image],
         });
         const { messages } = yield* context.orchestrator.getThreadRecords(
           ThreadId.make(asked.threadId),
@@ -572,7 +580,61 @@ describe("bot runs over real threads", () => {
           mimeType: "image/png",
           sizeBytes: 5,
         });
-        assert.match(String(attachment?.id), /^bot-/);
+        assert.isTrue(
+          String(attachment?.id).startsWith(`${asked.threadId}-`),
+          "the image is stored under the new bot thread's segment",
+        );
+        assert.isFalse(String(attachment?.id).startsWith(`${first.threadId}-`));
+      }),
+    ),
+  );
+
+  it.effect("removes persisted images when the bot run insert fails", () =>
+    harnessed("ask-orphan", (context) =>
+      Effect.gen(function* () {
+        const bot = yield* context.makeBot();
+        const image = {
+          type: "image" as const,
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 5,
+          dataUrl: "data:image/png;base64,aGVsbG8=",
+        };
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const files = fs
+          .readDirectory(config.attachmentsDir)
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+        yield* context.launch.record({
+          requestId: "click-reused",
+          botId: bot.id,
+          ownerText: "The first click.",
+          attachments: [image],
+        });
+        const before = (yield* files).toSorted();
+        assert.strictEqual(before.length, 1);
+        // The same request id again writes the image, then the unique insert fails.
+        const failed = yield* Effect.exit(
+          context.launch.record({
+            requestId: "click-reused",
+            botId: bot.id,
+            ownerText: "The second click.",
+            attachments: [image],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(failed));
+        assert.deepEqual((yield* files).toSorted(), before);
+      }),
+    ),
+  );
+
+  it.effect("an owner's ask starts on a limited account; only a routine waits", () =>
+    harnessed("ask-limited", (context) =>
+      Effect.gen(function* () {
+        const bot = yield* context.makeBot();
+        const asked = yield* ask(context, bot.id, "click-limited", "Are we limited?");
+        assert.strictEqual((yield* rowOf(asked.botRunId))?.state, "running");
+        assert.strictEqual(asked.threadId, `bot-${asked.botRunId}`);
       }),
     ),
   );

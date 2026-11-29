@@ -1,13 +1,16 @@
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { BotsSettings } from "./BotsSettings";
 
 const mocks = vi.hoisted(() => ({
   botsState: "on" as "on" | "off",
   commandCalls: [] as Array<string>,
+  commandArgs: [] as Array<{ readonly label: string; readonly args: ReadonlyArray<unknown> }>,
+  revisionsRefresh: 0,
+  manyRevisions: false,
 }));
 
 const bot = {
@@ -120,11 +123,39 @@ vi.mock("../../state/bots", () => ({
     isPending: false,
     error: null,
   }),
-  useBotRevisions: () => ({
-    data: { revisions, hasMore: false },
-    isPending: false,
-    refresh: () => {},
-  }),
+  useBotRevisions: (_environmentId: string, _botId: string, before?: number | null) => {
+    if (mocks.manyRevisions) {
+      const all = Array.from({ length: 25 }, (_, index) => {
+        const n = 25 - index;
+        return {
+          n,
+          text: `Line ${n}`,
+          sha256: String(n).repeat(64),
+          acceptedAt: "2026-01-02T00:00:00.000Z",
+          acceptedByLabel: "Laptop",
+          restoredFrom: null,
+        };
+      });
+      const page =
+        before === undefined || before === null
+          ? all.slice(0, 20)
+          : all.filter((revision) => revision.n < before);
+      return {
+        data: { revisions: page, hasMore: (page.at(-1)?.n ?? 1) > 1 },
+        isPending: false,
+        refresh: () => {
+          mocks.revisionsRefresh += 1;
+        },
+      };
+    }
+    return {
+      data: { revisions, hasMore: false },
+      isPending: false,
+      refresh: () => {
+        mocks.revisionsRefresh += 1;
+      },
+    };
+  },
   useBotRuns: () => ({ data: { runs, hasMore: false }, isPending: false }),
 }));
 
@@ -132,8 +163,9 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand:
     (command: { readonly label: string }) =>
-    (..._args: ReadonlyArray<unknown>) => {
+    (...args: ReadonlyArray<unknown>) => {
       mocks.commandCalls.push(command.label);
+      mocks.commandArgs.push({ label: command.label, args });
       return Promise.resolve({ _tag: "Success", value: { id: "bot-1" } } as never);
     },
 }));
@@ -149,6 +181,8 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
 
 function mount() {
   mocks.commandCalls = [];
+  mocks.commandArgs = [];
+  mocks.revisionsRefresh = 0;
   return render(<BotsSettings />, { router: "/settings/bots" });
 }
 
@@ -198,15 +232,64 @@ it("restores an earlier revision as a new one", async () => {
   expect(mocks.commandCalls).toContain("restoreRevision");
 });
 
-it("saves the editor against the revision it read", async () => {
+it("saves the editor's own payload against the revision it read, then refreshes history", async () => {
   await using screen = await mount();
   await userEvent.click(screen.getByRole("button", { name: /Digest writer/ }));
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(mocks.commandCalls).toContain("save");
+  expect(mocks.commandArgs.at(-1)).toEqual({
+    label: "save",
+    args: [
+      {
+        environmentId: "env",
+        input: expect.objectContaining({
+          target: { botId: "bot-1", expectedRevision: 2 },
+          name: "Digest writer",
+          job: "Writes the digest",
+          modelSelection: { instanceId: "claude-work", model: "opus" },
+        }),
+      },
+    ],
+  });
+  expect(mocks.revisionsRefresh).toBe(1);
 });
 
 it("switches a bot off from the list", async () => {
   await using screen = await mount();
   await userEvent.click(screen.getByRole("switch", { name: "Digest writer on" }));
   expect(mocks.commandCalls).toContain("setEnabled");
+});
+
+it("loads any two revisions, even older than twenty, and restores the oldest", async () => {
+  mocks.manyRevisions = true;
+  await using screen = await mount();
+  await userEvent.click(screen.getByRole("button", { name: /Digest writer/ }));
+  const text = () => screen.container.textContent ?? "";
+  expect(text()).toContain("Revision 25");
+  expect(text()).not.toContain("Revision 1 ·");
+
+  await userEvent.click(screen.getByRole("button", { name: "Load older revisions" }));
+  await vi.waitFor(() => expect(text()).toContain("Revision 1 ·"));
+
+  await userEvent.click(page.getByRole("combobox", { name: "Compare from revision" }));
+  await userEvent.click(page.getByRole("option", { name: "Revision 1" }));
+  await userEvent.click(page.getByRole("combobox", { name: "Compare with revision" }));
+  await userEvent.click(page.getByRole("option", { name: "Revision 24" }));
+  const difference = screen.container.querySelector<HTMLElement>(
+    '[aria-label="Instructions difference"]',
+  );
+  expect(difference?.textContent).toContain("Line 1");
+  expect(difference?.textContent).toContain("Line 24");
+
+  const oldest = [...screen.container.querySelectorAll("li")].find((item) =>
+    item.textContent?.includes("Revision 1 ·"),
+  );
+  const restore = oldest?.querySelector("button");
+  expect(restore).not.toBeNull();
+  await act(() => (restore as HTMLElement).click());
+  expect(mocks.commandArgs.at(-1)).toMatchObject({
+    label: "restoreRevision",
+    args: [{ environmentId: "env", input: { botId: "bot-1", n: 1, expectedRevision: 2 } }],
+  });
+  mocks.manyRevisions = false;
 });

@@ -35,6 +35,7 @@ import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegist
 import type { ProviderInstance } from "@houston-app/provider-core/server/driver";
 import * as ServerSettings from "../../serverSettings.ts";
 import { type BotActor, checkAccount, refuse } from "./rules.ts";
+import { stoppingPoll } from "./signals.ts";
 import { HoustonBotStore } from "./Store.ts";
 
 export class HoustonBotService extends Context.Service<
@@ -291,6 +292,7 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       // Subscribing before the read keeps every change made during it.
       const switched = yield* settings.subscribeChanges;
+      const switchedForPoll = yield* settings.subscribeChanges;
       const changes = yield* PubSub.subscribe(store.events);
       const initially = yield* store.isOn;
       const signals = Stream.merge(
@@ -300,10 +302,12 @@ const make = Effect.gen(function* () {
             Effect.map(decorateEvent(event), (decorated): Signal => ({ event: decorated })),
           ),
         ),
-        Stream.tick("1 second").pipe(
-          Stream.mapEffect(() => countStopping),
-          Stream.map((stopping): Signal => ({ stopping })),
-        ),
+        stoppingPoll({
+          switches: Stream.map(switchedForPoll, (current) => current.botsEnabled),
+          initiallyOn: initially,
+          ticks: Stream.tick("1 second"),
+          count: countStopping,
+        }).pipe(Stream.map((stopping): Signal => ({ stopping }))),
       );
       const initialStopping = initially ? 0 : yield* countStopping;
       type State = { readonly on: boolean; readonly stopping: number };

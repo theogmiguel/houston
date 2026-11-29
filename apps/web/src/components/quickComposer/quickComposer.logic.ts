@@ -155,3 +155,19 @@ export function formatLimitedUntil(
   }).format(new Date(at));
   return `limited until ${time}`;
 }
+
+/** Why a click cannot go to the picked bot; never an ordinary thread in its place. */
+export function quickComposerBotRefusal(input: {
+  readonly botSelected: boolean;
+  readonly botMissing: boolean;
+  readonly prompt: string;
+  readonly imageCount: number;
+}): string | null {
+  if (input.botMissing) {
+    return "The bot you picked is no longer available. Pick it again, or choose No bot.";
+  }
+  if (input.botSelected && input.prompt.trim().length === 0 && input.imageCount > 0) {
+    return "A bot needs a message to answer. Images alone are not enough.";
+  }
+  return null;
+}

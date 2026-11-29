@@ -43,7 +43,24 @@ const layerAccounts = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegist
   getInstance: (instanceId) =>
     Effect.succeed(
       instanceId === "claudeAgent" || instanceId === "codex"
-        ? ({ instanceId, driverKind: instanceId } as never)
+        ? ({
+            instanceId,
+            driverKind: instanceId,
+            // An exhausted window: an owner's ask still starts; only a routine waits.
+            snapshot: {
+              getSnapshot: Effect.succeed({
+                usageLimits: {
+                  windows: [
+                    {
+                      id: "five_hour",
+                      usedPercent: 100,
+                      resetsAt: "2026-12-01T00:00:00.000Z",
+                    },
+                  ],
+                },
+              }),
+            },
+          } as never)
         : undefined,
     ),
 });

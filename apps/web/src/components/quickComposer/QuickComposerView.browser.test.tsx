@@ -179,3 +179,32 @@ it("picks a bot, narrows Project to its projects and asks it", async () => {
     }),
   );
 });
+
+it("refuses by name when the picked bot disappears, never an ordinary thread", async () => {
+  const onSubmit = vi.fn().mockResolvedValue({ ok: true });
+  const onClose = vi.fn();
+  const ui = (composerBots: ReadonlyArray<QuickComposerBotOption>) => (
+    <QuickComposerView
+      projects={projects}
+      bots={composerBots}
+      initialProjectKey={projects[0]!.key}
+      onSubmit={onSubmit}
+      onClose={onClose}
+    />
+  );
+  const screen = await render(ui(bots));
+  await using _mounted = screen;
+  await userEvent.click(page.getByRole("combobox", { name: "Bot" }));
+  await userEvent.click(page.getByRole("option", { name: "Digest writer" }));
+  await typePrompt("Fix the flaky test");
+
+  await screen.rerender(ui([]));
+  expect(document.body.textContent).toContain("no longer available");
+  const start = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === "Start thread",
+  );
+  expect(start).toBeDefined();
+  await act(async () => start!.click());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});

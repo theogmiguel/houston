@@ -22,11 +22,18 @@ export function useBots(environmentId: EnvironmentId | null) {
   );
 }
 
-export function useBotRevisions(environmentId: EnvironmentId | null, botId: string | null) {
+export function useBotRevisions(
+  environmentId: EnvironmentId | null,
+  botId: string | null,
+  before?: number | null,
+) {
   return useEnvironmentQuery(
     environmentId === null || botId === null
       ? null
-      : botEnvironment.revisions({ environmentId, input: { botId } }),
+      : botEnvironment.revisions({
+          environmentId,
+          input: before === undefined || before === null ? { botId } : { botId, before },
+        }),
   );
 }
 

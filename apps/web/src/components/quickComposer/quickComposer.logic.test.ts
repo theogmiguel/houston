@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   formatLimitedUntil,
   quickComposerBotOptions,
+  quickComposerBotRefusal,
   quickComposerProjectKey,
   quickComposerProjectsForBot,
   type QuickComposerProjectOption,
@@ -73,5 +74,42 @@ describe("the quick composer's bot picker", () => {
     const label = formatLimitedUntil(chosen!.limitedUntil, Date.parse("2026-12-01T10:00:00.000Z"));
     expect(label).toContain("limited until");
     expect(formatLimitedUntil(null)).toBeNull();
+  });
+});
+
+describe("what a click at a bot refuses before it is sent", () => {
+  it("refuses an image-only prompt and a bot that disappeared, by name", async () => {
+    expect(
+      quickComposerBotRefusal({
+        botSelected: true,
+        botMissing: false,
+        prompt: "   ",
+        imageCount: 1,
+      }),
+    ).toContain("A bot needs a message to answer");
+    expect(
+      quickComposerBotRefusal({
+        botSelected: true,
+        botMissing: true,
+        prompt: "Hello",
+        imageCount: 0,
+      }),
+    ).toContain("no longer available");
+    expect(
+      quickComposerBotRefusal({
+        botSelected: true,
+        botMissing: false,
+        prompt: "Hello",
+        imageCount: 0,
+      }),
+    ).toBeNull();
+    expect(
+      quickComposerBotRefusal({
+        botSelected: false,
+        botMissing: false,
+        prompt: "",
+        imageCount: 1,
+      }),
+    ).toBeNull();
   });
 });

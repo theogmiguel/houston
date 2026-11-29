@@ -177,6 +177,48 @@ export function initialComparison(revisions: ReadonlyArray<{ readonly n: number 
   return { from: revisions[1]?.n ?? revisions[0]!.n, to: revisions[0]!.n };
 }
 
+export interface BotAccountChoice {
+  readonly instanceId: string;
+  readonly driverKind: string;
+  readonly models: ReadonlyArray<{ readonly slug: string }>;
+}
+
+/** A bot's account is a Claude account; this is the only driver that may be offered by default. */
+export const CLAUDE_BOT_DRIVER = "claudeAgent";
+
+export function claudeBotAccounts<T extends BotAccountChoice>(
+  entries: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  return entries.filter((entry) => entry.driverKind === CLAUDE_BOT_DRIVER);
+}
+
+/** The accounts the editor offers: every Claude account, and the current one if it is not. */
+export function botAccountOptions<T extends BotAccountChoice>(
+  entries: ReadonlyArray<T>,
+  currentId: string | null,
+): ReadonlyArray<T> {
+  const claude = claudeBotAccounts(entries);
+  if (currentId === null || claude.some((entry) => entry.instanceId === currentId)) return claude;
+  const current = entries.find((entry) => entry.instanceId === currentId);
+  return current === undefined ? claude : [...claude, current];
+}
+
+/** A new bot starts on the first Claude account and its first model, never a non-Claude entry. */
+export function newBotDraft(
+  projectIds: ReadonlyArray<string>,
+  accounts: ReadonlyArray<BotAccountChoice>,
+): BotDraft {
+  const account = claudeBotAccounts(accounts)[0];
+  return {
+    ...EMPTY_BOT_DRAFT,
+    defaultProjectId: projectIds[0] ?? "",
+    modelSelection: {
+      instanceId: (account?.instanceId ?? "") as ModelSelection["instanceId"],
+      model: account?.models[0]?.slug ?? "",
+    },
+  };
+}
+
 /** Settings sections, with Bots only while Labs ▸ Bots is on. */
 export function settingsNavGroupsFor(botsEnabled: boolean): typeof SETTINGS_NAV_GROUPS {
   if (botsEnabled) return SETTINGS_NAV_GROUPS;

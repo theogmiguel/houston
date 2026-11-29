@@ -2,11 +2,14 @@ import type { HoustonBot } from "@houston-app/contracts/houston/bots";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  botAccountOptions,
   botDraftFrom,
   botSaveInput,
+  claudeBotAccounts,
   diffInstructionLines,
   EMPTY_BOT_DRAFT,
   initialComparison,
+  newBotDraft,
   settingsNavGroupsFor,
   validateBotDraft,
 } from "./botsSettings.logic";
@@ -106,5 +109,41 @@ describe("the settings navigation", () => {
       settingsNavGroupsFor(enabled).flatMap((group) => group.paths);
     expect(paths(false)).not.toContain("/settings/bots");
     expect(paths(true)).toContain("/settings/bots");
+  });
+});
+
+describe("a bot's account is a Claude account", () => {
+  const entries = [
+    { instanceId: "codex-work", driverKind: "codex", models: [{ slug: "gpt" }] },
+    { instanceId: "claude-work", driverKind: "claudeAgent", models: [{ slug: "opus" }] },
+    { instanceId: "claude-home", driverKind: "claudeAgent", models: [{ slug: "sonnet" }] },
+  ];
+
+  it("offers every Claude account and leaves a non-Claude one out", () => {
+    expect(claudeBotAccounts(entries).map((entry) => entry.instanceId)).toEqual([
+      "claude-work",
+      "claude-home",
+    ]);
+    expect(botAccountOptions(entries, null).map((entry) => entry.instanceId)).toEqual([
+      "claude-work",
+      "claude-home",
+    ]);
+  });
+
+  it("keeps a bot's current non-Claude account visible so it can be changed", () => {
+    expect(botAccountOptions(entries, "codex-work").map((entry) => entry.instanceId)).toEqual([
+      "claude-work",
+      "claude-home",
+      "codex-work",
+    ]);
+  });
+
+  it("starts a new bot on the first Claude account, never the first provider entry", () => {
+    const draft = newBotDraft(["project-api"], entries);
+    expect(draft.modelSelection).toEqual({ instanceId: "claude-work", model: "opus" });
+    expect(newBotDraft(["project-api"], [entries[0]!]).modelSelection).toEqual({
+      instanceId: "",
+      model: "",
+    });
   });
 });

@@ -37,7 +37,11 @@ import type {
   QuickComposerProjectOption,
   QuickComposerSubmitResult,
 } from "./quickComposer.logic";
-import { formatLimitedUntil, quickComposerProjectsForBot } from "./quickComposer.logic";
+import {
+  formatLimitedUntil,
+  quickComposerBotRefusal,
+  quickComposerProjectsForBot,
+} from "./quickComposer.logic";
 
 export interface QuickComposerViewProps {
   readonly projects: ReadonlyArray<QuickComposerProjectOption>;
@@ -70,6 +74,13 @@ export function QuickComposerView({
   const [submitting, setSubmitting] = useState(false);
   const editorRef = useRef<ComposerPromptEditorHandle>(null);
   const bot = bots.find((candidate) => candidate.id === botId) ?? null;
+  const botMissing = botId !== "none" && bot === null;
+  const botRefusal = quickComposerBotRefusal({
+    botSelected: botId !== "none",
+    botMissing,
+    prompt,
+    imageCount: images.length,
+  });
   const availableProjects = quickComposerProjectsForBot(projects, bot);
   const selectedProjectKey = availableProjects.some((candidate) => candidate.key === projectKey)
     ? projectKey
@@ -138,6 +149,10 @@ export function QuickComposerView({
   };
 
   const submit = async () => {
+    if (botRefusal !== null) {
+      setError(botRefusal);
+      return;
+    }
     if (!canSubmit || project === null) return;
     setSubmitting(true);
     setError(null);
@@ -265,6 +280,7 @@ export function QuickComposerView({
           {limitedUntil}
         </p>
       ) : null}
+      {botRefusal !== null ? <QuickComposerAlert>{botRefusal}</QuickComposerAlert> : null}
 
       <QuickComposerEditorFrame onKeyDownCapture={onEditorKeyDown}>
         <ComposerPromptEditorTiptap

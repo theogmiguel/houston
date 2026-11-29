@@ -11,17 +11,23 @@ export function BotInstructions({
   currentN,
   fromN,
   toN,
+  hasMore,
+  loadingOlder,
   onFromN,
   onToN,
   onRestore,
+  onLoadOlder,
 }: {
   readonly revisions: ReadonlyArray<HoustonBotRevision>;
   readonly currentN: number;
   readonly fromN: number | null;
   readonly toN: number | null;
+  readonly hasMore: boolean;
+  readonly loadingOlder: boolean;
   readonly onFromN: (n: number) => void;
   readonly onToN: (n: number) => void;
   readonly onRestore: (n: number) => void;
+  readonly onLoadOlder: () => void;
 }) {
   const fromRevision = revisions.find((revision) => revision.n === fromN) ?? null;
   const toRevision = revisions.find((revision) => revision.n === toN) ?? null;
@@ -101,6 +107,17 @@ export function BotInstructions({
               </li>
             ))}
           </ul>
+          {hasMore || loadingOlder ? (
+            <Button
+              type="button"
+              size="micro"
+              variant="ghost"
+              disabled={loadingOlder}
+              onClick={onLoadOlder}
+            >
+              {loadingOlder ? "Loading older revisions…" : "Load older revisions"}
+            </Button>
+          ) : null}
           <div
             aria-label="Instructions difference"
             className="max-h-64 overflow-auto rounded-md border border-border p-2 font-mono text-xs"

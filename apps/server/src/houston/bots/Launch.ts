@@ -33,6 +33,7 @@ import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../orchestration-v2/ThreadMessageIntake.ts";
 import * as AttachmentClaims from "../../orchestration-v2/AttachmentClaims.ts";
+import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { persistChatAttachments } from "../../orchestration-v2/AttachmentUpload.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -354,6 +355,19 @@ export const makeLaunch = Effect.gen(function* () {
       thread_id: threadId,
       launch_json: encodeLaunch(launch),
     };
+    // The bytes are written before the transaction; a rolled-back insert must not leave them.
+    const removePersisted = Effect.forEach(
+      attachments,
+      (attachment) => {
+        const relativePath = attachmentRelativePath(attachment);
+        return relativePath === null
+          ? Effect.void
+          : fileSystem
+              .remove(path.join(serverConfig.attachmentsDir, relativePath))
+              .pipe(Effect.ignore);
+      },
+      { discard: true },
+    );
     yield* sql
       .withTransaction(
         Effect.gen(function* () {
@@ -385,7 +399,10 @@ export const makeLaunch = Effect.gen(function* () {
           yield* sql`UPDATE houston_bot_runs SET launch_json = ${row.launch_json} WHERE id = ${id}`;
         }),
       )
-      .pipe(Effect.catchTags({ SqlError: Effect.die }));
+      .pipe(
+        Effect.onError(() => removePersisted),
+        Effect.catchTags({ SqlError: Effect.die }),
+      );
     return row;
   });
 

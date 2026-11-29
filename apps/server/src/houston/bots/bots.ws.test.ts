@@ -37,6 +37,7 @@ import * as Stream from "effect/Stream";
 import { Headers, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import { RpcMessage, RpcServer } from "effect/rpc";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as AgentSessionImporter from "../../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../../project/AgentSessionScanner.ts";
@@ -638,6 +639,39 @@ describe("bots over /ws", () => {
     ),
   );
 
+  it.effect("pages revisions older than twenty and restores the oldest as a new one", () =>
+    withServer(
+      Effect.gen(function* () {
+        const client = yield* makeWsClient();
+        let bot = yield* saveBot(client);
+        for (let n = 2; n <= 25; n += 1) {
+          bot = yield* saveBot(client, editOf(bot, { instructions: `Line ${n}` }));
+        }
+        const read = (before?: number) =>
+          client.call(
+            WS_METHODS.houstonBotsRevisions,
+            before === undefined ? { botId: bot.id } : { botId: bot.id, before },
+          ) as Effect.Effect<HoustonBotRevisionsResult>;
+        const newest = yield* read();
+        assert.strictEqual(newest.revisions.length, 20);
+        assert.strictEqual(newest.revisions[0]?.n, 25);
+        assert.isTrue(newest.hasMore);
+        const older = yield* read(newest.revisions.at(-1)!.n);
+        assert.deepEqual(
+          older.revisions.map((revision) => revision.n),
+          [5, 4, 3, 2, 1],
+        );
+        assert.isFalse(older.hasMore);
+        const restored = (yield* client.call(WS_METHODS.houstonBotsRestoreRevision, {
+          botId: bot.id,
+          n: 1,
+          expectedRevision: bot.rowRevision,
+        })) as HoustonBot;
+        assert.deepInclude(restored.instructions, { n: 26, restoredFrom: 1 });
+      }),
+    ),
+  );
+
   it.effect("bots survive a restart of the server", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -687,6 +721,27 @@ describe("with Labs ▸ Bots off", () => {
     ),
   );
 
+  it.effect("sends the count of running unattended runs while it is off", () =>
+    withServer(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO houston_bot_runs (
+            id, bot_id, bot_name, kind, origin, project_id, thread_id, revision_n,
+            revision_sha256, template, policy_json, state, started_at
+          ) VALUES (
+            'run-stop-1', 'bot-1', 'Digest writer', 'unattended', 'routine', 'project-api',
+            'bot-run-stop-1', 1, 'sha', 'template', '{}', 'running', '2026-11-28T09:00:00.000Z'
+          )
+        `;
+        const listener = yield* makeWsClient();
+        yield* listener.send(WS_METHODS.houstonBotsSubscribe, {});
+        assert.deepEqual(yield* Queue.take(listener.responses), { off: true, stopping: 1 });
+      }),
+      { on: false },
+    ),
+  );
+
   it.effect("turning it off refuses every request and keeps the stored bot", () =>
     withServer(
       Effect.gen(function* () {
@@ -716,12 +771,18 @@ describe("what a bot may be started with", () => {
       } as never);
     });
 
-  it.effect("carries the account's usage limit so the composer can say limited until", () =>
+  it.effect("carries the account's usage limit on the subscription and every change", () =>
     withServer(
       Effect.gen(function* () {
         const laptop = yield* makeWsClient(ALL_SCOPES, "Laptop");
         const bot = yield* saveBot(laptop);
         assert.equal(bot.limitedUntil, "2026-12-01T00:00:00.000Z");
+        const listener = yield* makeWsClient();
+        yield* listener.send(WS_METHODS.houstonBotsSubscribe, {});
+        assert.deepEqual(yield* Queue.take(listener.responses), { snapshot: { bots: [bot] } });
+        const edited = yield* saveBot(laptop, editOf(bot, { job: "Writes the evening digest" }));
+        assert.equal(edited.limitedUntil, "2026-12-01T00:00:00.000Z");
+        assert.deepEqual(yield* Queue.take(listener.responses), { upserted: edited });
       }),
       {
         accounts: {

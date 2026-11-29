@@ -108,6 +108,7 @@ function BotsSettingsForEnvironment({ environmentId }: { environmentId: Environm
         bot={editingBot}
         instructions={instructions}
         revisions={revisions.data?.revisions ?? []}
+        revisionsHasMore={revisions.data?.hasMore ?? false}
         onRevisionsRefresh={revisions.refresh}
         projects={projects}
         settings={settings}
