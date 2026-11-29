@@ -46,7 +46,9 @@ Ask it to switch back to the default look to undo a change, or use the steps abo
 
 The same page sets **Contrast**, **Glass opacity**, **Animations**, **Environment
 identification**, **Chat width**, **Effort display**, **Render math**, **Word wrap** and whether
-branch and worktree controls stay visible below the composer in active threads.
+branch and worktree controls stay visible below the composer in active threads. **Sidebar thread
+rows** opens an editor for what each sidebar thread card shows; see
+[Threads and workspaces](threads-and-workspaces.md).
 
 **Environment identification** shows a Dev or Nightly pill beside the name in the sidebar
 header, on by default. Release builds show no pill. **Chat width** sets the width of the message
