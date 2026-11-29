@@ -11,11 +11,12 @@ import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { cn } from "../../lib/utils";
 import { useT } from "~/i18n/useT";
-import { useEnvironmentMachines, usePrimaryEnvironmentId } from "../../state/environments";
+import { useEnvironment } from "../../state/environments";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
+import type { ThreadEnvironmentInfo } from "./sidebarRowLayoutContext";
 import { RowMetaItem } from "../ui/sidebar-row-meta";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -54,28 +55,54 @@ export function ThreadCheckoutMark({
   );
 }
 
-/** The machine icon of a thread that runs on another machine; nothing for a local thread. */
-export function ThreadRemoteItem({ thread }: { thread: EnvironmentThreadShell }) {
+/** The narrowest a wide environment label gets before the line drops items: icon and an ellipsis. */
+const ENVIRONMENT_MIN_WIDTH_PX = 32;
+
+/**
+ * The machine a thread runs on. Compact shows the icon of a thread on another machine; wide adds
+ * the environment's name and also marks a local thread once several environments are connected.
+ */
+export function ThreadEnvironmentItem({
+  thread,
+  info,
+  form,
+}: {
+  thread: Pick<EnvironmentThreadShell, "environmentId">;
+  info: ThreadEnvironmentInfo;
+  form: "wide" | "compact";
+}) {
   const t = useT();
-  const machines = useEnvironmentMachines();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  if (primaryEnvironmentId === null || thread.environmentId === primaryEnvironmentId) return null;
+  const shown = info.remote || (form === "wide" && info.multiple);
+  if (!shown) return null;
+  const machineLabel = info.remote ? t("Runs on another machine") : t("This machine");
   return (
-    <RowMetaItem label={t("Runs on another machine")}>
+    <RowMetaItem
+      label={machineLabel}
+      {...(form === "wide" ? { minWidth: ENVIRONMENT_MIN_WIDTH_PX } : {})}
+    >
       <span
         role="img"
-        aria-label={t("Runs on another machine")}
+        aria-label={machineLabel}
         data-thread-remote=""
-        className="inline-flex shrink-0 items-center"
+        className="inline-flex min-w-0 items-center gap-1"
       >
-        <EnvironmentMachineIcon
-          aria-hidden
-          kind={machines.get(thread.environmentId) ?? "server"}
-          className="size-3"
-        />
+        <EnvironmentMachineIcon aria-hidden kind={info.machine} className="size-3 shrink-0" />
+        {form === "wide" ? (
+          <span className="min-w-0 truncate">
+            {info.label ?? <LiveEnvironmentLabel environmentId={thread.environmentId} />}
+          </span>
+        ) : null}
       </span>
     </RowMetaItem>
   );
+}
+
+function LiveEnvironmentLabel({
+  environmentId,
+}: {
+  environmentId: EnvironmentThreadShell["environmentId"];
+}) {
+  return <>{useEnvironment(environmentId)?.entry?.target.label ?? environmentId}</>;
 }
 
 /** The unsent-draft mark of a row, right after its status word; absent while the thread is open. */
