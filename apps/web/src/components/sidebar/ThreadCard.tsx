@@ -767,22 +767,21 @@ export function ThreadCard({
           </span>
         );
       case "agents":
-        // A fixed slot, so the marks line up under the statuses whatever the row carries.
-        return (
+        // A fixed slot, so the marks line up under the statuses whatever the row carries; a thread
+        // with no known provider has nothing to line up and leaves no slot.
+        return providerEntry !== undefined ? (
           <span
             key={token.key}
             data-thread-provider-mark=""
             className="inline-grid size-4 shrink-0 place-items-center"
           >
-            {providerEntry !== undefined ? (
-              <SidebarProviderStack
-                thread={thread}
-                providerEntryByInstanceId={providerEntries}
-                quiet
-              />
-            ) : null}
+            <SidebarProviderStack
+              thread={thread}
+              providerEntryByInstanceId={providerEntries}
+              quiet
+            />
           </span>
-        );
+        ) : null;
       default:
         return null;
     }

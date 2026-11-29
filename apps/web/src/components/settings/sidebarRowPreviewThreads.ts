@@ -226,12 +226,15 @@ function previewThread(
   index: number,
   context: {
     readonly environmentId: EnvironmentId;
-    readonly providerInstanceId: ProviderInstanceId;
+    readonly providerInstanceIds: ReadonlyArray<ProviderInstanceId>;
     readonly resolve: (source: string) => string;
     readonly now: number;
   },
 ): PreviewThread {
-  const { environmentId, providerInstanceId, now } = context;
+  const { environmentId, now } = context;
+  // Samples take turns across the providers, so a column of marks shows more than one.
+  const providerInstanceId =
+    context.providerInstanceIds[index % context.providerInstanceIds.length]!;
   const projectId = ProjectId.make(`preview-project-${spec.project}`);
   const id = ThreadId.make(`preview-thread-${index}`);
   const title = context.resolve(PREVIEW_TITLES[spec.title] ?? "");
@@ -342,7 +345,7 @@ function previewThread(
 /** Sample threads for the layout editor: the fixed examples, or a random mix when given a seed. */
 export function previewThreads(input: {
   readonly environmentId: EnvironmentId;
-  readonly providerInstanceId: ProviderInstanceId;
+  readonly providerInstanceIds: ReadonlyArray<ProviderInstanceId>;
   readonly resolve: (source: string) => string;
   readonly now: number;
   readonly random: (() => number) | null;

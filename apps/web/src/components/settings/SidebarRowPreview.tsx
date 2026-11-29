@@ -1,6 +1,5 @@
-import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
-import { ProviderInstanceId, type EnvironmentId } from "@houston-app/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type EnvironmentId } from "@houston-app/contracts";
 import { ShuffleIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -9,7 +8,6 @@ import { usePrimaryEnvironment, usePrimaryEnvironmentId } from "../../state/envi
 import type { SidebarRowLayout } from "../../threads/sidebarRowLayout";
 import { cn } from "../../lib/utils";
 import type { SidebarProviderEntry } from "../sidebar/SidebarProviderStack";
-import { sidebarProviderEntriesAtom } from "../sidebar/sidebarProviderEntries";
 import {
   SidebarRowPreviewContext,
   type SidebarRowPreview,
@@ -24,7 +22,28 @@ import { previewThreads } from "./sidebarRowPreviewThreads";
 
 const noop = () => {};
 const pickNothing = async () => null;
-const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
+
+/** Composed fixture: two providers the samples alternate between, whatever the machine has set up. */
+const PREVIEW_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map(
+  (
+    [
+      ["codex", "Codex"],
+      ["claudeAgent", "Claude"],
+    ] as const
+  ).map(([id, displayName]) => [
+    id,
+    {
+      instanceId: ProviderInstanceId.make(id),
+      driverKind: ProviderDriverKind.make(id),
+      enabled: true,
+      displayName,
+      accentColor: undefined,
+      acpRegistryAgentId: undefined,
+      acpRegistryIconUrl: undefined,
+      models: [],
+    },
+  ]),
+);
 
 /** The sidebar's default width, so the sample cards wrap and truncate where the sidebar does. */
 const PREVIEW_WIDTH_PX = 280;
@@ -45,16 +64,15 @@ export function SidebarRowPreviewColumn({ layout }: { layout: SidebarRowLayout }
   const t = useT();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const primaryLabel = usePrimaryEnvironment()?.label ?? t("This machine");
-  const providerEntries = useAtomValue(sidebarProviderEntriesAtom);
   const [multiple, setMultiple] = useState(false);
   const [seed, setSeed] = useState<number | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [now] = useState(() => Date.now());
   const environmentId = primaryEnvironmentId ?? ("preview-environment" as EnvironmentId);
-  const entries = providerEntries.get(environmentId) ?? EMPTY_PROVIDER_ENTRIES;
+  const entries = PREVIEW_PROVIDER_ENTRIES;
   const samples = previewThreads({
     environmentId,
-    providerInstanceId: ProviderInstanceId.make(entries.keys().next().value ?? "codex"),
+    providerInstanceIds: [...entries.keys()].map((id) => ProviderInstanceId.make(id)),
     resolve: t,
     now,
     random: seed === null ? null : seededRandom(seed),
