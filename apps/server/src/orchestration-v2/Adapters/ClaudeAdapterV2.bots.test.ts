@@ -93,7 +93,9 @@ const botOptions = (houstonBot: HoustonBotProviderPolicy) =>
     permissionMode: "auto",
     sdkSettings: { autoMemoryEnabled: true, autoDreamEnabled: true, env: { SAMPLE: "1" } },
     houstonBot,
-    botToolCheck: makeClaudeBotToolCheck(houstonBot, new ClaudeBotToolDecisions()),
+    botToolCheck: makeClaudeBotToolCheck(houstonBot, new ClaudeBotToolDecisions(), {
+      configDir: "/workspace/.claude",
+    }),
   });
 
 const preToolUse = (
@@ -158,10 +160,13 @@ describe("a bot thread's tool check", () => {
   const check = (
     policy: HoustonBotProviderPolicy,
     decisions = new ClaudeBotToolDecisions(),
-    options?: { readonly homeDir: string },
+    sources: Partial<Parameters<typeof makeClaudeBotToolCheck>[2]> = {},
   ) => ({
     decisions,
-    hook: makeClaudeBotToolCheck(policy, decisions, options),
+    hook: makeClaudeBotToolCheck(policy, decisions, {
+      configDir: "/workspace/.claude",
+      ...sources,
+    }),
   });
   const run = (hook: ReturnType<typeof makeClaudeBotToolCheck>, input: HookInput) =>
     hook(input, undefined, { signal: new AbortController().signal });
@@ -201,7 +206,7 @@ describe("a bot thread's tool check", () => {
         "---\nname: reader\ndescription: Proof.\n---\nBody\n",
       );
       const { hook } = check(providerPolicy("asked"), undefined, {
-        homeDir: NodePath.join(root, "home"),
+        configDir: NodePath.join(root, "config"),
       });
       const denied = await run(
         hook,
@@ -228,6 +233,95 @@ describe("a bot thread's tool check", () => {
         (unknown as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
           ?.permissionDecision,
         "deny",
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the user scope from the instance config dir, not the host home", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-bot-agent-home-"));
+    const previousHome = process.env["HOME"];
+    const previousProfile = process.env["USERPROFILE"];
+    try {
+      const cwd = NodePath.join(root, "project");
+      const configDir = NodePath.join(root, "config");
+      const hostHome = NodePath.join(root, "host-home");
+      NodeFS.mkdirSync(NodePath.join(configDir, "agents"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(hostHome, ".claude", "agents"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(configDir, "agents", "reviewer.md"),
+        "---\nname: reviewer\ndescription: Proof.\nmemory: user\n---\nBody\n",
+      );
+      const { hook } = check(providerPolicy("asked"), undefined, { configDir });
+      const denied = await run(hook, preToolUse("Agent", { subagent_type: "reviewer" }, { cwd }));
+      assert.strictEqual(
+        (denied as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
+          ?.permissionDecision,
+        "deny",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(configDir, "agents", "reviewer.md"),
+        "---\nname: reviewer\ndescription: Proof.\n---\nBody\n",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(hostHome, ".claude", "agents", "reviewer.md"),
+        "---\nname: reviewer\ndescription: Proof.\nmemory: user\n---\nBody\n",
+      );
+      process.env["HOME"] = hostHome;
+      process.env["USERPROFILE"] = hostHome;
+      assert.deepEqual(
+        await run(hook, preToolUse("Agent", { subagent_type: "reviewer" }, { cwd })),
+        {},
+      );
+    } finally {
+      if (previousHome === undefined) delete process.env["HOME"];
+      else process.env["HOME"] = previousHome;
+      if (previousProfile === undefined) delete process.env["USERPROFILE"];
+      else process.env["USERPROFILE"] = previousProfile;
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads no agent directory before an unattended refusal", async () => {
+    let reads = 0;
+    const { hook } = check(providerPolicy("unattended"), undefined, {
+      readAgentDefinition: () => {
+        reads += 1;
+        return "no-memory";
+      },
+    });
+    const denied = await run(
+      hook,
+      preToolUse("Agent", { subagent_type: "reader" }, { cwd: "/workspace" }),
+    );
+    assert.strictEqual(
+      (denied as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
+        ?.permissionDecision,
+      "deny",
+    );
+    assert.strictEqual(reads, 0);
+  });
+
+  it("lets a clean project definition beat a user definition with memory", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-bot-agent-order-"));
+    try {
+      const cwd = NodePath.join(root, "project");
+      const configDir = NodePath.join(root, "config");
+      NodeFS.mkdirSync(NodePath.join(configDir, "agents"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(cwd, ".claude", "agents"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(configDir, "agents", "reader.md"),
+        "---\nname: reader\ndescription: Proof.\nmemory: user\n---\nBody\n",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(cwd, ".claude", "agents", "reader.md"),
+        "---\nname: reader\ndescription: Proof.\n---\nBody\n",
+      );
+      const { hook } = check(providerPolicy("asked"), undefined, { configDir });
+      assert.deepEqual(
+        await run(hook, preToolUse("Agent", { subagent_type: "reader" }, { cwd })),
+        {},
       );
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });

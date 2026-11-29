@@ -1228,6 +1228,18 @@ const claudeConfigDirOf = (
   homeDirectory: string,
 ) => path.resolve(environment.CLAUDE_CONFIG_DIR ?? path.join(homeDirectory, ".claude"));
 
+/** The system directory Claude Code reads managed settings and managed agents from. */
+const claudeManagedSettingsDirectory = (
+  path: Path.Path,
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+): string =>
+  platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode"
+    : platform === "win32"
+      ? path.join(environment.PROGRAMFILES || "C:\\Program Files", "ClaudeCode")
+      : "/etc/claude-code";
+
 // The SDK reads CLAUDE_CONFIG_DIR from process.env. Isolate custom homes in a
 // worker so concurrent providers keep the server's environment.
 const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
@@ -11905,7 +11917,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : {
                   houstonBot,
-                  botToolCheck: makeClaudeBotToolCheck(houstonBot, botToolDecisions),
+                  botToolCheck: makeClaudeBotToolCheck(houstonBot, botToolDecisions, {
+                    configDir: homePath,
+                    managedSettingsDir: claudeManagedSettingsDirectory(
+                      path,
+                      hostPlatform,
+                      adapterOptions.environment,
+                    ),
+                    additionalDirs: [
+                      ...(turnInput.runtimePolicy.directories ?? []),
+                      ...claudeLaunchArgDirectories(adapterOptions.settings.launchArgs),
+                    ],
+                    ...(adapterOptions.settings.launchArgs.length === 0
+                      ? {}
+                      : { launchArgs: adapterOptions.settings.launchArgs }),
+                  }),
                 }),
           });
           const resolvedTurnCwd = yield* fileSystem

@@ -190,8 +190,8 @@ export function decideToolCall(input: {
   readonly toolInput: unknown;
   /** The server the provider says the tool came from. */
   readonly mcpServer?: { readonly name: string } | undefined;
-  /** What Houston read of the `Agent` type this call names; absent when it names none. */
-  readonly agentDefinition?: BotAgentDefinition | undefined;
+  /** Reads what the `Agent` type this call names has; run only when the tool is decided. */
+  readonly readAgentDefinition?: (() => BotAgentDefinition | undefined) | undefined;
 }): BotToolDecision {
   const { rules, toolName } = input;
   if (input.refusedTools.includes(toolName)) {
@@ -205,12 +205,14 @@ export function decideToolCall(input: {
         ? Reflect.get(input.toolInput, "subagent_type")
         : undefined;
     if (typeof subagentType === "string" && subagentType.trim() !== "") {
-      if (input.agentDefinition === "memory") {
+      // The definition is read only now: a refused name never reaches the filesystem.
+      const agentDefinition = input.readAgentDefinition?.();
+      if (agentDefinition === "memory") {
         return refuse(
           `${subagentType} keeps its own memory, which Houston cannot turn off, so ${toolName} is not available in this bot thread.`,
         );
       }
-      if (input.agentDefinition === "cannot-read") {
+      if (agentDefinition === "cannot-read") {
         return refuse(
           `Houston cannot read ${subagentType}'s definition, so ${toolName} is not available in this bot thread.`,
         );

@@ -4,7 +4,6 @@
 import type { HookCallback, HookInput, SDKMessage, Settings } from "@anthropic-ai/claude-agent-sdk";
 import type { HoustonBotProviderPolicy } from "@houston-app/contracts/houston/bots";
 import { parseCliArgs } from "@houston-app/shared/cliArgs";
-import * as NodeOS from "node:os";
 
 import { decideToolCall } from "../../houston/bots/toolRules.ts";
 import { readClaudeAgentDefinition } from "./claudeAgentMemory.ts";
@@ -101,10 +100,24 @@ export class ClaudeBotToolDecisions {
   }
 }
 
-/** What Houston can read of the agent definition an `Agent` call names, in the thread's project. */
-const claudeAgentDefinition = (
+/** Where a bot thread's `Agent` definitions are read from, in Claude's precedence order. */
+export interface ClaudeBotAgentSources {
+  /** The account's Claude config directory: the CLI's user scope, never the host home. */
+  readonly configDir: string;
+  readonly managedSettingsDir?: string;
+  readonly additionalDirs?: ReadonlyArray<string>;
+  readonly launchArgs?: string;
+  /** Tests replace the filesystem reader to prove a refusal reads nothing. */
+  readonly readAgentDefinition?: (input: {
+    readonly cwd: string;
+    readonly subagentType: string;
+  }) => ReturnType<typeof readClaudeAgentDefinition>;
+}
+
+/** What Houston can read of the agent definition an `Agent` call names, when asked. */
+const claudeAgentDefinitionReader = (
   input: Extract<HookInput, { readonly hook_event_name: "PreToolUse" }>,
-  homeDir: string | undefined,
+  sources: ClaudeBotAgentSources,
 ) => {
   if (input.tool_name !== "Agent" && input.tool_name !== "Task") return undefined;
   const subagentType =
@@ -112,18 +125,29 @@ const claudeAgentDefinition = (
       ? Reflect.get(input.tool_input, "subagent_type")
       : undefined;
   if (typeof subagentType !== "string" || subagentType.trim() === "") return undefined;
-  return readClaudeAgentDefinition({
-    cwd: input.cwd,
-    homeDir: homeDir ?? NodeOS.homedir(),
-    subagentType,
-  });
+  const read = sources.readAgentDefinition;
+  return () =>
+    read === undefined
+      ? readClaudeAgentDefinition({
+          cwd: input.cwd,
+          configDir: sources.configDir,
+          ...(sources.managedSettingsDir === undefined
+            ? {}
+            : { managedSettingsDir: sources.managedSettingsDir }),
+          ...(sources.additionalDirs === undefined
+            ? {}
+            : { additionalDirs: sources.additionalDirs }),
+          ...(sources.launchArgs === undefined ? {} : { launchArgs: sources.launchArgs }),
+          subagentType,
+        })
+      : read({ cwd: input.cwd, subagentType });
 };
 
 /** The blocking PreToolUse check of a bot thread, in the main thread and in subagents. */
 export function makeClaudeBotToolCheck(
   policy: HoustonBotProviderPolicy,
   decisions: ClaudeBotToolDecisions,
-  options?: { readonly homeDir?: string },
+  sources: ClaudeBotAgentSources,
 ): HookCallback {
   return (input) => {
     if (input.hook_event_name !== "PreToolUse") return Promise.resolve({});
@@ -134,7 +158,7 @@ export function makeClaudeBotToolCheck(
       toolName: input.tool_name,
       toolInput: input.tool_input,
       mcpServer: input.mcp_server,
-      agentDefinition: claudeAgentDefinition(input, options?.homeDir),
+      readAgentDefinition: claudeAgentDefinitionReader(input, sources),
     });
     return Promise.resolve(
       decision.allow

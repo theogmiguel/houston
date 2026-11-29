@@ -183,7 +183,7 @@ describe("Agent and an agent definition's own memory", () => {
       rules: asked.rules,
       toolName: "Agent",
       toolInput: { subagent_type: type, prompt: "sample" },
-      ...(definition === undefined ? {} : { agentDefinition: definition }),
+      ...(definition === undefined ? {} : { readAgentDefinition: () => definition }),
     });
 
   it("refuses a type whose definition keeps its own memory, in an asked bot run", () => {
@@ -214,7 +214,7 @@ describe("Agent and an agent definition's own memory", () => {
       rules: asked.rules,
       toolName: "Task",
       toolInput: { subagent_type: "proof-memory" },
-      agentDefinition: "memory",
+      readAgentDefinition: () => "memory",
     });
     assert.isFalse(decision.allow);
   });
