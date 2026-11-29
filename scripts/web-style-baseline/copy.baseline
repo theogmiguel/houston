@@ -4,4 +4,3 @@
 11 apps/web/src/components/settings/DiagnosticsSettings.tsx
 2 apps/web/src/components/settings/SnapShotSettings.tsx
 1 apps/web/src/components/settings/ThemeSearchSection.tsx
-2 apps/web/src/components/sidebar/SidebarThreadRow.tsx

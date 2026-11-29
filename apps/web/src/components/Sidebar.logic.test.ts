@@ -19,9 +19,7 @@ import {
   resolveSidebarSweepKeys,
   resolveSidebarThreadStatus,
   resolveThreadStatusPill,
-  resolveWorkingStartedAt,
   searchSidebarThreads,
-  shouldRecedeSidebarThread,
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
   planSidebarThreadDrop,
@@ -297,15 +295,6 @@ describe("resolveSidebarThreadStatus", () => {
     expect(
       resolveSidebarThreadStatus({ ...idle, runtime: { ...limited, status: "completed" } }),
     ).toBe("ready");
-    expect(
-      shouldRecedeSidebarThread({
-        status: "limited",
-        isUnread: false,
-        isWoke: false,
-        isActive: false,
-        isSelected: false,
-      }),
-    ).toBe(false);
   });
 
   it("reports worktree setup as preparing, and failed only while the latest run failed", () => {
@@ -371,7 +360,7 @@ describe("searchSidebarThreads", () => {
   });
 });
 
-describe("resolveWorkingStartedAt", () => {
+describe("deriveActiveWorkStartedAt", () => {
   const runtime = {
     status: "running" as const,
     providerName: "Codex",
@@ -380,15 +369,6 @@ describe("resolveWorkingStartedAt", () => {
     lastError: null,
     updatedAt: "2026-03-09T10:02:00.000Z",
   };
-
-  it("does not invent a start from activity updates when the newest run completed", () => {
-    expect(
-      resolveWorkingStartedAt({
-        latestRun: makeLatestRun(),
-        runtime,
-      }),
-    ).toBeNull();
-  });
 
   it.each(["queued", "cancelled"] as const)(
     "shares the detail timer when a newer run is %s",
@@ -403,9 +383,6 @@ describe("resolveWorkingStartedAt", () => {
       };
       for (const updatedAt of ["2026-03-09T10:30:00.000Z", "2026-03-09T10:50:00.000Z"]) {
         const activeRuntime = { ...runtime, updatedAt, activityStartedAt };
-        expect(resolveWorkingStartedAt({ latestRun, runtime: activeRuntime })).toBe(
-          activityStartedAt,
-        );
         expect(deriveActiveWorkStartedAt(latestRun, activeRuntime, updatedAt)).toBe(
           activityStartedAt,
         );
@@ -981,15 +958,6 @@ describe("unseen completion with background work", () => {
 
     expect(isUnread).toBe(true);
     expect(status).toBe(expected.status);
-    expect(
-      shouldRecedeSidebarThread({
-        status,
-        isUnread,
-        isWoke: false,
-        isActive: false,
-        isSelected: false,
-      }),
-    ).toBe(expected.receded);
     expect(isSidebarThreadWorking(thread)).toBe(expected.receded);
     expect(resolveThreadStatusPill({ thread })).toMatchObject({ label: expected.pill });
   });
