@@ -8,6 +8,7 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
 import { ThreadCard } from "./ThreadCard";
+import type { SidebarProviderEntry } from "./SidebarProviderStack";
 import { resolveSidebarRowLayout } from "../../threads/sidebarRowLayout";
 import { SidebarRowPreviewContext } from "./sidebarRowLayoutContext";
 
@@ -64,6 +65,8 @@ function thread(overrides: Partial<EnvironmentThreadShell> = {}): EnvironmentThr
     issues: [],
     tags: ["alpha"],
     providerInstanceId: "claude",
+    providerInstanceHistory: [],
+    modelSelection: { instanceId: "claude", model: "fixture" },
     snoozedUntil: null,
     settledOverride: null,
     archivedAt: null,
@@ -85,14 +88,35 @@ function thread(overrides: Partial<EnvironmentThreadShell> = {}): EnvironmentThr
   } as EnvironmentThreadShell;
 }
 
-function card(value: EnvironmentThreadShell, runningSubagents = 0) {
+/** Composed fixture: the provider entry a thread's `providerInstanceId` resolves to. */
+const PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map([
+  [
+    "claude",
+    {
+      instanceId: "claude",
+      driverKind: "claudeAgent",
+      enabled: true,
+      displayName: "Claude",
+      accentColor: undefined,
+      acpRegistryAgentId: undefined,
+      acpRegistryIconUrl: undefined,
+      models: [],
+    } as unknown as SidebarProviderEntry,
+  ],
+]);
+
+function card(
+  value: EnvironmentThreadShell,
+  runningSubagents = 0,
+  providerEntries: ReadonlyMap<string, SidebarProviderEntry> = PROVIDER_ENTRIES,
+) {
   return (
     <TooltipProvider delay={0}>
       <ThreadCard
         workspaceId="ws-a"
         thread={value}
         query=""
-        providerEntries={new Map()}
+        providerEntries={providerEntries}
         nowIso="2026-01-01T00:00:00.000Z"
         focused={false}
         selected={false}
@@ -324,5 +348,92 @@ describe("ThreadCard layout", () => {
     );
     await expect.element(screen.getByRole("img", { name: "2 linked issues" })).toBeVisible();
     await expect.element(screen.getByText("Studio Mac")).toBeVisible();
+  });
+
+  it("leaves no empty provider slot when the item is hidden or the provider is unknown", async () => {
+    useLayout({
+      top: ["projectName", "spacer", "time"],
+      middle: ["title"],
+      bottom: ["branch", "spacer"],
+      hidden: ["agents"],
+      keep: [],
+    });
+    await using hidden = await render(card(thread()));
+    expect(hidden.container.querySelector("[data-thread-provider-mark]")).toBeNull();
+    await hidden[Symbol.asyncDispose]();
+
+    useLayout({
+      top: ["projectName", "spacer", "time"],
+      middle: ["title"],
+      bottom: ["branch", "spacer", "agents"],
+      hidden: [],
+      keep: [],
+    });
+    await using unknown = await render(card(thread(), 0, new Map()));
+    expect(unknown.container.querySelector("[data-thread-provider-mark]")).toBeNull();
+  });
+
+  it("keeps provider marks in one column whatever else the bottom line carries", async () => {
+    useLayout({
+      top: ["projectName", "spacer", "time"],
+      middle: ["title"],
+      bottom: ["branch", "tags", "spacer", "agents"],
+      hidden: ["pullRequest", "issues", "terminals", "subagents", "environment"],
+      keep: ["middle", "bottom"],
+    });
+    await page.viewport(1024, 768);
+    await using screen = await render(
+      <div style={{ width: 280 }}>
+        {card(thread({ id: "thread-a" } as never))}
+        {card(thread({ id: "thread-b", tags: [], pullRequests: [] } as never))}
+      </div>,
+    );
+    const marks = [...screen.container.querySelectorAll("[data-thread-provider-mark]")];
+    expect(marks).toHaveLength(2);
+    expect(marks[0]!.getBoundingClientRect().right).toBeCloseTo(
+      marks[1]!.getBoundingClientRect().right,
+      1,
+    );
+    expect(marks[0]!.getBoundingClientRect().width).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["Same height", ["middle", "bottom"]],
+    ["Fit each thread", []],
+  ])("keeps the gap between cards when a title wraps (%s)", async (_mode, keep) => {
+    const long = "A very long thread title that wraps onto a second and a third line ".repeat(2);
+    useLayout({
+      top: ["projectName", "spacer", "time"],
+      middle: ["title:wrap"],
+      bottom: ["branch", "spacer", "agents"],
+      hidden: [],
+      keep,
+    });
+    await page.viewport(1024, 768);
+    await using screen = await render(
+      <div style={{ width: 280, display: "flex", flexDirection: "column", gap: 2 }}>
+        {card(thread({ id: "thread-a", title: "Short" } as never))}
+        {card(thread({ id: "thread-b", title: long } as never))}
+        {card(thread({ id: "thread-c", title: "Short again" } as never))}
+        {card(thread({ id: "thread-d", title: long } as never))}
+        {card(thread({ id: "thread-e", title: "Last" } as never))}
+      </div>,
+    );
+    const rows = [...screen.container.querySelectorAll<HTMLElement>("[data-thread-row]")].map(
+      (row) => row.getBoundingClientRect(),
+    );
+    expect(rows).toHaveLength(5);
+    const gaps = rows.slice(1).map((rect, index) => rect.top - rows[index]!.bottom);
+    for (const gap of gaps) expect(gap).toBeCloseTo(2, 1);
+    expect(rows[1]!.height).toBeGreaterThan(rows[0]!.height);
+    // Every card keeps its outer padding: its content never spills past the card's own box.
+    for (const row of screen.container.querySelectorAll<HTMLElement>("[data-thread-row]")) {
+      const frame = row.getBoundingClientRect();
+      const lines = row.querySelectorAll<HTMLElement>("[data-thread-line]");
+      const first = lines[0]!.getBoundingClientRect();
+      const last = lines[lines.length - 1]!.getBoundingClientRect();
+      expect(first.top - frame.top).toBeGreaterThanOrEqual(10);
+      expect(frame.bottom - last.bottom).toBeGreaterThanOrEqual(10);
+    }
   });
 });

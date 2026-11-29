@@ -166,7 +166,16 @@ describe("ThreadCard title against the trailing time and actions", () => {
 
   it("gives a resting row's title the full width of its line and its time the row's edge", async () => {
     await using screen = await render(
-      <div style={{ width: 320 }}>{card(thread({ title: LONG_TITLE }), { timeLabel: "3d" })}</div>,
+      <div style={{ width: 320 }}>
+        {card(
+          thread({
+            title: LONG_TITLE,
+            providerInstanceHistory: [],
+            modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },
+          } as never),
+          { timeLabel: "3d", providerEntries: PROVIDERS },
+        )}
+      </div>,
     );
     const row = rowOf(screen.container);
     const time = screen.getByText("3d").element();
