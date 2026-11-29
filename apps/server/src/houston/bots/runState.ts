@@ -79,13 +79,18 @@ const stopReason = (read: BotRunRead, latest: RunRead): string => {
 export const deriveBotRunState = (read: BotRunRead): DerivedBotRunState => {
   if (read.thread.deleted) return { state: "stopped", reason: "the thread was deleted" };
   if (read.thread.archived) return { state: "stopped", reason: "the thread was archived" };
+  const latest = latestRunOf(read.runs);
+  // Houston's recorded stop explains the completed turn it names, even when that turn had
+  // left background work running; without a stop, the pending work keeps the run running.
+  const stoppedCompleted =
+    read.stop !== null && latest?.status === "completed" && read.stop.runId === latest.id;
   const live = read.runs.some(
     (run) => LIVE.has(run.status) || (run.status === "queued" && run.queueHeld !== true),
   );
   if (live && read.kind === "asked" && read.thread.pendingRuntimeRequest) {
     return { state: "waiting", reason: null };
   }
-  if (live || read.thread.pendingBackground || read.continuationPending) {
+  if (!stoppedCompleted && (live || read.thread.pendingBackground || read.continuationPending)) {
     return { state: "running", reason: null };
   }
   const held = read.runs.some((run) => run.status === "queued" && run.queueHeld === true);
@@ -99,7 +104,6 @@ export const deriveBotRunState = (read: BotRunRead): DerivedBotRunState => {
               : `${derived.reason}; a message is waiting`,
         }
       : derived;
-  const latest = latestRunOf(read.runs);
   if (latest === undefined) {
     const rolledBack = read.runs.some((run) => run.status === "rolled_back");
     return withHeld({
@@ -109,6 +113,9 @@ export const deriveBotRunState = (read: BotRunRead): DerivedBotRunState => {
   }
   switch (latest.status) {
     case "completed":
+      if (stoppedCompleted && read.stop !== null) {
+        return withHeld({ state: "stopped", reason: read.stop.reason });
+      }
       return withHeld({ state: "finished", reason: "no result handed back" });
     case "failed":
       return withHeld({

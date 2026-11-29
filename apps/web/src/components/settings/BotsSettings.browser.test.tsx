@@ -63,6 +63,19 @@ const revisions = [
 
 const runs = [
   {
+    id: "run-3",
+    botId: "bot-1",
+    botName: "Digest writer",
+    kind: "unattended",
+    projectId: "project-api",
+    threadId: "bot-run-3",
+    revisionN: 2,
+    state: "stopped",
+    reason: "Labs ▸ Bots was turned off",
+    startedAt: "2026-01-03T10:00:00.000Z",
+    endedAt: "2026-01-03T10:01:00.000Z",
+  },
+  {
     id: "run-2",
     botId: "bot-1",
     botName: "Digest writer",
@@ -206,6 +219,8 @@ it("lists a bot, its history, a difference and how its last runs ended", async (
   expect(screen.container.textContent).toContain("Finished");
   expect(screen.container.textContent).toContain("Failed");
   expect(screen.container.textContent).toContain("no result handed back");
+  expect(screen.container.textContent).toContain("Stopped");
+  expect(screen.container.textContent).toContain("Stopped · Labs ▸ Bots was turned off");
   const difference = screen.container.querySelector<HTMLElement>(
     '[aria-label="Instructions difference"]',
   );

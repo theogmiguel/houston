@@ -215,6 +215,23 @@ describe("the state of a bot run, read from its thread", () => {
       );
     });
 
+    it("a completed latest turn that left background work stops with the stored reason", () => {
+      const beforeStop = read({
+        runs: [run(1, "completed")],
+        thread: thread({ pendingBackground: true }),
+      });
+      assert.deepEqual(deriveBotRunState(beforeStop), { state: "running", reason: null });
+      // Labs ▸ Bots off stopped the pending work and stored the reason for the latest run.
+      const stoppedWithBackground = read({
+        runs: [run(1, "completed")],
+        stop: { runId: "run-1", reason: "Labs ▸ Bots was turned off" },
+      });
+      assert.deepEqual(deriveBotRunState(stoppedWithBackground), {
+        state: "stopped",
+        reason: "Labs ▸ Bots was turned off",
+      });
+    });
+
     it("a reason recorded for an older thread run does not explain a later one", () => {
       assert.deepEqual(
         stopped({
