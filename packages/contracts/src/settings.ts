@@ -571,7 +571,13 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarGridSortOrder: SidebarGridSortOrder.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_GRID_SORT_ORDER)),
   ),
-  // What the sidebar's thread rows show under the title.
+  // Sidebar thread row item ids per line ("top", "middle", "bottom", "hidden") and a "keep" list of
+  // lines held when empty. Ids missing from every line use the client's default line, so new items
+  // appear and unknown ids survive a downgrade. Empty means the default layout.
+  sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  // Retired by sidebarRowLayout. Still decoded, and read as hidden items until a layout is saved.
   sidebarRowShowBranch: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   sidebarRowShowPullRequest: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   sidebarRowShowSubagents: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -2184,6 +2190,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarGridThreadSortOrder: Schema.optionalKey(SidebarGridThreadSortOrder),
   sidebarGridSortOrder: Schema.optionalKey(SidebarGridSortOrder),
+  sidebarRowLayout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   sidebarRowShowBranch: Schema.optionalKey(Schema.Boolean),
   sidebarRowShowPullRequest: Schema.optionalKey(Schema.Boolean),
   sidebarRowShowSubagents: Schema.optionalKey(Schema.Boolean),
