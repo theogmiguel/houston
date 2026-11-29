@@ -39,7 +39,7 @@ export const ROW_EDITOR_SKETCH_BAR_CLS = "h-1 rounded-full";
 
 /** The box the sample cards scroll in. */
 export const ROW_EDITOR_PREVIEW_BOX_CLS =
-  "flex max-h-96 justify-center overflow-y-auto overscroll-contain rounded-(--r-group) border border-border bg-(--content) px-4 py-3";
+  "flex max-h-48 sm:max-h-96 justify-center overflow-y-auto overscroll-contain rounded-(--r-group) border border-border bg-(--content) px-4 py-3";
 
 export const ROW_EDITOR_CHIP_FACE_CLS =
   "inline-flex h-7 max-w-56 min-w-0 items-center gap-1.5 ps-1 pe-2 text-xs";
