@@ -298,6 +298,7 @@
 24 apps/web/src/components/pullRequest/ThreadPullRequestsPanel.tsx
 8 apps/web/src/components/PullRequestContextDetails.tsx
 18 apps/web/src/components/PullRequestThreadDialog.tsx
+2 apps/web/src/components/quickComposer/QuickComposerView.tsx
 7 apps/web/src/components/QuitHoldOverlay.tsx
 1 apps/web/src/components/RightPanelSheet.tsx
 44 apps/web/src/components/RightPanelTabs.tsx
@@ -317,6 +318,14 @@
 1 apps/web/src/components/settings/ArchivedThreadsPanel.tsx
 128 apps/web/src/components/settings/AuthorizedClientsSettings.tsx
 25 apps/web/src/components/settings/BackgroundActivitySettings.tsx
+2 apps/web/src/components/settings/bots/BotAccountFields.tsx
+52 apps/web/src/components/settings/bots/BotEditor.tsx
+16 apps/web/src/components/settings/bots/BotInstructions.tsx
+14 apps/web/src/components/settings/bots/BotRuns.tsx
+15 apps/web/src/components/settings/bots/BotsList.tsx
+2 apps/web/src/components/settings/bots/LabsBotsRow.tsx
+2 apps/web/src/components/settings/bots/shared.tsx
+14 apps/web/src/components/settings/BotsSettings.tsx
 50 apps/web/src/components/settings/BrowserImportWizard.tsx
 30 apps/web/src/components/settings/CaptureShortcutConfig.tsx
 11 apps/web/src/components/settings/ChatGptAccountPicker.tsx

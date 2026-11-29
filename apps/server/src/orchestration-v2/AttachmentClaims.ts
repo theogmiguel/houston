@@ -26,7 +26,7 @@ export class AttachmentClaimError extends Schema.TaggedError<AttachmentClaimErro
 ) {}
 
 export const validateAttachmentLimits = Effect.fn("AttachmentClaims.validateAttachmentLimits")(
-  function* (attachments: ReadonlyArray<ChatAttachment>) {
+  function* (attachments: ReadonlyArray<Pick<ChatAttachment, "type" | "mimeType" | "sizeBytes">>) {
     const error = getProviderAttachmentLimitError(attachments);
     if (error) return yield* new AttachmentClaimError({ message: error });
   },

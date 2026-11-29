@@ -52,11 +52,14 @@ import { scrollToSettingsTarget } from "./settingsLayout";
 import {
   searchSettings,
   revealSettingsSearchTarget,
-  SETTINGS_NAV_GROUPS,
   SETTINGS_SECTION_LABELS,
   type SettingsPath,
   type SettingsSearchItem,
 } from "./settingsSearch";
+import { settingsNavGroupsFor } from "./botsSettings.logic";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
+import { DEFAULT_SERVER_SETTINGS } from "@houston-app/contracts/settings";
+import { useMergedSettings } from "../../hooks/useSettings";
 import { useAvailableSettingsSearchItems } from "./useAvailableSettingsSearchItems";
 import { validateSettingsScopeSearch } from "./settingsScope";
 import { useSettingsSectionNavigation } from "./useSettingsSectionNavigation";
@@ -82,6 +85,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/voice": MicIcon,
   "/settings/appearance": PaletteIcon,
   "/settings/chat": MessageSquareTextIcon,
+  "/settings/bots": BotIcon,
   "/settings/diffs": GitCompareArrowsIcon,
   "/settings/projects": FolderIcon,
   "/settings/keybindings": KeyboardIcon,
@@ -141,7 +145,13 @@ export function SettingsSidebarNav({
   const currentSearch = useLocation({ select: (location) => location.search });
   const scopeSearch = validateSettingsScopeSearch(currentSearch);
   const activePath = SETTINGS_DETAIL_PAGE_PARENTS[pathname] ?? pathname;
-  const navPaths = SETTINGS_NAV_GROUPS.flatMap((group) => group.paths);
+  const optionalScope = useOptionalSettingsScope();
+  const botsEnabled = useMergedSettings(
+    optionalScope?.target?.settings ?? DEFAULT_SERVER_SETTINGS,
+    (settings) => settings.botsEnabled,
+  );
+  const navGroups = settingsNavGroupsFor(botsEnabled);
+  const navPaths = navGroups.flatMap((group) => group.paths);
   const sectionNavigation = useSettingsSectionNavigation(
     navPaths.find((to) => activePath === to || activePath.startsWith(`${to}/`)) ??
       navPaths[0] ??
@@ -409,7 +419,7 @@ export function SettingsSidebarNav({
                   aria-label={t("Settings sections")}
                   className="flex flex-col gap-2.5"
                 >
-                  {SETTINGS_NAV_GROUPS.map((group, index) => (
+                  {navGroups.map((group, index) => (
                     <div
                       key={group.heading ?? index}
                       role="group"

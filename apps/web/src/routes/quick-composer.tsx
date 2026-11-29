@@ -7,12 +7,14 @@ import { deriveThreadTitleSeed } from "@houston-app/client-runtime/operations";
 import { useAtomValue } from "@effect/atom-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { readFileAsDataUrl } from "../lib/imageCompression";
-import { newMessageId, newThreadId } from "../lib/utils";
+import { newMessageId, newThreadId, randomUUID } from "../lib/utils";
 import { environmentServerConfigsAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
+import { botEnvironment, useBotsOfEnvironments } from "../state/bots";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useProjects } from "../state/entities";
 import {
+  quickComposerBotOptions,
   quickComposerProjectKey,
   resolveQuickComposerStart,
   type QuickComposerProjectOption,
@@ -29,6 +31,9 @@ function QuickComposerRoute() {
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
+  const askBot = useOrchestrationCommand(botEnvironment.ask, {
+    reportFailure: false,
+  });
   const options: ReadonlyArray<QuickComposerProjectOption> = projects
     .toSorted((left, right) => left.title.localeCompare(right.title))
     .map((project) => ({
@@ -37,13 +42,53 @@ function QuickComposerRoute() {
       projectId: project.id,
       title: project.title,
     }));
+  const environmentIds = [...new Set(options.map((option) => option.environmentId))];
+  const bots = quickComposerBotOptions({
+    bots: useBotsOfEnvironments(environmentIds),
+    projects: options,
+  });
 
   return (
     <QuickComposerView
       projects={options}
+      bots={bots}
       initialProjectKey={options[0]?.key ?? null}
       onClose={closeQuickComposer}
-      onSubmit={async ({ project, prompt, images }) => {
+      onSubmit={async ({ project, bot, prompt, images }) => {
+        const attachments: UploadChatImageAttachment[] = [];
+        for (const image of images) {
+          attachments.push({
+            id: image.id,
+            type: "image",
+            name: image.name,
+            mimeType: image.mimeType,
+            sizeBytes: image.sizeBytes,
+            dataUrl: await readFileAsDataUrl(image.file),
+          });
+        }
+        if (bot !== null) {
+          const result = await askBot({
+            environmentId: project.environmentId,
+            input: {
+              requestId: randomUUID(),
+              botId: bot.id,
+              projectId: project.projectId,
+              ownerText: prompt,
+              attachments,
+            },
+          });
+          if (result._tag === "Failure") {
+            if (isAtomCommandInterrupted(result)) {
+              return { ok: false, message: "Starting the bot was interrupted." };
+            }
+            const cause = squashAtomCommandFailure(result);
+            return {
+              ok: false,
+              message: cause instanceof Error ? cause.message : "Houston could not start the bot.",
+            };
+          }
+          return { ok: true };
+        }
         const config = serverConfigs.get(project.environmentId);
         if (config === undefined) {
           return {
@@ -65,18 +110,6 @@ function QuickComposerRoute() {
           now: Date.now(),
         });
         if (!start.ok) return start;
-
-        const attachments: UploadChatImageAttachment[] = [];
-        for (const image of images) {
-          attachments.push({
-            id: image.id,
-            type: "image",
-            name: image.name,
-            mimeType: image.mimeType,
-            sizeBytes: image.sizeBytes,
-            dataUrl: await readFileAsDataUrl(image.file),
-          });
-        }
 
         const createdAt = new Date().toISOString();
         const threadId = newThreadId();

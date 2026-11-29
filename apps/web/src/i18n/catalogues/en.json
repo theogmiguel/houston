@@ -1277,5 +1277,8 @@
   "Could not start held items": "Could not start held items",
   "1 automatic start waits (overdue)": "1 automatic start waits (overdue)",
   "{count} automatic starts wait (overdue)": "{count} automatic starts wait (overdue)",
-  "{percent}% left": "{percent}% left"
+  "{percent}% left": "{percent}% left",
+  "Bot": "Bot",
+  "No bot": "No bot",
+  "Bots": "Bots"
 }
