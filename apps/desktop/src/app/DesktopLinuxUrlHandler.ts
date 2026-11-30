@@ -108,6 +108,17 @@ export function shouldRegisterUrlHandler(input: {
   return input.platform === "linux" && !input.isDevelopment && input.channel === null;
 }
 
+/**
+ * A named channel started without a development server takes the installed app's entry name,
+ * so writing the entry would point the installed app's launcher at that channel's binary.
+ */
+export function ownsLinuxDesktopEntry(input: {
+  readonly isDevelopment: boolean;
+  readonly channel: string | null;
+}): boolean {
+  return input.isDevelopment || input.channel === null;
+}
+
 function linuxThemeIconNames(desktopEntryName: string): readonly string[] {
   const appId = desktopEntryName.replace(/\.desktop$/u, "");
   return [...new Set([appId.toLowerCase(), appId])];

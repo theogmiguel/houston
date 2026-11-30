@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  ownsLinuxDesktopEntry,
   renderUrlHandlerDesktopEntry,
   shouldRegisterUrlHandler,
 } from "./DesktopLinuxUrlHandler.ts";
@@ -19,6 +20,12 @@ describe("URL scheme registration", () => {
     assert.isFalse(
       shouldRegisterUrlHandler({ platform: "win32", isDevelopment: false, channel: null }),
     );
+  });
+
+  it("lets a named channel leave the installed app's desktop entry alone", () => {
+    assert.isTrue(ownsLinuxDesktopEntry({ isDevelopment: false, channel: null }));
+    assert.isTrue(ownsLinuxDesktopEntry({ isDevelopment: true, channel: "dev" }));
+    assert.isFalse(ownsLinuxDesktopEntry({ isDevelopment: false, channel: "dev" }));
   });
 
   it("registers the release scheme and desktop entry", () => {
