@@ -31,16 +31,13 @@ it.each(THEME_CSS_HOOKS.map((hook) => hook.selector))(
   },
 );
 
-// The sidebar draws a thread as a list row, a folder row, or a card, from two components.
-it.each(["components/sidebar/SidebarThreadRow.tsx", "components/sidebar/ThreadCard.tsx"])(
-  "%s marks the thread row it paints",
-  (file) => {
-    const text = NodeFS.readFileSync(NodePath.join(sourceDirectory, file), "utf8");
-    expect(text, `${file} paints a thread row without data-thread-row`).toMatch(
-      /(?<![\w-])data-thread-row(?![\w-])/,
-    );
-  },
-);
+// The sidebar draws every thread as a card, from one component.
+it.each(["components/sidebar/ThreadCard.tsx"])("%s marks the thread row it paints", (file) => {
+  const text = NodeFS.readFileSync(NodePath.join(sourceDirectory, file), "utf8");
+  expect(text, `${file} paints a thread row without data-thread-row`).toMatch(
+    /(?<![\w-])data-thread-row(?![\w-])/,
+  );
+});
 
 // Theme CSS finds the selected tab as [data-layout-pane-tab][aria-selected="true"].
 it("the pane tab says whether it is selected", () => {
