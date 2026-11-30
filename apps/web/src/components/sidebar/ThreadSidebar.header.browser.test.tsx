@@ -299,6 +299,7 @@ describe("Workspaces header", () => {
             options={options}
             onChange={() => {}}
             onReset={() => {}}
+            onCustomizeRows={() => {}}
             onNewWorkspace={onNewWorkspace}
           />
         </div>
@@ -331,6 +332,7 @@ describe("Workspaces header", () => {
           options={options}
           onChange={() => {}}
           onReset={() => {}}
+          onCustomizeRows={() => {}}
           onNewWorkspace={() => {}}
         />
       </TooltipProvider>,

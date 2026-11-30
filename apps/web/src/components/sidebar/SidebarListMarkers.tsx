@@ -10,7 +10,6 @@ import {
   type SidebarListMarker,
 } from "../Sidebar.logic";
 import { MOTION_FEEDBACK } from "../ui/motion-recipes";
-import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
 function SortableSidebarMarker(props: {
   marker: SidebarListMarker;
@@ -46,6 +45,10 @@ function SortableSidebarMarker(props: {
     </li>
   );
 }
+
+// useSortable memoizes on its `disabled` object, so a fresh one per render
+// re-renders every marker on each sidebar update.
+const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
 
 export function SidebarSectionPlaceholder(props: {
   marker: "active-placeholder" | "settled-placeholder";

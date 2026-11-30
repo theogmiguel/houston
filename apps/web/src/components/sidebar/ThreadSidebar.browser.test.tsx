@@ -9,7 +9,7 @@ import { act, fakeTimers, render, type Screen } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
 import type { ThreadActionMenuWorkspaceInput } from "../../hooks/useThreadActionMenu";
 import { ThreadCard } from "./ThreadCard";
-import type { SidebarProviderEntry } from "./SidebarThreadRow";
+import type { SidebarProviderEntry } from "./SidebarProviderStack";
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),

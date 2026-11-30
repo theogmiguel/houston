@@ -191,9 +191,6 @@ export function SidebarSectionHeaderRow({
 
 export interface SidebarMenuOptions {
   readonly threadSort: SidebarGridThreadSortOrder;
-  readonly showBranch: boolean;
-  readonly showPullRequest: boolean;
-  readonly showSubagents: boolean;
   readonly showNeedsYou: boolean;
 }
 
@@ -220,17 +217,20 @@ function OptionRadioItem({ value, label }: { value: string; label: string }) {
   );
 }
 
-/** The Workspaces heading's Sidebar options: how the rail sorts and what each thread row shows. */
+/** The Workspaces heading's Sidebar options: how the rail sorts, plus the editor for what each thread row shows. */
 export function SidebarOptionsMenu({
   options,
   onChange,
   onReset,
+  onCustomizeRows,
   onNewWorkspace,
   toolbar = false,
 }: {
   options: SidebarMenuOptions;
   onChange: (patch: Partial<SidebarMenuOptions>) => void;
   onReset: () => void;
+  /** Opens the editor for what each thread row shows and where. */
+  onCustomizeRows: () => void;
   /** Adds "New workspace" at the top of the menu. */
   onNewWorkspace?: () => void;
   /** The button sits in the rail's search row, as tall as the field, instead of a section header. */
@@ -281,27 +281,10 @@ export function SidebarOptionsMenu({
           </MenuRadioGroup>
         </MenuGroup>
         <MenuSeparator />
-        <MenuGroup>
-          <MenuGroupLabel>Rows show</MenuGroupLabel>
-          <MenuCheckboxItem
-            checked={options.showBranch}
-            onCheckedChange={(checked) => onChange({ showBranch: checked })}
-          >
-            Branch
-          </MenuCheckboxItem>
-          <MenuCheckboxItem
-            checked={options.showPullRequest}
-            onCheckedChange={(checked) => onChange({ showPullRequest: checked })}
-          >
-            Pull request and checks
-          </MenuCheckboxItem>
-          <MenuCheckboxItem
-            checked={options.showSubagents}
-            onCheckedChange={(checked) => onChange({ showSubagents: checked })}
-          >
-            Subagents
-          </MenuCheckboxItem>
-        </MenuGroup>
+        <MenuItem onClick={onCustomizeRows}>
+          <span className="w-4 shrink-0" aria-hidden />
+          Customize rows…
+        </MenuItem>
         <MenuSeparator />
         <MenuGroup>
           <MenuGroupLabel>Sections</MenuGroupLabel>
@@ -328,9 +311,9 @@ export const SIDEBAR_SEARCH_MARK_CLS = "rounded-(--r-badge) bg-(--warn-wash) px-
 /** Numbers and times on a row keep a steady width as they tick. */
 export const SIDEBAR_TABULAR_CLS = "tabular-nums";
 
-/** A thread card: 76px tall, 10px above and below its three lines, 12px at its ends. */
+/** A thread card: 10px above and below its lines, 12px at its ends. */
 export const SIDEBAR_THREAD_ROW_CLS =
-  "group/th relative flex h-19 w-full cursor-pointer items-center gap-2 rounded-(--r-group) py-2.5 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "group/th relative flex w-full cursor-pointer items-center gap-2 rounded-(--r-group) py-2.5 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** The row's frame with its drag, file-drop and surface states. */
 export function sidebarThreadRowCls(state: {
@@ -339,6 +322,8 @@ export function sidebarThreadRowCls(state: {
   readonly selected: boolean;
   readonly highlighted: boolean;
   readonly active: boolean;
+  /** Cards of one height keep the 76px of three lines; a card that fits its thread does not. */
+  readonly sameHeight: boolean;
 }): string {
   const surface = state.selected
     ? "selected"
@@ -349,6 +334,7 @@ export function sidebarThreadRowCls(state: {
         : "rest";
   return cn(
     SIDEBAR_THREAD_ROW_CLS,
+    state.sameHeight && "min-h-19",
     state.dragging && "opacity-50",
     state.fileDropOver && "bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset",
     SIDEBAR_ROW_SURFACE_CLS[surface],

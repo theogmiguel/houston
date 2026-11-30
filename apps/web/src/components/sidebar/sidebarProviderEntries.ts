@@ -3,7 +3,7 @@ import { Atom } from "effect/reactivity";
 
 import { deriveProviderEntriesByEnvironment } from "../../providerInstances";
 import { environmentPresentations } from "../../state/presentation";
-import type { SidebarProviderEntry } from "./SidebarThreadRow";
+import type { SidebarProviderEntry } from "./SidebarProviderStack";
 
 function sameSidebarProviderEntries(
   left: ReadonlyMap<string, SidebarProviderEntry>,

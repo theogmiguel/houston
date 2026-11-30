@@ -213,8 +213,8 @@ opens the project picker: the projects scroll and filter as you type, and **Add 
 
 The **Workspaces** header carries **Filter by project**, the **Hidden workspaces** menu and
 **New workspace**.
-**View options** sorts threads (**Workspace order**, **Last activity** or **Created**), chooses
-what rows show and holds **New workspace**. A workspace's menu offers
+**View options** sorts threads (**Workspace order**, **Last activity** or **Created**), opens
+**Customize rows…** and holds **New workspace**. A workspace's menu offers
 **New thread**, **Rename workspace** (`F2`), **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
@@ -239,6 +239,15 @@ threads waiting on you from every workspace: input and approval requests first, 
 and threads that came back. Those threads leave their groups while the rail is not searching. The setting is off by default
 on desktop and on by default in a phone-width browser; a saved choice wins on either. The
 section is hidden when nothing is waiting.
+
+**Customize rows…** (or **Settings ▸ Appearance ▸ Sidebar thread rows ▸ Customize**) chooses what
+each thread card shows and on which line. Drag items between the **Top**, **Middle** and
+**Bottom** lines, or into **Hidden**; with the keyboard, use the arrow keys or an item's
+**Move to** menu. An item's menu switches its form, such as a wrapping title or a compact
+branch. **Spacer** pushes the items after it to the end of the line. The preview uses the real
+card; **Row height** keeps every card the same height or lets each fit its thread. The time
+cell carries the hover actions and follows the time, and a thread with a draft keeps its draft
+mark on the bottom line. **Reset** restores the default layout. The title cannot be hidden.
 
 Click a row's body to open its answer block under the row; the title still opens the thread.
 A question shows one button per option and **Reply…** for free text, an approval shows the

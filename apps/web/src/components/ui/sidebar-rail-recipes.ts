@@ -40,6 +40,9 @@ export const ROW_BACK_DISMISS_CLS = `cursor-pointer rounded-(--r-badge) outline-
 export const ROW_SCROLL_MARGIN_CLS = "scroll-mt-9 scroll-mb-8";
 
 /** A thread row's title: 14px medium on the first line. */
+/** A title that wraps onto as many lines as it needs instead of truncating. */
+export const ROW_TITLE_WRAP_CLS = "min-w-0 flex-1 break-words";
+
 export const ROW_TITLE_TEXT_CLS = "text-sm leading-5 font-medium text-foreground";
 
 /** An icon-only shortcut of the rail's shortcut row: a 16px icon in a 28px-tall button. */

@@ -9,7 +9,7 @@ import { ProviderDriverKind } from "@houston-app/contracts";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
-import type { SidebarProviderEntry } from "./SidebarThreadRow";
+import type { SidebarProviderEntry } from "./SidebarProviderStack";
 import { ThreadCard } from "./ThreadCard";
 
 const fixture = vi.hoisted(() => ({
