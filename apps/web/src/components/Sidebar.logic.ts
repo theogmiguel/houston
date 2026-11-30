@@ -1,6 +1,5 @@
 import type { EnvironmentServerConfig } from "@houston-app/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@houston-app/client-runtime/environment";
-import { resolveThreadWorkingStartedAt } from "@houston-app/client-runtime/state/models";
 import { isShownUnderParent } from "@houston-app/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@houston-app/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@houston-app/shared/threadPullRequests";
@@ -105,30 +104,6 @@ export function useSidebarRowSubscriptionLease(isActive: boolean): {
       });
     },
   };
-}
-
-const fileDragClears = new Set<(active: false) => void>();
-function clearFileDrags() {
-  const clears = [...fileDragClears];
-  fileDragClears.clear();
-  for (const clear of clears) clear(false);
-}
-
-/**
- * A file drag that ends outside every drop target (Escape, or a drop elsewhere)
- * sends no dragleave to the row it last entered, so the window's dragend clears it.
- */
-export function setFileDragActive(setActive: (active: boolean) => void, active: boolean) {
-  setActive(active);
-  if (typeof window === "undefined") return;
-  if (!active) {
-    if (fileDragClears.delete(setActive) && fileDragClears.size === 0) {
-      window.removeEventListener("dragend", clearFileDrags);
-    }
-    return;
-  }
-  if (fileDragClears.size === 0) window.addEventListener("dragend", clearFileDrags, { once: true });
-  fileDragClears.add(setActive);
 }
 
 /**
@@ -836,25 +811,6 @@ export type SidebarThreadStatus =
   | "limited"
   | "ready";
 
-export function shouldRecedeSidebarThread(input: {
-  status: SidebarThreadStatus;
-  isUnread: boolean;
-  isWoke: boolean;
-  isActive: boolean;
-  isSelected: boolean;
-}): boolean {
-  if (input.isActive || input.isSelected || input.status === "input") {
-    return false;
-  }
-  if (input.status === "preparing" || input.status === "working" || input.status === "waiting") {
-    return true;
-  }
-  if (input.status === "ready" || input.status === "approval") {
-    return !input.isUnread && !input.isWoke;
-  }
-  return false;
-}
-
 type SidebarThreadStatusInput = Pick<
   SidebarThreadSummary,
   | "hasPendingApprovals"
@@ -1076,12 +1032,6 @@ export function reduceSidebarProjectScopeMenuState(
     case "project-settings-opened":
       return { open: false, query: "" };
   }
-}
-
-export function resolveWorkingStartedAt(
-  thread: Pick<SidebarThreadSummary, "latestRun" | "runtime">,
-): string | null {
-  return resolveThreadWorkingStartedAt(thread);
 }
 
 export function resolveThreadStatusPill(input: {

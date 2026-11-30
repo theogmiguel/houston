@@ -26,7 +26,7 @@ import {
 import {
   SidebarProviderStack,
   type SidebarProviderEntry,
-} from "../components/sidebar/SidebarThreadRow";
+} from "../components/sidebar/SidebarProviderStack";
 import { type DraftThreadState, useComposerDraftStore } from "../composerDraftStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useProjects, useQuietThreadShells } from "../state/entities";

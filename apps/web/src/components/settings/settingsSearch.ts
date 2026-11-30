@@ -404,6 +404,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "sidebar-row-layout",
+    title: "Sidebar thread rows",
+    to: "/settings/appearance",
+    searchTerms: [
+      "customize sidebar thread card row layout title project branch worktree tags terminals subagents pull request issues provider environment machine time status spacer line height drag hide",
+    ],
+  },
+  {
     id: "effort-display",
     title: "Effort display",
     to: "/settings/appearance",

@@ -82,10 +82,6 @@ export const THREAD_STATE_TEXT_CLASS: Record<ThreadState, string> = {
   back: THREAD_STATUS_KIND_TEXT_CLASS.back,
 };
 
-export function threadStateTextClass(state: ThreadState): string {
-  return THREAD_STATE_TEXT_CLASS[state];
-}
-
 export function threadStatusKindTextClass(kind: ThreadStatusKind): string {
   return THREAD_STATUS_KIND_TEXT_CLASS[kind];
 }

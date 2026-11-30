@@ -16,6 +16,7 @@ import {
   XIcon,
 } from "lucide-react";
 import {
+  Fragment,
   useContext,
   useRef,
   useState,
@@ -51,7 +52,7 @@ import { cn } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
-import { SidebarProviderStack, type SidebarProviderEntry } from "./SidebarThreadRow";
+import { SidebarProviderStack, type SidebarProviderEntry } from "./SidebarProviderStack";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { MOTION_FEEDBACK, MOTION_FEEDBACK_OPACITY } from "../ui/motion-recipes";
 import { RowMeta, RowMetaItem, RowMetaSpacer } from "../ui/sidebar-row-meta";
@@ -78,7 +79,11 @@ import {
   SIDEBAR_THREAD_TITLE_REGENERATING_CLS,
   sidebarThreadRowCls,
 } from "../ui/sidebar-sections";
-import { ROW_SCROLL_MARGIN_CLS, ROW_TITLE_TEXT_CLS } from "../ui/sidebar-rail-recipes";
+import {
+  ROW_SCROLL_MARGIN_CLS,
+  ROW_TITLE_TEXT_CLS,
+  ROW_TITLE_WRAP_CLS,
+} from "../ui/sidebar-rail-recipes";
 import {
   SIDEBAR_THREAD_META_TEXT_CLASS,
   SIDEBAR_THREAD_STATUS_CLASS,
@@ -96,9 +101,18 @@ import { ThreadTitleInput } from "./threadTitleInput";
 import {
   ThreadCheckoutMark,
   ThreadDraftItem,
-  ThreadRemoteItem,
+  ThreadEnvironmentItem,
   ThreadTerminalItem,
 } from "./threadRowIndicators";
+import { useSidebarRowLayout, useThreadEnvironmentInfo } from "./sidebarRowLayoutContext";
+import { IssueGlyph } from "../issue/issuePresentation";
+import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
+import {
+  resolveSidebarRowLines,
+  type SidebarRowToken,
+  type SidebarRowVisibleLine,
+} from "../../threads/sidebarRowLayout";
 import { ThreadBulkMenuContext } from "./useBulkThreadMenu";
 import { useThreadProjectFilter } from "./ProjectFilterPicker";
 import { useRowFileDrop } from "./useRowFileDrop";
@@ -167,14 +181,34 @@ function useThreadBranch(thread: EnvironmentThreadShell): {
   };
 }
 
+const SIDEBAR_ROW_VISIBLE_LINES = ["top", "middle", "bottom"] as const;
+
+/** Items a line may drop behind +N when it runs out of room; the others keep their place. */
+const ROW_META_ITEM_IDS: ReadonlySet<string> = new Set([
+  "branch",
+  "tags",
+  "terminals",
+  "environment",
+  "subagents",
+  "issues",
+]);
+
+/** Each line keeps the attribute it carried before rows could be arranged. */
+const ROW_LINE_ATTRIBUTES: Record<SidebarRowVisibleLine, Record<string, string>> = {
+  top: { "data-thread-project-line": "" },
+  middle: { "data-thread-title-line": "" },
+  bottom: { "data-thread-meta": "" },
+};
+
 // Positioned so the actions paint above the faded time; out of flow until the row is hovered or focused.
 const ROW_ACTIONS_IN_FLOW = "relative";
 const ROW_ACTIONS_OUT_OF_FLOW =
   "absolute top-0 right-0 group-hover/th:relative group-has-[:focus-visible]/th:relative";
 
 /**
- * A thread row, three lines: the project and the status at the right; the title on the full
- * width; the branch, then the pull request, diff counts and provider at the right.
+ * A thread row of up to three lines whose items follow the sidebar row layout. By default: the
+ * project and the status at the right; the title on the full width; the branch and tags, then the
+ * terminals, machine, subagents, pull request and provider at the right.
  */
 export function ThreadCard({
   workspaceId,
@@ -245,10 +279,7 @@ export function ThreadCard({
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const nowMinute = useNowMinute();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const showBranch = useClientSettings((settings) => settings.sidebarRowShowBranch);
   const { name: branchName } = useThreadBranch(thread);
-  const showPullRequest = useClientSettings((settings) => settings.sidebarRowShowPullRequest);
-  const showSubagents = useClientSettings((settings) => settings.sidebarRowShowSubagents);
   const state = resolveThreadRowState(thread, nowIso);
   // The open thread: its chat is the focused tab, or its own route is showing.
   const routeActive = useLocation({
@@ -367,6 +398,7 @@ export function ThreadCard({
     shelf === null && !closedInPlace && (threadHasStatus(thread, state) || state === "back");
   const backShown = statusShown && state === "back";
 
+  const layout = useSidebarRowLayout();
   const rowCls = cn(
     sidebarThreadRowCls({
       dragging,
@@ -374,12 +406,458 @@ export function ThreadCard({
       selected,
       highlighted: searchHighlight.highlighted,
       active,
+      sameHeight: layout.keepLines.length > 0,
     }),
     MOTION_FEEDBACK,
     FOCUS_ROW_CLS,
     SIDEBAR_THREAD_ROW_INDENT_CLS,
     ROW_SCROLL_MARGIN_CLS,
   );
+  const environmentInfo = useThreadEnvironmentInfo(thread);
+  const terminalIds = useThreadRunningTerminalIds({
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+  });
+  const hasDraft = useThreadHasUnsentDraft(threadRef) && !focused;
+  const issueCount = thread.issues?.length ?? 0;
+  const tags = thread.tags ?? [];
+  const worktreeShown = Boolean(thread.worktreePath?.trim());
+  const subagentsLabel =
+    runningSubagents === 1
+      ? t("1 subagent running")
+      : t("{count} subagents running", { count: runningSubagents });
+  const hasContent = (token: SidebarRowToken): boolean => {
+    switch (token.id) {
+      case "branch":
+        return branchName !== null || worktreeShown;
+      case "tags":
+        return tags.length > 0;
+      case "terminals":
+        return terminalIds.length > 0;
+      case "subagents":
+        return runningSubagents > 0;
+      case "pullRequest":
+        return rowPullRequest !== null;
+      case "issues":
+        return issueCount > 0;
+      case "environment":
+        return environmentInfo.remote || (token.form === "wide" && environmentInfo.multiple);
+      default:
+        return true;
+    }
+  };
+  const visibleLines = SIDEBAR_ROW_VISIBLE_LINES.filter((name) =>
+    layout[name].some((token) => token.id === "title"),
+  );
+  const titleLine = visibleLines[0] ?? "middle";
+  const titleToken = layout[titleLine].find((token) => token.id === "title");
+  const titleForm = titleToken?.form === "wrap" ? "wrap" : "truncate";
+  const resolvedLines = resolveSidebarRowLines({
+    lines: layout,
+    titleLine,
+    keepLines: layout.keepLines,
+    hasContent,
+  });
+  // The draft mark is fixed to the meta line, so a draft keeps that line open.
+  const shownLines = {
+    ...resolvedLines,
+    bottom:
+      resolvedLines.bottom ?? (hasDraft ? layout.bottom.filter((t) => t.id !== "agents") : null),
+  };
+  const timeAtEnd = !SIDEBAR_ROW_VISIBLE_LINES.some((name) =>
+    layout[name].some((token) => token.id === "time"),
+  );
+
+  // Status (or age) and hover actions share one cell, which travels with the time item.
+  const timeCell = (atEnd: boolean) => (
+    <>
+      {/* Back is a button: it stays beside the swapped cell, never under the hover actions. */}
+      {backShown ? (
+        <span className={cn("flex shrink-0 items-center", atEnd && "ml-auto")}>
+          <ThreadStatusWord thread={thread} state={state} nowIso={nowIso} />
+        </span>
+      ) : null}
+      {/* Status (or age) and hover actions share one cell; hidden actions leave the flow. */}
+      <span
+        className={cn(
+          "relative grid h-4 shrink-0 grid-rows-1 items-center justify-items-end",
+          backShown ? "ml-1" : atEnd && "ml-auto",
+        )}
+      >
+        <span
+          className={cn(
+            "col-start-1 row-start-1 flex min-w-7 items-center justify-end",
+            ROW_STATUS_RECEDE,
+            MOTION_FEEDBACK_OPACITY,
+            actionsVisible && ROW_STATUS_HIDDEN,
+          )}
+        >
+          {jumpHint !== null ? (
+            <JumpHintBadge label={jumpHint} />
+          ) : shelf === "snoozed" ? (
+            <span data-thread-held="" className={SIDEBAR_THREAD_STATUS_CLASS}>
+              <span
+                role="img"
+                aria-label={t("On hold")}
+                className="inline-grid size-3.5 shrink-0 place-items-center"
+              >
+                <ThreadStatusKindGlyph kind="back" />
+              </span>
+              {timeNode}
+            </span>
+          ) : shelf !== null ? (
+            timeNode
+          ) : backShown ? null : statusShown ? (
+            <ThreadStatusWord thread={thread} state={state} nowIso={nowIso} />
+          ) : (
+            timeNode
+          )}
+        </span>
+        <span
+          className={cn(
+            "col-start-1 row-start-1 flex h-5 items-center gap-0.5",
+            MOTION_FEEDBACK_OPACITY,
+            actionsVisible ? ROW_ACTIONS_IN_FLOW : ROW_ACTIONS_OUT_OF_FLOW,
+            actionsVisible ? ROW_ACTIONS_VISIBLE : ROW_ACTIONS_REVEAL,
+          )}
+          onMouseEnter={() => setActionsHovered(true)}
+          onMouseLeave={() => setActionsHovered(false)}
+        >
+          {shelf !== null ? (
+            <button
+              type="button"
+              aria-label={shelf === "snoozed" ? t("Wake thread now") : t("Reopen thread")}
+              {...sweepActionProps(shelf === "snoozed" ? "wake" : "reopen")}
+              onPointerDown={(event) =>
+                sweep?.(event, shelf === "snoozed" ? "wake" : "reopen", threadKey)
+              }
+              onClick={shelf === "snoozed" ? onWake : onReopen}
+              className={cn(SIDEBAR_THREAD_TEXT_ACTION_CLS, FOCUS_ACTION_CLS)}
+            >
+              {shelf === "snoozed" ? (
+                <>
+                  <AlarmClockOffIcon aria-hidden className="size-3.5" />
+                  {t("Wake")}
+                </>
+              ) : (
+                <>
+                  <Undo2Icon aria-hidden className="size-3.5" />
+                  {t("Reopen")}
+                </>
+              )}
+            </button>
+          ) : (
+            <>
+              {canHold ? (
+                <Menu onOpenChange={setHoldMenuOpen}>
+                  <MenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={t("Hold")}
+                        className={cn(SIDEBAR_THREAD_ICON_ACTION_CLS, FOCUS_ACTION_CLS)}
+                      >
+                        <ClockIcon aria-hidden className="size-3.5" />
+                      </button>
+                    }
+                  />
+                  <MenuPopup side="bottom" align="end">
+                    <HoldMenuItems
+                      presets={presets}
+                      onPick={applyPreset}
+                      onPickTime={onPickHoldTime}
+                    />
+                  </MenuPopup>
+                </Menu>
+              ) : null}
+              <button
+                type="button"
+                aria-label={t("Close thread")}
+                {...sweepActionProps("close")}
+                onPointerDown={(event) => sweep?.(event, "close", threadKey)}
+                onClick={onClose}
+                className={cn(SIDEBAR_THREAD_TEXT_ACTION_CLS, FOCUS_ACTION_CLS)}
+              >
+                <XIcon aria-hidden className="size-3.5" />
+                {t("Close")}
+              </button>
+              <button
+                ref={actionsButtonRef}
+                type="button"
+                aria-label={t("Thread actions for {title}", { title: thread.title })}
+                aria-haspopup="menu"
+                onClick={openCardMenuFromButton}
+                className={cn(SIDEBAR_THREAD_ICON_ACTION_CLS, FOCUS_ACTION_CLS)}
+              >
+                <MoreHorizontalIcon aria-hidden className="size-3.5" />
+              </button>
+            </>
+          )}
+        </span>
+      </span>
+    </>
+  );
+  const titleTextWidthCls = titleForm === "wrap" ? ROW_TITLE_WRAP_CLS : "min-w-0 flex-1 truncate";
+  const titleNode = () => (
+    <>
+      {renaming ? (
+        <ThreadTitleInput
+          title={thread.title}
+          onCommit={(next) => {
+            setRenaming(false);
+            onRename(next);
+          }}
+          onCancel={() => setRenaming(false)}
+        />
+      ) : (
+        <button
+          type="button"
+          data-card-open=""
+          onClick={(event) => {
+            if (shelf === null && (event.shiftKey || event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              onSelect({
+                shiftKey: event.shiftKey,
+                toggleKey: event.metaKey || event.ctrlKey,
+              });
+              return;
+            }
+            // The second click of a double-click renames; it must not open the thread again.
+            if (isTrailingDoubleClick(event.detail)) return;
+            openThread();
+          }}
+          onDoubleClick={(event) => {
+            event.preventDefault();
+            startRename();
+          }}
+          onKeyDown={(event: ReactKeyboardEvent<HTMLButtonElement>) => {
+            if (event.key === "F2") {
+              event.preventDefault();
+              startRename();
+            }
+          }}
+          aria-current={active ? "true" : undefined}
+          className={SIDEBAR_THREAD_TITLE_BUTTON_CLS}
+        >
+          <span
+            className={cn(
+              titleTextWidthCls,
+              ROW_TITLE_TEXT_CLS,
+              regeneratingTitle && SIDEBAR_THREAD_TITLE_REGENERATING_CLS,
+            )}
+          >
+            <HighlightedText text={thread.title} query={query} />
+          </span>
+        </button>
+      )}
+    </>
+  );
+
+  const metaItem = (token: SidebarRowToken): ReactNode => {
+    switch (token.id) {
+      case "branch":
+        if (branchName !== null) {
+          return (
+            <RowMetaItem
+              key={token.key}
+              label={`Branch ${branchName}`}
+              {...(token.form === "compact" ? {} : { minWidth: BRANCH_MIN_WIDTH_PX })}
+            >
+              <span data-thread-branch="" className="inline-flex min-w-0 items-center gap-1">
+                <ThreadCheckoutMark thread={thread} />
+                {token.form === "compact" ? null : (
+                  <span className="min-w-0 truncate">{branchName}</span>
+                )}
+              </span>
+            </RowMetaItem>
+          );
+        }
+        return worktreeShown ? (
+          <RowMetaItem key={token.key} label="Worktree">
+            <ThreadCheckoutMark thread={thread} />
+          </RowMetaItem>
+        ) : null;
+      case "tags":
+        return (
+          <Fragment key={token.key}>
+            {tags.map((tag) => (
+              <RowMetaItem key={tag} label={`#${tag}`} dropsFirst>
+                <span data-thread-tag="" className={SIDEBAR_THREAD_TAG_CLASS}>
+                  #{tag}
+                </span>
+              </RowMetaItem>
+            ))}
+          </Fragment>
+        );
+      case "terminals":
+        return <ThreadTerminalItem key={token.key} thread={thread} onActivate={onOpen} />;
+      case "environment":
+        return (
+          <ThreadEnvironmentItem
+            key={token.key}
+            thread={thread}
+            info={environmentInfo}
+            form={token.form === "wide" ? "wide" : "compact"}
+          />
+        );
+      case "subagents":
+        return runningSubagents > 0 ? (
+          <RowMetaItem key={token.key} dropsFirst label={subagentsLabel}>
+            <span
+              role="img"
+              aria-label={subagentsLabel}
+              className={cn("inline-flex shrink-0 items-center gap-1", SIDEBAR_TABULAR_CLS)}
+            >
+              <UsersIcon aria-hidden className="size-3.5 shrink-0" />
+              <span aria-hidden>{runningSubagents}</span>
+            </span>
+          </RowMetaItem>
+        ) : null;
+      case "issues": {
+        const label =
+          issueCount === 1
+            ? t("1 linked issue")
+            : t("{count} linked issues", { count: issueCount });
+        return issueCount > 0 ? (
+          <RowMetaItem key={token.key} dropsFirst label={label}>
+            <span
+              role="img"
+              aria-label={label}
+              data-thread-issues=""
+              className={cn("inline-flex shrink-0 items-center gap-1", SIDEBAR_TABULAR_CLS)}
+            >
+              <IssueGlyph.issue aria-hidden className="size-3.5 shrink-0" />
+              <span aria-hidden>{issueCount}</span>
+            </span>
+          </RowMetaItem>
+        ) : null;
+      }
+      default:
+        return null;
+    }
+  };
+
+  const fixedItem = (token: SidebarRowToken): ReactNode => {
+    switch (token.id) {
+      case "projectName":
+        return (
+          <span
+            key={token.key}
+            data-thread-project=""
+            className={cn("flex min-w-0 items-center gap-1.5", SIDEBAR_THREAD_META_TEXT_CLASS)}
+          >
+            <span aria-hidden className={SIDEBAR_PROJECT_ICON_BOX_CLS}>
+              <FolderIcon className="size-3" />
+            </span>
+            <span className={SIDEBAR_THREAD_PROJECT_CLS}>{projectTitle}</span>
+          </span>
+        );
+      case "title":
+        return <Fragment key={token.key}>{titleNode()}</Fragment>;
+      case "time":
+        return <Fragment key={token.key}>{timeCell(false)}</Fragment>;
+      case "pullRequest":
+        return rowPullRequest === null ? null : (
+          <span key={token.key} data-thread-pr-slot="" className="inline-flex shrink-0">
+            <ThreadRowPullRequestBadge
+              threadRef={threadRef}
+              pullRequest={rowPullRequest}
+              pullRequestCount={thread.pullRequests.length}
+              onOpenThread={onOpen}
+            />
+          </span>
+        );
+      case "agents":
+        // A fixed slot, so the marks line up under the statuses whatever the row carries; a thread
+        // with no known provider has nothing to line up and leaves no slot.
+        return providerEntry !== undefined ? (
+          <span
+            key={token.key}
+            data-thread-provider-mark=""
+            className="inline-grid size-4 shrink-0 place-items-center"
+          >
+            <SidebarProviderStack
+              thread={thread}
+              providerEntryByInstanceId={providerEntries}
+              quiet
+            />
+          </span>
+        ) : null;
+      default:
+        return null;
+    }
+  };
+
+  // Items that may drop behind +N sit in a RowMeta; the rest keep their place beside it.
+  const renderLine = (tokens: ReadonlyArray<SidebarRowToken>, withDraft: boolean): ReactNode[] => {
+    const entries: Array<SidebarRowToken | "draft"> = [...tokens];
+    if (withDraft) {
+      const terminals = entries.findIndex((entry) => entry !== "draft" && entry.id === "terminals");
+      const afterSpacer =
+        entries.findLastIndex((entry) => entry !== "draft" && entry.id === "spacer") + 1;
+      entries.splice(
+        terminals >= 0 ? terminals : afterSpacer > 0 ? afterSpacer : entries.length,
+        0,
+        "draft",
+      );
+    }
+    const out: ReactNode[] = [];
+    let run: Array<SidebarRowToken | "draft"> = [];
+    const flush = () => {
+      if (run.length === 0) return;
+      const droppable = run.some((entry) => entry === "draft" || ROW_META_ITEM_IDS.has(entry.id));
+      const first = run[0];
+      const key = first === "draft" ? "draft" : (first?.key ?? "run");
+      out.push(
+        droppable ? (
+          <RowMeta key={`meta-${key}`}>
+            {run.map((entry) =>
+              entry === "draft" ? (
+                <ThreadDraftItem key="draft" thread={thread} focused={focused} />
+              ) : entry.id === "spacer" ? (
+                <RowMetaSpacer key={entry.key} />
+              ) : (
+                metaItem(entry)
+              ),
+            )}
+          </RowMeta>
+        ) : (
+          run.map((entry) =>
+            entry === "draft" ? null : (
+              <span key={entry.key} aria-hidden data-thread-spacer="" className="min-w-0 flex-1" />
+            ),
+          )
+        ),
+      );
+      run = [];
+    };
+    for (const entry of entries) {
+      if (entry === "draft" || entry.id === "spacer" || ROW_META_ITEM_IDS.has(entry.id)) {
+        run.push(entry);
+      } else {
+        flush();
+        out.push(fixedItem(entry));
+      }
+    }
+    flush();
+    return out;
+  };
+
+  const lineCls = (name: SidebarRowVisibleLine) => {
+    const holdsTitle = name === titleLine;
+    return cn(
+      "flex min-w-0 items-center gap-2",
+      SIDEBAR_THREAD_META_TEXT_CLASS,
+      holdsTitle
+        ? renaming
+          ? "h-auto items-start"
+          : titleForm === "wrap"
+            ? "min-h-5"
+            : "h-5"
+        : "h-4",
+    );
+  };
+
   return (
     <Tooltip open={previewOpen && !previewSuppressed} onOpenChange={setPreviewOpen}>
       <TooltipTrigger
@@ -443,278 +921,22 @@ export function ThreadCard({
         }
       >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div data-thread-project-line="" className="flex h-4 min-w-0 items-center gap-2">
-            <span
-              data-thread-project=""
-              className={cn(
-                "flex min-w-0 flex-1 items-center gap-1.5",
-                SIDEBAR_THREAD_META_TEXT_CLASS,
-              )}
-            >
-              <span aria-hidden className={SIDEBAR_PROJECT_ICON_BOX_CLS}>
-                <FolderIcon className="size-3" />
-              </span>
-              <span className={SIDEBAR_THREAD_PROJECT_CLS}>{projectTitle}</span>
-            </span>
-            {/* Back is a button: it stays beside the swapped cell, never under the hover actions. */}
-            {backShown ? (
-              <span className="ml-auto flex shrink-0 items-center">
-                <ThreadStatusWord thread={thread} state={state} nowIso={nowIso} />
-              </span>
-            ) : null}
-            {/* Status (or age) and hover actions share one cell; hidden actions leave the flow. */}
-            <span
-              className={cn(
-                "relative grid h-4 shrink-0 grid-rows-1 items-center justify-items-end",
-                backShown ? "ml-1" : "ml-auto",
-              )}
-            >
-              <span
-                className={cn(
-                  "col-start-1 row-start-1 flex min-w-7 items-center justify-end",
-                  ROW_STATUS_RECEDE,
-                  MOTION_FEEDBACK_OPACITY,
-                  actionsVisible && ROW_STATUS_HIDDEN,
-                )}
+          {SIDEBAR_ROW_VISIBLE_LINES.map((name) => {
+            const tokens = shownLines[name];
+            if (tokens === null) return null;
+            return (
+              <div
+                key={name}
+                data-thread-line={name}
+                {...ROW_LINE_ATTRIBUTES[name]}
+                className={lineCls(name)}
               >
-                {jumpHint !== null ? (
-                  <JumpHintBadge label={jumpHint} />
-                ) : shelf === "snoozed" ? (
-                  <span data-thread-held="" className={SIDEBAR_THREAD_STATUS_CLASS}>
-                    <span
-                      role="img"
-                      aria-label={t("On hold")}
-                      className="inline-grid size-3.5 shrink-0 place-items-center"
-                    >
-                      <ThreadStatusKindGlyph kind="back" />
-                    </span>
-                    {timeNode}
-                  </span>
-                ) : shelf !== null ? (
-                  timeNode
-                ) : backShown ? null : statusShown ? (
-                  <ThreadStatusWord thread={thread} state={state} nowIso={nowIso} />
-                ) : (
-                  timeNode
-                )}
-              </span>
-              <span
-                className={cn(
-                  "col-start-1 row-start-1 flex h-5 items-center gap-0.5",
-                  MOTION_FEEDBACK_OPACITY,
-                  actionsVisible ? ROW_ACTIONS_IN_FLOW : ROW_ACTIONS_OUT_OF_FLOW,
-                  actionsVisible ? ROW_ACTIONS_VISIBLE : ROW_ACTIONS_REVEAL,
-                )}
-                onMouseEnter={() => setActionsHovered(true)}
-                onMouseLeave={() => setActionsHovered(false)}
-              >
-                {shelf !== null ? (
-                  <button
-                    type="button"
-                    aria-label={shelf === "snoozed" ? t("Wake thread now") : t("Reopen thread")}
-                    {...sweepActionProps(shelf === "snoozed" ? "wake" : "reopen")}
-                    onPointerDown={(event) =>
-                      sweep?.(event, shelf === "snoozed" ? "wake" : "reopen", threadKey)
-                    }
-                    onClick={shelf === "snoozed" ? onWake : onReopen}
-                    className={cn(SIDEBAR_THREAD_TEXT_ACTION_CLS, FOCUS_ACTION_CLS)}
-                  >
-                    {shelf === "snoozed" ? (
-                      <>
-                        <AlarmClockOffIcon aria-hidden className="size-3.5" />
-                        {t("Wake")}
-                      </>
-                    ) : (
-                      <>
-                        <Undo2Icon aria-hidden className="size-3.5" />
-                        {t("Reopen")}
-                      </>
-                    )}
-                  </button>
-                ) : (
-                  <>
-                    {canHold ? (
-                      <Menu onOpenChange={setHoldMenuOpen}>
-                        <MenuTrigger
-                          render={
-                            <button
-                              type="button"
-                              aria-label={t("Hold")}
-                              className={cn(SIDEBAR_THREAD_ICON_ACTION_CLS, FOCUS_ACTION_CLS)}
-                            >
-                              <ClockIcon aria-hidden className="size-3.5" />
-                            </button>
-                          }
-                        />
-                        <MenuPopup side="bottom" align="end">
-                          <HoldMenuItems
-                            presets={presets}
-                            onPick={applyPreset}
-                            onPickTime={onPickHoldTime}
-                          />
-                        </MenuPopup>
-                      </Menu>
-                    ) : null}
-                    <button
-                      type="button"
-                      aria-label={t("Close thread")}
-                      {...sweepActionProps("close")}
-                      onPointerDown={(event) => sweep?.(event, "close", threadKey)}
-                      onClick={onClose}
-                      className={cn(SIDEBAR_THREAD_TEXT_ACTION_CLS, FOCUS_ACTION_CLS)}
-                    >
-                      <XIcon aria-hidden className="size-3.5" />
-                      {t("Close")}
-                    </button>
-                    <button
-                      ref={actionsButtonRef}
-                      type="button"
-                      aria-label={t("Thread actions for {title}", { title: thread.title })}
-                      aria-haspopup="menu"
-                      onClick={openCardMenuFromButton}
-                      className={cn(SIDEBAR_THREAD_ICON_ACTION_CLS, FOCUS_ACTION_CLS)}
-                    >
-                      <MoreHorizontalIcon aria-hidden className="size-3.5" />
-                    </button>
-                  </>
-                )}
-              </span>
-            </span>
-          </div>
-          <div
-            data-thread-title-line=""
-            className={cn("flex h-5 min-w-0 items-center", renaming && "h-auto items-start")}
-          >
-            {renaming ? (
-              <ThreadTitleInput
-                title={thread.title}
-                onCommit={(next) => {
-                  setRenaming(false);
-                  onRename(next);
-                }}
-                onCancel={() => setRenaming(false)}
-              />
-            ) : (
-              <button
-                type="button"
-                data-card-open=""
-                onClick={(event) => {
-                  if (shelf === null && (event.shiftKey || event.metaKey || event.ctrlKey)) {
-                    event.preventDefault();
-                    onSelect({
-                      shiftKey: event.shiftKey,
-                      toggleKey: event.metaKey || event.ctrlKey,
-                    });
-                    return;
-                  }
-                  // The second click of a double-click renames; it must not open the thread again.
-                  if (isTrailingDoubleClick(event.detail)) return;
-                  openThread();
-                }}
-                onDoubleClick={(event) => {
-                  event.preventDefault();
-                  startRename();
-                }}
-                onKeyDown={(event: ReactKeyboardEvent<HTMLButtonElement>) => {
-                  if (event.key === "F2") {
-                    event.preventDefault();
-                    startRename();
-                  }
-                }}
-                aria-current={active ? "true" : undefined}
-                className={SIDEBAR_THREAD_TITLE_BUTTON_CLS}
-              >
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate",
-                    ROW_TITLE_TEXT_CLS,
-                    regeneratingTitle && SIDEBAR_THREAD_TITLE_REGENERATING_CLS,
-                  )}
-                >
-                  <HighlightedText text={thread.title} query={query} />
-                </span>
-              </button>
-            )}
-          </div>
-          {/* Branch and tags lead; the marks sit at the right edge. Items that do not fit drop whole
-              behind +N, tags and subagents first; the pull request and provider stay. */}
-          <div
-            data-thread-meta=""
-            className={cn("flex h-4 min-w-0 items-center gap-2", SIDEBAR_THREAD_META_TEXT_CLASS)}
-          >
-            <RowMeta>
-              {showBranch && branchName !== null ? (
-                <RowMetaItem label={`Branch ${branchName}`} minWidth={BRANCH_MIN_WIDTH_PX}>
-                  <span data-thread-branch="" className="inline-flex min-w-0 items-center gap-1">
-                    <ThreadCheckoutMark thread={thread} />
-                    <span className="min-w-0 truncate">{branchName}</span>
-                  </span>
-                </RowMetaItem>
-              ) : showBranch && thread.worktreePath?.trim() ? (
-                <RowMetaItem label="Worktree">
-                  <ThreadCheckoutMark thread={thread} />
-                </RowMetaItem>
-              ) : null}
-              {(thread.tags ?? []).map((tag) => (
-                <RowMetaItem key={tag} label={`#${tag}`} dropsFirst>
-                  <span data-thread-tag="" className={SIDEBAR_THREAD_TAG_CLASS}>
-                    #{tag}
-                  </span>
-                </RowMetaItem>
-              ))}
-              <RowMetaSpacer />
-              <ThreadDraftItem thread={thread} focused={focused} />
-              <ThreadTerminalItem thread={thread} onActivate={onOpen} />
-              <ThreadRemoteItem thread={thread} />
-              {showSubagents && runningSubagents > 0 ? (
-                <RowMetaItem
-                  dropsFirst
-                  label={
-                    runningSubagents === 1
-                      ? t("1 subagent running")
-                      : t("{count} subagents running", { count: runningSubagents })
-                  }
-                >
-                  <span
-                    role="img"
-                    aria-label={
-                      runningSubagents === 1
-                        ? t("1 subagent running")
-                        : t("{count} subagents running", { count: runningSubagents })
-                    }
-                    className={cn("inline-flex shrink-0 items-center gap-1", SIDEBAR_TABULAR_CLS)}
-                  >
-                    <UsersIcon aria-hidden className="size-3.5 shrink-0" />
-                    <span aria-hidden>{runningSubagents}</span>
-                  </span>
-                </RowMetaItem>
-              ) : null}
-            </RowMeta>
-            {showPullRequest && rowPullRequest !== null ? (
-              <span data-thread-pr-slot="" className="inline-flex shrink-0">
-                <ThreadRowPullRequestBadge
-                  threadRef={threadRef}
-                  pullRequest={rowPullRequest}
-                  pullRequestCount={thread.pullRequests.length}
-                  onOpenThread={onOpen}
-                />
-              </span>
-            ) : null}
-            {/* A fixed slot, so the marks line up under the statuses whatever the row carries. */}
-            <span
-              data-thread-provider-mark=""
-              className="inline-grid size-4 shrink-0 place-items-center"
-            >
-              {providerEntry !== undefined ? (
-                <SidebarProviderStack
-                  thread={thread}
-                  providerEntryByInstanceId={providerEntries}
-                  quiet
-                />
-              ) : null}
-            </span>
-          </div>
-        </div>
+                {renderLine(tokens, name === "bottom" && hasDraft)}
+                {name === "top" && timeAtEnd ? timeCell(true) : null}
+              </div>
+            );
+          })}
+        </div>{" "}
         {selected ? (
           <span className={SIDEBAR_SR_ONLY_CLS} aria-live="polite">
             Selected
