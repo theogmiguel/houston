@@ -6,7 +6,11 @@ import {
   expandEnvironmentReferences,
 } from "./mcpEnvironmentReferences.ts";
 
-const http = (name: string, url: string, headers: Array<[string, string]> = []): ResolvedMcpServer => ({
+const http = (
+  name: string,
+  url: string,
+  headers: Array<[string, string]> = [],
+): ResolvedMcpServer => ({
   name: name as ResolvedMcpServer["name"],
   transport: {
     type: "http",
