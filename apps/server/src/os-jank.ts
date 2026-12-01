@@ -110,6 +110,32 @@ export const fixPath = Effect.fn("fixPath")(function* (options?: {
   );
 });
 
+/**
+ * Reads `names` from the user's login shell, where a desktop launch never saw their exports.
+ * Gives nothing on Windows or when the shell can't be read.
+ */
+export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(function* (
+  names: ReadonlyArray<string>,
+) {
+  const platform = yield* HostProcess.Platform;
+  // Windows has no login shell to read, and the host already passes its environment down.
+  if (names.length === 0 || (platform !== "darwin" && platform !== "linux")) return {};
+  const environment = yield* HostProcess.Environment;
+  const [shell] = listLoginShellCandidates(platform, environment.SHELL);
+  if (!shell) return {};
+  // The capture command only accepts shell-safe names; a lowercase reference stays unexpanded.
+  const readable = names.filter((name) => /^[A-Z0-9_]+$/.test(name));
+  if (readable.length === 0) return {};
+  return yield* Effect.sync(() => readEnvironmentFromLoginShell(shell, readable)).pipe(
+    Effect.catchDefect((defect) =>
+      Effect.sync(() => {
+        logPathHydrationWarning(`Failed to read variables from login shell ${shell}.`, defect);
+        return {};
+      }),
+    ),
+  );
+});
+
 export const expandHomePath = Effect.fn(function* (input: string) {
   const { join } = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
