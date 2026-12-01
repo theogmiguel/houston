@@ -1833,6 +1833,15 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             return yield* protocolError(
               "Update Muse Code to a version that supports session MCP servers",
             );
+          // Muse's session config has no channel for arbitrary user servers; only Houston's own
+          // server is injected, so the settings page names Muse as unsupported.
+          const userServers = mcpSession?.tools?.servers ?? [];
+          if (userServers.length > 0) {
+            yield* Effect.logWarning(
+              "Muse cannot load the user's MCP servers; only Houston's server is injected.",
+              { servers: userServers.map((server) => server.name) },
+            );
+          }
           const config = mcpSession
             ? {
                 mcpServers: {
