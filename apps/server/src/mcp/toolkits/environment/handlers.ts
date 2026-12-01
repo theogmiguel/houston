@@ -108,20 +108,48 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const entries = Object.entries(
     (server.command === undefined ? server.headers : server.env) ?? {},
   );
-  // Keys are stored per transport (env or header), so one survives only on the same transport.
+  // A stored secret survives only when everything that decides where it goes is unchanged: the
+  // url, or the command and arguments, plus every plain variable (a new PATH, NODE_OPTIONS or
+  // header can redirect it as well). Otherwise an agent could point a saved token at a new host.
   const transport = existing?.transport;
-  const sameTransport =
-    transport !== undefined && (server.command !== undefined) === (transport.type === "stdio");
+  const plainVariables = (variables: ReadonlyArray<readonly [string, string]>) =>
+    JSON.stringify([...variables].sort(([left], [right]) => left.localeCompare(right)));
+  const samePlainVariables =
+    transport !== undefined &&
+    plainVariables(
+      entries.flatMap(([name, value]) =>
+        typeof value === "string" ? [[name, value] as const] : [],
+      ),
+    ) ===
+      plainVariables(
+        (transport.type === "stdio" ? transport.env : transport.headers).flatMap((variable) =>
+          variable.sensitive ? [] : [[variable.name, variable.value] as const],
+        ),
+      );
+  const sameDestination =
+    transport === undefined || !samePlainVariables
+      ? false
+      : transport.type === "http"
+        ? server.url === transport.url
+        : server.command === transport.command &&
+          JSON.stringify(server.args ?? []) === JSON.stringify(transport.args);
   const stored = new Set(
-    (!sameTransport ? [] : transport.type === "stdio" ? transport.env : transport.headers).flatMap(
-      (variable) => (variable.sensitive && variable.value !== "" ? [variable.name] : []),
-    ),
+    (!sameDestination
+      ? []
+      : transport!.type === "stdio"
+        ? transport!.env
+        : transport!.headers
+    ).flatMap((variable) => (variable.sensitive && variable.value !== "" ? [variable.name] : [])),
   );
   // Checked before any secretRef is used: each one is good for a single save.
   for (const [name, value] of entries) {
     if (typeof value === "string") continue;
     if ("stored" in value && !stored.has(name)) {
-      return yield* invalid(`No secret is stored for ${name}.`);
+      return yield* invalid(
+        sameDestination || transport === undefined
+          ? `No secret is stored for ${name}.`
+          : `${name} was stored for ${transport.type === "http" ? transport.url : transport.command} with other settings; a new url, command, arguments or plain variable needs the secret again through request_secret.`,
+      );
     }
     if ("secretRef" in value && projectId === undefined) {
       return yield* invalid("A `secretRef` can only be used from the thread that asked for it.");
