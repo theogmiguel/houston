@@ -13,6 +13,7 @@ import {
   OrchestrationV2RuntimeRequest,
   ProviderInstanceId,
   ProviderSessionId,
+  type ServerSettings as ServerSettingsType,
   ThreadId,
   type ProviderThreadId,
   type ProviderTurnId,
@@ -50,6 +51,17 @@ import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as TraceContext from "../houston/observability/TraceContext.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@houston-app/provider-core/server/McpProviderSessions";
+import {
+  EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+  type McpProviderSessionTools,
+} from "@houston-app/provider-core/server/mcpSession";
+import * as HostProcess from "@houston-app/shared/HostProcess";
+import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import {
+  environmentReferenceNames,
+  expandEnvironmentReferences,
+} from "../mcp/mcpEnvironmentReferences.ts";
+import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as InferenceGateway from "@houston-app/provider-core/server/inferenceGateway";
@@ -505,9 +517,47 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.promptSuggestionsEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const withEnvironmentReferences = Effect.fn(
+        "ProviderSessionManagerV2.withEnvironmentReferences",
+      )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
+        const names = environmentReferenceNames(tools.servers);
+        if (names.length === 0) return tools;
+        const environment = yield* HostProcess.Environment;
+        // Read each time, so a token rotated in the shell profile reaches the next session.
+        const unset = names.filter((name) => environment[name] === undefined);
+        const shell: Partial<Record<string, string>> =
+          unset.length === 0 ? {} : yield* readLoginShellVariables(unset);
+        const expanded = expandEnvironmentReferences(
+          tools.servers,
+          (name) => environment[name] ?? shell[name],
+        );
+        if (expanded.missing.length > 0) {
+          yield* Effect.logWarning("Left out MCP servers whose environment variables aren't set.", {
+            threadId,
+            missing: expanded.missing,
+          });
+        }
+        return agentTools(expanded.servers, tools.disabledSkills);
+      });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
-          if (Option.isNone(serverSettings)) return { browser: true, device: false };
+        function* (threadId: ThreadId, options: { readonly readOnly: boolean }) {
+          if (Option.isNone(serverSettings))
+            return {
+              browser: true,
+              device: false,
+              tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            };
+          const toolsFor = Effect.fn("ProviderSessionManagerV2.toolsFor")(function* (
+            settings: ServerSettingsType,
+            projectId: Parameters<typeof resolveAgentTools>[1],
+          ) {
+            const tools = resolveAgentTools(settings, projectId);
+            // A task's planner or reviewer gets no user servers; turning a skill off only
+            // removes something, so its disabled skills still apply.
+            return options.readOnly
+              ? agentTools([], tools.disabledSkills)
+              : yield* withEnvironmentReferences(threadId, tools);
+          });
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
             const thread = yield* projectionStore.getThread(threadId);
@@ -526,19 +576,32 @@ export const layerWithOptions = (
                 return {
                   browser: browserOverridden ? false : settings.enableAgentBrowserAccess,
                   device: deviceOverridden ? false : settings.enableAgentDeviceAccess,
+                  // Project tool settings are keyed by id, so they apply without the project.
+                  tools: yield* toolsFor(settings, thread.projectId),
                 };
             }
             const effective = resolveProjectSettings(settings, thread.projectId).settings;
             return {
               browser: effective.enableAgentBrowserAccess,
               device: effective.enableAgentDeviceAccess,
+              tools: yield* toolsFor(settings, thread.projectId),
             };
           }).pipe(
             Effect.catch((cause) =>
-              Effect.logWarning(
-                "Could not resolve agent access; withholding browser and device tools.",
-                { threadId, cause },
-              ).pipe(Effect.as({ browser: false, device: false })),
+              Effect.gen(function* () {
+                yield* Effect.logWarning(
+                  "Could not resolve agent access; withholding browser, device and user MCP servers.",
+                  { threadId, cause },
+                );
+                // Servers can be withheld, but skills belong to the provider: every skill still
+                // known to be off stays off.
+                const lastKnown = (yield* mcpSessions.read(threadId))?.tools?.disabledSkills ?? [];
+                return {
+                  browser: false,
+                  device: false,
+                  tools: agentTools([], lastKnown),
+                };
+              }),
             ),
           );
         },
@@ -636,9 +699,14 @@ export const layerWithOptions = (
                   yield* mcpSessions.clear(threadId);
                   return { mcpCredentialId: undefined, issued: false };
                 }
+                // Houston: a task's planner or reviewer keeps a credential only to submit.
+                const submitOnly = yield* houstonReadOnlyThreads.isReadOnly(threadId);
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-                const { browser: browserToolsAvailable, device: deviceToolsAvailable } =
-                  yield* agentAccessSettings(threadId);
+                const {
+                  browser: browserToolsAvailable,
+                  device: deviceToolsAvailable,
+                  tools,
+                } = yield* agentAccessSettings(threadId, { readOnly: submitOnly });
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -648,8 +716,6 @@ export const layerWithOptions = (
                   Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
                   Effect.orElseSucceed(() => false),
                 );
-                // Houston: a task's planner or reviewer keeps a credential only to submit.
-                const submitOnly = yield* houstonReadOnlyThreads.isReadOnly(threadId);
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -677,6 +743,9 @@ export const layerWithOptions = (
                     (yield* linkedInferenceServer(providerInstanceId))?.serverId ===
                       existing.inferenceGateway?.serverId
                   ) {
+                    // The credential stays; the user's tools are re-read on
+                    // every prepare so a reopened process picks up an edit.
+                    yield* mcpSessions.set({ ...existing, tools });
                     return { mcpCredentialId: existing.providerSessionId, issued: false };
                   }
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
@@ -701,8 +770,8 @@ export const layerWithOptions = (
                         providerSessionId: credential.config.providerSessionId,
                         providerInstanceId,
                       });
-                yield* mcpSessions.set(
-                  inferenceGateway === undefined
+                yield* mcpSessions.set({
+                  ...(inferenceGateway === undefined
                     ? credential.config
                     : {
                         ...credential.config,
@@ -711,8 +780,9 @@ export const layerWithOptions = (
                           baseUrl: inferenceGateway.baseUrl,
                           token: inferenceGateway.token,
                         },
-                      },
-                );
+                      }),
+                  tools,
+                });
                 reserveMcpCredential(threadId, credential.config.providerSessionId);
                 return { mcpCredentialId: credential.config.providerSessionId, issued: true };
               }),

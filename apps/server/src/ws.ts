@@ -1,4 +1,5 @@
 import { OrchestrationDispatchCommandError } from "@houston-app/contracts";
+import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -2562,6 +2563,33 @@ export const layerWsRpc = (
             workspaceSnapshotsOnDemand: false,
             deferNetworkDiscovery: false,
           }),
+        [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
+          const project =
+            input.projectId === undefined
+              ? Option.none()
+              : yield* projectService
+                  .getById(input.projectId)
+                  .pipe(Effect.orElseSucceed(() => Option.none()));
+          const cwd = Option.isSome(project) ? project.value.workspaceRoot : undefined;
+          // Some providers (Claude) scan skills per folder: the project's workspace root.
+          if (cwd !== undefined) {
+            yield* Effect.forEach(
+              (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
+              (provider) =>
+                providerRegistry.refreshWorkspaceSnapshot({
+                  instanceId: provider.instanceId,
+                  cwd,
+                }),
+              { concurrency: "unbounded", discard: true },
+            );
+          }
+          return listAgentTools({
+            settings: yield* serverSettings.getSettings,
+            projectId: input.projectId ?? null,
+            providers: yield* providerRegistry.getProviders,
+            cwd,
+          });
+        }),
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)
