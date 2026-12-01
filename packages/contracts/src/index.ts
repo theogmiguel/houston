@@ -27,6 +27,7 @@ export * from "./model.ts";
 export * from "./keybindings.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
+export * from "./agentTools.ts";
 export * from "./houston/providerSuggestions.ts";
 export * from "./houston/previewBrowserHost.ts";
 export * from "./houston/runStart.ts";
