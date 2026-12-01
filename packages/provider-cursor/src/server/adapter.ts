@@ -27,8 +27,10 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type ProviderInstanceId,
+  type ResolvedMcpServer,
   type ServerProviderModel,
   type ThreadId,
+  mcpServerVariableRecord,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -206,6 +208,7 @@ export function cursorMcpServers(
     return undefined;
   }
   return {
+    ...cursorUserMcpServers(session.tools?.servers ?? []),
     houston: {
       type: "http",
       url: session.endpoint,
@@ -214,6 +217,28 @@ export function cursorMcpServers(
       },
     },
   };
+}
+
+function cursorUserMcpServers(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+): Record<string, McpServerConfig> {
+  return Object.fromEntries(
+    servers.map((server): [string, McpServerConfig] => [
+      server.name,
+      server.transport.type === "stdio"
+        ? {
+            type: "stdio",
+            command: server.transport.command,
+            args: [...server.transport.args],
+            env: mcpServerVariableRecord(server.transport.env),
+          }
+        : {
+            type: "http",
+            url: server.transport.url,
+            headers: mcpServerVariableRecord(server.transport.headers),
+          },
+    ]),
+  );
 }
 
 function providerSession(input: {
