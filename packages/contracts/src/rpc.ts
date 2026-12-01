@@ -203,6 +203,14 @@ import {
 import { PeerLinkPairClientInput, PeerLinkPairClientResult } from "./houston/peerLinkPairing.ts";
 import { PeerLinkSearchEvent, PeerLinkSearchInput } from "./houston/peerLinkSearch.ts";
 import { TerminalShells } from "./houston/terminalShells.ts";
+import {
+  HoustonAgentToolsDiscoverNativeInput,
+  HoustonAgentToolsDiscoverNativeResult,
+  HoustonAgentToolsPluginsInput,
+  HoustonAgentToolsPluginsResult,
+  HoustonAgentToolsRulesInput,
+  HoustonAgentToolsRulesResult,
+} from "./houston/agentTools.ts";
 import { HoustonThreadMemoryInput, HoustonThreadMemorySample } from "./houston/threadMemory.ts";
 import { HoustonPreviewBrowserHost } from "./houston/previewBrowserHost.ts";
 import {
@@ -711,6 +719,9 @@ export const WS_METHODS = {
   houstonTasksSettingsSet: "houston.tasks.settings.set",
   houstonDatabaseReclaim: "houston.database.reclaim",
   houstonTerminalShells: "houston.terminal.shells",
+  houstonAgentToolsDiscoverNative: "houston.agentTools.discoverNative",
+  houstonAgentToolsRules: "houston.agentTools.rules",
+  houstonAgentToolsPlugins: "houston.agentTools.plugins",
   houstonThreadMemorySubscribe: "houston.threadMemory.subscribe",
   houstonPreviewBrowserHost: "houston.preview.browserHost",
   houstonMcpSignInStart: "houston.mcpSignIn.start",
@@ -1133,6 +1144,24 @@ const WsHoustonDatabaseReclaimRpc = Rpc.make(WS_METHODS.houstonDatabaseReclaim, 
 const WsHoustonTerminalShellsRpc = Rpc.make(WS_METHODS.houstonTerminalShells, {
   payload: Schema.Struct({}),
   success: TerminalShells,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsHoustonAgentToolsDiscoverNativeRpc = Rpc.make(WS_METHODS.houstonAgentToolsDiscoverNative, {
+  payload: HoustonAgentToolsDiscoverNativeInput,
+  success: HoustonAgentToolsDiscoverNativeResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsHoustonAgentToolsRulesRpc = Rpc.make(WS_METHODS.houstonAgentToolsRules, {
+  payload: HoustonAgentToolsRulesInput,
+  success: HoustonAgentToolsRulesResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsHoustonAgentToolsPluginsRpc = Rpc.make(WS_METHODS.houstonAgentToolsPlugins, {
+  payload: HoustonAgentToolsPluginsInput,
+  success: HoustonAgentToolsPluginsResult,
   error: EnvironmentAuthorizationError,
 });
 
@@ -3319,6 +3348,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonTasksSettingsSetRpc,
   WsHoustonDatabaseReclaimRpc,
   WsHoustonTerminalShellsRpc,
+  WsHoustonAgentToolsDiscoverNativeRpc,
+  WsHoustonAgentToolsRulesRpc,
+  WsHoustonAgentToolsPluginsRpc,
   WsHoustonThreadMemorySubscribeRpc,
   WsHoustonPreviewBrowserHostRpc,
   WsHoustonMcpSignInStartRpc,

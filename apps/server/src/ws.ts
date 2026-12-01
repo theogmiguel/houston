@@ -242,6 +242,9 @@ import * as InferenceServerRegistry from "./houston/inference/InferenceServerReg
 import * as InferenceRequests from "./houston/inference/InferenceRequests.ts";
 import * as InferenceStops from "./houston/inference/InferenceStops.ts";
 import * as HoustonTerminalShells from "./houston/terminalShells.ts";
+import * as AgentToolsDiscoverNative from "./houston/agentTools/discoverNative.ts";
+import * as AgentToolsPlugins from "./houston/agentTools/plugins.ts";
+import * as AgentToolsRules from "./houston/agentTools/rules.ts";
 import * as HoustonPreviewBrowserHost from "./houston/previewBrowserHost.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -2895,6 +2898,45 @@ export const layerWsRpc = (
             env: yield* HostProcess.Environment,
           });
         }),
+        [WS_METHODS.houstonAgentToolsDiscoverNative]: Effect.fn(
+          "ws.houstonAgentToolsDiscoverNative",
+        )(function* (input) {
+          return yield* AgentToolsDiscoverNative.discoverNativeMcpServers(
+            {
+              fs: yield* FileSystem.FileSystem,
+              path: yield* Path.Path,
+              home: yield* HostProcess.HomeDirectory,
+              platform: yield* HostProcess.Platform,
+              environment: yield* HostProcess.Environment,
+            },
+            input,
+          );
+        }),
+        [WS_METHODS.houstonAgentToolsRules]: Effect.fn("ws.houstonAgentToolsRules")(
+          function* (input) {
+            return yield* AgentToolsRules.collectAgentToolRules(
+              {
+                fs: yield* FileSystem.FileSystem,
+                path: yield* Path.Path,
+                home: yield* HostProcess.HomeDirectory,
+                platform: yield* HostProcess.Platform,
+                environment: yield* HostProcess.Environment,
+              },
+              input,
+            );
+          },
+        ),
+        [WS_METHODS.houstonAgentToolsPlugins]: Effect.fn("ws.houstonAgentToolsPlugins")(
+          function* () {
+            return yield* AgentToolsPlugins.listInstalledPlugins({
+              fs: yield* FileSystem.FileSystem,
+              path: yield* Path.Path,
+              home: yield* HostProcess.HomeDirectory,
+              platform: yield* HostProcess.Platform,
+              environment: yield* HostProcess.Environment,
+            });
+          },
+        ),
         [WS_METHODS.houstonThreadMemorySubscribe]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
