@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { OpencodeClient, ToolPart } from "@opencode-ai/sdk/v2";
 import {
   CheckpointId,
+  EnvironmentId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -42,6 +43,10 @@ import type * as ProviderEventLoggers from "@houston-app/provider-core/server/Pr
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@houston-app/provider-core/server/McpProviderSessions";
+import {
+  EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+  type McpProviderSessionTools,
+} from "@houston-app/provider-core/server/mcpSession";
 
 import {
   advanceOpenCodePromptAdmission,
@@ -127,6 +132,31 @@ function permissionAction(rules: ReturnType<typeof openCodePermissionRules>, per
     ?.action;
 }
 
+function skillAction(rules: ReturnType<typeof openCodePermissionRules>, skill: string) {
+  return rules.findLast(
+    (rule) =>
+      (rule.permission === "*" || rule.permission === "skill") &&
+      (rule.pattern === "*" || rule.pattern === skill),
+  )?.action;
+}
+
+const setUserTools = Effect.fn("setUserTools")(function* (
+  threadId: ThreadId,
+  tools: Partial<McpProviderSessionTools>,
+) {
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
+  yield* sessions.set({
+    environmentId: EnvironmentId.make("environment-opencode-test"),
+    threadId,
+    providerSessionId: `mcp-${threadId}`,
+    providerInstanceId: ProviderInstanceId.make("opencode-test"),
+    endpoint: "http://houston.invalid/mcp",
+    authorizationHeader: "Bearer test",
+    browserToolsAvailable: false,
+    tools: { ...EMPTY_MCP_PROVIDER_SESSION_TOOLS, ...tools },
+  });
+});
+
 function providerTurn(input: {
   readonly id: string;
   readonly ordinal: number;
@@ -157,6 +187,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
   } = {},
+  connection: { readonly external: boolean } = { external: true },
 ) {
   const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
   const threadId = ThreadId.make(`thread-opencode-${suffix}`);
@@ -175,7 +206,12 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     environment: {},
   }).pipe(
     Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
-      connectToOpenCodeServer: () => Effect.succeed({ url: "http://test.invalid", external: true }),
+      connectToOpenCodeServer: () =>
+        Effect.succeed({
+          url: "http://test.invalid",
+          external: connection.external,
+          exitCode: connection.external ? null : Effect.never,
+        }),
       createOpenCodeSdkClient: () => client,
     } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
     Effect.provideService(ProviderHost.ProviderHost, {
@@ -2751,6 +2787,7 @@ describe("OpenCodeAdapterV2", () => {
   it("denies switched-off skills after every allow, including full access", () => {
     const rules = openCodePermissionRules(runtimePolicy("full-access"), ["grill-me"]);
     assert.equal(permissionAction(rules, "skill"), "deny");
+    assert.equal(skillAction(rules, "grill-me"), "deny");
     assert.deepEqual(rules.at(-1), {
       permission: "skill",
       pattern: "grill-me",
@@ -2762,6 +2799,48 @@ describe("OpenCodeAdapterV2", () => {
       undefined,
     );
   });
+
+  it.effect("adds the user's MCP servers only to an OpenCode server Houston started", () =>
+    Effect.gen(function* () {
+      const register = Effect.fn("register")(function* (suffix: string, owned: boolean) {
+        const added: string[] = [];
+        yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {
+          servers: [
+            {
+              name: "reports",
+              transport: { type: "stdio", command: "reports-mcp", args: [], env: [] },
+            },
+          ],
+        });
+        yield* makeOpenCodeRuntimeHarness(
+          suffix,
+          "root",
+          {
+            event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+            session: {
+              create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+            },
+            mcp: {
+              add: async ({ name }: { name: string }) => {
+                added.push(name);
+                return { data: { [name]: { status: "connected" } } };
+              },
+            },
+          },
+          {},
+          {},
+          { external: !owned },
+        );
+        return added;
+      });
+      assert.deepEqual(yield* register("user-mcp-owned", true), ["houston", "reports"]);
+      // Another thread in the same directory would reach a server added to a shared one.
+      assert.deepEqual(yield* register("user-mcp-external", false), []);
+    }).pipe(
+      Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)),
+      Effect.scoped,
+    ),
+  );
 
   it("enforces non-interactive sandbox policy through OpenCode permissions", () => {
     const readOnly = openCodePermissionRules(
