@@ -112,27 +112,32 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   // url, or the command and arguments, plus every plain variable (a new PATH, NODE_OPTIONS or
   // header can redirect it as well). Otherwise an agent could point a saved token at a new host.
   const transport = existing?.transport;
+  const sameStrings = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
+    left.length === right.length && left.every((value, index) => value === right[index]);
   const plainVariables = (variables: ReadonlyArray<readonly [string, string]>) =>
-    JSON.stringify([...variables].sort(([left], [right]) => left.localeCompare(right)));
+    [...variables]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .flatMap(([name, value]) => [name, value]);
   const samePlainVariables =
     transport !== undefined &&
-    plainVariables(
-      entries.flatMap(([name, value]) =>
-        typeof value === "string" ? [[name, value] as const] : [],
+    sameStrings(
+      plainVariables(
+        entries.flatMap(([name, value]) =>
+          typeof value === "string" ? [[name, value] as const] : [],
+        ),
       ),
-    ) ===
       plainVariables(
         (transport.type === "stdio" ? transport.env : transport.headers).flatMap((variable) =>
           variable.sensitive ? [] : [[variable.name, variable.value] as const],
         ),
-      );
+      ),
+    );
   const sameDestination =
     transport === undefined || !samePlainVariables
       ? false
       : transport.type === "http"
         ? server.url === transport.url
-        : server.command === transport.command &&
-          JSON.stringify(server.args ?? []) === JSON.stringify(transport.args);
+        : server.command === transport.command && sameStrings(server.args ?? [], transport.args);
   const stored = new Set(
     (!sameDestination
       ? []
