@@ -95,6 +95,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.houstonAgentToolsDiscoverNative]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonAgentToolsRules]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonAgentToolsPlugins]: AuthOrchestrationReadScope,
+  // A probe spawns the server's command; status may probe, so both take settings-write scope.
+  [WS_METHODS.houstonAgentToolsProbe]: AuthSettingsWriteScope,
+  [WS_METHODS.houstonAgentToolsStatus]: AuthSettingsWriteScope,
   [WS_METHODS.houstonThreadMemorySubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonPreviewBrowserHost]: AuthOrchestrationReadScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.

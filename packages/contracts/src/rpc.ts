@@ -209,8 +209,12 @@ import {
   HoustonAgentToolsDiscoverNativeResult,
   HoustonAgentToolsPluginsInput,
   HoustonAgentToolsPluginsResult,
+  HoustonAgentToolsProbeInput,
+  HoustonAgentToolsProbeResult,
   HoustonAgentToolsRulesInput,
   HoustonAgentToolsRulesResult,
+  HoustonAgentToolsStatusInput,
+  HoustonAgentToolsStatusResult,
 } from "./houston/agentTools.ts";
 import { HoustonThreadMemoryInput, HoustonThreadMemorySample } from "./houston/threadMemory.ts";
 import { HoustonPreviewBrowserHost } from "./houston/previewBrowserHost.ts";
@@ -723,6 +727,8 @@ export const WS_METHODS = {
   houstonAgentToolsDiscoverNative: "houston.agentTools.discoverNative",
   houstonAgentToolsRules: "houston.agentTools.rules",
   houstonAgentToolsPlugins: "houston.agentTools.plugins",
+  houstonAgentToolsProbe: "houston.agentTools.probe",
+  houstonAgentToolsStatus: "houston.agentTools.status",
   houstonThreadMemorySubscribe: "houston.threadMemory.subscribe",
   houstonPreviewBrowserHost: "houston.preview.browserHost",
   houstonMcpSignInStart: "houston.mcpSignIn.start",
@@ -1171,6 +1177,20 @@ const WsHoustonAgentToolsPluginsRpc = Rpc.make(WS_METHODS.houstonAgentToolsPlugi
   payload: HoustonAgentToolsPluginsInput,
   success: HoustonAgentToolsPluginsResult,
   error: EnvironmentAuthorizationError,
+});
+
+// A probe spawns the server's command, so it needs the same grant as saving a server.
+const WsHoustonAgentToolsProbeRpc = Rpc.make(WS_METHODS.houstonAgentToolsProbe, {
+  payload: HoustonAgentToolsProbeInput,
+  success: HoustonAgentToolsProbeResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+// Status may probe servers it has no cached result for, so it carries the probe's grant.
+const WsHoustonAgentToolsStatusRpc = Rpc.make(WS_METHODS.houstonAgentToolsStatus, {
+  payload: HoustonAgentToolsStatusInput,
+  success: HoustonAgentToolsStatusResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 export const WsHoustonThreadMemorySubscribeRpc = Rpc.make(WS_METHODS.houstonThreadMemorySubscribe, {
@@ -3360,6 +3380,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonAgentToolsDiscoverNativeRpc,
   WsHoustonAgentToolsRulesRpc,
   WsHoustonAgentToolsPluginsRpc,
+  WsHoustonAgentToolsProbeRpc,
+  WsHoustonAgentToolsStatusRpc,
   WsHoustonThreadMemorySubscribeRpc,
   WsHoustonPreviewBrowserHostRpc,
   WsHoustonMcpSignInStartRpc,

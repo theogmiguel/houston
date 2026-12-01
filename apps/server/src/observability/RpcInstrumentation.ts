@@ -68,6 +68,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.houstonAgentToolsDiscoverNative]: "agentTools",
   [WS_METHODS.houstonAgentToolsRules]: "agentTools",
   [WS_METHODS.houstonAgentToolsPlugins]: "agentTools",
+  [WS_METHODS.houstonAgentToolsProbe]: "agentTools",
+  [WS_METHODS.houstonAgentToolsStatus]: "agentTools",
   [WS_METHODS.houstonThreadMemorySubscribe]: "server",
   [WS_METHODS.houstonPreviewBrowserHost]: "preview",
   [WS_METHODS.houstonMcpSignInStart]: "provider",

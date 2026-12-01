@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { TrimmedNonEmptyString, TrimmedString } from "../baseSchemas.ts";
+import { ProjectId, TrimmedNonEmptyString, TrimmedString } from "../baseSchemas.ts";
 
 /** Every provider Houston ships, keyed by its driver kind, so the page can name one it cannot serve. */
 export const HoustonAgentToolsProvider = Schema.Literals([
@@ -141,3 +141,88 @@ export const HoustonAgentToolsPluginsResult = Schema.Struct({
   limits: Schema.Array(HoustonAgentToolsLimit),
 });
 export type HoustonAgentToolsPluginsResult = typeof HoustonAgentToolsPluginsResult.Type;
+
+/**
+ * One tool an MCP server listed. Both fields are untrusted text from the server: the client
+ * bounds and escapes them for display, and they never reach a prompt.
+ */
+export const HoustonAgentToolsProbeTool = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  description: Schema.String,
+});
+export type HoustonAgentToolsProbeTool = typeof HoustonAgentToolsProbeTool.Type;
+
+/** Why a probe did not connect: each names what the user has to fix. */
+export const HoustonAgentToolsProbeFailureReason = Schema.Literals([
+  "needs-sign-in",
+  "missing-variable",
+  "failed",
+  "timeout",
+]);
+export type HoustonAgentToolsProbeFailureReason = typeof HoustonAgentToolsProbeFailureReason.Type;
+
+export const HoustonAgentToolsProbeSuccess = Schema.Struct({
+  ok: Schema.Literal(true),
+  tools: Schema.Array(HoustonAgentToolsProbeTool),
+  latencyMs: Schema.Number,
+});
+export type HoustonAgentToolsProbeSuccess = typeof HoustonAgentToolsProbeSuccess.Type;
+
+export const HoustonAgentToolsProbeFailure = Schema.Struct({
+  ok: Schema.Literal(false),
+  reason: HoustonAgentToolsProbeFailureReason,
+  message: TrimmedNonEmptyString,
+  /** The variable a `missing-variable` failure names. */
+  variable: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The server's last stderr output, bounded and with configured secrets scrubbed. */
+  stderrTail: Schema.optionalKey(Schema.String),
+});
+export type HoustonAgentToolsProbeFailure = typeof HoustonAgentToolsProbeFailure.Type;
+
+export const HoustonAgentToolsProbeResult = Schema.Union([
+  HoustonAgentToolsProbeSuccess,
+  HoustonAgentToolsProbeFailure,
+]);
+export type HoustonAgentToolsProbeResult = typeof HoustonAgentToolsProbeResult.Type;
+
+export const HoustonAgentToolsProbeInput = Schema.Struct({
+  /** The scope whose overrides apply; omitted probes the environment alone. */
+  projectId: Schema.optional(ProjectId),
+  name: TrimmedNonEmptyString,
+});
+export type HoustonAgentToolsProbeInput = typeof HoustonAgentToolsProbeInput.Type;
+
+export const HoustonAgentToolsStatusInput = Schema.Struct({
+  projectId: Schema.optional(ProjectId),
+});
+export type HoustonAgentToolsStatusInput = typeof HoustonAgentToolsStatusInput.Type;
+
+/** A server's row state: `off` is reported without probing. */
+export const HoustonAgentToolsServerState = Schema.Literals([
+  "off",
+  "connected",
+  "needs-sign-in",
+  "missing-variable",
+  "failed",
+  "timeout",
+]);
+export type HoustonAgentToolsServerState = typeof HoustonAgentToolsServerState.Type;
+
+export const HoustonAgentToolsServerStatus = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  /** Its command line or URL, never a secret. */
+  summary: Schema.String,
+  enabled: Schema.Boolean,
+  state: HoustonAgentToolsServerState,
+  toolCount: Schema.optionalKey(Schema.Number),
+  latencyMs: Schema.optionalKey(Schema.Number),
+  message: Schema.optionalKey(TrimmedNonEmptyString),
+  variable: Schema.optionalKey(TrimmedNonEmptyString),
+  stderrTail: Schema.optionalKey(Schema.String),
+});
+export type HoustonAgentToolsServerStatus = typeof HoustonAgentToolsServerStatus.Type;
+
+export const HoustonAgentToolsStatusResult = Schema.Struct({
+  servers: Schema.Array(HoustonAgentToolsServerStatus),
+});
+export type HoustonAgentToolsStatusResult = typeof HoustonAgentToolsStatusResult.Type;

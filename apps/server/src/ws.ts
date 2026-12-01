@@ -245,6 +245,7 @@ import * as InferenceStops from "./houston/inference/InferenceStops.ts";
 import * as HoustonTerminalShells from "./houston/terminalShells.ts";
 import * as AgentToolsDiscoverNative from "./houston/agentTools/discoverNative.ts";
 import * as AgentToolsPlugins from "./houston/agentTools/plugins.ts";
+import * as AgentToolsProbe from "./houston/agentTools/probe.ts";
 import * as AgentToolsRules from "./houston/agentTools/rules.ts";
 import * as HoustonPreviewBrowserHost from "./houston/previewBrowserHost.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
@@ -1677,6 +1678,11 @@ export const layerWsRpc = (
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      // One cache per connection: a probe is a setting-scoped action, and results are keyed by config.
+      const agentToolsProbe = AgentToolsProbe.makeAgentToolsProbe({
+        getSettings: serverSettings.getSettings,
+        environment: yield* HostProcess.Environment,
+      });
       // Resolved once: the identity key only changes through an explicit rotate.
       const e2eeIdentity = yield* Effect.serviceOption(ServerE2eeIdentity.ServerE2eeIdentity);
       const e2eeIdentityDescriptor: Effect.Effect<
@@ -2965,6 +2971,8 @@ export const layerWsRpc = (
             });
           },
         ),
+        [WS_METHODS.houstonAgentToolsProbe]: (input) => agentToolsProbe.probe(input),
+        [WS_METHODS.houstonAgentToolsStatus]: (input) => agentToolsProbe.status(input),
         [WS_METHODS.houstonThreadMemorySubscribe]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
