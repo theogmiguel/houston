@@ -36,6 +36,8 @@ import {
   isCompactCommandText,
   isOrchestrationV2WorkActive,
   type OrchestrationV2GoalCommand,
+  type ResolvedMcpServer,
+  mcpServerVariableRecord,
   HoustonMcpSignInError,
   OrchestrationV2ProviderGoal,
   parseGoalCommand,
@@ -1496,6 +1498,7 @@ export function codexThreadRuntimeParams(input: {
           enabled_tools: [CODEX_DIRECT_ONLY_HOUSTON_TOOL],
           omit_tools_from: ["code_mode", "deferred"],
         };
+  const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -1525,6 +1528,8 @@ export function codexThreadRuntimeParams(input: {
         : houstonServer === undefined
           ? {}
           : {
+              // The user's servers go in one key each, so launch-argument MCP servers survive.
+              ...codexUserMcpServers(tools.servers),
               // Override only Houston's servers so launch-argument MCP servers survive.
               "mcp_servers.houston": {
                 ...houstonServer,
@@ -1536,8 +1541,38 @@ export function codexThreadRuntimeParams(input: {
                 ? {}
                 : { [`mcp_servers.${CODEX_HOUSTON_DIRECT_MCP_SERVER}`]: directHoustonServer }),
             }),
+      // Thread config is Codex's session-flags layer, which its skill rules read
+      // alongside the user's config.toml; a later name rule wins.
+      ...(tools.disabledSkills.length === 0
+        ? {}
+        : {
+            skills: {
+              config: tools.disabledSkills.map((name) => ({ name, enabled: false })),
+            },
+          }),
     },
   };
+}
+
+/** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
+function codexUserMcpServers(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+): Record<string, Schema.Json> {
+  return Object.fromEntries(
+    servers.map((server) => [
+      `mcp_servers.${server.name}`,
+      server.transport.type === "stdio"
+        ? {
+            command: server.transport.command,
+            args: [...server.transport.args],
+            env: mcpServerVariableRecord(server.transport.env),
+          }
+        : {
+            url: server.transport.url,
+            http_headers: mcpServerVariableRecord(server.transport.headers),
+          },
+    ]),
+  );
 }
 
 function isReadOnlySandbox(policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy | undefined) {
@@ -1662,8 +1697,22 @@ function redactCodexProtocolValue(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key) ? "[REDACTED]" : redactCodexProtocolValue(nested),
+      isSensitiveCodexProtocolKey(key)
+        ? "[REDACTED]"
+        : isVariableMap(key, nested)
+          ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
+          : redactCodexProtocolValue(nested),
     ]),
+  );
+}
+
+// Any value in an MCP server's env or headers may be a secret, whatever its name.
+function isVariableMap(key: string, value: unknown): value is Record<string, unknown> {
+  return (
+    (key === "env" || key === "http_headers") &&
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
   );
 }
 
