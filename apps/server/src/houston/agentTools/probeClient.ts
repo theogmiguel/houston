@@ -60,7 +60,19 @@ export function probeEnvironment(
   // of them must set it in its server config.
   const allowed =
     process.platform === "win32"
-      ? ["PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "PATHEXT", "COMSPEC"]
+      ? // npm and npx keep their cache and global prefix under APPDATA and LOCALAPPDATA.
+        [
+          "PATH",
+          "HOME",
+          "USERPROFILE",
+          "SystemRoot",
+          "TEMP",
+          "TMP",
+          "PATHEXT",
+          "COMSPEC",
+          "APPDATA",
+          "LOCALAPPDATA",
+        ]
       : ["PATH", "HOME"];
   const environment: NodeJS.ProcessEnv = {};
   for (const name of allowed) {
