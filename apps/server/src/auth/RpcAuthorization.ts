@@ -103,6 +103,10 @@ export const RPC_REQUIRED_SCOPES = {
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.houstonMcpSignInStart]: AuthProvidersManageScope,
   [WS_METHODS.houstonMcpSignInComplete]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthStatus]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthSignIn]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthCompleteSignIn]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthSignOut]: AuthProvidersManageScope,
   [WS_METHODS.peerLinksList]: AuthAccessReadScope,
   // Sends the query to the machines this environment links to, so it needs the links' read grant.
   [WS_METHODS.houstonPeerLinksSearch]: AuthAccessReadScope,

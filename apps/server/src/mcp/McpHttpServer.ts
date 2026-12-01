@@ -90,7 +90,7 @@ const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
   );
 
 /** Launched agents cannot open OAuth browsers; OAuth would mint credentials outliving their session. */
-const unauthorized = (input: {
+export const mcpUnauthorized = (input: {
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly presentedToken: boolean;
   readonly offerOAuth: boolean;
@@ -130,6 +130,40 @@ export class McpClientAuthenticator extends Context.Service<
     ) => Effect.Effect<McpInvocationContext.McpInvocationScope | undefined>;
   }
 >()("@houston-app/cli/mcp/McpHttpServer/McpClientAuthenticator") {}
+
+/**
+ * Resolves a request's Houston MCP credential, for `/mcp` and for the upstream proxy beside it.
+ * A rejected request is logged here, so both paths report the same reasons.
+ */
+export class McpRequestAuthenticator extends Context.Service<
+  McpRequestAuthenticator,
+  {
+    readonly authenticate: (
+      request: HttpServerRequest.HttpServerRequest,
+    ) => Effect.Effect<McpInvocationContext.McpInvocationScope | undefined>;
+  }
+>()("@houston-app/cli/mcp/McpHttpServer/McpRequestAuthenticator") {}
+
+export const layerMcpRequestAuthenticator = Layer.effect(
+  McpRequestAuthenticator,
+  Effect.gen(function* () {
+    const registry = yield* McpSessionRegistry.McpSessionRegistry;
+    const clients = yield* Effect.serviceOption(McpClientAuthenticator);
+    return McpRequestAuthenticator.of({
+      authenticate: Effect.fn("McpHttpServer.McpRequestAuthenticator.authenticate")(
+        function* (request) {
+          const token = parseBearerToken(request) ?? "";
+          const invocation =
+            (yield* registry.resolve(token)) ??
+            (Option.isSome(clients) && token.length > 0
+              ? yield* clients.value.authenticate(request)
+              : undefined);
+          return invocation;
+        },
+      ),
+    });
+  }),
+);
 
 type AuthenticatedHttpEffect = Effect.Effect<
   HttpServerResponse.HttpServerResponse,
@@ -260,7 +294,7 @@ const houstonTaskSubmitRefusal = Effect.fn("McpHttpServer.houstonTaskSubmitRefus
 });
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
-  const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const authenticator = yield* McpRequestAuthenticator;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
@@ -273,11 +307,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   ) {
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
-    const invocation =
-      (yield* registry.resolve(token)) ??
-      (Option.isSome(clients) && token.length > 0
-        ? yield* clients.value.authenticate(request)
-        : undefined);
+    const invocation = yield* authenticator.authenticate(request);
     if (!invocation) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:
@@ -289,7 +319,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
                 ? "missing_bearer_token"
                 : "unknown_or_expired_token",
       });
-      return unauthorized({
+      return mcpUnauthorized({
         request,
         presentedToken: token.length > 0,
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
@@ -324,7 +354,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
 
 const layerMcpAuthMiddleware = HttpRouter.middleware<{
   provides: McpInvocationContext.McpInvocationContext;
-}>()(makeMcpAuthMiddleware).layer;
+}>()(makeMcpAuthMiddleware).layer.pipe(Layer.provide(layerMcpRequestAuthenticator));
 
 /** Claude Code spills oversized results to files, losing locators; bound both text and its preferred structuredContent. */
 export const MAX_SNAPSHOT_TEXT_BYTES = 20_000;

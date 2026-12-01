@@ -101,6 +101,7 @@ import {
   ThreadId,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
+  HoustonMcpOAuthError,
   WS_METHODS,
   WsRpcGroup,
 } from "@houston-app/contracts";
@@ -121,6 +122,7 @@ import * as ThreadManagementService from "./orchestration-v2/ThreadManagementSer
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./houston/mcpSignIn.ts";
+import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -1588,6 +1590,15 @@ export const layerWsRpc = (
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
+      // The OAuth client is provided by the HTTP server layer; RPC-only builds leave it out.
+      const mcpOAuth = yield* Effect.serviceOption(McpOAuthClient.McpOAuthClient);
+      const mcpOAuthUnavailable = (input: { readonly owner: string; readonly server: string }) =>
+        new HoustonMcpOAuthError({
+          kind: "failed",
+          owner: input.owner,
+          server: input.server,
+          message: `Houston's MCP sign-in is not available on this server, so ${input.server} cannot be signed in.`,
+        });
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -2800,6 +2811,22 @@ export const layerWsRpc = (
           }),
         [WS_METHODS.houstonMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.houstonMcpSignInComplete]: (input) => mcpSignIn.complete(input),
+        [WS_METHODS.houstonMcpOAuthStatus]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.status(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthSignIn]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.signIn(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthCompleteSignIn]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.completeSignIn(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthSignOut]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.signOut(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
         [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
         [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
         [WS_METHODS.mcpAppsUpdateModelContext]: (input) => mcpAppRequests.updateModelContext(input),

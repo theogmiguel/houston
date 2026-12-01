@@ -184,6 +184,9 @@ import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts"
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as McpOAuth from "./auth/McpOAuth.ts";
 import * as McpOAuthHttp from "./auth/mcpOAuthHttp.ts";
+import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
+import * as McpOAuthProxy from "./houston/mcpOAuth/proxy.ts";
+import * as McpUpstreamServers from "./houston/mcpOAuth/servers.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
@@ -851,6 +854,12 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+// The OAuth client and the proxy share one instance, so a refresh changes the token for both.
+const layerMcpOAuth = McpOAuthClient.layer.pipe(
+  Layer.provide(McpUpstreamServers.layerNone),
+  Layer.provide(FetchHttpClient.layer),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -877,6 +886,13 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+  ),
+  // Remote (http) MCP servers an agent reaches through Houston, which adds the current token.
+  McpOAuthProxy.routeLayer.pipe(
+    Layer.provide(McpHttpServer.layerMcpRequestAuthenticator),
+    Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+    Layer.provide(McpUpstreamServers.layerNone),
+    Layer.provide(FetchHttpClient.layer),
   ),
   // The gateway authenticates its own bearer credential; environment auth does not apply.
   InferenceGateway.routeLayer.pipe(
@@ -1074,10 +1090,13 @@ const layerMakeServer = Layer.unwrap(
       ).pipe(Effect.asVoid),
     }).pipe(Layer.provideMerge(layerRuntimeDependencies), Layer.provide(layerLauncher));
 
-    const layerRoutes = HttpRouter.serve(layerMakeRoutes.pipe(Layer.provide(layerLauncher)), {
-      disableLogger: !config.logWebSocketEvents,
-      routerConfig: HTTP_ROUTER_CONFIG,
-    }).pipe(
+    const layerRoutes = HttpRouter.serve(
+      layerMakeRoutes.pipe(Layer.provide(layerMcpOAuth), Layer.provide(layerLauncher)),
+      {
+        disableLogger: !config.logWebSocketEvents,
+        routerConfig: HTTP_ROUTER_CONFIG,
+      },
+    ).pipe(
       withUntracedRequests,
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
     );

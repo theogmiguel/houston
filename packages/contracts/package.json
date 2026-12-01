@@ -75,6 +75,10 @@
       "types": "./src/houston/mcpSignIn.ts",
       "import": "./src/houston/mcpSignIn.ts"
     },
+    "./houston/mcpOAuth": {
+      "types": "./src/houston/mcpOAuth.ts",
+      "import": "./src/houston/mcpOAuth.ts"
+    },
     "./houston/peerLinkPairing": {
       "types": "./src/houston/peerLinkPairing.ts",
       "import": "./src/houston/peerLinkPairing.ts"

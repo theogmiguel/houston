@@ -226,6 +226,17 @@ import {
   HoustonMcpSignInStartResult,
 } from "./houston/mcpSignIn.ts";
 import {
+  HoustonMcpOAuthCompleteSignInInput,
+  HoustonMcpOAuthCompleteSignInResult,
+  HoustonMcpOAuthError,
+  HoustonMcpOAuthSignInInput,
+  HoustonMcpOAuthSignInResult,
+  HoustonMcpOAuthSignOutInput,
+  HoustonMcpOAuthSignOutResult,
+  HoustonMcpOAuthStatus,
+  HoustonMcpOAuthStatusInput,
+} from "./houston/mcpOAuth.ts";
+import {
   HoustonReviewAnchorLinesInput,
   HoustonReviewAnchorMapResult,
   HoustonReviewAnchorRangeError,
@@ -733,6 +744,10 @@ export const WS_METHODS = {
   houstonPreviewBrowserHost: "houston.preview.browserHost",
   houstonMcpSignInStart: "houston.mcpSignIn.start",
   houstonMcpSignInComplete: "houston.mcpSignIn.complete",
+  houstonMcpOAuthStatus: "houston.mcpOAuth.status",
+  houstonMcpOAuthSignIn: "houston.mcpOAuth.signIn",
+  houstonMcpOAuthCompleteSignIn: "houston.mcpOAuth.completeSignIn",
+  houstonMcpOAuthSignOut: "houston.mcpOAuth.signOut",
   houstonTasksImportV1Status: "houston.tasks.importV1.status",
   houstonTasksImportV1Run: "houston.tasks.importV1.run",
   houstonTasksStart: "houston.tasks.start",
@@ -1216,6 +1231,30 @@ const WsHoustonMcpSignInCompleteRpc = Rpc.make(WS_METHODS.houstonMcpSignInComple
   payload: HoustonMcpSignInCompleteInput,
   success: HoustonMcpSignInCompleteResult,
   error: Schema.Union([HoustonMcpSignInError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthStatusRpc = Rpc.make(WS_METHODS.houstonMcpOAuthStatus, {
+  payload: HoustonMcpOAuthStatusInput,
+  success: HoustonMcpOAuthStatus,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthSignInRpc = Rpc.make(WS_METHODS.houstonMcpOAuthSignIn, {
+  payload: HoustonMcpOAuthSignInInput,
+  success: HoustonMcpOAuthSignInResult,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthCompleteSignInRpc = Rpc.make(WS_METHODS.houstonMcpOAuthCompleteSignIn, {
+  payload: HoustonMcpOAuthCompleteSignInInput,
+  success: HoustonMcpOAuthCompleteSignInResult,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthSignOutRpc = Rpc.make(WS_METHODS.houstonMcpOAuthSignOut, {
+  payload: HoustonMcpOAuthSignOutInput,
+  success: HoustonMcpOAuthSignOutResult,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStorage, {
@@ -3386,6 +3425,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonPreviewBrowserHostRpc,
   WsHoustonMcpSignInStartRpc,
   WsHoustonMcpSignInCompleteRpc,
+  WsHoustonMcpOAuthStatusRpc,
+  WsHoustonMcpOAuthSignInRpc,
+  WsHoustonMcpOAuthCompleteSignInRpc,
+  WsHoustonMcpOAuthSignOutRpc,
   WsHoustonPeerLinksSearchRpc,
   WsHoustonPeerLinksPairClientRpc,
   WsHoustonTasksImportV1StatusRpc,
