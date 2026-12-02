@@ -13,6 +13,11 @@ import * as ServerSettingsModule from "../../serverSettings.ts";
 /** A remote MCP server Houston signs in to and proxies for agents. */
 export interface McpUpstreamServer {
   readonly url: string;
+  /**
+   * Whether agents may reach the server through the proxy: it is on and Houston manages its
+   * sign-in. Sign-in itself ignores this; absent means the resolver cannot tell, so refuse.
+   */
+  readonly proxyable?: boolean;
 }
 
 /** Where Houston's MCP server proxies a signed-in remote server; kept here so session wiring need not load the proxy. */
@@ -64,21 +69,32 @@ export class McpUpstreamServers extends Context.Service<
   }
 >()("@houston-app/cli/houston/mcpOAuth/servers/McpUpstreamServers") {}
 
+type McpServerEntry = ServerSettings["mcpServers"][string];
+
+const isProxyable = (entry: McpServerEntry | undefined): boolean =>
+  entry !== undefined &&
+  entry.enabled &&
+  entry.transport.type === "http" &&
+  entry.transport.oauth === true &&
+  !entry.transport.headers.some((header) => header.name.toLowerCase() === "authorization");
+
 export const makeFromSettings = (getSettings: Effect.Effect<ServerSettings, ServerSettingsError>) =>
   McpUpstreamServers.of({
     resolve: Effect.fn("McpUpstreamServers.resolve")(function* (owner: string, server: string) {
       const settings = yield* getSettings.pipe(Effect.orElseSucceed(() => undefined));
       if (settings === undefined) return undefined;
       if (owner === MCP_UPSTREAM_ENVIRONMENT_OWNER) {
-        const url = mcpUpstreamUrl(settings.mcpServers[server]?.transport);
-        return url === undefined ? undefined : { url };
+        const entry = settings.mcpServers[server];
+        const url = mcpUpstreamUrl(entry?.transport);
+        return url === undefined ? undefined : { url, proxyable: isProxyable(entry) };
       }
       const projectId = mcpProjectOwnerId(owner);
       if (projectId === undefined) return undefined;
-      const transport =
-        settings.projectSettingsOverrides[projectId as ProjectId]?.mcpServers?.[server]?.transport;
-      const url = mcpUpstreamUrl(transport);
-      return url === undefined ? undefined : { url };
+      const entry = settings.projectSettingsOverrides[projectId as ProjectId]?.mcpServers?.[server];
+      const url = mcpUpstreamUrl(entry?.transport);
+      return url === undefined
+        ? undefined
+        : { url, proxyable: isProxyable(entry as McpServerEntry | undefined) };
     }),
   });
 

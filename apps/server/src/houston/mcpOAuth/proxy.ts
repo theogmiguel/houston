@@ -201,6 +201,13 @@ export const makeProxyRouteLayer = () =>
         }
         const configured = yield* servers.resolve(target.owner, target.server);
         if (configured === undefined) return notFound();
+        // A server that is off, or that Houston does not sign in to, is not reachable by agents.
+        if (configured.proxyable !== true) {
+          return forbidden(
+            target.owner,
+            `${target.server} is off or is not signed in through Houston.`,
+          );
+        }
         const token = yield* oauth.accessToken(target).pipe(Effect.option);
         if (Option.isNone(token) || Option.isNone(token.value)) {
           const status = yield* oauth.status(target).pipe(Effect.option);

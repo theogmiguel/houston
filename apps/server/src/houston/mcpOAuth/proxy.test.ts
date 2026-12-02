@@ -32,12 +32,14 @@ const SERVER = "linear";
 const HOUSTON_TOKEN = "houston-provider-token-without-dots";
 const PATH = `/mcp/upstream/${OWNER}/${SERVER}`;
 
-const resolverLayer = (url: string, owners: ReadonlyArray<string> = [OWNER]) =>
+const resolverLayer = (url: string, owners: ReadonlyArray<string> = [OWNER], proxyable = true) =>
   Layer.succeed(
     McpUpstreamServers,
     McpUpstreamServers.of({
       resolve: (owner, server) =>
-        Effect.succeed(owners.includes(owner) && server === SERVER ? { url } : undefined),
+        Effect.succeed(
+          owners.includes(owner) && server === SERVER ? { url, proxyable: proxyable } : undefined,
+        ),
     }),
   );
 
@@ -89,6 +91,7 @@ const proxyLayer = (input: {
   readonly store: ReturnType<typeof makeMemorySecretStore>;
   readonly caller: CallerOptions;
   readonly owners?: ReadonlyArray<string>;
+  readonly proxyable?: boolean;
 }) => {
   const scope = callerScope(input.caller);
   return McpOAuthProxy.makeProxyRouteLayer().pipe(
@@ -103,10 +106,10 @@ const proxyLayer = (input: {
         }),
       ),
     ),
-    Layer.provide(resolverLayer(input.url, input.owners)),
+    Layer.provide(resolverLayer(input.url, input.owners, input.proxyable)),
     Layer.provide(
       clientLayer({ url: input.url, store: input.store }).pipe(
-        Layer.provide(resolverLayer(input.url, input.owners)),
+        Layer.provide(resolverLayer(input.url, input.owners, input.proxyable)),
       ),
     ),
     Layer.provide(FetchHttpClient.layer),
@@ -374,6 +377,24 @@ describe("proxy scope", () => {
     ),
   );
 });
+
+it.effect("refuses a server that is off or not managed by Houston, without contacting it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const mcp = yield* Effect.acquireRelease(startFakeMcpServer(), (server) =>
+        Effect.sync(() => server.close()),
+      );
+      yield* HttpRouter.serve(
+        proxyLayer({ url: mcp.url, store: makeMemorySecretStore(), caller: {}, proxyable: false }),
+        { disableListenLog: true, disableLogger: true },
+      ).pipe(Layer.build);
+      const http = yield* HttpClient.HttpClient;
+      const response = yield* post(http);
+      expect(response.status).toBe(403);
+      expect(mcp.requests).toHaveLength(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("does not send a token after the configured URL changed", () =>
   Effect.scoped(
