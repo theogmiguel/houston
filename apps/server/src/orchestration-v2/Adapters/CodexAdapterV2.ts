@@ -4805,7 +4805,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               oauthOwner !== undefined ||
               (payload.failureReason ?? null) === "reauthenticationRequired" ||
               (payload.error ?? "").includes("codex mcp login");
-            const reason = payload.error ?? payload.failureReason ?? "The server reported no reason.";
+            const reason =
+              payload.error ?? payload.failureReason ?? "The server reported no reason.";
             if (context === undefined) {
               if (payload.threadId == null) return;
               if (failedToSignIn) {

@@ -545,26 +545,24 @@ export const layerWithOptions = (
        * own credential. Reads settings again so a sign-in that flipped the flag is honored on
        * the next prepare; a read failure leaves the servers as they were.
        */
-      const withUpstreamProxy = Effect.fn("ProviderSessionManagerV2.withUpstreamProxy")(
-        function* (
-          threadId: ThreadId,
-          tools: McpProviderSessionTools,
-          credential: { readonly endpoint: string; readonly authorizationHeader: string },
-        ) {
-          if (Option.isNone(serverSettings) || tools.servers.length === 0) return tools;
-          return yield* Effect.gen(function* () {
-            const settings = yield* serverSettings.value.getSettings;
-            const thread = yield* projectionStore.getThread(threadId);
-            return withOAuthUpstreamProxy({
-              endpoint: credential.endpoint,
-              authorizationHeader: credential.authorizationHeader,
-              settings,
-              projectId: thread.projectId,
-              tools,
-            });
-          }).pipe(Effect.orElseSucceed(() => tools));
-        },
-      );
+      const withUpstreamProxy = Effect.fn("ProviderSessionManagerV2.withUpstreamProxy")(function* (
+        threadId: ThreadId,
+        tools: McpProviderSessionTools,
+        credential: { readonly endpoint: string; readonly authorizationHeader: string },
+      ) {
+        if (Option.isNone(serverSettings) || tools.servers.length === 0) return tools;
+        return yield* Effect.gen(function* () {
+          const settings = yield* serverSettings.value.getSettings;
+          const thread = yield* projectionStore.getThread(threadId);
+          return withOAuthUpstreamProxy({
+            endpoint: credential.endpoint,
+            authorizationHeader: credential.authorizationHeader,
+            settings,
+            projectId: thread.projectId,
+            tools,
+          });
+        }).pipe(Effect.orElseSucceed(() => tools));
+      });
 
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId, options: { readonly readOnly: boolean }) {

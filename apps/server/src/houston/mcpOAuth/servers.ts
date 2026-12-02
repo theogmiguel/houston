@@ -64,14 +64,9 @@ export class McpUpstreamServers extends Context.Service<
   }
 >()("@houston-app/cli/houston/mcpOAuth/servers/McpUpstreamServers") {}
 
-export const makeFromSettings = (
-  getSettings: Effect.Effect<ServerSettings, ServerSettingsError>,
-) =>
+export const makeFromSettings = (getSettings: Effect.Effect<ServerSettings, ServerSettingsError>) =>
   McpUpstreamServers.of({
-    resolve: Effect.fn("McpUpstreamServers.resolve")(function* (
-      owner: string,
-      server: string,
-    ) {
+    resolve: Effect.fn("McpUpstreamServers.resolve")(function* (owner: string, server: string) {
       const settings = yield* getSettings.pipe(Effect.orElseSucceed(() => undefined));
       if (settings === undefined) return undefined;
       if (owner === MCP_UPSTREAM_ENVIRONMENT_OWNER) {

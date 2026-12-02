@@ -344,7 +344,9 @@ describe("MCP OAuth tokens are bound to their URL", () => {
               McpUpstreamServers,
               McpUpstreamServers.of({
                 resolve: (owner, server) =>
-                  Effect.succeed(owner === OWNER && server === SERVER ? { url: current.url } : undefined),
+                  Effect.succeed(
+                    owner === OWNER && server === SERVER ? { url: current.url } : undefined,
+                  ),
               }),
             ),
           ),
@@ -358,7 +360,10 @@ describe("MCP OAuth tokens are bound to their URL", () => {
       }),
     );
 
-  const expectDiscarded = (client: McpOAuthClient.McpOAuthClient["Service"], store: Fakes["store"]) =>
+  const expectDiscarded = (
+    client: McpOAuthClient.McpOAuthClient["Service"],
+    store: Fakes["store"],
+  ) =>
     Effect.gen(function* () {
       const status = yield* client.status(INPUT);
       expect(status.state).toBe("needs-sign-in");

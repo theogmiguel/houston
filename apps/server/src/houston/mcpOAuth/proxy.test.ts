@@ -71,8 +71,10 @@ const callerScope = (options: CallerOptions): McpInvocationContext.McpInvocation
       : {
           threadId: ThreadId.make("thread-proxy-test"),
           providerSessionId: "provider-session-proxy-test",
-          providerInstanceId: "claudeAgent" as McpInvocationContext.McpThreadCaller["providerInstanceId"],
-          projectId: options.projectId === undefined ? THREAD_PROJECT : ProjectId.make(options.projectId),
+          providerInstanceId:
+            "claudeAgent" as McpInvocationContext.McpThreadCaller["providerInstanceId"],
+          projectId:
+            options.projectId === undefined ? THREAD_PROJECT : ProjectId.make(options.projectId),
         },
   client: undefined,
   userMcpServers: options.userMcpServers ?? true,
@@ -343,9 +345,11 @@ describe("proxy scope", () => {
   );
   it.effect("refuses a credential that belongs to no thread", () => refused({ thread: "none" }));
   it.effect("refuses a project-owned server from a thread in another project", () =>
-    refused({ projectId: "project-b" }, `/mcp/upstream/${encodeURIComponent("project:project-a")}/${SERVER}`, [
-      "project:project-a",
-    ]),
+    refused(
+      { projectId: "project-b" },
+      `/mcp/upstream/${encodeURIComponent("project:project-a")}/${SERVER}`,
+      ["project:project-a"],
+    ),
   );
   it.effect("allows a project-owned server from a thread in that project", () =>
     withProxy(
@@ -387,7 +391,11 @@ it.effect("does not send a token after the configured URL changed", () =>
       mcp.state.authorizationServerOrigin = auth.origin;
       yield* Effect.gen(function* () {
         const client = yield* McpOAuthClient.McpOAuthClient;
-        const started = yield* client.signIn({ owner: OWNER, server: SERVER, callbackMode: "paste" });
+        const started = yield* client.signIn({
+          owner: OWNER,
+          server: SERVER,
+          callbackMode: "paste",
+        });
         const callbackUrl = yield* approve(started.authorizationUrl);
         yield* client.completeSignIn({ owner: OWNER, server: SERVER, callbackUrl });
       }).pipe(Effect.provide(clientLayer({ url: mcp.url, store })));

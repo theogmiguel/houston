@@ -265,13 +265,14 @@ const make = Effect.gen(function* () {
     `The URL configured for ${server} changed since sign-in. Sign in again.`;
 
   /** Deletes tokens issued for another URL, so they are never sent to the new one. */
-  const discardTokensForChangedUrl = Effect.fn("McpOAuth.discardTokensForChangedUrl")(
-    function* (owner: string, server: string) {
-      yield* removeSecret(store, owner, server, "access");
-      yield* removeSecret(store, owner, server, "refresh");
-      return yield* authorizationForRejection(owner, server, urlChangedReason(server));
-    },
-  );
+  const discardTokensForChangedUrl = Effect.fn("McpOAuth.discardTokensForChangedUrl")(function* (
+    owner: string,
+    server: string,
+  ) {
+    yield* removeSecret(store, owner, server, "access");
+    yield* removeSecret(store, owner, server, "refresh");
+    return yield* authorizationForRejection(owner, server, urlChangedReason(server));
+  });
 
   /** True when stored tokens exist but were issued for another (or an unknown) URL. */
   const tokensBoundElsewhere = Effect.fn("McpOAuth.tokensBoundElsewhere")(function* (
@@ -381,13 +382,7 @@ const make = Effect.gen(function* () {
         `Refreshing ${server}'s sign-in was refused (HTTP ${response.value.status}). Sign in again.`,
       );
     }
-    const authorization = yield* storeTokens(
-      owner,
-      server,
-      parsed.value,
-      refresh,
-      boundResource,
-    );
+    const authorization = yield* storeTokens(owner, server, parsed.value, refresh, boundResource);
     return Option.some({ authorization });
   });
 

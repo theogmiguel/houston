@@ -4522,44 +4522,46 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     );
 
-    it.effect("reads statuses once for startup failures and ignores unconnected claude.ai connectors", () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const calls: Array<string> = [];
-          const harness = yield* makeWakeHarnessWithOptions({
-            mcp: mcpWith(
-              [{ name: "claude.ai Gmail", status: "needs-auth", scope: "claudeai" }],
-              calls,
-            ),
-          });
-          yield* runTurn(harness, {
-            attempt: "attempt-mcp-sign-in-none",
-            ordinal: 1,
-            init: initWith(
-              [
-                { name: "github", status: "connected" },
-                { name: "claude.ai Gmail", status: "needs-auth" },
-              ],
-              "00000000-0000-4000-8000-000000000a11",
-            ),
-            result: makeResultFrame({
-              uuid: "00000000-0000-4000-8000-000000000a12",
-              result: "Done.",
-            }),
-          });
-          assert.deepEqual(calls, ["mcpServerStatus"]);
-          assert.lengthOf(notices(harness), 0);
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
+    it.effect(
+      "reads statuses once for startup failures and ignores unconnected claude.ai connectors",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const calls: Array<string> = [];
+            const harness = yield* makeWakeHarnessWithOptions({
+              mcp: mcpWith(
+                [{ name: "claude.ai Gmail", status: "needs-auth", scope: "claudeai" }],
+                calls,
+              ),
+            });
+            yield* runTurn(harness, {
+              attempt: "attempt-mcp-sign-in-none",
+              ordinal: 1,
+              init: initWith(
+                [
+                  { name: "github", status: "connected" },
+                  { name: "claude.ai Gmail", status: "needs-auth" },
+                ],
+                "00000000-0000-4000-8000-000000000a11",
+              ),
+              result: makeResultFrame({
+                uuid: "00000000-0000-4000-8000-000000000a12",
+                result: "Done.",
+              }),
+            });
+            assert.deepEqual(calls, ["mcpServerStatus"]);
+            assert.lengthOf(notices(harness), 0);
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                IdAllocator.layer,
+                McpProviderSessions.layer,
+                NodeServices.layer,
+                NodeCrypto.layer,
+              ),
             ),
           ),
         ),
-      ),
     );
 
     it.effect(

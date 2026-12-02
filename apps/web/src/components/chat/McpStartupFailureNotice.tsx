@@ -1,7 +1,4 @@
-import type {
-  OrchestrationV2TurnItem,
-  TimestampFormat,
-} from "@houston-app/contracts";
+import type { OrchestrationV2TurnItem, TimestampFormat } from "@houston-app/contracts";
 import { CircleAlertIcon } from "lucide-react";
 
 import { Glyph } from "../ui/glyph";

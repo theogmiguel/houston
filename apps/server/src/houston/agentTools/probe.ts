@@ -156,10 +156,7 @@ export interface AgentToolsProbeOAuth {
   readonly accessToken: (input: {
     readonly owner: string;
     readonly server: string;
-  }) => Effect.Effect<
-    Option.Option<{ readonly authorization: string }>,
-    HoustonMcpOAuthError
-  >;
+  }) => Effect.Effect<Option.Option<{ readonly authorization: string }>, HoustonMcpOAuthError>;
   /** Records that the server answered a Bearer challenge, so sessions route it through the proxy. */
   readonly markManaged: (input: {
     readonly owner: string;
@@ -246,7 +243,9 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
     }
     const token = yield* oauth.accessToken({ owner, server: name }).pipe(Effect.option);
     const authorization =
-      Option.isSome(token) && Option.isSome(token.value) ? token.value.value.authorization : undefined;
+      Option.isSome(token) && Option.isSome(token.value)
+        ? token.value.value.authorization
+        : undefined;
     if (authorization === undefined) {
       return needsSignIn(`Sign in to ${name} again to let agents use it.`);
     }
@@ -293,9 +292,7 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
             !hasAuthorizationHeader(transport) &&
             dependencies.oauth !== undefined
           ) {
-            yield* dependencies.oauth
-              .markManaged({ owner, server: name })
-              .pipe(Effect.ignore);
+            yield* dependencies.oauth.markManaged({ owner, server: name }).pipe(Effect.ignore);
           }
         }
       }
@@ -380,10 +377,11 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
         .toSorted(byName);
       const servers = yield* Effect.forEach(
         entries,
-        ({ name, entry, owner }): Effect.Effect<
-          HoustonAgentToolsServerStatus,
-          ServerSettingsError
-        > =>
+        ({
+          name,
+          entry,
+          owner,
+        }): Effect.Effect<HoustonAgentToolsServerStatus, ServerSettingsError> =>
           entry.enabled
             ? Effect.gen(function* () {
                 const fingerprint = fingerprintOf(entry);

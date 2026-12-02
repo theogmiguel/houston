@@ -127,9 +127,7 @@ describe("the upstream resolver reads settings", () => {
 
   it.effect("returns nothing when settings cannot be read", () =>
     Effect.gen(function* () {
-      const failing = makeFromSettings(
-        Effect.fail({ _tag: "ServerSettingsError" } as never),
-      );
+      const failing = makeFromSettings(Effect.fail({ _tag: "ServerSettingsError" } as never));
       expect(yield* failing.resolve("environment", "linear")).toBeUndefined();
     }),
   );

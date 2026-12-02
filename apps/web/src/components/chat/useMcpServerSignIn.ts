@@ -75,9 +75,7 @@ export function useMcpServerSignIn(input: {
   const [phase, setPhase] = useState<McpServerSignInPhase>("idle");
   const [starting, setStarting] = useState(false);
   const [callbackUrl, setCallbackUrl] = useState("");
-  const [needsPaste, setNeedsPaste] = useState(
-    environmentId !== PRIMARY_LOCAL_ENVIRONMENT_ID,
-  );
+  const [needsPaste, setNeedsPaste] = useState(environmentId !== PRIMARY_LOCAL_ENVIRONMENT_ID);
   const [error, setError] = useState<McpServerSignInFailure | null>(null);
   const signedIn = useRef(false);
   const start = useAtomCommand(startMcpOAuthSignIn, {

@@ -54,15 +54,11 @@ export function McpServerSignInNotice({
   const fieldError = rejected
     ? t("Expected the http://127.0.0.1 address the sign-in ended on.")
     : null;
-  const noticeError =
-    flow.error !== null && !rejected
-      ? flow.error.message
-      : null;
+  const noticeError = flow.error !== null && !rejected ? flow.error.message : null;
   const showSignIn = !signedIn && flow.phase === "idle";
   const showForm = !signedIn && flow.needsPaste && flow.phase !== "idle";
   const waiting = !signedIn && !flow.needsPaste && flow.phase === "awaiting";
-  const continueDisabled =
-    flow.phase === "completing" || flow.callbackUrl.trim().length === 0;
+  const continueDisabled = flow.phase === "completing" || flow.callbackUrl.trim().length === 0;
 
   return (
     <WorkLogRow
@@ -135,7 +131,9 @@ export function McpServerSignInNotice({
               <Input
                 aria-label={t("Address the sign-in ended on")}
                 aria-invalid={rejected || undefined}
-                aria-describedby={fieldError !== null ? `${item.id}-mcp-oauth-sign-in-error` : undefined}
+                aria-describedby={
+                  fieldError !== null ? `${item.id}-mcp-oauth-sign-in-error` : undefined
+                }
                 type="text"
                 font="mono"
                 value={flow.callbackUrl}
