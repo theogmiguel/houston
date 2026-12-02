@@ -1,0 +1,73 @@
+# Tools
+
+**Settings ▸ Agents ▸ Tools** is where Houston keeps the MCP servers, skills, rules and
+plugins agents get. Houston adds a server to each session itself; it never edits a provider's
+own configuration.
+
+## MCP servers
+
+**Add server** accepts the config from a server's documentation: paste a
+`{ "mcpServers": { … } }` object, a single server entry, a Claude `.mcp.json`, or a Codex
+`[mcp_servers.<name>]` table. You can also enter a URL or a command and its arguments.
+
+A server name is lowercase letters, digits, `-` and `_`, starting with a letter, at most 48
+characters. `houston` and `houston-direct` are reserved.
+
+Each row shows the server's URL or command. Edit changes the server; the switch turns it off
+for agents in the selected scope. **Test connection** starts the server or connects to it and
+lists the tools it offers.
+
+### Secrets
+
+A header or environment variable marked **Secret** is stored in Houston's secret store, never
+in `settings.json`, and is redacted wherever settings are read. A saved secret shows as
+"Stored in the secret store"; leave the value blank to keep it, or type a new one to replace
+it. If you edit a machine's server inside a project, or copy a server from an agent's own
+config, its secrets are not copied: enter them again.
+
+### Project scope
+
+The scope picker at the top chooses what the page applies to. **All environments** writes to
+every connected machine. A single machine changes that machine's settings. A project adds its
+own servers, replaces or switches off an inherited server, and overrides skill switches; a
+checkout shows its project's values. A connection that cannot write settings shows the rows
+with inert controls.
+
+Read-only threads, such as a task planner or reviewer, and side threads get no user MCP
+servers, because they must not reach the network or change anything. Say so instead of
+assuming a server is available there.
+
+## In agents' own config
+
+Agents still load the servers in `~/.claude.json`, `~/.codex/config.toml` and
+`~/.cursor/mcp.json` themselves, and Houston lists them read-only. **Copy to Houston** adds one
+to the page so every agent gets it and it can be switched off per project; the original file is
+never changed.
+
+## Skills
+
+Skills come from each agent's own scan, including a project's `.agents/skills`. The switch hides
+a skill from agents that support hiding one: Claude, Codex and OpenCode. Other agents still see
+a skill that is off, and the row says which ones. Above eight skills, a filter narrows the list.
+
+## Rules
+
+The Rules section lists the instruction files each agent reads for the selected scope, such as
+`CLAUDE.md`, `AGENTS.md` and `GEMINI.md`. **Open** opens the first existing file in your editor.
+Houston does not rewrite these files.
+
+## Plugins
+
+The Plugins section lists the plugins each agent has installed and what they add: skills, MCP
+servers, commands and subagents. It is read-only; install plugins with the agent's own command.
+
+## Which agents get what
+
+Claude, Codex, Cursor, OpenCode, Grok, Kiro and Antigravity get command servers. URL servers
+reach every one of those except Kiro and Antigravity, which only take command servers. Muse and
+Pi do not get MCP servers. The add dialog names the agents for the transport you choose.
+
+## From the composer
+
+`/mcp` in the composer, or **MCP servers** and **Add MCP server** in the command palette, open
+this page. A change applies to the next turn; a live session reopens to pick it up.

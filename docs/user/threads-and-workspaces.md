@@ -383,6 +383,9 @@ thread back.
 
 ## The composer
 
+`/mcp` in the composer opens **Settings ▸ Agents ▸ Tools**, where MCP servers are managed once
+for every agent (see [Tools](tools.md)).
+
 The composer sends a message to the thread's provider. It accepts pasted images and files,
 `@` file references, slash commands and provider skills. **Rich text composer**, the send
 shortcut and skill visibility are in **Settings ▸ Chat**.
