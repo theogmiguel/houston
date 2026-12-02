@@ -366,6 +366,8 @@ export const probeHttpTransport = Effect.fn("AgentToolsProbe.probeHttpTransport"
               method: "POST",
               headers: headers(),
               body: JSON.stringify(message),
+              // A redirect would carry the configured headers to a URL the user did not choose.
+              redirect: "manual",
               signal,
             }),
           catch: (cause) =>

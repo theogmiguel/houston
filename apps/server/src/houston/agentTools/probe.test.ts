@@ -182,6 +182,37 @@ it.effect("reports an HTTP 401 without a Bearer challenge as a failure, not a si
   ),
 );
 
+it.effect("does not follow a redirect with the configured headers", () => {
+  const seenByTarget: Array<string | undefined> = [];
+  return withHttp(
+    (request, response) => {
+      seenByTarget.push(request.headers.authorization);
+      respond(response, {});
+    },
+    (targetUrl) =>
+      withHttp(
+        (_request, response) => {
+          response.statusCode = 307;
+          response.setHeader("location", targetUrl);
+          response.end();
+        },
+        (url) =>
+          Effect.gen(function* () {
+            const probe = probeFor(
+              settingsWith({
+                remote: http(url, [
+                  { name: "Authorization", value: "Bearer probe-secret", sensitive: false },
+                ]),
+              }),
+            );
+            const result = yield* probe.probe({ name: "remote" });
+            expect(result).toMatchObject({ ok: false, reason: "failed" });
+            expect(seenByTarget).toHaveLength(0);
+          }),
+      ),
+  );
+});
+
 it.effect("reports needs-sign-in for an HTTP 401 with a Bearer challenge", () =>
   withHttp(
     (_request, response) => {
