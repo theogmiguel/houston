@@ -91,9 +91,7 @@ function blindProviders(skill: AgentToolsSkill, settings: ServerSettings): strin
 }
 
 function serverCoverage(config: McpServerConfig): string | undefined {
-  return config.transport.type === "http"
-    ? "Command servers only on Kiro and Antigravity"
-    : undefined;
+  return config.transport.type === "http" ? "Not available on Antigravity" : undefined;
 }
 
 function compactPath(path: string): string {
