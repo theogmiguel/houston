@@ -22,11 +22,13 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import {
   persistScopedSettingsPatch,
   planProjectOverridesClear,
+  planProjectToolOverridePatch,
   planScopedSettingsClear,
   planScopedSettingsPatch,
   scopedSettingsAreMixed,
   scopedSettingsSource,
   type ProjectOverrideEntry,
+  type ProjectToolOverrideKey,
   type ScopedSettingsPatch,
 } from "./scopedSettings";
 
@@ -123,6 +125,19 @@ export function useClearProjectOverrides() {
   ) => {
     if (context === null) return;
     run(planProjectOverridesClear(context.environments, entries, keys));
+  };
+}
+
+/** Rewrites a sparse project entry per server or skill; `update` returning null drops the key. */
+export function useProjectToolOverrideWrite() {
+  const context = useOptionalSettingsScope();
+  const run = useRunScopedPlan();
+  return (
+    key: ProjectToolOverrideKey,
+    update: (current: Record<string, unknown>) => Record<string, unknown> | null,
+  ) => {
+    if (context === null) return;
+    run(planProjectToolOverridePatch(context.scope, context.environments, key, update));
   };
 }
 

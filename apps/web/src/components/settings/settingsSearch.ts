@@ -25,6 +25,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
+  | "/settings/tools"
   | "/settings/inference"
   | "/settings/usage"
   | "/settings/threads"
@@ -93,6 +94,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": "Keybindings",
   "/settings/snap-shot": "SnapShots",
   "/settings/providers": "Providers",
+  "/settings/tools": "Tools",
   "/settings/inference": "Inference",
   "/settings/usage": "Usage",
   "/settings/threads": "Threads",
@@ -123,6 +125,7 @@ export const SETTINGS_SECTION_DESCRIPTIONS: Readonly<Record<SettingsPath, string
   "/settings/keybindings": "Keyboard shortcuts for commands.",
   "/settings/snap-shot": "Capture shortcut and what a SnapShot includes.",
   "/settings/providers": "Agent providers, their health and usage limits.",
+  "/settings/tools": "MCP servers, skills, rules and plugins agents get.",
   "/settings/inference": "OpenAI-compatible model servers on this machine or your network.",
   "/settings/usage": "What your agent sessions would cost at API prices, read locally.",
   "/settings/threads": "Default model, permissions and what happens when limits hit.",
@@ -162,6 +165,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
     heading: "Agents",
     paths: [
       "/settings/providers",
+      "/settings/tools",
       "/settings/inference",
       "/settings/usage",
       "/settings/threads",
@@ -251,6 +255,47 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
   .join(" ");
 
 export const SETTINGS_SEARCH_ITEMS = [
+  {
+    id: "mcp-servers",
+    title: "MCP servers",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: [
+      "model context protocol tools agent servers github linear sentry playwright postgres url command",
+    ],
+  },
+  {
+    id: "mcp-add-server",
+    targetId: "mcp-add-server",
+    title: "Add MCP server",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["paste config json toml url command headers secret copy to houston"],
+  },
+  {
+    id: "skills",
+    targetId: "skills",
+    title: "Skills",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["skill switch disable hide filter agent"],
+  },
+  {
+    id: "rules",
+    targetId: "rules",
+    title: "Rules",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["claude.md agents.md gemini.md cursor rules instruction files open"],
+  },
+  {
+    id: "plugins",
+    targetId: "plugins",
+    title: "Plugins",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["plugin installed adds skills commands subagents"],
+  },
   {
     id: "inference-servers",
     title: "Inference servers",
@@ -1407,6 +1452,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/tools": "project-defaults",
   "/settings/inference": "environment",
   "/settings/usage": null,
   "/settings/threads": null,

@@ -330,6 +330,7 @@ export function SettingsRow({
   managedPaths = EMPTY_MANAGED_PATHS,
   mixed: mixedOverride,
   managed,
+  hideInheritance = false,
   children,
   className,
   ...rowProps
@@ -347,6 +348,8 @@ export function SettingsRow({
   mixed?: boolean;
   /** Why an administrator's policy turns this row's control off, from the contract's denial helpers. */
   managed?: string | undefined;
+  /** Keeps the row's inert state and reset while leaving the inheritance glyph out. */
+  hideInheritance?: boolean;
   children?: ReactNode;
 }) {
   const targetRef = useSettingsSearchTarget<HTMLDivElement>(rowProps.id);
@@ -487,7 +490,7 @@ export function SettingsRow({
             ? { state: "environment", summary: "Set on the environment" }
             : { state: "default", summary: "Built-in default" };
   const renderedInheritance =
-    context && serverScoped && settingKeys.length > 0 ? (
+    context && serverScoped && settingKeys.length > 0 && !hideInheritance ? (
       <SettingInheritance
         state={inheritance.state}
         summary={inheritance.summary}

@@ -502,3 +502,37 @@ export async function persistScopedSettingsPatch(
     savedEnvironmentCount: savedEnvironments.length,
   };
 }
+
+export type ProjectToolOverrideKey = "mcpServers" | "disabledSkills";
+
+/**
+ * Rewrites one sparse project entry per server or skill. Unlike the whole-value
+ * merge, `update` may drop a key, so removing a project server really removes it
+ * while the machine's entry stays untouched.
+ */
+export function planProjectToolOverridePatch(
+  scope: ResolvedSettingsScope,
+  environments: readonly ScopedSettingsEnvironment[],
+  key: ProjectToolOverrideKey,
+  update: (current: Record<string, unknown>) => Record<string, unknown> | null,
+) {
+  const serverWrites =
+    scope.kind === "project" || scope.kind === "checkout"
+      ? projectOverrideWrites(scope, environments, (current) => {
+          const entry = { ...current } as Record<string, unknown>;
+          const next = update({ ...(entry[key] as Record<string, unknown> | undefined) });
+          if (next === null || Object.keys(next).length === 0) delete entry[key];
+          else entry[key] = next;
+          return Object.keys(entry).length === 0 ? null : (entry as ProjectSettingsOverrides);
+        })
+      : [];
+  return {
+    clientPatch: {} as ClientSettingsPatch,
+    hasClientWrite: false,
+    serverWrites,
+    unavailableReason:
+      serverWrites.length > 0
+        ? null
+        : "Connect the selected checkouts, or update their environments, to save a project override.",
+  };
+}
