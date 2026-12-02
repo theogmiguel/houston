@@ -7916,20 +7916,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           liveQuery.checkedMcpServerStatus = true;
           liveQuery.checkMcpSignIns = statuses.some((status) => status.status === "pending");
+          // Every claude.ai connector the user never connected reports needs-auth too.
+          const reported = statuses.filter(
+            (status) =>
+              status.scope !== "claudeai" &&
+              (status.status === "needs-auth" || status.status === "failed"),
+          );
+          // Most turns report nothing, so the session is read only when there is a notice to show.
+          if (reported.length === 0) return;
           const mcpSession = yield* mcpSessions.read(context.input.threadId);
           const oauthOwners = new Map(
             (mcpSession?.tools?.oauth ?? []).map((entry) => [entry.server, entry.owner]),
           );
-          for (const status of statuses) {
-            // Every claude.ai connector the user never connected reports needs-auth too.
-            if (status.scope === "claudeai") continue;
+          for (const status of reported) {
             const server = mcpSignInServerName(status.name);
             if (server === undefined) continue;
             const oauthOwner = oauthOwners.get(server);
-            if (
-              (status.status === "needs-auth" || status.status === "failed") &&
-              oauthOwner !== undefined
-            ) {
+            if (oauthOwner !== undefined) {
               if (!announcedMcpSignIns.claim(liveQuery.nativeThreadId, server)) continue;
               yield* emitMcpNotice(context, `mcp-sign-in:${context.providerTurnId}:${server}`, {
                 kind: "sign-in",
