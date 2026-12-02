@@ -3,11 +3,16 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpBody, HttpClient, HttpClientResponse } from "effect/http";
 
+import { describeBoundedBodyFailure, readBoundedText } from "./boundedBody.ts";
+
 /** Discovery talks to a remote server, so a hung endpoint must not hold the sign-in forever. */
 const DISCOVERY_TIMEOUT = "10 seconds";
+// Metadata and registration documents are a few kilobytes; this leaves room for long scope lists.
+const MAX_DISCOVERY_RESPONSE_BYTES = 256 * 1024;
 
 const CHALLENGE_PARAM = /(?:^|[,\s])resource_metadata\s*=\s*"([^"]+)"/iu;
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const TRAILING_PATH_SLASHES = /\/+$/u;
 
 export class McpOAuthDiscoveryError extends Error {
@@ -84,15 +89,22 @@ const readJson = <A>(
   expected: string,
 ): Effect.Effect<A, McpOAuthDiscoveryError> =>
   response.status >= 200 && response.status < 300
-    ? response.json.pipe(
-        Effect.mapError(() => failure(`Reading ${expected} returned a body that is not JSON.`)),
+    ? readBoundedText(response, MAX_DISCOVERY_RESPONSE_BYTES).pipe(
+        Effect.mapError((cause) =>
+          failure(`Reading ${expected} returned ${describeBoundedBodyFailure(cause)}.`),
+        ),
+        Effect.flatMap((text) =>
+          Effect.mapError(Effect.fromOption(decodeJson(text)), () =>
+            failure(`Reading ${expected} returned a body that is not JSON.`),
+          ),
+        ),
         Effect.flatMap((body) =>
           Effect.mapError(Effect.fromOption(decode(body)), () =>
             failure(`${expected} did not have the shape it must.`),
           ),
         ),
       )
-    : response.text.pipe(
+    : readBoundedText(response, MAX_DISCOVERY_RESPONSE_BYTES).pipe(
         Effect.ignore,
         Effect.andThen(
           Effect.fail(failure(`Reading ${expected} returned HTTP ${response.status}.`)),
@@ -275,7 +287,7 @@ export const registerClient = Effect.fn("McpOAuthDiscovery.registerClient")(func
       }),
     );
   if (response.status !== 200 && response.status !== 201) {
-    return yield* response.text.pipe(
+    return yield* readBoundedText(response, MAX_DISCOVERY_RESPONSE_BYTES).pipe(
       Effect.ignore,
       Effect.andThen(
         Effect.fail(

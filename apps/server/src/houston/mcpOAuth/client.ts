@@ -37,6 +37,7 @@ import {
   McpOAuthDiscoveryError,
   registerClient,
 } from "./discovery.ts";
+import { describeBoundedBodyFailure, readBoundedText } from "./boundedBody.ts";
 import { makeCodeVerifier, s256Challenge } from "./pkce.ts";
 import {
   readAccess,
@@ -67,7 +68,7 @@ const SIGN_IN_FLOW_TTL_MS = 10 * 60 * 1000;
 const REFRESH_LEEWAY_MS = 30_000;
 
 /** A token response above this size is pathological; bound it before parsing or logging. */
-const MAX_TOKEN_RESPONSE_CHARS = 64 * 1024;
+const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
 const ERROR_CODE_PATTERN = /^[a-z_]{1,64}$/u;
 
 const TokenResponse = Schema.Struct({
@@ -150,16 +151,17 @@ const decodeTokenJson = Schema.decodeUnknownOption(Schema.fromJsonString(TokenRe
 const readTokenResponse = Effect.fn("McpOAuth.readTokenResponse")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ): Effect.fn.Return<TokenResponse, string> {
-  const text = yield* response.text.pipe(
-    Effect.mapError(() => `HTTP ${response.status}`),
+  const text = yield* readBoundedText(response, MAX_TOKEN_RESPONSE_BYTES).pipe(
+    Effect.mapError((failure) =>
+      failure._tag === "Unreadable"
+        ? `HTTP ${response.status}`
+        : describeBoundedBodyFailure(failure),
+    ),
     Effect.timeout("10 seconds"),
     Effect.catchTags({
       TimeoutError: () => Effect.fail("a timed-out response"),
     }),
   );
-  if (text.length > MAX_TOKEN_RESPONSE_CHARS) {
-    return yield* Effect.fail(`a response over ${MAX_TOKEN_RESPONSE_CHARS} characters`);
-  }
   if (response.status !== 200) return yield* Effect.fail(`HTTP ${response.status}`);
   const json = decodeTokenJson(text);
   if (Option.isSome(json) && json.value.access_token.length > 0) return json.value;
