@@ -288,6 +288,8 @@ export interface FakeMcpServer {
     protectedResourcePath: string;
     /** The authorization server the protected-resource metadata names. */
     authorizationServerOrigin: string | undefined;
+    /** Answers every non-metadata request with a 307 to this address. */
+    redirectTo: string | undefined;
     /** Lets the held SSE response write its second event. */
     releaseSse: () => void;
   };
@@ -303,6 +305,7 @@ export const startFakeMcpServer = Effect.fn("McpOAuthTestkit.startFakeMcpServer"
     rejectOnce: false,
     protectedResourcePath: "/.well-known/oauth-protected-resource",
     authorizationServerOrigin: undefined,
+    redirectTo: undefined,
     releaseSse: () => {
       release?.();
       release = undefined;
@@ -332,6 +335,11 @@ export const startFakeMcpServer = Effect.fn("McpOAuthTestkit.startFakeMcpServer"
             scopes_supported: ["mcp"],
           }),
         );
+        return;
+      }
+      if (state.redirectTo !== undefined) {
+        response.writeHead(307, { location: state.redirectTo });
+        response.end();
         return;
       }
       if (state.rejectOnce) {

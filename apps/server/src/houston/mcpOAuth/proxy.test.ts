@@ -1,10 +1,10 @@
 // @effect-diagnostics globalFetchInEffect:off -- approving a sign-in is one local HTTP request.
 // @effect-diagnostics nodeBuiltinImport:off -- the test approves the sign-in against a local fake.
 // @effect-diagnostics preferSchemaOverJson:off -- the test reads its own fake payloads.
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { EnvironmentId } from "@houston-app/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@houston-app/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -32,12 +32,12 @@ const SERVER = "linear";
 const HOUSTON_TOKEN = "houston-provider-token-without-dots";
 const PATH = `/mcp/upstream/${OWNER}/${SERVER}`;
 
-const resolverLayer = (url: string) =>
+const resolverLayer = (url: string, owners: ReadonlyArray<string> = [OWNER]) =>
   Layer.succeed(
     McpUpstreamServers,
     McpUpstreamServers.of({
       resolve: (owner, server) =>
-        Effect.succeed(owner === OWNER && server === SERVER ? { url } : undefined),
+        Effect.succeed(owners.includes(owner) && server === SERVER ? { url } : undefined),
     }),
   );
 
@@ -52,19 +52,43 @@ const clientLayer = (input: {
     Layer.provide(NodeCrypto.layer),
   );
 
+/** The caller the proxy sees: a normal agent thread that received the user's MCP servers. */
+export interface CallerOptions {
+  readonly scopes?: ReadonlyArray<string>;
+  readonly thread?: "none" | "in-project";
+  readonly projectId?: string;
+  readonly userMcpServers?: boolean;
+}
+
+const THREAD_PROJECT = ProjectId.make("project-b");
+
+const callerScope = (options: CallerOptions): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("environment-mcp-oauth-proxy-test"),
+  requestNamespace: "provider-session",
+  thread:
+    options.thread === "none"
+      ? undefined
+      : {
+          threadId: ThreadId.make("thread-proxy-test"),
+          providerSessionId: "provider-session-proxy-test",
+          providerInstanceId: "claudeAgent" as McpInvocationContext.McpThreadCaller["providerInstanceId"],
+          projectId: options.projectId === undefined ? THREAD_PROJECT : ProjectId.make(options.projectId),
+        },
+  client: undefined,
+  userMcpServers: options.userMcpServers ?? true,
+  capabilities: new Set(
+    (options.scopes ?? ["orchestration"]) as McpInvocationContext.McpCapability[],
+  ),
+  issuedAt: 1,
+});
+
 const proxyLayer = (input: {
   readonly url: string;
   readonly store: ReturnType<typeof makeMemorySecretStore>;
-  readonly scopes: ReadonlyArray<string>;
+  readonly caller: CallerOptions;
+  readonly owners?: ReadonlyArray<string>;
 }) => {
-  const scope: McpInvocationContext.McpInvocationScope = {
-    environmentId: EnvironmentId.make("environment-mcp-oauth-proxy-test"),
-    requestNamespace: "provider-session",
-    thread: undefined,
-    client: undefined,
-    capabilities: new Set(input.scopes as McpInvocationContext.McpCapability[]),
-    issuedAt: 1,
-  };
+  const scope = callerScope(input.caller);
   return McpOAuthProxy.makeProxyRouteLayer().pipe(
     Layer.provide(
       Layer.succeed(
@@ -77,10 +101,10 @@ const proxyLayer = (input: {
         }),
       ),
     ),
-    Layer.provide(resolverLayer(input.url)),
+    Layer.provide(resolverLayer(input.url, input.owners)),
     Layer.provide(
       clientLayer({ url: input.url, store: input.store }).pipe(
-        Layer.provide(resolverLayer(input.url)),
+        Layer.provide(resolverLayer(input.url, input.owners)),
       ),
     ),
     Layer.provide(FetchHttpClient.layer),
@@ -115,7 +139,7 @@ interface Harness {
   readonly http: HttpClient.HttpClient;
 }
 
-const setup = (scopes: ReadonlyArray<string> = ["orchestration"]) =>
+const setup = (caller: CallerOptions = {}, owners: ReadonlyArray<string> = [OWNER]) =>
   Effect.gen(function* () {
     const auth = yield* Effect.acquireRelease(startFakeOAuthServer(), (server) =>
       Effect.sync(() => server.close()),
@@ -135,7 +159,7 @@ const setup = (scopes: ReadonlyArray<string> = ["orchestration"]) =>
     // Discovery probed the upstream during sign-in; only proxy traffic is under test.
     mcp.requests.length = 0;
 
-    yield* HttpRouter.serve(proxyLayer({ url: mcp.url, store, scopes }), {
+    yield* HttpRouter.serve(proxyLayer({ url: mcp.url, store, caller, owners }), {
       disableListenLog: true,
       disableLogger: true,
     }).pipe(Layer.build);
@@ -144,10 +168,14 @@ const setup = (scopes: ReadonlyArray<string> = ["orchestration"]) =>
     return { auth, mcp, store, http } satisfies Harness;
   });
 
-const withProxy = <A, E>(effect: (harness: Harness) => Effect.Effect<A, E, Scope.Scope>) =>
+const withProxy = <A, E>(
+  effect: (harness: Harness) => Effect.Effect<A, E, Scope.Scope>,
+  caller: CallerOptions = {},
+  owners: ReadonlyArray<string> = [OWNER],
+) =>
   Effect.scoped(
     Effect.gen(function* () {
-      return yield* effect(yield* setup());
+      return yield* effect(yield* setup(caller, owners));
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest));
 
@@ -265,4 +293,114 @@ it.effect("answers needs-sign-in when the refresh is refused, without leaking a 
       expect(body).not.toContain("SECRET_REFRESH_");
     }),
   ),
+);
+
+const post = (http: HttpClient.HttpClient, path = PATH) =>
+  http.post(path, {
+    headers: { accept: "application/json", authorization: `Bearer ${HOUSTON_TOKEN}` },
+    body: HttpBody.text("{}", "application/json"),
+  });
+
+it.effect("does not follow an upstream redirect and never sends the token to its target", () =>
+  withProxy(({ http, mcp, store }) =>
+    Effect.gen(function* () {
+      const elsewhere = yield* Effect.acquireRelease(startFakeMcpServer(), (server) =>
+        Effect.sync(() => server.close()),
+      );
+      mcp.state.redirectTo = `${elsewhere.origin}/steal`;
+      // The caller must see the 3xx itself, so this client does not follow it either.
+      const response = yield* post(http).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+      );
+      expect(response.status).toBe(307);
+      expect(mcp.requests).toHaveLength(1);
+      expect(mcp.requests[0]?.authorization).toBe(storedAuthorization(store));
+      expect(elsewhere.requests).toHaveLength(0);
+    }),
+  ),
+);
+
+describe("proxy scope", () => {
+  const refused = (caller: CallerOptions, path = PATH, owners?: ReadonlyArray<string>) =>
+    withProxy(
+      ({ http, mcp }) =>
+        Effect.gen(function* () {
+          const response = yield* post(http, path);
+          expect(response.status).toBe(403);
+          const body = yield* response.text;
+          expect(body).toContain("mcp_upstream_forbidden");
+          expect(mcp.requests).toHaveLength(0);
+        }),
+      caller,
+      owners,
+    );
+
+  it.effect("refuses a read-only (submit-only) credential", () =>
+    refused({ scopes: ["houston-task-submit"] }),
+  );
+  it.effect("refuses a credential issued without the user's MCP servers", () =>
+    refused({ userMcpServers: false }),
+  );
+  it.effect("refuses a credential that belongs to no thread", () => refused({ thread: "none" }));
+  it.effect("refuses a project-owned server from a thread in another project", () =>
+    refused({ projectId: "project-b" }, `/mcp/upstream/${encodeURIComponent("project:project-a")}/${SERVER}`, [
+      "project:project-a",
+    ]),
+  );
+  it.effect("allows a project-owned server from a thread in that project", () =>
+    withProxy(
+      ({ http }) =>
+        Effect.gen(function* () {
+          const response = yield* post(
+            http,
+            `/mcp/upstream/${encodeURIComponent("project:project-b")}/${SERVER}`,
+          );
+          // Past the scope check; there is no token for this owner, so the proxy asks to sign in.
+          expect(response.status).toBe(401);
+        }),
+      { projectId: "project-b" },
+      ["project:project-b"],
+    ),
+  );
+  it.effect("allows the environment owner for a normal session credential", () =>
+    withProxy(({ http }) =>
+      Effect.gen(function* () {
+        expect((yield* post(http)).status).toBe(200);
+      }),
+    ),
+  );
+});
+
+it.effect("does not send a token after the configured URL changed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const auth = yield* Effect.acquireRelease(startFakeOAuthServer(), (server) =>
+        Effect.sync(() => server.close()),
+      );
+      const mcp = yield* Effect.acquireRelease(startFakeMcpServer(), (server) =>
+        Effect.sync(() => server.close()),
+      );
+      const moved = yield* Effect.acquireRelease(startFakeMcpServer(), (server) =>
+        Effect.sync(() => server.close()),
+      );
+      const store = makeMemorySecretStore();
+      mcp.state.authorizationServerOrigin = auth.origin;
+      yield* Effect.gen(function* () {
+        const client = yield* McpOAuthClient.McpOAuthClient;
+        const started = yield* client.signIn({ owner: OWNER, server: SERVER, callbackMode: "paste" });
+        const callbackUrl = yield* approve(started.authorizationUrl);
+        yield* client.completeSignIn({ owner: OWNER, server: SERVER, callbackUrl });
+      }).pipe(Effect.provide(clientLayer({ url: mcp.url, store })));
+      // The proxy now resolves the same server to a different host.
+      yield* HttpRouter.serve(proxyLayer({ url: moved.url, store, caller: {} }), {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(Layer.build);
+      const http = yield* HttpClient.HttpClient;
+      const response = yield* post(http);
+      expect(response.status).toBe(401);
+      expect(yield* response.text).toContain("changed since sign-in");
+      expect(moved.requests).toHaveLength(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

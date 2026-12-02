@@ -2,14 +2,19 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type { HttpClientResponse, HttpServerRequest } from "effect/http";
-import { HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 
+import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import { requestUrl } from "../../requestUrl.ts";
 import { McpOAuthClient } from "./client.ts";
-import { McpUpstreamServers } from "./servers.ts";
-
-export const MCP_UPSTREAM_PREFIX = "/mcp/upstream/";
+import { MCP_UPSTREAM_PREFIX, mcpProjectOwnerId, McpUpstreamServers } from "./servers.ts";
 
 const OWNER_PATTERN = /^(?:environment|project:\S+)$/u;
 
@@ -78,6 +83,37 @@ const notFound = () =>
     },
     { status: 404, headers: { "cache-control": "no-store" } },
   );
+
+/** A credential that may not reach this owner is refused without contacting the upstream. */
+const forbidden = (owner: string, reason: string) =>
+  HttpServerResponse.jsonUnsafe(
+    {
+      error: "mcp_upstream_forbidden",
+      message: `Houston refused agent access to the MCP server owner ${owner}: ${reason}`,
+    },
+    { status: 403, headers: { "cache-control": "no-store" } },
+  );
+
+/** A bearer token must never follow a redirect to another host; fetch must hand the 3xx back. */
+const NO_REDIRECTS = { redirect: "manual" } as const satisfies RequestInit;
+
+/** Why a Houston MCP credential may not reach `owner`, or undefined when it may. */
+const scopeRefusal = (
+  scope: McpInvocationContext.McpInvocationScope,
+  owner: string,
+): string | undefined => {
+  const thread = scope.thread;
+  if (thread === undefined) return "it was not issued to an agent thread.";
+  if (scope.capabilities.has("houston-task-submit")) {
+    return "the thread is read-only and gets no MCP servers.";
+  }
+  if (scope.userMcpServers !== true) return "the thread did not receive the user's MCP servers.";
+  const projectId = mcpProjectOwnerId(owner);
+  if (projectId !== undefined && thread.projectId !== projectId) {
+    return "the thread is not in the project that owns this server.";
+  }
+  return undefined;
+};
 
 const needsSignIn = (server: string, reason: string) =>
   HttpServerResponse.jsonUnsafe(
@@ -154,6 +190,8 @@ export const makeProxyRouteLayer = () =>
           });
         }
         if (target === undefined) return notFound();
+        const refusal = scopeRefusal(authenticated, target.owner);
+        if (refusal !== undefined) return forbidden(target.owner, refusal);
         const method = request.method;
         if (method !== "POST" && method !== "GET" && method !== "DELETE") {
           return HttpServerResponse.jsonUnsafe(
@@ -174,7 +212,9 @@ export const makeProxyRouteLayer = () =>
         }
 
         const send = (authorization: string) =>
-          forward(http, { method, target: configured.url, request, authorization });
+          forward(http, { method, target: configured.url, request, authorization }).pipe(
+            Effect.provideService(FetchHttpClient.RequestInit, NO_REDIRECTS),
+          );
         const first = yield* send(token.value.value.authorization).pipe(Effect.option);
         if (Option.isNone(first)) {
           return upstreamFailure(target.server, "the request failed before a response arrived.");
