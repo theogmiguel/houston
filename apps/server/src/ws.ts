@@ -102,6 +102,7 @@ import {
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   HoustonMcpOAuthError,
+  type McpServerName,
   WS_METHODS,
   WsRpcGroup,
 } from "@houston-app/contracts";
@@ -123,6 +124,7 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./houston/mcpSignIn.ts";
 import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
+import * as McpUpstreamServers from "./houston/mcpOAuth/servers.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -1689,10 +1691,64 @@ export const layerWsRpc = (
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      // A Bearer challenge is recorded once, so every session routes the server through the proxy.
+      const markOAuthManaged = Effect.fn("markOAuthManaged")(function* (input: {
+        readonly owner: string;
+        readonly server: string;
+      }) {
+        const settings = yield* serverSettings.getSettings;
+        const isHttpWithoutAuthorization = (
+          transport:
+            | {
+                readonly type: string;
+                readonly headers?: ReadonlyArray<{ readonly name: string }>;
+                readonly oauth?: boolean;
+              }
+            | undefined,
+        ) =>
+          transport?.type === "http" &&
+          transport.oauth !== true &&
+          !(transport.headers ?? []).some(
+            (variable) => variable.name.toLowerCase() === "authorization",
+          );
+        const projectId = McpUpstreamServers.mcpProjectOwnerId(input.owner);
+        if (projectId !== undefined) {
+          const override =
+            settings.projectSettingsOverrides[projectId as ProjectId]?.mcpServers?.[
+              input.server as McpServerName
+            ];
+          const transport = override?.transport;
+          if (override === undefined || !isHttpWithoutAuthorization(transport)) return;
+          if (transport?.type !== "http") return;
+          yield* serverSettings.updateProjectMcpServer(
+            projectId as ProjectId,
+            input.server as McpServerName,
+            { ...override, transport: { ...transport, oauth: true } },
+          );
+          return;
+        }
+        const entry = settings.mcpServers[input.server];
+        if (entry === undefined || !isHttpWithoutAuthorization(entry.transport)) return;
+        if (entry.transport.type !== "http") return;
+        yield* serverSettings.updateSettings({
+          mcpServers: {
+            [input.server]: { ...entry, transport: { ...entry.transport, oauth: true } },
+          },
+        } as Parameters<typeof serverSettings.updateSettings>[0]);
+      });
       // One cache per connection: a probe is a setting-scoped action, and results are keyed by config.
       const agentToolsProbe = AgentToolsProbe.makeAgentToolsProbe({
         getSettings: serverSettings.getSettings,
         environment: yield* HostProcess.Environment,
+        ...(Option.isSome(mcpOAuth)
+          ? {
+              oauth: {
+                status: mcpOAuth.value.status,
+                accessToken: mcpOAuth.value.accessToken,
+                markManaged: (input) => markOAuthManaged(input).pipe(Effect.ignore),
+              },
+            }
+          : {}),
       });
       // Resolved once: the identity key only changes through an explicit rotate.
       const e2eeIdentity = yield* Effect.serviceOption(ServerE2eeIdentity.ServerE2eeIdentity);
@@ -2817,7 +2873,10 @@ export const layerWsRpc = (
             : Effect.fail(mcpOAuthUnavailable(input)),
         [WS_METHODS.houstonMcpOAuthSignIn]: (input) =>
           Option.isSome(mcpOAuth)
-            ? mcpOAuth.value.signIn(input)
+            ? markOAuthManaged({ owner: input.owner, server: input.server }).pipe(
+                Effect.ignore,
+                Effect.andThen(mcpOAuth.value.signIn(input)),
+              )
             : Effect.fail(mcpOAuthUnavailable(input)),
         [WS_METHODS.houstonMcpOAuthCompleteSignIn]: (input) =>
           Option.isSome(mcpOAuth)

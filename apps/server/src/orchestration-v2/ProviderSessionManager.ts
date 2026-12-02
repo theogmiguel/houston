@@ -57,6 +57,7 @@ import {
 } from "@houston-app/provider-core/server/mcpSession";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { withOAuthUpstreamProxy } from "../houston/mcpOAuth/session.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -539,6 +540,32 @@ export const layerWithOptions = (
         }
         return agentTools(expanded.servers, tools.disabledSkills);
       });
+      /**
+       * Sends a Houston-managed server through the local upstream proxy with this session's
+       * own credential. Reads settings again so a sign-in that flipped the flag is honored on
+       * the next prepare; a read failure leaves the servers as they were.
+       */
+      const withUpstreamProxy = Effect.fn("ProviderSessionManagerV2.withUpstreamProxy")(
+        function* (
+          threadId: ThreadId,
+          tools: McpProviderSessionTools,
+          credential: { readonly endpoint: string; readonly authorizationHeader: string },
+        ) {
+          if (Option.isNone(serverSettings) || tools.servers.length === 0) return tools;
+          return yield* Effect.gen(function* () {
+            const settings = yield* serverSettings.value.getSettings;
+            const thread = yield* projectionStore.getThread(threadId);
+            return withOAuthUpstreamProxy({
+              endpoint: credential.endpoint,
+              authorizationHeader: credential.authorizationHeader,
+              settings,
+              projectId: thread.projectId,
+              tools,
+            });
+          }).pipe(Effect.orElseSucceed(() => tools));
+        },
+      );
+
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId, options: { readonly readOnly: boolean }) {
           if (Option.isNone(serverSettings))
@@ -712,10 +739,11 @@ export const layerWithOptions = (
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
                 if (browserToolsAvailable) capabilities.add("preview");
                 if (deviceToolsAvailable) capabilities.add("device");
-                const subagent = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-                  Effect.orElseSucceed(() => false),
-                );
+                const thread = yield* projectionStore
+                  .getThread(threadId)
+                  .pipe(Effect.orElseSucceed(() => null));
+                const subagent = thread?.lineage.relationshipToParent === "subagent";
+                const projectId = thread?.projectId;
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -745,7 +773,10 @@ export const layerWithOptions = (
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit.
-                    yield* mcpSessions.set({ ...existing, tools });
+                    yield* mcpSessions.set({
+                      ...existing,
+                      tools: yield* withUpstreamProxy(threadId, tools, existing),
+                    });
                     return { mcpCredentialId: existing.providerSessionId, issued: false };
                   }
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
@@ -757,6 +788,8 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  ...(projectId === undefined ? {} : { projectId }),
+                  userMcpServers: tools.servers.length > 0,
                   ...(submitOnly ? { houstonTaskSubmitOnly: true } : {}),
                 });
                 const linked = yield* linkedInferenceServer(providerInstanceId);
@@ -770,8 +803,8 @@ export const layerWithOptions = (
                         providerSessionId: credential.config.providerSessionId,
                         providerInstanceId,
                       });
-                yield* mcpSessions.set({
-                  ...(inferenceGateway === undefined
+                const config =
+                  inferenceGateway === undefined
                     ? credential.config
                     : {
                         ...credential.config,
@@ -780,8 +813,10 @@ export const layerWithOptions = (
                           baseUrl: inferenceGateway.baseUrl,
                           token: inferenceGateway.token,
                         },
-                      }),
-                  tools,
+                      };
+                yield* mcpSessions.set({
+                  ...config,
+                  tools: yield* withUpstreamProxy(threadId, tools, config),
                 });
                 reserveMcpCredential(threadId, credential.config.providerSessionId);
                 return { mcpCredentialId: credential.config.providerSessionId, issued: true };

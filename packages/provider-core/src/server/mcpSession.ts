@@ -20,6 +20,12 @@ export interface McpProviderSessionTools {
    * secret. Adapters compare it to decide when a live process is stale.
    */
   readonly fingerprint: string;
+  /**
+   * Servers Houston signs in to itself and reaches through its upstream proxy.
+   * An adapter that sees one fail reports a Houston sign-in notice, not a
+   * provider-native one, so a single sign-in serves every agent.
+   */
+  readonly oauth?: ReadonlyArray<{ readonly server: string; readonly owner: string }>;
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {

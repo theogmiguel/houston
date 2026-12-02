@@ -2,6 +2,8 @@ import {
   type HoustonAgentToolsProbeResult,
   type HoustonAgentToolsServerStatus,
   type HoustonAgentToolsStatusResult,
+  type HoustonMcpOAuthError,
+  type HoustonMcpOAuthStatus,
   type McpServerConfig,
   type McpServerTransport,
   type ProjectId,
@@ -14,11 +16,13 @@ import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import { resolveSpawnCommand } from "@houston-app/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
 } from "../../mcp/mcpEnvironmentReferences.ts";
+import { MCP_UPSTREAM_ENVIRONMENT_OWNER, mcpServerOwner } from "../mcpOAuth/servers.ts";
 import {
   type ClientOutcome,
   MAX_PROBE_TOOLS,
@@ -143,11 +147,32 @@ function toResult(
   return { ok: true, tools: outcome.tools, latencyMs };
 }
 
+/** Houston's own OAuth state, when the server has it; without it, a probe is a plain read. */
+export interface AgentToolsProbeOAuth {
+  readonly status: (input: {
+    readonly owner: string;
+    readonly server: string;
+  }) => Effect.Effect<HoustonMcpOAuthStatus, HoustonMcpOAuthError>;
+  readonly accessToken: (input: {
+    readonly owner: string;
+    readonly server: string;
+  }) => Effect.Effect<
+    Option.Option<{ readonly authorization: string }>,
+    HoustonMcpOAuthError
+  >;
+  /** Records that the server answered a Bearer challenge, so sessions route it through the proxy. */
+  readonly markManaged: (input: {
+    readonly owner: string;
+    readonly server: string;
+  }) => Effect.Effect<void>;
+}
+
 export interface AgentToolsProbeDependencies {
   readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
   readonly environment: NodeJS.ProcessEnv;
   /** Overrides `PROBE_TIMEOUT_MS`; tests use a short deadline instead of waiting fifteen seconds. */
   readonly timeoutMs?: number | undefined;
+  readonly oauth?: AgentToolsProbeOAuth | undefined;
 }
 
 export interface AgentToolsProbe {
@@ -192,9 +217,50 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
       });
     });
 
+  const hasAuthorizationHeader = (
+    transport: Extract<McpServerTransport, { readonly type: "http" }>,
+  ) => transport.headers.some((variable) => variable.name.toLowerCase() === "authorization");
+
+  const needsSignIn = (reason: string): ClientOutcome => ({
+    ok: false,
+    reason: "needs-sign-in",
+    message: reason,
+  });
+
+  /** A Houston-managed server answers through the proxy path: the stored token, never its URL. */
+  const probeManagedHttp = Effect.fn("AgentTools.probeManagedHttp")(function* (
+    name: string,
+    transport: Extract<McpServerTransport, { readonly type: "http" }>,
+    owner: string,
+  ) {
+    const oauth = dependencies.oauth;
+    if (oauth === undefined) return undefined;
+    const status = yield* oauth.status({ owner, server: name }).pipe(Effect.option);
+    const current = Option.isSome(status) ? status.value : undefined;
+    if (current === undefined || current.state !== "signed-in") {
+      return needsSignIn(
+        current?.state === "needs-sign-in"
+          ? current.reason
+          : `Sign in to ${name} to let agents use it.`,
+      );
+    }
+    const token = yield* oauth.accessToken({ owner, server: name }).pipe(Effect.option);
+    const authorization =
+      Option.isSome(token) && Option.isSome(token.value) ? token.value.value.authorization : undefined;
+    if (authorization === undefined) {
+      return needsSignIn(`Sign in to ${name} again to let agents use it.`);
+    }
+    return yield* probeHttpTransport({
+      url: transport.url,
+      headers: { ...mcpServerVariableRecord(transport.headers), Authorization: authorization },
+      timeoutMs,
+    });
+  });
+
   const runProbe = (
     name: string,
     entry: McpServerConfig,
+    owner: string,
   ): Effect.Effect<HoustonAgentToolsProbeResult, never> =>
     Effect.gen(function* () {
       const target = prepareTarget(entry, dependencies.environment);
@@ -203,14 +269,36 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
       }
       const startedAt = yield* Clock.currentTimeMillis;
       const transport = target.transport;
-      const outcome =
-        transport.type === "stdio"
-          ? yield* probeStdio(transport)
-          : yield* probeHttpTransport({
-              url: transport.url,
-              headers: mcpServerVariableRecord(transport.headers),
-              timeoutMs,
-            });
+      let outcome: ClientOutcome;
+      if (transport.type === "stdio") {
+        outcome = yield* probeStdio(transport);
+      } else {
+        const managed =
+          transport.oauth === true && !hasAuthorizationHeader(transport)
+            ? yield* probeManagedHttp(name, transport, owner)
+            : undefined;
+        if (managed !== undefined) {
+          outcome = managed;
+        } else {
+          outcome = yield* probeHttpTransport({
+            url: transport.url,
+            headers: mcpServerVariableRecord(transport.headers),
+            timeoutMs,
+          });
+          // A Bearer challenge on a headerless server is a sign-in Houston can do once for
+          // every agent; record it so sessions route the server through the proxy.
+          if (
+            !outcome.ok &&
+            outcome.reason === "needs-sign-in" &&
+            !hasAuthorizationHeader(transport) &&
+            dependencies.oauth !== undefined
+          ) {
+            yield* dependencies.oauth
+              .markManaged({ owner, server: name })
+              .pipe(Effect.ignore);
+          }
+        }
+      }
       const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
       return toResult(name, target, outcome, latencyMs);
     });
@@ -219,15 +307,24 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
     name: string,
     entry: McpServerConfig,
     result: HoustonAgentToolsProbeResult,
+    owner: string | undefined,
   ): HoustonAgentToolsServerStatus => {
     const summary = mcpServerTransportSummary(entry.transport);
     if (!entry.enabled) return { name, summary, enabled: false, state: "off" };
+    const managedOwner =
+      owner !== undefined &&
+      entry.transport.type === "http" &&
+      (entry.transport.oauth === true || (!result.ok && result.reason === "needs-sign-in"))
+        ? owner
+        : undefined;
+    const ownerField = managedOwner === undefined ? {} : { owner: managedOwner };
     if (result.ok) {
       return {
         name,
         summary,
         enabled: true,
         state: "connected",
+        ...ownerField,
         toolCount: result.tools.length,
         latencyMs: result.latencyMs,
       };
@@ -238,10 +335,14 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
       enabled: true,
       state: result.reason,
       message: result.message,
+      ...ownerField,
       ...(result.variable === undefined ? {} : { variable: result.variable }),
       ...(result.stderrTail === undefined ? {} : { stderrTail: result.stderrTail }),
     };
   };
+
+  const ownerOf = (settings: ServerSettings, projectId: ProjectId | null, name: string) =>
+    dependencies.oauth === undefined ? undefined : mcpServerOwner(settings, projectId, name);
 
   return {
     probe: Effect.fn("AgentTools.probe")(function* ({
@@ -255,7 +356,11 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
       const effective = resolveProjectSettings(settings, projectId ?? null).settings;
       const entry = effective.mcpServers[name];
       if (entry === undefined) return unknownServerResult(name, settings, projectId ?? null);
-      const result = yield* runProbe(name, entry);
+      const result = yield* runProbe(
+        name,
+        entry,
+        ownerOf(settings, projectId ?? null, name) ?? MCP_UPSTREAM_ENVIRONMENT_OWNER,
+      );
       cache.set(fingerprintOf(entry), result);
       return result;
     }),
@@ -267,19 +372,30 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
       const settings = yield* dependencies.getSettings;
       const effective = resolveProjectSettings(settings, projectId ?? null).settings;
       const entries = Object.entries(effective.mcpServers)
-        .map(([name, entry]) => ({ name, entry }))
+        .map(([name, entry]) => ({
+          name,
+          entry,
+          owner: ownerOf(settings, projectId ?? null, name),
+        }))
         .toSorted(byName);
       const servers = yield* Effect.forEach(
         entries,
-        ({ name, entry }): Effect.Effect<HoustonAgentToolsServerStatus, ServerSettingsError> =>
+        ({ name, entry, owner }): Effect.Effect<
+          HoustonAgentToolsServerStatus,
+          ServerSettingsError
+        > =>
           entry.enabled
             ? Effect.gen(function* () {
                 const fingerprint = fingerprintOf(entry);
                 const cached = cache.get(fingerprint);
-                if (cached !== undefined) return statusOf(name, entry, cached);
-                const result = yield* runProbe(name, entry);
+                if (cached !== undefined) return statusOf(name, entry, cached, owner);
+                const result = yield* runProbe(
+                  name,
+                  entry,
+                  owner ?? MCP_UPSTREAM_ENVIRONMENT_OWNER,
+                );
                 cache.set(fingerprint, result);
-                return statusOf(name, entry, result);
+                return statusOf(name, entry, result, owner);
               })
             : Effect.succeed({
                 name,

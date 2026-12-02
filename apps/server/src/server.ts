@@ -856,7 +856,7 @@ const layerCommandReadiness = HttpRouter.middleware(
 
 // The OAuth client and the proxy share one instance, so a refresh changes the token for both.
 const layerMcpOAuth = McpOAuthClient.layer.pipe(
-  Layer.provide(McpUpstreamServers.layerNone),
+  Layer.provide(McpUpstreamServers.layer),
   Layer.provide(FetchHttpClient.layer),
 );
 
@@ -891,7 +891,7 @@ const layerMakeRoutes = Layer.mergeAll(
   McpOAuthProxy.routeLayer.pipe(
     Layer.provide(McpHttpServer.layerMcpRequestAuthenticator),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    Layer.provide(McpUpstreamServers.layerNone),
+    Layer.provide(McpUpstreamServers.layer),
     Layer.provide(FetchHttpClient.layer),
   ),
   // The gateway authenticates its own bearer credential; environment auth does not apply.

@@ -365,9 +365,14 @@ export const probeHttpTransport = (input: HttpProbeInput): Effect.Effect<ClientO
               httpFailure("failed", `Could not reach ${input.url}: ${describeCause(cause)}`),
           });
           if (response.status === 401) {
+            // Only a Bearer challenge means Houston could sign in; any other 401 has no
+            // authorization flow for it to run, so it stays an ordinary failure.
+            const challenge = response.headers.get("www-authenticate") ?? "";
             yield* discardResponseBody(response);
             return yield* Effect.fail(
-              httpFailure("needs-sign-in", `${input.url} asked for a sign-in (HTTP 401).`),
+              challenge.trim().toLowerCase().startsWith("bearer")
+                ? httpFailure("needs-sign-in", `${input.url} asked for a sign-in (HTTP 401).`)
+                : httpFailure("failed", `${input.url} responded with HTTP 401.`),
             );
           }
           if (!response.ok) {

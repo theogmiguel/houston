@@ -166,10 +166,26 @@ it.effect("reports a server that exits with stderr", () =>
   }),
 );
 
-it.effect("reports needs-sign-in for an HTTP 401", () =>
+it.effect("reports an HTTP 401 without a Bearer challenge as a failure, not a sign-in", () =>
   withHttp(
     (_request, response) => {
       response.statusCode = 401;
+      response.end();
+    },
+    (url) =>
+      Effect.gen(function* () {
+        const probe = probeFor(settingsWith({ remote: http(url) }));
+        const result = yield* probe.probe({ name: "remote" });
+        expect(result).toMatchObject({ ok: false, reason: "failed" });
+      }),
+  ),
+);
+
+it.effect("reports needs-sign-in for an HTTP 401 with a Bearer challenge", () =>
+  withHttp(
+    (_request, response) => {
+      response.statusCode = 401;
+      response.setHeader("www-authenticate", "Bearer");
       response.end();
     },
     (url) =>

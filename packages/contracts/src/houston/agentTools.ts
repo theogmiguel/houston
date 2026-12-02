@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { ProjectId, TrimmedNonEmptyString, TrimmedString } from "../baseSchemas.ts";
+import { HoustonMcpOAuthOwner } from "./mcpOAuth.ts";
 
 /** Every provider Houston ships, keyed by its driver kind, so the page can name one it cannot serve. */
 export const HoustonAgentToolsProvider = Schema.Literals([
@@ -214,6 +215,8 @@ export const HoustonAgentToolsServerStatus = Schema.Struct({
   summary: Schema.String,
   enabled: Schema.Boolean,
   state: HoustonAgentToolsServerState,
+  /** Whose settings own a server Houston signs in to; absent when Houston does not manage it. */
+  owner: Schema.optionalKey(HoustonMcpOAuthOwner),
   toolCount: Schema.optionalKey(Schema.Number),
   latencyMs: Schema.optionalKey(Schema.Number),
   message: Schema.optionalKey(TrimmedNonEmptyString),

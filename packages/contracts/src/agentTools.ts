@@ -64,6 +64,12 @@ export const McpHttpTransport = Schema.Struct({
   type: Schema.Literal("http"),
   url: TrimmedNonEmptyString,
   headers: Schema.Array(McpServerVariable).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
+   * Houston signs in to this server and proxies it for agents. Set when a probe finds a
+   * `Bearer` challenge on a server with no `Authorization` header, or when the user signs in;
+   * it is what makes a session route the server through `/mcp/upstream` instead of its URL.
+   */
+  oauth: Schema.optionalKey(Schema.Boolean),
 });
 export type McpHttpTransport = typeof McpHttpTransport.Type;
 
