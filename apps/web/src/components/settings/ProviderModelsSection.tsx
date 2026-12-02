@@ -306,7 +306,8 @@ export function ProviderModelsSection({
 
   return (
     <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Summary on the left, actions on the right, so the list below reads as its own block. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {showFilter ? (
           <Input
             value={filter}
@@ -318,7 +319,12 @@ export function ProviderModelsSection({
             aria-label="Filter models"
           />
         ) : null}
-        <div className="flex items-center gap-2">
+        <span className="text-xs text-muted-foreground">
+          {models.length} model{models.length === 1 ? "" : "s"}
+          {favoriteCount > 0 ? ` · ${favoriteCount} favorite${favoriteCount === 1 ? "" : "s"}` : ""}
+          {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
+        </span>
+        <div className="-me-2 ml-auto flex items-center gap-1">
           {builtInModels.length > 0 ? (
             <Button
               type="button"
@@ -334,27 +340,13 @@ export function ProviderModelsSection({
               {allBuiltInModelsHidden ? "Enable all" : "Disable all"}
             </Button>
           ) : null}
-          <span className="text-xs text-muted-foreground">
-            {models.length} model{models.length === 1 ? "" : "s"}
-            {favoriteCount > 0
-              ? ` · ${favoriteCount} favorite${favoriteCount === 1 ? "" : "s"}`
-              : ""}
-            {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
-          </span>
+          {driverKind !== "antigravity" && !isAdding ? (
+            <Button type="button" size="xs" variant="ghost-muted" onClick={() => setIsAdding(true)}>
+              <PlusIcon className="size-3" />
+              Add custom model
+            </Button>
+          ) : null}
         </div>
-        {driverKind !== "antigravity" && !isAdding ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            // The ghost padding would inset the label from the column edge the toggles align to.
-            className="-me-2 ml-auto"
-            onClick={() => setIsAdding(true)}
-          >
-            <PlusIcon className="size-3" />
-            Add custom model
-          </Button>
-        ) : null}
       </div>
       <div
         ref={listRef}
