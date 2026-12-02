@@ -409,7 +409,7 @@ export function SettingsSidebarNav({
                   {...sectionNavigation.containerProps}
                   role="tree"
                   aria-label={t("Settings sections")}
-                  className="flex flex-col gap-2.5"
+                  className="flex flex-col gap-2"
                 >
                   {SETTINGS_NAV_GROUPS.map((group, index) => (
                     <div
