@@ -648,10 +648,12 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
 
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
 
+        // Windows gets copies: file symlinks there need elevation or Developer Mode.
+        const linked = (yield* HostProcess.Platform) !== "win32";
         for (const segments of [["AGENTS.md"], ["GEMINI.md"], ["config", "skills.json"]] as const) {
           const link = path.join(profileDirectory, ...segments);
           const target = path.join(userGemini, ...segments);
-          expect(yield* fs.readLink(link)).toBe(target);
+          if (linked) expect(yield* fs.readLink(link)).toBe(target);
           expect(yield* fs.readFileString(link)).toBe(yield* fs.readFileString(target));
         }
         expect(yield* fs.readFileString(path.join(userGemini, "AGENTS.md"))).toBe(
