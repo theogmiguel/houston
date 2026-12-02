@@ -20,6 +20,8 @@ export const StoredClient = Schema.Struct({
   tokenEndpoint: Schema.String,
   revocationEndpoint: Schema.optionalKey(Schema.String),
   authMethod: Schema.Literals(["none", "client_secret_basic"]),
+  /** The server URL this registration was made for, so a later URL change cannot reuse it. */
+  resource: Schema.optionalKey(Schema.String),
 });
 export type StoredClient = typeof StoredClient.Type;
 
@@ -27,18 +29,24 @@ export const StoredAccess = Schema.Struct({
   token: Schema.String,
   expiresAtMs: Schema.NullOr(Schema.Number),
   tokenType: Schema.String,
+  /** The server URL the token was issued for; a token is never sent to a different one. */
+  resource: Schema.optionalKey(Schema.String),
 });
 export type StoredAccess = typeof StoredAccess.Type;
 
+export const StoredRefresh = Schema.Struct({
+  token: Schema.String,
+  resource: Schema.optionalKey(Schema.String),
+});
+export type StoredRefresh = typeof StoredRefresh.Type;
+
 const decodeClient = Schema.decodeUnknownOption(Schema.fromJsonString(StoredClient));
 const decodeAccess = Schema.decodeUnknownOption(Schema.fromJsonString(StoredAccess));
-
-export interface StoredRefresh {
-  readonly token: string;
-}
+const decodeRefresh = Schema.decodeUnknownOption(Schema.fromJsonString(StoredRefresh));
 
 const encodeAccess = Schema.encodeSync(Schema.fromJsonString(StoredAccess));
 const encodeClient = Schema.encodeSync(Schema.fromJsonString(StoredClient));
+const encodeRefresh = Schema.encodeSync(Schema.fromJsonString(StoredRefresh));
 
 export const readAccess = Effect.fn("McpOAuthStorage.readAccess")(function* (
   store: ServerSecretStore.ServerSecretStore["Service"],
@@ -63,9 +71,15 @@ export const readRefresh = Effect.fn("McpOAuthStorage.readRefresh")(function* (
   server: string,
 ) {
   const stored = yield* readSecret(store, owner, server, "refresh");
-  return Option.flatMap(stored, (token) =>
-    token.length === 0 ? Option.none() : Option.some({ token }),
-  );
+  return Option.flatMap(stored, (text) => {
+    if (text.length === 0) return Option.none();
+    // A record written before tokens were bound to a URL is a bare token with no resource.
+    return Option.match(decodeRefresh(text), {
+      onNone: () => Option.some<StoredRefresh>({ token: text }),
+      onSome: (refresh) =>
+        refresh.token.length === 0 ? Option.none<StoredRefresh>() : Option.some(refresh),
+    });
+  });
 });
 
 export const readClient = Effect.fn("McpOAuthStorage.readClient")(function* (
@@ -90,9 +104,9 @@ export const writeRefresh = Effect.fn("McpOAuthStorage.writeRefresh")(function* 
   store: ServerSecretStore.ServerSecretStore["Service"],
   owner: string,
   server: string,
-  token: string,
+  refresh: StoredRefresh,
 ) {
-  yield* writeSecret(store, owner, server, "refresh", token);
+  yield* writeSecret(store, owner, server, "refresh", encodeRefresh(refresh));
 });
 
 export const writeClient = Effect.fn("McpOAuthStorage.writeClient")(function* (

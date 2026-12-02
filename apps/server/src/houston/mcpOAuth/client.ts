@@ -45,6 +45,7 @@ import {
   removeSecret,
   type StoredAccess,
   type StoredClient,
+  type StoredRefresh,
   writeAccess,
   writeClient,
   writeRefresh,
@@ -127,6 +128,15 @@ export class McpOAuthClient extends Context.Service<
 >()("@houston-app/cli/houston/mcpOAuth/client/McpOAuthClient") {}
 
 const keyOf = (owner: string, server: string) => `${owner}\u0000${server}`;
+
+/** Tokens are bound to the server URL they were issued for; compare the normalized form. */
+const normalizeResource = (raw: string): string | undefined => {
+  try {
+    return new URL(raw).toString();
+  } catch {
+    return undefined;
+  }
+};
 
 const tokenEndpointAuth = (client: StoredClient): Record<string, string> =>
   client.authMethod === "client_secret_basic" && client.clientSecret !== undefined
@@ -216,15 +226,13 @@ const make = Effect.gen(function* () {
         `No remote MCP server is configured as ${owner}/${server}.`,
       );
     }
-    const valid = yield* Effect.sync(() => {
-      try {
-        const url = new URL(resolved.url);
-        return url.protocol === "https:" || url.protocol === "http:";
-      } catch {
-        return false;
-      }
+    const normalized = yield* Effect.sync(() => {
+      const url = normalizeResource(resolved.url);
+      if (url === undefined) return undefined;
+      const protocol = new URL(url).protocol;
+      return protocol === "https:" || protocol === "http:" ? url : undefined;
     });
-    if (!valid) {
+    if (normalized === undefined) {
       return yield* failed(
         "not-configured",
         owner,
@@ -232,7 +240,7 @@ const make = Effect.gen(function* () {
         `The configured URL for ${server} is not an http or https URL.`,
       );
     }
-    return resolved.url;
+    return normalized;
   });
 
   const rememberFailure = (owner: string, server: string, reason: string) =>
@@ -245,11 +253,42 @@ const make = Effect.gen(function* () {
       return next;
     });
 
+  const currentResource = (owner: string, server: string) =>
+    servers.resolve(owner, server).pipe(
+      Effect.map((resolved) =>
+        resolved === undefined ? undefined : normalizeResource(resolved.url),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+
+  const urlChangedReason = (server: string) =>
+    `The URL configured for ${server} changed since sign-in. Sign in again.`;
+
+  /** Deletes tokens issued for another URL, so they are never sent to the new one. */
+  const discardTokensForChangedUrl = Effect.fn("McpOAuth.discardTokensForChangedUrl")(
+    function* (owner: string, server: string) {
+      yield* removeSecret(store, owner, server, "access");
+      yield* removeSecret(store, owner, server, "refresh");
+      return yield* authorizationForRejection(owner, server, urlChangedReason(server));
+    },
+  );
+
+  /** True when stored tokens exist but were issued for another (or an unknown) URL. */
+  const tokensBoundElsewhere = Effect.fn("McpOAuth.tokensBoundElsewhere")(function* (
+    owner: string,
+    server: string,
+    storedResource: string | undefined,
+  ) {
+    const current = yield* currentResource(owner, server);
+    return current === undefined || storedResource !== current;
+  });
+
   const storeTokens = Effect.fn("McpOAuth.storeTokens")(function* (
     owner: string,
     server: string,
     tokens: TokenResponse,
-    previousRefresh: Option.Option<string>,
+    previousRefresh: Option.Option<StoredRefresh>,
+    resource: string,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const access: StoredAccess = {
@@ -262,11 +301,12 @@ const make = Effect.gen(function* () {
         tokens.token_type !== undefined && tokens.token_type.length > 0
           ? tokens.token_type
           : "Bearer",
+      resource,
     };
     yield* writeAccess(store, owner, server, access);
     const refresh =
       tokens.refresh_token !== undefined && tokens.refresh_token.length > 0
-        ? Option.some(tokens.refresh_token)
+        ? Option.some({ token: tokens.refresh_token, resource })
         : previousRefresh;
     if (Option.isSome(refresh)) yield* writeRefresh(store, owner, server, refresh.value);
     yield* clearFailure(owner, server);
@@ -301,6 +341,13 @@ const make = Effect.gen(function* () {
         server,
         `${server} has no refresh token. Sign in again.`,
       );
+    }
+    const boundResource = refresh.value.resource;
+    if (
+      boundResource === undefined ||
+      (yield* tokensBoundElsewhere(owner, server, boundResource))
+    ) {
+      return yield* discardTokensForChangedUrl(owner, server);
     }
     const form = new URLSearchParams({
       grant_type: "refresh_token",
@@ -338,7 +385,8 @@ const make = Effect.gen(function* () {
       owner,
       server,
       parsed.value,
-      Option.map(refresh, (value) => value.token),
+      refresh,
+      boundResource,
     );
     return Option.some({ authorization });
   });
@@ -376,6 +424,18 @@ const make = Effect.gen(function* () {
   const accessToken: McpOAuthClient["Service"]["accessToken"] = Effect.fn("McpOAuth.accessToken")(
     function* (input: { readonly owner: string; readonly server: string }) {
       const access = yield* readAccess(store, input.owner, input.server);
+      const startedRefresh = yield* readRefresh(store, input.owner, input.server);
+      const storedResource = Option.isSome(access)
+        ? access.value.resource
+        : Option.isSome(startedRefresh)
+          ? startedRefresh.value.resource
+          : undefined;
+      if (
+        (Option.isSome(access) || Option.isSome(startedRefresh)) &&
+        (yield* tokensBoundElsewhere(input.owner, input.server, storedResource))
+      ) {
+        return yield* discardTokensForChangedUrl(input.owner, input.server);
+      }
       const now = yield* Clock.currentTimeMillis;
       if (
         Option.isSome(access) &&
@@ -404,6 +464,7 @@ const make = Effect.gen(function* () {
     metadata: AuthorizationServerMetadata,
     scopes: ReadonlyArray<string>,
     manual: HoustonMcpOAuthSignInInput["client"],
+    resource: string,
   ): Effect.fn.Return<StoredClient, HoustonMcpOAuthError> {
     if (manual !== undefined) {
       const client: StoredClient = {
@@ -414,12 +475,18 @@ const make = Effect.gen(function* () {
           ? {}
           : { revocationEndpoint: metadata.revocation_endpoint }),
         authMethod: manual.clientSecret === undefined ? "none" : "client_secret_basic",
+        resource,
       };
       yield* writeClient(store, owner, server, client);
       return client;
     }
     const stored = yield* readClient(store, owner, server);
     if (Option.isSome(stored) && stored.value.tokenEndpoint === metadata.token_endpoint) {
+      if (stored.value.resource !== resource) {
+        const updated: StoredClient = { ...stored.value, resource };
+        yield* writeClient(store, owner, server, updated);
+        return updated;
+      }
       return stored.value;
     }
     if (metadata.registration_endpoint !== undefined) {
@@ -436,11 +503,12 @@ const make = Effect.gen(function* () {
           ? {}
           : { revocationEndpoint: metadata.revocation_endpoint }),
         authMethod: registered.authMethod,
+        resource,
       };
       yield* writeClient(store, owner, server, client);
       return client;
     }
-    if (Option.isSome(stored)) return stored.value;
+    if (Option.isSome(stored)) return { ...stored.value, resource };
     return yield* failed(
       "registration-failed",
       owner,
@@ -497,7 +565,7 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    yield* storeTokens(flow.owner, flow.server, tokens, Option.none());
+    yield* storeTokens(flow.owner, flow.server, tokens, Option.none(), flow.resource);
   });
 
   const closePending = Effect.fn("McpOAuth.closePending")(function* (key: string) {
@@ -628,6 +696,7 @@ const make = Effect.gen(function* () {
       discovery.metadata,
       discovery.scopes,
       input.client,
+      resource,
     );
     const verifier = yield* makeCodeVerifier(random);
     const challenge = yield* s256Challenge(digester, verifier);
@@ -729,20 +798,36 @@ const make = Effect.gen(function* () {
   ) {
     const { owner, server } = input;
     const access = yield* readAccess(store, owner, server);
-    if (Option.isSome(access)) {
-      return {
-        owner,
-        server,
-        state: "signed-in",
-        expiresAt:
-          access.value.expiresAtMs === null
-            ? null
-            : DateTime.formatIso(DateTime.makeUnsafe(access.value.expiresAtMs)),
-      } satisfies HoustonMcpOAuthStatus;
-    }
     const refresh = yield* readRefresh(store, owner, server);
-    if (Option.isSome(refresh)) {
-      return { owner, server, state: "signed-in", expiresAt: null } satisfies HoustonMcpOAuthStatus;
+    if (Option.isSome(access) || Option.isSome(refresh)) {
+      const storedResource = Option.isSome(access)
+        ? access.value.resource
+        : Option.isSome(refresh)
+          ? refresh.value.resource
+          : undefined;
+      if (yield* tokensBoundElsewhere(owner, server, storedResource)) {
+        // The URL changed under a saved token; it is never sent to the new host.
+        yield* removeSecret(store, owner, server, "access");
+        yield* removeSecret(store, owner, server, "refresh");
+        yield* rememberFailure(owner, server, urlChangedReason(server));
+      } else if (Option.isSome(access)) {
+        return {
+          owner,
+          server,
+          state: "signed-in",
+          expiresAt:
+            access.value.expiresAtMs === null
+              ? null
+              : DateTime.formatIso(DateTime.makeUnsafe(access.value.expiresAtMs)),
+        } satisfies HoustonMcpOAuthStatus;
+      } else {
+        return {
+          owner,
+          server,
+          state: "signed-in",
+          expiresAt: null,
+        } satisfies HoustonMcpOAuthStatus;
+      }
     }
     const client = yield* readClient(store, owner, server);
     if (Option.isSome(client)) {

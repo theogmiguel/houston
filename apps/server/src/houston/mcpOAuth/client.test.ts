@@ -311,3 +311,131 @@ describe("MCP OAuth status", () => {
     ),
   );
 });
+
+describe("MCP OAuth tokens are bound to their URL", () => {
+  const ACCESS = `mcp-oauth-${OWNER}-${SERVER}-access`;
+  const REFRESH = `mcp-oauth-${OWNER}-${SERVER}-refresh`;
+
+  /** The client resolves the server through `current.url`, which a test moves after sign-in. */
+  const runMovable = <A, E>(
+    effect: (
+      client: McpOAuthClient.McpOAuthClient["Service"],
+      fake: Fakes & { readonly moved: FakeMcpServer; readonly current: { url: string } },
+    ) => Effect.Effect<A, E>,
+  ) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const auth = yield* Effect.acquireRelease(startFakeOAuthServer(), (server) =>
+          Effect.sync(() => server.close()),
+        );
+        const mcp = yield* Effect.acquireRelease(startFakeMcpServer(), (server) =>
+          Effect.sync(() => server.close()),
+        );
+        const moved = yield* Effect.acquireRelease(startFakeMcpServer(), (server) =>
+          Effect.sync(() => server.close()),
+        );
+        mcp.state.authorizationServerOrigin = auth.origin;
+        const store = makeMemorySecretStore();
+        const current = { url: mcp.url };
+        const layer = McpOAuthClient.layer.pipe(
+          Layer.provide(Layer.succeed(ServerSecretStore.ServerSecretStore, store.service)),
+          Layer.provide(
+            Layer.succeed(
+              McpUpstreamServers,
+              McpUpstreamServers.of({
+                resolve: (owner, server) =>
+                  Effect.succeed(owner === OWNER && server === SERVER ? { url: current.url } : undefined),
+              }),
+            ),
+          ),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        return yield* Effect.gen(function* () {
+          const client = yield* McpOAuthClient.McpOAuthClient;
+          return yield* effect(client, { auth, mcp, store, moved, current });
+        }).pipe(Effect.provide(layer));
+      }),
+    );
+
+  const expectDiscarded = (client: McpOAuthClient.McpOAuthClient["Service"], store: Fakes["store"]) =>
+    Effect.gen(function* () {
+      const status = yield* client.status(INPUT);
+      expect(status.state).toBe("needs-sign-in");
+      expect(status.state === "needs-sign-in" ? status.reason : "").toBe(
+        `The URL configured for ${SERVER} changed since sign-in. Sign in again.`,
+      );
+      expect(store.stored.has(ACCESS)).toBe(false);
+      expect(store.stored.has(REFRESH)).toBe(false);
+    });
+
+  it.effect("accessToken never returns the old token for a changed URL and deletes it", () =>
+    runMovable((client, fake) =>
+      Effect.gen(function* () {
+        yield* signIn(client);
+        expect(fake.store.stored.has(ACCESS)).toBe(true);
+        fake.current.url = fake.moved.url;
+        const token = yield* client.accessToken(INPUT);
+        expect(token._tag).toBe("None");
+        yield* expectDiscarded(client, fake.store);
+        expect(fake.moved.requests).toHaveLength(0);
+      }),
+    ),
+  );
+
+  it.effect("a refresh after the URL changed is not attempted and the tokens are deleted", () =>
+    runMovable((client, fake) =>
+      Effect.gen(function* () {
+        yield* signIn(client);
+        const refreshesBefore = fake.auth.requests.token.filter(
+          (request) => request.grantType === "refresh_token",
+        ).length;
+        fake.current.url = fake.moved.url;
+        const refreshed = yield* client.refreshAfterRejection(INPUT);
+        expect(refreshed._tag).toBe("None");
+        expect(
+          fake.auth.requests.token.filter((request) => request.grantType === "refresh_token"),
+        ).toHaveLength(refreshesBefore);
+        yield* expectDiscarded(client, fake.store);
+      }),
+    ),
+  );
+
+  it.effect("status deletes the stale tokens and reports the URL change", () =>
+    runMovable((client, fake) =>
+      Effect.gen(function* () {
+        yield* signIn(client);
+        fake.current.url = fake.moved.url;
+        yield* expectDiscarded(client, fake.store);
+      }),
+    ),
+  );
+
+  it.effect("a URL that only differs in spelling keeps the sign-in", () =>
+    runMovable((client, fake) =>
+      Effect.gen(function* () {
+        yield* signIn(client);
+        fake.current.url = new URL(fake.mcp.url).toString();
+        expect((yield* client.status(INPUT)).state).toBe("signed-in");
+        expect(fake.store.stored.has(ACCESS)).toBe(true);
+      }),
+    ),
+  );
+});
+
+describe("MCP OAuth status transitions", () => {
+  it.effect("is needs-sign-in after a failed sign-in and connected once signed in", () =>
+    runClient((client, fake) =>
+      Effect.gen(function* () {
+        fake.auth.state.accessExpiresIn = 1;
+        yield* signIn(client);
+        fake.auth.state.failRefresh = true;
+        yield* client.accessToken(INPUT);
+        expect((yield* client.status(INPUT)).state).toBe("needs-sign-in");
+        fake.auth.state.failRefresh = false;
+        yield* signIn(client);
+        expect((yield* client.status(INPUT)).state).toBe("signed-in");
+      }),
+    ),
+  );
+});
