@@ -81,7 +81,9 @@ import {
 } from "./TimelineWorkEntryRow.logic";
 import { TimelinePlanCard } from "./TimelinePlanCard";
 import { TimelineFileChangeCard } from "./TimelineFileChangeCard";
+import { McpServerSignInNotice } from "./McpServerSignInNotice";
 import { McpSignInNotice } from "./McpSignInNotice";
+import { McpStartupFailureNotice } from "./McpStartupFailureNotice";
 
 export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
   const rawThreadId = threadReadTargetId(entry);
@@ -229,6 +231,21 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
   if (failureItem?.type === "system_notice" && failureItem.mcpSignIn !== undefined) {
+    const oauth = failureItem.mcpSignIn.oauth;
+    if (oauth !== undefined) {
+      return (
+        <McpServerSignInNotice
+          item={failureItem}
+          server={failureItem.mcpSignIn.server}
+          owner={oauth.owner}
+          environmentId={ctx.activeThreadEnvironmentId}
+          createdAt={workEntry.createdAt}
+          timestampFormat={timestampFormat}
+          signedInAt={ctx.mcpSignInTimes.get(failureItem.mcpSignIn.server)}
+          onSignedIn={ctx.onMcpSignedIn}
+        />
+      );
+    }
     return (
       <McpSignInNotice
         item={failureItem}
@@ -238,6 +255,15 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         timestampFormat={timestampFormat}
         signedInAt={ctx.mcpSignInTimes.get(failureItem.mcpSignIn.server)}
         onSignedIn={ctx.onMcpSignedIn}
+      />
+    );
+  }
+  if (failureItem?.type === "system_notice" && failureItem.mcpFailure !== undefined) {
+    return (
+      <McpStartupFailureNotice
+        item={failureItem}
+        createdAt={workEntry.createdAt}
+        timestampFormat={timestampFormat}
       />
     );
   }

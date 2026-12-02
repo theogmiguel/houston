@@ -167,7 +167,12 @@ import {
   ClaudeSdkMethodMissingError,
   claudeMcpSignInSdk,
 } from "../../houston/claudeMcpSignInSdk.ts";
-import { mcpSignInNoticeText, mcpSignInServerName } from "../../houston/mcpSignInNotice.ts";
+import {
+  McpServerNoticeLedger,
+  mcpSignInNoticeText,
+  mcpSignInServerName,
+  mcpStartupFailureText,
+} from "../../houston/mcpSignInNotice.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import { resolveClaudeSdkExecutablePath } from "../../provider/Drivers/ClaudeExecutable.ts";
 import {
@@ -4794,6 +4799,8 @@ interface ClaudeLiveQueryContext {
   receivedInit: boolean;
   // Init listed a server still connecting or needing a sign-in; a result checks which it was.
   checkMcpSignIns: boolean;
+  // The first result reports every failed server; later results only when a server is still pending.
+  checkedMcpServerStatus: boolean;
   // From system/init; feature-detects control requests such as MCP Apps.
   capabilities: ReadonlySet<string>;
   permissionMode: PermissionMode;
@@ -7840,13 +7847,66 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           });
 
         // Keyed by native thread and server: one notice per server for as long as the session runs.
-        const announcedMcpSignIns = new Set<string>();
-        /** Claude reports a server that needs a sign-in only in its status, which settles after start. */
+        const announcedMcpSignIns = new McpServerNoticeLedger();
+        const announcedMcpFailures = new McpServerNoticeLedger();
+        const emitMcpNotice = Effect.fn("ClaudeAdapterV2.emitMcpNotice")(function* (
+          context: ActiveClaudeTurnContext,
+          nativeItemId: string,
+          notice:
+            | { readonly kind: "sign-in"; readonly server: string; readonly owner?: string }
+            | { readonly kind: "failure"; readonly server: string; readonly reason: string },
+        ) {
+          const now = yield* DateTime.now;
+          const text =
+            notice.kind === "sign-in"
+              ? mcpSignInNoticeText(notice.server, "Claude")
+              : mcpStartupFailureText(notice.server, notice.reason);
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CLAUDE_PROVIDER,
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CLAUDE_PROVIDER,
+                nativeItemId,
+              }),
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              nodeId: context.input.rootNodeId,
+              providerThreadId: context.input.providerThread.id,
+              providerTurnId: context.providerTurnId,
+              nativeItemRef: {
+                driver: CLAUDE_PROVIDER,
+                nativeId: nativeItemId,
+                strength: "weak",
+              },
+              parentItemId: null,
+              ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+              type: "system_notice",
+              status: "completed",
+              title: text.title,
+              message: text.message,
+              ...(notice.kind === "sign-in"
+                ? {
+                    mcpSignIn: {
+                      server: notice.server,
+                      ...(notice.owner === undefined ? {} : { oauth: { owner: notice.owner } }),
+                    },
+                  }
+                : {
+                    mcpFailure: { server: notice.server, reason: notice.reason },
+                  }),
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          });
+        });
+        /** Claude reports a server that needs a sign-in or failed to start in its status. */
         const announceMcpSignIns = Effect.fn("ClaudeAdapterV2.announceMcpSignIns")(function* (
           liveQuery: ClaudeLiveQueryContext,
           context: ActiveClaudeTurnContext,
         ) {
-          if (!liveQuery.checkMcpSignIns) return;
+          if (liveQuery.checkedMcpServerStatus && !liveQuery.checkMcpSignIns) return;
           const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
             Effect.timeoutOrElse({
               duration: CLAUDE_MCP_SIGN_IN_STATUS_TIMEOUT,
@@ -7854,48 +7914,48 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }),
             Effect.orElseSucceed((): ReadonlyArray<ClaudeMcpServerStatus> => []),
           );
+          liveQuery.checkedMcpServerStatus = true;
           liveQuery.checkMcpSignIns = statuses.some((status) => status.status === "pending");
+          const mcpSession = yield* mcpSessions.read(context.input.threadId);
+          const oauthOwners = new Map(
+            (mcpSession?.tools?.oauth ?? []).map((entry) => [entry.server, entry.owner]),
+          );
           for (const status of statuses) {
             // Every claude.ai connector the user never connected reports needs-auth too.
-            if (status.status !== "needs-auth" || status.scope === "claudeai") continue;
+            if (status.scope === "claudeai") continue;
             const server = mcpSignInServerName(status.name);
             if (server === undefined) continue;
-            const key = `${liveQuery.nativeThreadId}\u0000${server}`;
-            if (announcedMcpSignIns.has(key)) continue;
-            announcedMcpSignIns.add(key);
-            const nativeItemId = `mcp-sign-in:${context.providerTurnId}:${server}`;
-            const now = yield* DateTime.now;
-            const text = mcpSignInNoticeText(server, "Claude");
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CLAUDE_PROVIDER,
-              turnItem: {
-                id: idAllocator.derive.turnItemFromProviderItem({
-                  driver: CLAUDE_PROVIDER,
-                  nativeItemId,
-                }),
-                threadId: context.input.threadId,
-                runId: context.input.runId,
-                nodeId: context.input.rootNodeId,
-                providerThreadId: context.input.providerThread.id,
-                providerTurnId: context.providerTurnId,
-                nativeItemRef: {
-                  driver: CLAUDE_PROVIDER,
-                  nativeId: nativeItemId,
-                  strength: "weak",
-                },
-                parentItemId: null,
-                ordinal: yield* resolveItemOrdinal(context, nativeItemId),
-                type: "system_notice",
-                status: "completed",
-                title: text.title,
-                message: text.message,
-                mcpSignIn: { server },
-                startedAt: now,
-                completedAt: now,
-                updatedAt: now,
-              },
-            });
+            const oauthOwner = oauthOwners.get(server);
+            if (
+              (status.status === "needs-auth" || status.status === "failed") &&
+              oauthOwner !== undefined
+            ) {
+              if (!announcedMcpSignIns.claim(liveQuery.nativeThreadId, server)) continue;
+              yield* emitMcpNotice(context, `mcp-sign-in:${context.providerTurnId}:${server}`, {
+                kind: "sign-in",
+                server,
+                owner: oauthOwner,
+              });
+              continue;
+            }
+            if (status.status === "needs-auth") {
+              if (!announcedMcpSignIns.claim(liveQuery.nativeThreadId, server)) continue;
+              yield* emitMcpNotice(context, `mcp-sign-in:${context.providerTurnId}:${server}`, {
+                kind: "sign-in",
+                server,
+              });
+              continue;
+            }
+            if (
+              status.status === "failed" &&
+              announcedMcpFailures.claim(liveQuery.nativeThreadId, server)
+            ) {
+              yield* emitMcpNotice(context, `mcp-failure:${context.providerTurnId}:${server}`, {
+                kind: "failure",
+                server,
+                reason: status.error ?? "The server reported no reason.",
+              });
+            }
           }
         });
 
@@ -11876,6 +11936,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             openedPermissionMode: queryOptions.permissionMode,
             receivedInit: false,
             checkMcpSignIns: false,
+            checkedMcpServerStatus: false,
             capabilities: new Set(),
             permissionMode: queryOptions.permissionMode,
             stopping: false,

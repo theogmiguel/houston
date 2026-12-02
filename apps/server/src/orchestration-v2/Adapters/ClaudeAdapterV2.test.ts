@@ -4522,7 +4522,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     );
 
-    it.effect("asks for no statuses when init lists nothing that needs a sign-in", () =>
+    it.effect("reads statuses once for startup failures and ignores unconnected claude.ai connectors", () =>
       Effect.scoped(
         Effect.gen(function* () {
           const calls: Array<string> = [];
@@ -4547,7 +4547,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               result: "Done.",
             }),
           });
-          assert.deepEqual(calls, []);
+          assert.deepEqual(calls, ["mcpServerStatus"]);
           assert.lengthOf(notices(harness), 0);
         }).pipe(
           Effect.provide(
@@ -6770,7 +6770,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       const { harness, item, mcpRequests } = yield* runClaudeMcpAppToolTurn([]);
       assert.isUndefined(mcpAppFromToolItem(item));
-      assert.deepEqual(mcpRequests, []);
+      // The one status read is the startup-failure check; no MCP Apps request was made.
+      assert.deepEqual(mcpRequests, ["mcpServerStatus"]);
       const exit = yield* Effect.exit(
         harness.runtime.mcpApps!.callTool({
           providerThread: harness.providerThread,
@@ -6780,7 +6781,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       assert.isTrue(Exit.isFailure(exit));
-      assert.deepEqual(mcpRequests, []);
+      assert.deepEqual(mcpRequests, ["mcpServerStatus"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(

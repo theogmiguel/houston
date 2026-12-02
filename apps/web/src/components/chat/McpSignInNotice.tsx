@@ -9,6 +9,7 @@ import { useState, type FormEvent } from "react";
 import { readLocalApi } from "../../localApi";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { completeMcpSignIn, startMcpSignIn } from "../../state/mcpSignIn";
+import { mcpSignInCoversNotice } from "./mcpSignInNoticeLogic";
 import { useT } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -42,16 +43,7 @@ function signInFailure(cause: unknown): SignInFailure {
   return { kind: "failed", message: "MCP sign-in failed. Try again." };
 }
 
-/** A sign-in time only covers the notices raised before it; a newer notice asks again. */
-export function mcpSignInCoversNotice(
-  signedInAt: string | undefined,
-  noticeCreatedAt: string,
-): boolean {
-  if (signedInAt === undefined) return false;
-  const signedAt = Date.parse(signedInAt);
-  const noticeAt = Date.parse(noticeCreatedAt);
-  return Number.isFinite(signedAt) && Number.isFinite(noticeAt) && signedAt >= noticeAt;
-}
+export { mcpSignInCoversNotice } from "./mcpSignInNoticeLogic";
 
 function openAuthorizationPage(url: string): Promise<unknown> {
   const api = readLocalApi();

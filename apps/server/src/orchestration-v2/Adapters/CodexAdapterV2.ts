@@ -145,7 +145,12 @@ import {
   MCP_APP_RESOURCE_SCHEME,
 } from "@houston-app/shared/mcpApp";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
-import { mcpSignInNoticeText, mcpSignInServerName } from "../../houston/mcpSignInNotice.ts";
+import {
+  McpServerNoticeLedger,
+  mcpSignInNoticeText,
+  mcpSignInServerName,
+  mcpStartupFailureText,
+} from "../../houston/mcpSignInNotice.ts";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriverCreateInput,
@@ -2077,8 +2082,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const mcpSignInWaiters = new Map<string, Deferred.Deferred<boolean>>();
         // A sign-in can finish in a browser before the user pastes; keep that outcome for the RPC.
         const mcpSignInCompletions = new Map<string, boolean>();
-        const announcedMcpSignIns = new Set<string>();
+        const announcedMcpSignIns = new McpServerNoticeLedger();
+        const announcedMcpFailures = new McpServerNoticeLedger();
         const pendingMcpSignInNotices = new Map<string, Set<string>>();
+        // A failure can arrive before the thread's first turn; hold it until that turn registers.
+        const pendingMcpFailureNotices = new Map<string, Map<string, string>>();
         const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
         const usageStateForThread = (nativeThreadId: string) => {
           let state = turnTokenUsageByThread.get(nativeThreadId);
@@ -2424,6 +2432,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const now = yield* DateTime.now;
             for (const server of pendingNotices) {
               yield* announceMcpSignInNotice(context, server, now);
+            }
+          }
+          const pendingFailures =
+            nativeThreadId == null ? undefined : pendingMcpFailureNotices.get(nativeThreadId);
+          if (nativeThreadId != null && pendingFailures !== undefined) {
+            pendingMcpFailureNotices.delete(nativeThreadId);
+            for (const [server, reason] of pendingFailures) {
+              yield* announceMcpFailureNotice(context, server, reason);
             }
           }
           return context;
@@ -2815,12 +2831,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // One notice per server for as long as the session runs; a startup failure can arrive
         // before the thread's first turn, so it is also held until that turn registers.
         const announceMcpSignInNotice = Effect.fn("CodexAdapterV2.announceMcpSignInNotice")(
-          function* (context: ActiveCodexTurnContext, server: string, now: DateTime.Utc) {
+          function* (
+            context: ActiveCodexTurnContext,
+            server: string,
+            now: DateTime.Utc,
+            owner?: string,
+          ) {
             const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;
             if (nativeThreadId == null) return;
-            const key = mcpSignInKey(nativeThreadId, server);
-            if (announcedMcpSignIns.has(key)) return;
-            announcedMcpSignIns.add(key);
+            if (!announcedMcpSignIns.claim(nativeThreadId, server)) return;
             const nativeItemId = `mcp-sign-in:${context.providerTurnId}:${server}`;
             const { ordinal, startedAt } = yield* resolveItemPosition(context, nativeItemId, now);
             const text = mcpSignInNoticeText(server, "Codex");
@@ -2848,7 +2867,49 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: "completed",
                 title: text.title,
                 message: text.message,
-                mcpSignIn: { server },
+                mcpSignIn: { server, ...(owner === undefined ? {} : { oauth: { owner } }) },
+                startedAt,
+                completedAt: now,
+                updatedAt: now,
+              },
+            });
+          },
+        );
+
+        const announceMcpFailureNotice = Effect.fn("CodexAdapterV2.announceMcpFailureNotice")(
+          function* (context: ActiveCodexTurnContext, server: string, reason: string) {
+            const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId == null) return;
+            if (!announcedMcpFailures.claim(nativeThreadId, server)) return;
+            const nativeItemId = `mcp-failure:${context.providerTurnId}:${server}`;
+            const now = yield* DateTime.now;
+            const { ordinal, startedAt } = yield* resolveItemPosition(context, nativeItemId, now);
+            const text = mcpStartupFailureText(server, reason);
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: CODEX_PROVIDER,
+              turnItem: {
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver: CODEX_PROVIDER,
+                  nativeItemId,
+                }),
+                threadId: context.projectionThreadId,
+                runId: context.projectionRunId,
+                nodeId: context.providerNodeId,
+                providerThreadId: context.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef: {
+                  driver: CODEX_PROVIDER,
+                  nativeId: nativeItemId,
+                  strength: "weak",
+                },
+                parentItemId: null,
+                ordinal,
+                type: "system_notice",
+                status: "completed",
+                title: text.title,
+                message: text.message,
+                mcpFailure: { server, reason: text.reason },
                 startedAt,
                 completedAt: now,
                 updatedAt: now,
@@ -4729,21 +4790,41 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         yield* client.handleServerNotification("mcpServer/startupStatus/updated", (payload) =>
           Effect.gen(function* () {
             if (payload.status !== "failed") return;
+            const server = mcpSignInServerName(payload.name);
+            if (server === undefined) return;
+            const context =
+              payload.threadId == null
+                ? undefined
+                : yield* findActiveTurnByNativeThreadId(payload.threadId);
+            const mcpSession =
+              context === undefined ? undefined : yield* mcpSessions.read(context.input.threadId);
+            const oauthOwner = mcpSession?.tools?.oauth?.find(
+              (entry) => entry.server === server,
+            )?.owner;
             const failedToSignIn =
+              oauthOwner !== undefined ||
               (payload.failureReason ?? null) === "reauthenticationRequired" ||
               (payload.error ?? "").includes("codex mcp login");
-            if (!failedToSignIn) return;
-            const server = mcpSignInServerName(payload.name);
-            if (server === undefined || payload.threadId == null) return;
-            if (announcedMcpSignIns.has(mcpSignInKey(payload.threadId, server))) return;
-            const context = yield* findActiveTurnByNativeThreadId(payload.threadId);
+            const reason = payload.error ?? payload.failureReason ?? "The server reported no reason.";
             if (context === undefined) {
-              const pending = pendingMcpSignInNotices.get(payload.threadId) ?? new Set<string>();
-              pending.add(server);
-              pendingMcpSignInNotices.set(payload.threadId, pending);
+              if (payload.threadId == null) return;
+              if (failedToSignIn) {
+                const pending = pendingMcpSignInNotices.get(payload.threadId) ?? new Set<string>();
+                pending.add(server);
+                pendingMcpSignInNotices.set(payload.threadId, pending);
+              } else {
+                const pending =
+                  pendingMcpFailureNotices.get(payload.threadId) ?? new Map<string, string>();
+                pending.set(server, reason);
+                pendingMcpFailureNotices.set(payload.threadId, pending);
+              }
               return;
             }
-            yield* announceMcpSignInNotice(context, server, yield* DateTime.now);
+            if (failedToSignIn) {
+              yield* announceMcpSignInNotice(context, server, yield* DateTime.now, oauthOwner);
+              return;
+            }
+            yield* announceMcpFailureNotice(context, server, reason);
           }),
         );
 
