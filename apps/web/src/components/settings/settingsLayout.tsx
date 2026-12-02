@@ -39,6 +39,7 @@ import {
   scopedSettingsAreMixed,
   scopedSettingsSource,
 } from "./scopedSettings";
+import { useOpenProviderInstanceId } from "./openProviderInstance";
 import { useClearProjectOverrides, useClearScopedSettings } from "./useScopedSettings";
 import {
   SettingInheritance,
@@ -542,7 +543,10 @@ export function SettingsRow({
           ) : null}
         </div>
         {renderedControl ? (
-          <div className="flex w-full min-w-0 shrink-0 items-center gap-2 @min-[32rem]/settings-row:w-auto @min-[32rem]/settings-row:justify-end @min-[32rem]/settings-row:[&_[data-slot=select-trigger]]:min-w-40 max-phone:[&>*]:min-w-0 max-phone:[&_[data-slot=select-trigger]]:w-full max-phone:[&_[data-slot=select-trigger]]:max-w-none max-phone:[&_[data-slot=select-trigger]]:flex-1">
+          <div
+            data-slot="settings-row-control"
+            className="flex w-full min-w-0 shrink-0 items-center gap-2 @min-[32rem]/settings-row:w-auto @min-[32rem]/settings-row:justify-end @min-[32rem]/settings-row:[&_[data-slot=select-trigger]]:min-w-40 max-phone:[&>*]:min-w-0 max-phone:[&_[data-slot=select-trigger]]:w-full max-phone:[&_[data-slot=select-trigger]]:max-w-none max-phone:[&_[data-slot=select-trigger]]:flex-1"
+          >
             {renderedControl}
           </div>
         ) : null}
@@ -604,6 +608,7 @@ const SETTINGS_DETAIL_PAGE_HEADINGS: Readonly<
 /** The one-line description every settings page opens with; its title is the breadcrumb. */
 function SettingsPageHeading() {
   const t = useT();
+  const openProviderInstanceId = useOpenProviderInstanceId();
   const pathname = useLocation({
     select: (location) => location.pathname.replace(/\/+$/, "") || "/",
   });
@@ -614,7 +619,8 @@ function SettingsPageHeading() {
           description: SETTINGS_SECTION_DESCRIPTIONS[pathname as SettingsPath],
         }
       : undefined) ?? SETTINGS_DETAIL_PAGE_HEADINGS[pathname];
-  if (section === undefined) return null;
+  // A provider's own page opens with that provider's header instead.
+  if (section === undefined || openProviderInstanceId !== undefined) return null;
   return <PageHeading title={t(section.title)} description={t(section.description)} />;
 }
 const LEADING_HASH = /^#/;

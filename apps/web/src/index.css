@@ -1450,14 +1450,6 @@ body {
   }
 }
 
-/* Sections in the provider detail pane sit flat in its card instead of nesting cards inside
-   it. Headings and row dividers still separate them. */
-[data-provider-detail] [data-slot="settings-group"] {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-}
-
 /* A diff header's copy button shows on file hover or focus. */
 @media (hover: hover) {
   diffs-container:not(:hover) [data-diff-copy-path]:not(:focus-within) {

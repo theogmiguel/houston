@@ -37,8 +37,9 @@ import {
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
-import { PlusIcon } from "lucide-react";
+import { PlusIcon, Undo2Icon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
+import { useNavigate } from "@tanstack/react-router";
 
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
@@ -215,9 +216,6 @@ function providerEnvironmentDetail(environment: EnvironmentPresentation): string
   return environment.displayUrl ?? "Remote device";
 }
 
-const providerCardHeightClassName =
-  "@min-[48rem]/providers:h-[min(44rem,calc(100dvh-11rem))] @min-[48rem]/providers:min-h-[32rem]";
-
 function ProviderSettingsPlaceholder({
   deviceTabs,
   icon,
@@ -236,13 +234,7 @@ function ProviderSettingsPlaceholder({
       {deviceTabs ? (
         <div className="flex min-h-11 min-w-0 items-center px-3.5">{deviceTabs}</div>
       ) : null}
-      <SettingsGroup
-        divided={false}
-        className={cn(
-          providerCardHeightClassName,
-          "scrollbar-gutter-both flex overflow-x-hidden overflow-y-auto",
-        )}
-      >
+      <SettingsGroup divided={false} className="flex">
         <Empty>
           <EmptyMedia variant="icon">{icon}</EmptyMedia>
           <EmptyHeader>
@@ -309,10 +301,7 @@ interface ProviderSettingsTarget {
 export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
   return (
     <SettingsPageContainer className="@container/providers gap-8">
-      <ProviderSettingsPanelContent
-        key={`${target.environmentId ?? ""}:${target.instanceId ?? ""}`}
-        {...target}
-      />
+      <ProviderSettingsPanelContent key={target.environmentId ?? ""} {...target} />
     </SettingsPageContainer>
   );
 }
@@ -602,9 +591,20 @@ export function EnvironmentProviderSettings({
   });
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const [isAddInstanceDialogOpen, setIsAddInstanceDialogOpen] = useState(false);
-  const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | null>(
-    targetInstanceId ?? null,
-  );
+  const navigate = useNavigate();
+  const pageRef = useRef<HTMLDivElement>(null);
+  // The route's instanceId search param is the selection, so deep links and Back agree.
+  const selectInstance = useStableCallback((instanceId: ProviderInstanceId | null) => {
+    void navigate({
+      to: ".",
+      search: (previous: Record<string, unknown>) => {
+        const { instanceId: _previousInstanceId, ...rest } = previous;
+        return instanceId === null ? rest : { ...rest, instanceId };
+      },
+    } as never);
+    // The list and a provider's page share one scroller; each opens at its top.
+    pageRef.current?.closest("[data-settings-page-scroll]")?.scrollTo({ top: 0 });
+  });
   const [updatingProviderInstanceIds, setUpdatingProviderInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());
@@ -798,11 +798,10 @@ export function EnvironmentProviderSettings({
     }
   }
 
-  const targetInstanceMissing =
-    targetInstanceId !== undefined &&
-    selectedInstanceId === targetInstanceId &&
-    !rows.some((row) => row.instanceId === targetInstanceId);
-  const selectedRow = rows.find((row) => row.instanceId === selectedInstanceId) ?? null;
+  const selectedRow =
+    targetInstanceId === undefined
+      ? null
+      : (rows.find((row) => row.instanceId === targetInstanceId) ?? null);
 
   const persistInstance = async (
     instanceId: ProviderInstanceId,
@@ -874,6 +873,7 @@ export function EnvironmentProviderSettings({
         });
         return;
       }
+      if (instanceId === targetInstanceId) selectInstance(null);
 
       if (instance.driver !== ProviderDriverKind.make("acpRegistry")) return;
       if (providerConfigString(instance.config, "source") === "local") return;
@@ -943,7 +943,7 @@ export function EnvironmentProviderSettings({
     writeProjectOverride,
     updateModelPreferences: stableUpdateModelPreferences,
     toggleModelFavorite: stableToggleModelFavorite,
-    selectInstance: setSelectedInstanceId,
+    selectInstance,
   };
   // resolveModelPreferences falls back to a fresh `[]`; keep it stable for the rows.
   const favorites = settings.favorites.length > 0 ? settings.favorites : NO_FAVORITES;
@@ -963,7 +963,6 @@ export function EnvironmentProviderSettings({
         isDefault={row.isDefault}
         isDirty={row.isDirty === true}
         mode={mode}
-        selected={mode === "list" && selectedRow?.instanceId === row.instanceId}
         readOnly={readOnly}
         canWriteSettings={canWriteSettings}
         liveProvider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
@@ -999,8 +998,39 @@ export function EnvironmentProviderSettings({
       visibleDriverKinds.has(suggestion.driver),
   );
 
+  const limitedPermissionsNotice = readOnly ? (
+    <SettingsGroup divided={false} className="overflow-hidden">
+      <SettingsRow
+        title="Limited permissions"
+        description={`This session can view ${environmentLabel}'s providers but can't change their settings.`}
+      />
+    </SettingsGroup>
+  ) : null;
+
+  if (targetInstanceId !== undefined) {
+    return (
+      <div ref={pageRef} className="flex flex-col gap-8">
+        {limitedPermissionsNotice}
+        {selectedRow ? (
+          renderProviderInstance(selectedRow, "editor")
+        ) : (
+          <SettingsGroup divided={false}>
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <p className="text-sm text-muted-foreground">
+                This provider instance is no longer available on this device.
+              </p>
+              <Button size="xs" variant="outline" onClick={() => selectInstance(null)}>
+                Back to providers
+              </Button>
+            </div>
+          </SettingsGroup>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <>
+    <div ref={pageRef} className="flex flex-col gap-8">
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"
@@ -1058,117 +1088,73 @@ export function EnvironmentProviderSettings({
         {deviceTabs ? (
           <div className="flex min-h-11 min-w-0 items-center gap-2 px-3.5">{deviceTabs}</div>
         ) : null}
-        {readOnly ? (
-          <SettingsGroup divided={false} className="overflow-hidden">
-            <SettingsRow
-              title="Limited permissions"
-              description={`This session can view ${environmentLabel}'s providers but can't change their settings.`}
-            />
-          </SettingsGroup>
-        ) : null}
-        <SettingsGroup
-          divided={false}
-          className={cn(
-            providerCardHeightClassName,
-            "overflow-hidden",
-            selectedRow &&
-              "@min-[48rem]/providers:grid @min-[48rem]/providers:grid-cols-[17rem_minmax(0,1fr)]",
-          )}
-        >
-          <div
-            className={cn(
-              "bg-muted/10",
-              selectedRow &&
-                "border-b border-border/60 @min-[48rem]/providers:flex @min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-col @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0",
-            )}
-          >
-            <ScrollArea
-              scrollFade
-              chainVerticalScroll
-              className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
-            >
-              <div className="divide-y divide-border/50">
-                {localAgentSuggestions.map((suggestion) => {
-                  const label =
-                    providerClients.get(suggestion.driver)?.label ??
-                    PROVIDER_DISPLAY_NAMES[suggestion.driver] ??
-                    String(suggestion.driver);
-                  return (
-                    <SettingsRow
-                      key={`local-agent-suggestion:${suggestion.driver}`}
-                      title={`${label} was found on this machine. Turn it on?`}
-                      description={`${label} can run models on this machine. Houston left it off; turning it on adds it to the model picker.`}
-                      control={
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={readOnly}
-                            onClick={() =>
-                              void persistProviderInstance(
-                                {
-                                  operation: "upsert",
-                                  instanceId: defaultInstanceIdForDriver(suggestion.driver),
-                                  instance: { driver: suggestion.driver, enabled: true },
-                                },
-                                {
-                                  localAgentSuggestions: {
-                                    [suggestion.driver]: { ...suggestion, status: "enabled" },
-                                  },
-                                },
-                              )
-                            }
-                          >
-                            Turn on
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost-muted"
-                            disabled={readOnly}
-                            onClick={() =>
-                              updateSettings({
-                                localAgentSuggestions: {
-                                  [suggestion.driver]: { ...suggestion, status: "dismissed" },
-                                },
-                              })
-                            }
-                          >
-                            Dismiss
-                          </Button>
-                        </div>
-                      }
-                    />
-                  );
-                })}
-                {rows.map((row) => renderProviderInstance(row, "list"))}
-                {canAddProvider ? (
-                  <button
-                    type="button"
-                    className="flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground"
-                    onClick={() => setIsAddInstanceDialogOpen(true)}
-                  >
-                    <PlusIcon className="size-4 shrink-0" />
-                    Add provider
-                  </button>
-                ) : null}
-              </div>
-            </ScrollArea>
+        {limitedPermissionsNotice}
+        <SettingsGroup divided={false} className="overflow-hidden">
+          <div className="divide-y divide-border/50">
+            {localAgentSuggestions.map((suggestion) => {
+              const label =
+                providerClients.get(suggestion.driver)?.label ??
+                PROVIDER_DISPLAY_NAMES[suggestion.driver] ??
+                String(suggestion.driver);
+              return (
+                <SettingsRow
+                  key={`local-agent-suggestion:${suggestion.driver}`}
+                  title={`${label} was found on this machine. Turn it on?`}
+                  description={`${label} can run models on this machine. Houston left it off; turning it on adds it to the model picker.`}
+                  control={
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={readOnly}
+                        onClick={() =>
+                          void persistProviderInstance(
+                            {
+                              operation: "upsert",
+                              instanceId: defaultInstanceIdForDriver(suggestion.driver),
+                              instance: { driver: suggestion.driver, enabled: true },
+                            },
+                            {
+                              localAgentSuggestions: {
+                                [suggestion.driver]: { ...suggestion, status: "enabled" },
+                              },
+                            },
+                          )
+                        }
+                      >
+                        Turn on
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={readOnly}
+                        onClick={() =>
+                          updateSettings({
+                            localAgentSuggestions: {
+                              [suggestion.driver]: { ...suggestion, status: "dismissed" },
+                            },
+                          })
+                        }
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                  }
+                />
+              );
+            })}
+            {rows.map((row) => renderProviderInstance(row, "list"))}
+            {canAddProvider ? (
+              <button
+                type="button"
+                className="flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground"
+                onClick={() => setIsAddInstanceDialogOpen(true)}
+              >
+                <PlusIcon className="size-4 shrink-0" />
+                Add provider
+              </button>
+            ) : null}
           </div>
-
-          {selectedRow ? (
-            <div data-provider-detail className="min-w-0 @min-[48rem]/providers:min-h-0">
-              <ScrollArea scrollFade chainVerticalScroll className="@min-[48rem]/providers:h-full">
-                {/* Flat sections run dividers edge to edge and inset text like the list beside them. */}
-                <div className="space-y-6 py-4">
-                  {renderProviderInstance(selectedRow, "editor")}
-                </div>
-              </ScrollArea>
-            </div>
-          ) : targetInstanceMissing ? (
-            <div className="border-t border-border/60 p-6 text-sm text-muted-foreground">
-              This provider instance is no longer available on this device.
-            </div>
-          ) : null}
         </SettingsGroup>
       </SettingsSection>
 
@@ -1254,10 +1240,10 @@ export function EnvironmentProviderSettings({
           environmentId={environmentId}
           environmentLabel={environmentLabel}
           onOpenChange={setIsAddInstanceDialogOpen}
-          onCreated={setSelectedInstanceId}
+          onCreated={selectInstance}
         />
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -1305,7 +1291,6 @@ function ProviderInstanceRow({
   isDefault,
   isDirty,
   mode,
-  selected,
   readOnly,
   canWriteSettings,
   liveProvider,
@@ -1325,7 +1310,6 @@ function ProviderInstanceRow({
   readonly isDefault: boolean;
   readonly isDirty: boolean;
   readonly mode: "list" | "editor";
-  readonly selected: boolean;
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
   readonly liveProvider: ServerProvider | undefined;
@@ -1390,7 +1374,6 @@ function ProviderInstanceRow({
       driverOption={driverOption}
       liveProvider={liveProvider}
       mode={mode}
-      selected={selected}
       onSelect={mode === "list" ? () => actions.selectInstance(instanceId) : undefined}
       readOnly={readOnly}
       runtime={
@@ -1469,10 +1452,15 @@ function ProviderInstanceRow({
       }
       headerAction={
         mode === "editor" && isDefault && isDirty ? (
-          <SettingResetButton
-            label={`${resetLabel} provider settings`}
-            onClick={() => actions.resetDefaultInstance(driver)}
-          />
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            aria-label={`Reset ${resetLabel} provider settings to default`}
+            onClick={() => void actions.resetDefaultInstance(driver)}
+          >
+            <Undo2Icon />
+            Reset
+          </Button>
         ) : null
       }
       hiddenModels={hiddenModels}
