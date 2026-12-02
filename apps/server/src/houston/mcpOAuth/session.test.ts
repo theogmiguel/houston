@@ -110,8 +110,14 @@ describe("the upstream resolver reads settings", () => {
 
   it.effect("resolves a machine server by environment owner", () =>
     Effect.gen(function* () {
-      expect(yield* resolver.resolve("environment", "linear")).toEqual({ url: REMOTE });
+      expect(yield* resolver.resolve("environment", "linear")).toEqual({
+        url: REMOTE,
+        proxyable: true,
+      });
       expect(yield* resolver.resolve("environment", "missing")).toBeUndefined();
+      // On but not Houston-managed, or carrying its own Authorization header: not proxyable.
+      expect((yield* resolver.resolve("environment", "plain"))?.proxyable).toBe(false);
+      expect((yield* resolver.resolve("environment", "keyed"))?.proxyable).toBe(false);
     }),
   );
 
@@ -119,6 +125,7 @@ describe("the upstream resolver reads settings", () => {
     Effect.gen(function* () {
       expect(yield* resolver.resolve(`project:${PROJECT}`, "tracker")).toEqual({
         url: "https://tracker.example.com/mcp",
+        proxyable: true,
       });
       expect(yield* resolver.resolve(`project:${OTHER_PROJECT}`, "tracker")).toBeUndefined();
       expect(yield* resolver.resolve("environment", "tracker")).toBeUndefined();
