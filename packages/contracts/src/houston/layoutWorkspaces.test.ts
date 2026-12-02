@@ -236,4 +236,33 @@ describe("payloads", () => {
       accepts(HoustonLayoutWorkspaceStreamEvent, { membership: { ...membership, threadId: "" } }),
     ).toBe(false);
   });
+
+  it("a file surface's id is held to a path's length, not to the bound of the ids a layout mints", () => {
+    // A file an agent wrote in its scratchpad: `file:` plus a host path of 164 characters.
+    const scratchFile = `file:/tmp/claude-1000/-home-user--houston-v2-scratch-2026-11-27-a-long-thread-title-slug-3b865cf0/${"d".repeat(36)}/scratchpad/credentials.txt`;
+    expect(scratchFile.length).toBeGreaterThan(LIMITS.idChars);
+    const threadRef = { environmentId: "env", threadId: "t1" };
+    const workspaceWith = (surfaceId: string) => ({
+      workspace: record({
+        columns: [
+          {
+            id: "col-1",
+            width: 1,
+            panes: [
+              pane(1, [
+                tab(1, { kind: "chat", target: { kind: "server", threadRef } }),
+                tab(2, { kind: "surface", threadRef, surfaceId }),
+              ]),
+            ],
+          },
+        ],
+      }),
+      expectedRevision: 1,
+    });
+    expect(accepts(HoustonLayoutWorkspacePutInput, workspaceWith(scratchFile))).toBe(true);
+    const longest = `file:/${"p".repeat(LIMITS.surfaceIdChars - "file:/".length)}`;
+    expect(accepts(HoustonLayoutWorkspacePutInput, workspaceWith(longest))).toBe(true);
+    expect(accepts(HoustonLayoutWorkspacePutInput, workspaceWith(`${longest}p`))).toBe(false);
+    expect(accepts(HoustonLayoutWorkspacePutInput, workspaceWith(""))).toBe(false);
+  });
 });
