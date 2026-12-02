@@ -13,7 +13,7 @@ import { providerClients } from "@houston-app/client-runtime/provider-clients";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { PlusIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useOpenInPreferredEditor } from "../../editorPreferences";
@@ -382,9 +382,8 @@ export function AgentToolsSettingsPanel() {
       : undefined;
 
   const listTools = useAtomCommand(agentToolsList, { reportFailure: false });
-  const listToolsRef = useRef(listTools);
-  // oxlint-disable-next-line react/refs -- the effect below must call the latest command without re-running when its identity changes.
-  listToolsRef.current = listTools;
+  // The effect below calls the latest command without re-running when its identity changes.
+  const requestTools = useEffectEvent((input: Parameters<typeof listTools>[0]) => listTools(input));
   const [tools, setTools] = useState<AgentToolsList | null>(null);
   const [toolsError, setToolsError] = useState<string | null>(null);
   const [toolsPending, setToolsPending] = useState(true);
@@ -559,27 +558,25 @@ export function AgentToolsSettingsPanel() {
     let cancelled = false;
     // oxlint-disable-next-line react/set-state-in-effect -- marks the request in flight before it starts.
     setToolsPending(true);
-    void listToolsRef
-      .current({
-        environmentId,
-        input: projectId === null ? {} : { projectId },
-      })
-      .then((outcome) => {
-        if (cancelled) return;
-        setToolsPending(false);
-        if (outcome._tag === "Success") {
-          setTools(outcome.value);
-          setToolsError(null);
-          return;
-        }
-        const cause = outcome.cause;
-        const error = cause === undefined ? undefined : Cause.squash(cause);
-        setToolsError(
-          error instanceof Error && error.message.trim().length > 0
-            ? error.message
-            : "The tools could not be read.",
-        );
-      });
+    void requestTools({
+      environmentId,
+      input: projectId === null ? {} : { projectId },
+    }).then((outcome) => {
+      if (cancelled) return;
+      setToolsPending(false);
+      if (outcome._tag === "Success") {
+        setTools(outcome.value);
+        setToolsError(null);
+        return;
+      }
+      const cause = outcome.cause;
+      const error = cause === undefined ? undefined : Cause.squash(cause);
+      setToolsError(
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "The tools could not be read.",
+      );
+    });
     return () => {
       cancelled = true;
     };
