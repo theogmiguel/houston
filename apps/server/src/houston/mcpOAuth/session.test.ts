@@ -121,6 +121,21 @@ describe("the upstream resolver reads settings", () => {
     }),
   );
 
+  it.effect("is not proxyable for an environment server a project switched off", () =>
+    Effect.gen(function* () {
+      const off = makeFromSettings(
+        Effect.succeed({
+          ...settings,
+          projectSettingsOverrides: {
+            [PROJECT]: { mcpServers: { linear: { enabled: false } } },
+          },
+        } as ServerSettings),
+      );
+      expect((yield* off.resolve("environment", "linear", PROJECT))?.proxyable).toBe(false);
+      expect((yield* off.resolve("environment", "linear", OTHER_PROJECT))?.proxyable).toBe(true);
+    }),
+  );
+
   it.effect("resolves a project server only for its own project owner", () =>
     Effect.gen(function* () {
       expect(yield* resolver.resolve(`project:${PROJECT}`, "tracker")).toEqual({

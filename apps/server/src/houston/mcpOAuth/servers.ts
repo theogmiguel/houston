@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import * as ServerSettingsModule from "../../serverSettings.ts";
 
 /** A remote MCP server Houston signs in to and proxies for agents. */
@@ -62,9 +63,14 @@ export function mcpProjectOwnerId(owner: string): string | undefined {
 export class McpUpstreamServers extends Context.Service<
   McpUpstreamServers,
   {
+    /**
+     * `projectId` is the calling thread's project: an environment-owned server is proxyable
+     * only when it is still on after that project's overrides, as session wiring decides.
+     */
     readonly resolve: (
       owner: string,
       server: string,
+      projectId?: ProjectId | null,
     ) => Effect.Effect<McpUpstreamServer | undefined>;
   }
 >()("@houston-app/cli/houston/mcpOAuth/servers/McpUpstreamServers") {}
@@ -80,13 +86,19 @@ const isProxyable = (entry: McpServerEntry | undefined): boolean =>
 
 export const makeFromSettings = (getSettings: Effect.Effect<ServerSettings, ServerSettingsError>) =>
   McpUpstreamServers.of({
-    resolve: Effect.fn("McpUpstreamServers.resolve")(function* (owner: string, server: string) {
+    resolve: Effect.fn("McpUpstreamServers.resolve")(function* (
+      owner: string,
+      server: string,
+      callerProjectId?: ProjectId | null,
+    ) {
       const settings = yield* getSettings.pipe(Effect.orElseSucceed(() => undefined));
       if (settings === undefined) return undefined;
       if (owner === MCP_UPSTREAM_ENVIRONMENT_OWNER) {
-        const entry = settings.mcpServers[server];
-        const url = mcpUpstreamUrl(entry?.transport);
-        return url === undefined ? undefined : { url, proxyable: isProxyable(entry) };
+        const url = mcpUpstreamUrl(settings.mcpServers[server]?.transport);
+        if (url === undefined) return undefined;
+        // Without a project the machine's own entry decides; with one, its overrides apply.
+        const effective = resolveProjectSettings(settings, callerProjectId ?? null).settings;
+        return { url, proxyable: isProxyable(effective.mcpServers[server]) };
       }
       const projectId = mcpProjectOwnerId(owner);
       if (projectId === undefined) return undefined;

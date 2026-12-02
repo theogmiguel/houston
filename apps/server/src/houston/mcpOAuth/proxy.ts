@@ -199,7 +199,11 @@ export const makeProxyRouteLayer = () =>
             { status: 405, headers: { "cache-control": "no-store", allow: "POST, GET, DELETE" } },
           );
         }
-        const configured = yield* servers.resolve(target.owner, target.server);
+        const configured = yield* servers.resolve(
+          target.owner,
+          target.server,
+          authenticated.thread?.projectId,
+        );
         if (configured === undefined) return notFound();
         // A server that is off, or that Houston does not sign in to, is not reachable by agents.
         if (configured.proxyable !== true) {
