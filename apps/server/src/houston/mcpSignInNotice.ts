@@ -3,6 +3,7 @@ import { HOUSTON_MCP_SERVER_NAME_MAX_LENGTH } from "@houston-app/contracts/houst
 // Printable text only: a server picks its own name, and the name reaches the notice and the UI.
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const UNPRINTABLE_RUN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
+const WHITESPACE_RUN = /\s+/g;
 
 /**
  * A provider reports a short error for a server it could not start; the notice shows it, so
@@ -24,7 +25,7 @@ export function mcpSignInServerName(name: string): string | undefined {
 
 /** A bounded, printable reason for a startup failure; a provider's own text is untrusted. */
 export function mcpFailureReason(raw: string): string {
-  const clean = raw.replace(UNPRINTABLE_RUN, " ").replace(/\s+/g, " ").trim();
+  const clean = raw.replace(UNPRINTABLE_RUN, " ").replace(WHITESPACE_RUN, " ").trim();
   if (clean.length === 0) return "The server reported no reason.";
   return clean.length > MAX_MCP_FAILURE_REASON_CHARS
     ? `${clean.slice(0, MAX_MCP_FAILURE_REASON_CHARS)}…`

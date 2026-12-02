@@ -94,7 +94,10 @@ export function useMcpServerSignIn(input: {
     reportDefect: false,
   });
   const onSignedInRef = useRef(onSignedIn);
-  onSignedInRef.current = onSignedIn;
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- publishes the committed callback to the status timer, which outlives a render
+  useEffect(() => {
+    onSignedInRef.current = onSignedIn;
+  });
 
   const markSignedIn = (at: string) => {
     if (signedIn.current) return;
@@ -106,6 +109,7 @@ export function useMcpServerSignIn(input: {
   };
 
   // A loopback listener finishes the flow on the server; the window only learns by asking.
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- keeps a status poll timer in step with the awaiting phase while mounted
   useEffect(() => {
     if (needsPaste || phase !== "awaiting") return;
     let cancelled = false;
