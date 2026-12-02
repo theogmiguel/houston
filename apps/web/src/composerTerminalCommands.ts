@@ -16,6 +16,7 @@ export type TerminalActionId =
   | "settings-keybindings"
   | "settings-general"
   | "settings-providers"
+  | "settings-tools"
   | "settings-voice";
 
 export interface TerminalCommandEntry {
@@ -67,9 +68,9 @@ export const TERMINAL_COMMAND_ENTRIES: ReadonlyArray<TerminalCommandEntry> = [
     description: "Open provider status, health and sign-in",
   },
   {
-    action: "settings-providers",
+    action: "settings-tools",
     names: ["mcp"],
-    description: "Open provider settings, where MCP servers are managed",
+    description: "Open Tools settings, where MCP servers are managed",
   },
   { action: "settings-voice", names: ["voice"], description: "Open voice settings" },
 ];

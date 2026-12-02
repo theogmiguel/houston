@@ -234,7 +234,7 @@ describe("terminal command items", () => {
     expect(menuItems.map((item) => item.label)).toEqual(["/status", "/mcp"]);
     expect(new Set(menuItems.map((item) => item.id)).size).toBe(2);
     expect(menuItems.find((item) => item.label === "/mcp")?.description).toBe(
-      "Open provider settings, where MCP servers are managed",
+      "Open Tools settings, where MCP servers are managed",
     );
     expect(searchSlashCommandItems(menuItems, "/mcp").map((item) => item.label)).toEqual(["/mcp"]);
   });
