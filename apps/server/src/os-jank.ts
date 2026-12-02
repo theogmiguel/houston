@@ -14,6 +14,8 @@ import * as NodeOS from "node:os";
 
 import { refuseHostedDefault, refuseV1ChannelDir } from "./houston/baseDir.ts";
 
+const SHELL_SAFE_NAME = /^[A-Z0-9_]+$/;
+
 function logPathHydrationWarning(message: string, error?: unknown): void {
   process.stderr.write(
     `[server] ${message} ${error instanceof Error ? error.message : (error ?? "")}\n`,
@@ -124,7 +126,7 @@ export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(func
   const [shell] = listLoginShellCandidates(platform, environment.SHELL);
   if (!shell) return {};
   // The capture command only accepts shell-safe names; a lowercase reference stays unexpanded.
-  const readable = names.filter((name) => /^[A-Z0-9_]+$/.test(name));
+  const readable = names.filter((name) => SHELL_SAFE_NAME.test(name));
   if (readable.length === 0) return {};
   return yield* Effect.sync(() => readEnvironmentFromLoginShell(shell, readable)).pipe(
     Effect.catchDefect((defect) =>

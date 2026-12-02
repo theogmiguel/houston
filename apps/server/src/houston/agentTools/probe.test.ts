@@ -1,7 +1,7 @@
 // The fake servers are local Node processes and a loopback HTTP listener, never a real service.
 // @effect-diagnostics nodeBuiltinImport:off - local fake MCP servers for the probe tests.
 import * as NodeHttp from "node:http";
-import { fileURLToPath } from "node:url";
+import * as NodeURL from "node:url";
 
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -15,7 +15,7 @@ import * as Ref from "effect/Ref";
 
 import { makeAgentToolsProbe } from "./probe.ts";
 
-const fakeScript = fileURLToPath(new URL("./fixtures/fake-mcp-stdio.mjs", import.meta.url));
+const fakeScript = NodeURL.fileURLToPath(new URL("./fixtures/fake-mcp-stdio.mjs", import.meta.url));
 
 const variable = (name: string, value: string, sensitive = false): McpServerVariable => ({
   name,
@@ -47,6 +47,7 @@ const probeFor = (settings: ServerSettings, timeoutMs = 5_000) =>
   makeAgentToolsProbe({
     getSettings: Effect.succeed(settings),
     environment: { PATH: process.env.PATH, HOME: process.env.HOME },
+    platform: "linux",
     timeoutMs,
   });
 
@@ -303,6 +304,7 @@ it.effect("reports off without probing and caches by config fingerprint", () => 
         const probe = makeAgentToolsProbe({
           getSettings: Ref.get(ref),
           environment: { PATH: process.env.PATH, HOME: process.env.HOME },
+          platform: "linux",
           timeoutMs: 5_000,
         });
 

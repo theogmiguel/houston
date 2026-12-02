@@ -2,7 +2,6 @@ import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
-  type McpServerConfig,
   ProjectId,
   ProviderInstanceId,
   SecretRef,
@@ -110,7 +109,6 @@ it.effect("refuses a preferences update when the caller's turn ends while it wai
 );
 
 const projectId = ProjectId.make("project:preferences");
-const callerProjectId = ProjectId.make("project:mcp-test");
 
 function layerEnvironment(overrides: {
   readonly settings?: typeof DEFAULT_SERVER_SETTINGS;
@@ -449,14 +447,6 @@ it.effect(
 it.effect("houston_mcp_servers_read lists the environment's and a project's servers", () =>
   Effect.gen(function* () {
     const toolkit = yield* EnvironmentToolkit;
-    const linear = {
-      enabled: true,
-      transport: {
-        type: "http" as const,
-        url: "https://mcp.linear.app/mcp",
-        headers: [{ name: "Authorization", value: "Bearer lin-secret", sensitive: true }],
-      },
-    };
     const result = yield* toolkit
       .handle("houston_mcp_servers_read", { projectId })
       .pipe(Stream.unwrap, Stream.runCollect);

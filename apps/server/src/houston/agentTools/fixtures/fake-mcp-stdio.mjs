@@ -1,17 +1,17 @@
 // A minimal MCP server over stdio, used by the probe tests. Its behaviour is chosen with
 // FAKE_MCP_MODE so one fixture covers success, timeout, exit, and the reply bounds.
-import process from "node:process";
+import * as NodeProcess from "node:process";
 
-const mode = process.env.FAKE_MCP_MODE ?? "ok";
-const secret = process.env.SECRET_VALUE ?? "";
+const mode = NodeProcess.env.FAKE_MCP_MODE ?? "ok";
+const secret = NodeProcess.env.SECRET_VALUE ?? "";
 
 if (mode === "exit") {
-  process.stderr.write(`authentication failed for ${secret}\n`);
-  process.exit(3);
+  NodeProcess.stderr.write(`authentication failed for ${secret}\n`);
+  NodeProcess.exit(3);
 }
 
 const send = (message) => {
-  process.stdout.write(`${JSON.stringify(message)}\n`);
+  NodeProcess.stdout.write(`${JSON.stringify(message)}\n`);
 };
 
 const okTools = [
@@ -56,8 +56,8 @@ const handle = (message) => {
 };
 
 let buffer = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
+NodeProcess.stdin.setEncoding("utf8");
+NodeProcess.stdin.on("data", (chunk) => {
   buffer += chunk;
   let index = buffer.indexOf("\n");
   while (index >= 0) {

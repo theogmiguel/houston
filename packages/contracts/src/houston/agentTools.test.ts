@@ -12,6 +12,8 @@ import {
   HoustonRuleFile,
 } from "./agentTools.ts";
 
+const decodeProbeInput = Schema.decodeSync(HoustonAgentToolsProbeInput);
+
 describe("agent tool discovery RPC contracts", () => {
   it("registers each read under the houston namespace", () => {
     expect(WS_METHODS.houstonAgentToolsDiscoverNative).toBe("houston.agentTools.discoverNative");
@@ -39,7 +41,7 @@ describe("agent tool discovery RPC contracts", () => {
   });
 
   it("accepts a probe without a project and a status entry that is off", () => {
-    expect(Schema.decodeSync(HoustonAgentToolsProbeInput)({ name: "docs" })).toEqual({
+    expect(decodeProbeInput({ name: "docs" })).toEqual({
       name: "docs",
     });
     const decodeStatus = Schema.decodeUnknownSync(HoustonAgentToolsStatusResult);

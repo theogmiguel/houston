@@ -167,6 +167,7 @@ export interface AgentToolsProbeOAuth {
 export interface AgentToolsProbeDependencies {
   readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
   readonly environment: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
   /** Overrides `PROBE_TIMEOUT_MS`; tests use a short deadline instead of waiting fifteen seconds. */
   readonly timeoutMs?: number | undefined;
   readonly oauth?: AgentToolsProbeOAuth | undefined;
@@ -194,25 +195,25 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
   const fingerprintOf = (entry: McpServerConfig) =>
     JSON.stringify({ enabled: entry.enabled, transport: entry.transport });
 
-  const probeStdio = (
+  const probeStdio = Effect.fn("AgentTools.probeStdio")(function* (
     transport: Extract<McpServerTransport, { readonly type: "stdio" }>,
-  ): Effect.Effect<ClientOutcome, never> =>
-    Effect.gen(function* () {
-      const environment = probeEnvironment(
-        dependencies.environment,
-        mcpServerVariableRecord(transport.env),
-      );
-      const resolved = yield* resolveSpawnCommand(transport.command, transport.args, {
-        env: environment,
-      });
-      return yield* probeStdioTransport({
-        command: resolved.command,
-        args: resolved.args,
-        environment,
-        shell: resolved.shell,
-        timeoutMs,
-      });
+  ) {
+    const environment = probeEnvironment(
+      dependencies.platform,
+      dependencies.environment,
+      mcpServerVariableRecord(transport.env),
+    );
+    const resolved = yield* resolveSpawnCommand(transport.command, transport.args, {
+      env: environment,
     });
+    return yield* probeStdioTransport({
+      command: resolved.command,
+      args: resolved.args,
+      environment,
+      shell: resolved.shell,
+      timeoutMs,
+    });
+  });
 
   const hasAuthorizationHeader = (
     transport: Extract<McpServerTransport, { readonly type: "http" }>,
@@ -256,49 +257,48 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
     });
   });
 
-  const runProbe = (
+  const runProbe = Effect.fn("AgentTools.runProbe")(function* (
     name: string,
     entry: McpServerConfig,
     owner: string,
-  ): Effect.Effect<HoustonAgentToolsProbeResult, never> =>
-    Effect.gen(function* () {
-      const target = prepareTarget(entry, dependencies.environment);
-      if (target.kind === "missing-variable") {
-        return missingVariableResult(name, target.variable);
-      }
-      const startedAt = yield* Clock.currentTimeMillis;
-      const transport = target.transport;
-      let outcome: ClientOutcome;
-      if (transport.type === "stdio") {
-        outcome = yield* probeStdio(transport);
+  ) {
+    const target = prepareTarget(entry, dependencies.environment);
+    if (target.kind === "missing-variable") {
+      return missingVariableResult(name, target.variable);
+    }
+    const startedAt = yield* Clock.currentTimeMillis;
+    const transport = target.transport;
+    let outcome: ClientOutcome;
+    if (transport.type === "stdio") {
+      outcome = yield* probeStdio(transport);
+    } else {
+      const managed =
+        transport.oauth === true && !hasAuthorizationHeader(transport)
+          ? yield* probeManagedHttp(name, transport, owner)
+          : undefined;
+      if (managed !== undefined) {
+        outcome = managed;
       } else {
-        const managed =
-          transport.oauth === true && !hasAuthorizationHeader(transport)
-            ? yield* probeManagedHttp(name, transport, owner)
-            : undefined;
-        if (managed !== undefined) {
-          outcome = managed;
-        } else {
-          outcome = yield* probeHttpTransport({
-            url: transport.url,
-            headers: mcpServerVariableRecord(transport.headers),
-            timeoutMs,
-          });
-          // A Bearer challenge on a headerless server is a sign-in Houston can do once for
-          // every agent; record it so sessions route the server through the proxy.
-          if (
-            !outcome.ok &&
-            outcome.reason === "needs-sign-in" &&
-            !hasAuthorizationHeader(transport) &&
-            dependencies.oauth !== undefined
-          ) {
-            yield* dependencies.oauth.markManaged({ owner, server: name }).pipe(Effect.ignore);
-          }
+        outcome = yield* probeHttpTransport({
+          url: transport.url,
+          headers: mcpServerVariableRecord(transport.headers),
+          timeoutMs,
+        });
+        // A Bearer challenge on a headerless server is a sign-in Houston can do once for
+        // every agent; record it so sessions route the server through the proxy.
+        if (
+          !outcome.ok &&
+          outcome.reason === "needs-sign-in" &&
+          !hasAuthorizationHeader(transport) &&
+          dependencies.oauth !== undefined
+        ) {
+          yield* dependencies.oauth.markManaged({ owner, server: name }).pipe(Effect.ignore);
         }
       }
-      const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
-      return toResult(name, target, outcome, latencyMs);
-    });
+    }
+    const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
+    return toResult(name, target, outcome, latencyMs);
+  });
 
   const statusOf = (
     name: string,

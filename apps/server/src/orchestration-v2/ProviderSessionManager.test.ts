@@ -23,7 +23,6 @@ import {
   type ServerSettings as ServerSettingsType,
   RunId,
   RuntimeRequestId,
-  ServerSettingsError,
   ThreadId,
 } from "@houston-app/contracts";
 import * as Cause from "effect/Cause";

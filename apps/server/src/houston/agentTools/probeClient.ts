@@ -2,7 +2,7 @@
 // A stdio probe owns a killable child and its own deadline outside the Effect runtime, and the
 // HTTP probe posts to the URL the user configured rather than to Houston.
 // @effect-diagnostics preferSchemaOverJson:off nodeBuiltinImport:off globalTimers:off globalFetchInEffect:off - A stdio probe owns a killable child and its deadline; the HTTP probe is an outside MCP client to the user's own server.
-import { spawn } from "node:child_process";
+import * as NodeChildProcess from "node:child_process";
 
 import { discardResponseBody, responsePayloads } from "@houston-app/shared/mcpResponsePayloads";
 import * as Duration from "effect/Duration";
@@ -48,18 +48,21 @@ export type ClientOutcome =
       readonly stderrTail?: string;
     };
 
+const TRAILING_CR = /\r$/u;
+
 const describeCause = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
 
 /** The environment a probe child gets: the platform's basics plus what the server config sets. */
 export function probeEnvironment(
+  platform: NodeJS.Platform,
   base: NodeJS.ProcessEnv,
   serverEnv: Readonly<Record<string, string>>,
 ): NodeJS.ProcessEnv {
   // Houston's own credentials live in other variables, never in these; a child that needs one
   // of them must set it in its server config.
   const allowed =
-    process.platform === "win32"
+    platform === "win32"
       ? // npm and npx keep their cache and global prefix under APPDATA and LOCALAPPDATA.
         [
           "PATH",
@@ -132,11 +135,14 @@ export interface StdioProbeInput {
  * Spawns the command, runs `initialize` and `tools/list` over stdin/stdout, then kills it. The
  * child gets only the environment its config sets, so no Houston credential reaches it.
  */
-export const probeStdioTransport = (input: StdioProbeInput): Effect.Effect<ClientOutcome> =>
-  Effect.tryPromise({
+export const probeStdioTransport = Effect.fn("AgentToolsProbe.probeStdioTransport")(function* (
+  input: StdioProbeInput,
+) {
+  return yield* Effect.tryPromise({
     try: (signal) => runStdio(input, signal),
     catch: (cause) => ({ _tag: "StdioProbeError" as const, cause }),
   }).pipe(Effect.catch((error) => Effect.succeed(failedFromCause(error.cause))));
+});
 
 function failedFromCause(cause: unknown): ClientOutcome {
   return { ok: false, reason: "failed", message: `Probe failed: ${describeCause(cause)}` };
@@ -151,7 +157,7 @@ function runStdio(input: StdioProbeInput, signal: AbortSignal): Promise<ClientOu
     const pending = new Map<number, (envelope: JsonRpcEnvelope) => void>();
     let nextId = 0;
 
-    const child = spawn(input.command, [...input.args], {
+    const child = NodeChildProcess.spawn(input.command, [...input.args], {
       env: input.environment,
       shell: input.shell,
       stdio: ["pipe", "pipe", "pipe"],
@@ -251,7 +257,7 @@ function runStdio(input: StdioProbeInput, signal: AbortSignal): Promise<ClientOu
       stdoutBuffer += chunk;
       let index = stdoutBuffer.indexOf("\n");
       while (index >= 0) {
-        const line = stdoutBuffer.slice(0, index).replace(/\r$/u, "");
+        const line = stdoutBuffer.slice(0, index).replace(TRAILING_CR, "");
         stdoutBuffer = stdoutBuffer.slice(index + 1);
         handleLine(line);
         index = stdoutBuffer.indexOf("\n");
@@ -335,9 +341,11 @@ export interface HttpProbeInput {
  * Streamable HTTP `initialize` and `tools/list`. A 401 is the server asking for a sign-in, which
  * Houston reports as `needs-sign-in` rather than a failure.
  */
-export const probeHttpTransport = (input: HttpProbeInput): Effect.Effect<ClientOutcome> => {
+export const probeHttpTransport = Effect.fn("AgentToolsProbe.probeHttpTransport")(function* (
+  input: HttpProbeInput,
+) {
   const fetchImplementation = fetch;
-  return Effect.gen(function* () {
+  return yield* Effect.gen(function* () {
     const exchange = Effect.gen(function* () {
       let sessionId: string | null = null;
       let protocolVersion: string | null = null;
@@ -351,73 +359,71 @@ export const probeHttpTransport = (input: HttpProbeInput): Effect.Effect<ClientO
         ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
       });
 
-      const send = (message: unknown): Effect.Effect<ReadonlyArray<unknown>, HttpProbeFailure> =>
-        Effect.gen(function* () {
-          const response = yield* Effect.tryPromise({
-            try: (signal) =>
-              fetchImplementation(input.url, {
-                method: "POST",
-                headers: headers(),
-                body: JSON.stringify(message),
-                signal,
-              }),
-            catch: (cause) =>
-              httpFailure("failed", `Could not reach ${input.url}: ${describeCause(cause)}`),
-          });
-          if (response.status === 401) {
-            // Only a Bearer challenge means Houston could sign in; any other 401 has no
-            // authorization flow for it to run, so it stays an ordinary failure.
-            const challenge = response.headers.get("www-authenticate") ?? "";
-            yield* discardResponseBody(response);
-            return yield* Effect.fail(
-              challenge.trim().toLowerCase().startsWith("bearer")
-                ? httpFailure("needs-sign-in", `${input.url} asked for a sign-in (HTTP 401).`)
-                : httpFailure("failed", `${input.url} responded with HTTP 401.`),
-            );
-          }
-          if (!response.ok) {
-            yield* discardResponseBody(response);
-            return yield* Effect.fail(
-              httpFailure("failed", `${input.url} responded with HTTP ${response.status}.`),
-            );
-          }
-          sessionId = response.headers.get("mcp-session-id") ?? sessionId;
-          const payloads = yield* Stream.runCollect(
-            responsePayloads(response, (cause) =>
-              httpFailure("failed", `Could not read ${input.url}: ${describeCause(cause)}`),
-            ),
-          );
-          for (const payload of payloads) {
-            const result = asEnvelope(payload)?.result;
-            const version =
-              typeof result === "object" && result !== null
-                ? (result as { readonly protocolVersion?: unknown }).protocolVersion
-                : undefined;
-            if (typeof version === "string" && version.length > 0) protocolVersion = version;
-          }
-          return payloads;
+      const send = Effect.fn("AgentToolsProbe.send")(function* (message: unknown) {
+        const response = yield* Effect.tryPromise({
+          try: (signal) =>
+            fetchImplementation(input.url, {
+              method: "POST",
+              headers: headers(),
+              body: JSON.stringify(message),
+              signal,
+            }),
+          catch: (cause) =>
+            httpFailure("failed", `Could not reach ${input.url}: ${describeCause(cause)}`),
         });
+        if (response.status === 401) {
+          // Only a Bearer challenge means Houston could sign in; any other 401 has no
+          // authorization flow for it to run, so it stays an ordinary failure.
+          const challenge = response.headers.get("www-authenticate") ?? "";
+          yield* discardResponseBody(response);
+          return yield* Effect.fail(
+            challenge.trim().toLowerCase().startsWith("bearer")
+              ? httpFailure("needs-sign-in", `${input.url} asked for a sign-in (HTTP 401).`)
+              : httpFailure("failed", `${input.url} responded with HTTP 401.`),
+          );
+        }
+        if (!response.ok) {
+          yield* discardResponseBody(response);
+          return yield* Effect.fail(
+            httpFailure("failed", `${input.url} responded with HTTP ${response.status}.`),
+          );
+        }
+        sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+        const payloads = yield* Stream.runCollect(
+          responsePayloads(response, (cause) =>
+            httpFailure("failed", `Could not read ${input.url}: ${describeCause(cause)}`),
+          ),
+        );
+        for (const payload of payloads) {
+          const result = asEnvelope(payload)?.result;
+          const version =
+            typeof result === "object" && result !== null
+              ? (result as { readonly protocolVersion?: unknown }).protocolVersion
+              : undefined;
+          if (typeof version === "string" && version.length > 0) protocolVersion = version;
+        }
+        return payloads;
+      });
 
-      const request = (
+      const request = Effect.fn("AgentToolsProbe.request")(function* (
         method: string,
         params: unknown,
-      ): Effect.Effect<JsonRpcEnvelope, HttpProbeFailure> =>
-        Effect.gen(function* () {
-          const id = `houston-probe-${nextId++}`;
-          const payloads = yield* send({ jsonrpc: "2.0", id, method, params });
-          const envelope = asEnvelope(payloads.find((entry) => asEnvelope(entry)?.id === id));
-          if (envelope === null || envelope.error !== undefined) {
-            return yield* Effect.fail(
-              httpFailure(
-                "failed",
-                envelope === null
-                  ? `${input.url} did not answer ${method}.`
-                  : `MCP ${method} failed: ${JSON.stringify(envelope.error)}`,
-              ),
-            );
-          }
-          return envelope;
-        });
+      ) {
+        const id = `houston-probe-${nextId++}`;
+        const payloads = yield* send({ jsonrpc: "2.0", id, method, params });
+        const envelope = asEnvelope(payloads.find((entry) => asEnvelope(entry)?.id === id));
+        if (envelope === null || envelope.error !== undefined) {
+          return yield* Effect.fail(
+            httpFailure(
+              "failed",
+              envelope === null
+                ? `${input.url} did not answer ${method}.`
+                : `MCP ${method} failed: ${JSON.stringify(envelope.error)}`,
+            ),
+          );
+        }
+        return envelope;
+      });
 
       yield* request("initialize", {
         protocolVersion: MCP_PROTOCOL_VERSION,
@@ -460,4 +466,4 @@ export const probeHttpTransport = (input: HttpProbeInput): Effect.Effect<ClientO
     }
     return timed.value;
   });
-};
+});

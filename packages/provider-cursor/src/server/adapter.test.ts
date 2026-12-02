@@ -1808,7 +1808,7 @@ describe("CursorAdapterV2", () => {
         disabledSkills: [],
         fingerprint: "a",
       },
-    };
+    } as const;
 
     assert.deepEqual(cursorMcpServers(mcpSession), {
       docs: {

@@ -33,7 +33,6 @@ import {
   type ProviderInstanceId,
   type ProviderRequestKind,
   type ProviderSessionId,
-  type ResolvedMcpServer,
   type RuntimeRequestId,
   type ThreadId,
   mcpServerVariableRecord,

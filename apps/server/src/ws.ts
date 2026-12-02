@@ -1740,6 +1740,7 @@ export const layerWsRpc = (
       const agentToolsProbe = AgentToolsProbe.makeAgentToolsProbe({
         getSettings: serverSettings.getSettings,
         environment: yield* HostProcess.Environment,
+        platform: yield* HostProcess.Platform,
         ...(Option.isSome(mcpOAuth)
           ? {
               oauth: {
