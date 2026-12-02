@@ -505,7 +505,6 @@ const make = Effect.gen(function* () {
       yield* writeClient(store, owner, server, client);
       return client;
     }
-    if (Option.isSome(stored)) return { ...stored.value, resource };
     return yield* failed(
       "registration-failed",
       owner,

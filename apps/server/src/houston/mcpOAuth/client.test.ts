@@ -156,6 +156,28 @@ describe("MCP OAuth discovery", () => {
       }),
     ),
   );
+
+  it.effect("does not reuse a stored client after the authorization server changes", () =>
+    runClient((client, fake) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          fake.auth.state.noRegistration = true;
+          yield* signIn(client, {
+            client: { clientId: "manual-id", clientSecret: "manual-secret" },
+          });
+          const moved = yield* Effect.acquireRelease(startFakeOAuthServer(), (server) =>
+            Effect.sync(() => server.close()),
+          );
+          moved.state.noRegistration = true;
+          fake.mcp.state.authorizationServerOrigin = moved.origin;
+          const error = yield* client.signIn({ ...INPUT, callbackMode: "paste" }).pipe(Effect.flip);
+          expect(error.kind).toBe("registration-failed");
+          expect(moved.requests.authorizationRequests).toHaveLength(0);
+          expect(moved.requests.token).toHaveLength(0);
+        }),
+      ),
+    ),
+  );
 });
 
 describe("MCP OAuth loopback", () => {
