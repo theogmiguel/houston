@@ -94,11 +94,20 @@ export const makeFromSettings = (getSettings: Effect.Effect<ServerSettings, Serv
       const settings = yield* getSettings.pipe(Effect.orElseSucceed(() => undefined));
       if (settings === undefined) return undefined;
       if (owner === MCP_UPSTREAM_ENVIRONMENT_OWNER) {
-        const url = mcpUpstreamUrl(settings.mcpServers[server]?.transport);
+        const machineEntry = settings.mcpServers[server];
+        const url = mcpUpstreamUrl(machineEntry?.transport);
         if (url === undefined) return undefined;
-        // Without a project the machine's own entry decides; with one, its overrides apply.
+        // The URL and token belong to the machine entry, so that entry must itself qualify.
+        // A project may only switch it off; one that replaces its transport owns the server.
+        const owner = mcpServerOwner(settings, callerProjectId ?? null, server);
         const effective = resolveProjectSettings(settings, callerProjectId ?? null).settings;
-        return { url, proxyable: isProxyable(effective.mcpServers[server]) };
+        return {
+          url,
+          proxyable:
+            owner === MCP_UPSTREAM_ENVIRONMENT_OWNER &&
+            isProxyable(machineEntry) &&
+            effective.mcpServers[server]?.enabled === true,
+        };
       }
       const projectId = mcpProjectOwnerId(owner);
       if (projectId === undefined) return undefined;

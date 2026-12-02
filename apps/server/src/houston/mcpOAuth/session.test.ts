@@ -133,6 +133,28 @@ describe("the upstream resolver reads settings", () => {
       );
       expect((yield* off.resolve("environment", "linear", PROJECT))?.proxyable).toBe(false);
       expect((yield* off.resolve("environment", "linear", OTHER_PROJECT))?.proxyable).toBe(true);
+      // A project that replaces the transport owns the server; the machine's token is not its.
+      const replaced = makeFromSettings(
+        Effect.succeed({
+          ...settings,
+          projectSettingsOverrides: {
+            [PROJECT]: {
+              mcpServers: {
+                linear: {
+                  enabled: true,
+                  transport: {
+                    type: "http",
+                    url: "https://x.example.com/mcp",
+                    headers: [],
+                    oauth: true,
+                  },
+                },
+              },
+            },
+          },
+        } as ServerSettings),
+      );
+      expect((yield* replaced.resolve("environment", "linear", PROJECT))?.proxyable).toBe(false);
     }),
   );
 
