@@ -39,6 +39,8 @@ export const HoustonMcpOAuthStatus = Schema.Union([
     state: Schema.Literal("signed-in"),
     /** When the stored access token expires; null when the server set no expiry. */
     expiresAt: Schema.NullOr(IsoDateTime),
+    /** When the user signed in; absent for a sign-in stored before Houston recorded it. */
+    signedInAt: Schema.optionalKey(IsoDateTime),
   }),
   Schema.Struct({
     ...statusBase,

@@ -292,8 +292,10 @@ const make = Effect.gen(function* () {
     tokens: TokenResponse,
     previousRefresh: Option.Option<StoredRefresh>,
     resource: string,
+    signedInAtMs: number | undefined,
   ) {
     const now = yield* Clock.currentTimeMillis;
+    const signedIn = signedInAtMs === undefined ? {} : { signedInAtMs };
     const access: StoredAccess = {
       token: tokens.access_token,
       expiresAtMs:
@@ -305,11 +307,12 @@ const make = Effect.gen(function* () {
           ? tokens.token_type
           : "Bearer",
       resource,
+      ...signedIn,
     };
     yield* writeAccess(store, owner, server, access);
     const refresh =
       tokens.refresh_token !== undefined && tokens.refresh_token.length > 0
-        ? Option.some({ token: tokens.refresh_token, resource })
+        ? Option.some({ token: tokens.refresh_token, resource, ...signedIn })
         : previousRefresh;
     if (Option.isSome(refresh)) yield* writeRefresh(store, owner, server, refresh.value);
     yield* clearFailure(owner, server);
@@ -384,7 +387,14 @@ const make = Effect.gen(function* () {
         `Refreshing ${server}'s sign-in was refused (HTTP ${response.value.status}). Sign in again.`,
       );
     }
-    const authorization = yield* storeTokens(owner, server, parsed.value, refresh, boundResource);
+    const authorization = yield* storeTokens(
+      owner,
+      server,
+      parsed.value,
+      refresh,
+      boundResource,
+      refresh.value.signedInAtMs,
+    );
     return Option.some({ authorization });
   });
 
@@ -516,7 +526,7 @@ const make = Effect.gen(function* () {
   const exchangeCode = Effect.fn("McpOAuth.exchangeCode")(function* (
     flow: PendingFlow,
     code: string,
-  ): Effect.fn.Return<void, HoustonMcpOAuthError> {
+  ): Effect.fn.Return<number, HoustonMcpOAuthError> {
     const form = new URLSearchParams({
       grant_type: "authorization_code",
       code,
@@ -561,7 +571,9 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    yield* storeTokens(flow.owner, flow.server, tokens, Option.none(), flow.resource);
+    const signedInAtMs = yield* Clock.currentTimeMillis;
+    yield* storeTokens(flow.owner, flow.server, tokens, Option.none(), flow.resource, signedInAtMs);
+    return signedInAtMs;
   });
 
   const closePending = Effect.fn("McpOAuth.closePending")(function* (key: string) {
@@ -623,9 +635,9 @@ const make = Effect.gen(function* () {
         "The redirect URL carried no authorization code.",
       );
     }
-    yield* exchangeCode(flow, code);
+    const signedInAtMs = yield* exchangeCode(flow, code);
     yield* closePending(key);
-    return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
+    return { signedInAt: DateTime.formatIso(DateTime.makeUnsafe(signedInAtMs)) };
   });
 
   const callbackResponse = (exit: Exit.Exit<unknown, HoustonMcpOAuthError>) =>
@@ -806,22 +818,22 @@ const make = Effect.gen(function* () {
         yield* removeSecret(store, owner, server, "access");
         yield* removeSecret(store, owner, server, "refresh");
         yield* rememberFailure(owner, server, urlChangedReason(server));
-      } else if (Option.isSome(access)) {
+      } else {
+        const signedInAtMs = Option.isSome(access)
+          ? access.value.signedInAtMs
+          : Option.isSome(refresh)
+            ? refresh.value.signedInAtMs
+            : undefined;
+        const expiresAtMs = Option.isSome(access) ? access.value.expiresAtMs : null;
         return {
           owner,
           server,
           state: "signed-in",
           expiresAt:
-            access.value.expiresAtMs === null
-              ? null
-              : DateTime.formatIso(DateTime.makeUnsafe(access.value.expiresAtMs)),
-        } satisfies HoustonMcpOAuthStatus;
-      } else {
-        return {
-          owner,
-          server,
-          state: "signed-in",
-          expiresAt: null,
+            expiresAtMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(expiresAtMs)),
+          ...(signedInAtMs === undefined
+            ? {}
+            : { signedInAt: DateTime.formatIso(DateTime.makeUnsafe(signedInAtMs)) }),
         } satisfies HoustonMcpOAuthStatus;
       }
     }
