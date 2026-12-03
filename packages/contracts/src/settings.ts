@@ -59,6 +59,14 @@ import {
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
+  DisabledSkills,
+  DisabledSkillsProjectOverride,
+  McpServerConfig,
+  McpServerName,
+  McpServerProjectOverrides,
+  McpServers,
+} from "./agentTools.ts";
+import {
   CloudSpeechModelId,
   SpeechAcceleration,
   SpeechCorrectionCue,
@@ -1216,6 +1224,8 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "continueThreadsAfterServerUpdate",
   "responseStreamingMode",
   "speechProjectCustomWords",
+  "mcpServers",
+  "disabledSkills",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1257,6 +1267,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
+  // Sparse: merged per name over the environment's value, not a replacement.
+  mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
+  disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1672,6 +1685,10 @@ export const ServerSettings = Schema.Struct({
 
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
+  /** MCP servers Houston adds to every provider session, keyed by server name. */
+  mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** Skill names hidden from every agent on this environment. */
+  disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2076,6 +2093,12 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
 
   usageRetentionDays: Schema.optionalKey(UsageRetentionDays),
+  /**
+   * Each entry replaces one server; `null` removes it. A sensitive variable
+   * sent back with `valueRedacted` and no value keeps its stored secret.
+   */
+  mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
+  disabledSkills: Schema.optionalKey(DisabledSkills),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
@@ -2095,12 +2118,22 @@ export function requiredScopesForServerSettingsPatch(
       key === "providers" ||
       key === "providerInstances" ||
       key === "usageLimitSources" ||
-      key === "secretProviders"
+      key === "secretProviders" ||
+      // A server is a command Houston runs for every agent, like a provider binary.
+      key === "mcpServers"
     ) {
       changesProviders = true;
     } else {
       changesSettings = true;
     }
+  }
+  // A project's own server is a command too. Switching an inherited one on or off is a setting.
+  if (
+    Object.values(patch.projectSettingsOverrides ?? {}).some((entry) =>
+      Object.values(entry?.mcpServers ?? {}).some((server) => server.transport !== undefined),
+    )
+  ) {
+    changesProviders = true;
   }
   return [
     ...(changesSettings || !changesProviders ? [AuthSettingsWriteScope] : []),

@@ -431,6 +431,7 @@ describe("a planner's and a reviewer's run may call its own submit tool", () => 
         [],
         [],
         "houston-task-plan-1",
+        { mcpServers: [], staleMcpServers: [], disabledSkills: [] },
       );
       assert.strictEqual(openCodeV2Effect(v2, `houston-task-plan-1_${tool}`), "allow", tool);
       assert.strictEqual(openCodeV2Effect(v2, `houston-task-plan-1_${other}`), "deny", tool);

@@ -6,6 +6,7 @@ import {
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
+import { AgentToolsList, AgentToolsListError, AgentToolsListInput } from "./agentTools.ts";
 import {
   McpAppCallToolInput,
   McpAppCallToolResult,
@@ -203,6 +204,18 @@ import {
 import { PeerLinkPairClientInput, PeerLinkPairClientResult } from "./houston/peerLinkPairing.ts";
 import { PeerLinkSearchEvent, PeerLinkSearchInput } from "./houston/peerLinkSearch.ts";
 import { TerminalShells } from "./houston/terminalShells.ts";
+import {
+  HoustonAgentToolsDiscoverNativeInput,
+  HoustonAgentToolsDiscoverNativeResult,
+  HoustonAgentToolsPluginsInput,
+  HoustonAgentToolsPluginsResult,
+  HoustonAgentToolsProbeInput,
+  HoustonAgentToolsProbeResult,
+  HoustonAgentToolsRulesInput,
+  HoustonAgentToolsRulesResult,
+  HoustonAgentToolsStatusInput,
+  HoustonAgentToolsStatusResult,
+} from "./houston/agentTools.ts";
 import { HoustonThreadMemoryInput, HoustonThreadMemorySample } from "./houston/threadMemory.ts";
 import { HoustonPreviewBrowserHost } from "./houston/previewBrowserHost.ts";
 import {
@@ -212,6 +225,17 @@ import {
   HoustonMcpSignInStartInput,
   HoustonMcpSignInStartResult,
 } from "./houston/mcpSignIn.ts";
+import {
+  HoustonMcpOAuthCompleteSignInInput,
+  HoustonMcpOAuthCompleteSignInResult,
+  HoustonMcpOAuthError,
+  HoustonMcpOAuthSignInInput,
+  HoustonMcpOAuthSignInResult,
+  HoustonMcpOAuthSignOutInput,
+  HoustonMcpOAuthSignOutResult,
+  HoustonMcpOAuthStatus,
+  HoustonMcpOAuthStatusInput,
+} from "./houston/mcpOAuth.ts";
 import {
   HoustonReviewAnchorLinesInput,
   HoustonReviewAnchorMapResult,
@@ -711,10 +735,19 @@ export const WS_METHODS = {
   houstonTasksSettingsSet: "houston.tasks.settings.set",
   houstonDatabaseReclaim: "houston.database.reclaim",
   houstonTerminalShells: "houston.terminal.shells",
+  houstonAgentToolsDiscoverNative: "houston.agentTools.discoverNative",
+  houstonAgentToolsRules: "houston.agentTools.rules",
+  houstonAgentToolsPlugins: "houston.agentTools.plugins",
+  houstonAgentToolsProbe: "houston.agentTools.probe",
+  houstonAgentToolsStatus: "houston.agentTools.status",
   houstonThreadMemorySubscribe: "houston.threadMemory.subscribe",
   houstonPreviewBrowserHost: "houston.preview.browserHost",
   houstonMcpSignInStart: "houston.mcpSignIn.start",
   houstonMcpSignInComplete: "houston.mcpSignIn.complete",
+  houstonMcpOAuthStatus: "houston.mcpOAuth.status",
+  houstonMcpOAuthSignIn: "houston.mcpOAuth.signIn",
+  houstonMcpOAuthCompleteSignIn: "houston.mcpOAuth.completeSignIn",
+  houstonMcpOAuthSignOut: "houston.mcpOAuth.signOut",
   houstonTasksImportV1Status: "houston.tasks.importV1.status",
   houstonTasksImportV1Run: "houston.tasks.importV1.run",
   houstonTasksStart: "houston.tasks.start",
@@ -807,6 +840,7 @@ export const WS_METHODS = {
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
+  toolsList: "tools.list",
   serverUpdateProvider: "server.updateProvider",
   serverUpdateServer: "server.updateServer",
   serverUpdateServerWithProgress: "server.updateServerWithProgress",
@@ -994,6 +1028,12 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
   error: Schema.Union([EnvironmentAuthorizationError, ProviderSetupError]),
 });
 
+const WsToolsListRpc = Rpc.make(WS_METHODS.toolsList, {
+  payload: AgentToolsListInput,
+  success: AgentToolsList,
+  error: Schema.Union([AgentToolsListError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
 const WsServerUpdateProviderRpc = Rpc.make(WS_METHODS.serverUpdateProvider, {
   payload: ServerProviderUpdateInput,
   success: ServerProviderUpdatedPayload,
@@ -1136,6 +1176,38 @@ const WsHoustonTerminalShellsRpc = Rpc.make(WS_METHODS.houstonTerminalShells, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsHoustonAgentToolsDiscoverNativeRpc = Rpc.make(WS_METHODS.houstonAgentToolsDiscoverNative, {
+  payload: HoustonAgentToolsDiscoverNativeInput,
+  success: HoustonAgentToolsDiscoverNativeResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsHoustonAgentToolsRulesRpc = Rpc.make(WS_METHODS.houstonAgentToolsRules, {
+  payload: HoustonAgentToolsRulesInput,
+  success: HoustonAgentToolsRulesResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsHoustonAgentToolsPluginsRpc = Rpc.make(WS_METHODS.houstonAgentToolsPlugins, {
+  payload: HoustonAgentToolsPluginsInput,
+  success: HoustonAgentToolsPluginsResult,
+  error: EnvironmentAuthorizationError,
+});
+
+// A probe spawns the server's command, so it needs the same grant as saving a server.
+const WsHoustonAgentToolsProbeRpc = Rpc.make(WS_METHODS.houstonAgentToolsProbe, {
+  payload: HoustonAgentToolsProbeInput,
+  success: HoustonAgentToolsProbeResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+// Status may probe servers it has no cached result for, so it carries the probe's grant.
+const WsHoustonAgentToolsStatusRpc = Rpc.make(WS_METHODS.houstonAgentToolsStatus, {
+  payload: HoustonAgentToolsStatusInput,
+  success: HoustonAgentToolsStatusResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
 export const WsHoustonThreadMemorySubscribeRpc = Rpc.make(WS_METHODS.houstonThreadMemorySubscribe, {
   payload: HoustonThreadMemoryInput,
   success: HoustonThreadMemorySample,
@@ -1159,6 +1231,30 @@ const WsHoustonMcpSignInCompleteRpc = Rpc.make(WS_METHODS.houstonMcpSignInComple
   payload: HoustonMcpSignInCompleteInput,
   success: HoustonMcpSignInCompleteResult,
   error: Schema.Union([HoustonMcpSignInError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthStatusRpc = Rpc.make(WS_METHODS.houstonMcpOAuthStatus, {
+  payload: HoustonMcpOAuthStatusInput,
+  success: HoustonMcpOAuthStatus,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthSignInRpc = Rpc.make(WS_METHODS.houstonMcpOAuthSignIn, {
+  payload: HoustonMcpOAuthSignInInput,
+  success: HoustonMcpOAuthSignInResult,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthCompleteSignInRpc = Rpc.make(WS_METHODS.houstonMcpOAuthCompleteSignIn, {
+  payload: HoustonMcpOAuthCompleteSignInInput,
+  success: HoustonMcpOAuthCompleteSignInResult,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonMcpOAuthSignOutRpc = Rpc.make(WS_METHODS.houstonMcpOAuthSignOut, {
+  payload: HoustonMcpOAuthSignOutInput,
+  success: HoustonMcpOAuthSignOutResult,
+  error: Schema.Union([HoustonMcpOAuthError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStorage, {
@@ -3117,6 +3213,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
+  WsToolsListRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,
@@ -3319,10 +3416,19 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonTasksSettingsSetRpc,
   WsHoustonDatabaseReclaimRpc,
   WsHoustonTerminalShellsRpc,
+  WsHoustonAgentToolsDiscoverNativeRpc,
+  WsHoustonAgentToolsRulesRpc,
+  WsHoustonAgentToolsPluginsRpc,
+  WsHoustonAgentToolsProbeRpc,
+  WsHoustonAgentToolsStatusRpc,
   WsHoustonThreadMemorySubscribeRpc,
   WsHoustonPreviewBrowserHostRpc,
   WsHoustonMcpSignInStartRpc,
   WsHoustonMcpSignInCompleteRpc,
+  WsHoustonMcpOAuthStatusRpc,
+  WsHoustonMcpOAuthSignInRpc,
+  WsHoustonMcpOAuthCompleteSignInRpc,
+  WsHoustonMcpOAuthSignOutRpc,
   WsHoustonPeerLinksSearchRpc,
   WsHoustonPeerLinksPairClientRpc,
   WsHoustonTasksImportV1StatusRpc,

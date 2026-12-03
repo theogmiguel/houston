@@ -296,7 +296,11 @@ describe("CodexAdapterV2 native protocol logging", () => {
           method: "thread/event",
           params: {
             id: "evt-1",
-            http_headers: { Authorization: "Bearer secret-codex-token" },
+            http_headers: {
+              Authorization: "Bearer secret-codex-token",
+              "X-Access-Key": "secret-access-key",
+            },
+            env: { AWS_ACCESS_KEY_ID: "secret-aws-key" },
             usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
           },
         },
@@ -322,7 +326,9 @@ describe("CodexAdapterV2 native protocol logging", () => {
             method: "thread/event",
             params: {
               id: "evt-1",
-              http_headers: { Authorization: "[REDACTED]" },
+              // A user MCP server's variables are hidden whatever they're called.
+              http_headers: { Authorization: "[REDACTED]", "X-Access-Key": "[REDACTED]" },
+              env: { AWS_ACCESS_KEY_ID: "[REDACTED]" },
               usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
             },
           },
@@ -330,6 +336,79 @@ describe("CodexAdapterV2 native protocol logging", () => {
       });
     }),
   );
+});
+
+describe("CodexAdapterV2 user tools", () => {
+  it("adds the user's servers and skill switches as their own config keys", () => {
+    const threadId = ThreadId.make("thread-codex-user-tools");
+    const params = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId,
+      mcpSession: {
+        environmentId: EnvironmentId.make("environment-codex-user-tools"),
+        threadId,
+        providerSessionId: "provider-session-codex-user-tools",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-codex-token",
+        browserToolsAvailable: true,
+        tools: {
+          servers: [
+            {
+              name: "linear",
+              transport: {
+                type: "http",
+                url: "https://mcp.linear.app/mcp",
+                headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
+              },
+            },
+          ],
+          disabledSkills: ["grill-me"],
+          fingerprint: "a",
+        },
+      },
+    });
+    // One key per server, so launch-argument servers survive like with Houston's own.
+    assert.deepEqual(params.config["mcp_servers.linear"], {
+      url: "https://mcp.linear.app/mcp",
+      http_headers: { Authorization: "Bearer lin" },
+    });
+    assert.isUndefined(params.config.mcp_servers);
+    assert.deepEqual(params.config.skills, {
+      config: [{ name: "grill-me", enabled: false }],
+    });
+  });
+
+  it("leaves user servers out when the session config has none", () => {
+    const threadId = ThreadId.make("thread-codex-read-only-tools");
+    const params = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId,
+      mcpSession: {
+        environmentId: EnvironmentId.make("environment-codex-read-only-tools"),
+        threadId,
+        providerSessionId: "provider-session-codex-read-only-tools",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-codex-token",
+        browserToolsAvailable: false,
+        tools: { servers: [], disabledSkills: ["grill-me"], fingerprint: "" },
+        capabilities: new Set(["orchestration"]),
+      },
+      runtimePolicy: {
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: "/workspace",
+        sandboxPolicy: { type: "readOnly" },
+      } as never,
+    });
+    assert.deepEqual(Object.keys(params.config.mcp_servers as object), [
+      "houston",
+      "houston-direct",
+    ]);
+    assert.isFalse(Object.keys(params.config).some((key) => key.startsWith("mcp_servers.")));
+    assert.deepEqual(params.config.skills, {
+      config: [{ name: "grill-me", enabled: false }],
+    });
+  });
 });
 
 describe("CodexAdapterV2 rollback mapping", () => {

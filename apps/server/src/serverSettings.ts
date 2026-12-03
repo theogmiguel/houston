@@ -1,5 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  McpServerName,
+  McpServerProjectOverride,
   ModelSelection,
   ProjectId,
   ProjectScript,
@@ -64,6 +66,13 @@ import {
   readSecretFieldValues,
   sourceControlHostSecretName,
 } from "./sourceControl/sourceControlHostSecrets.ts";
+import {
+  forgetMissingMcpServerSecrets,
+  materializeMcpServerSecrets,
+  mcpServerSecretNames,
+  planMcpServerSecrets,
+  redactMcpServerSecrets,
+} from "./mcpServerSecrets.ts";
 
 import { mapSettingsSecrets, SECRET_REDACTED, type SettingsSecret } from "./settingsSecrets.ts";
 
@@ -143,7 +152,10 @@ export function redactServerSettingsForClient(settings: ServerSettings): ServerS
       ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
       : { value: secret.value, redacted: false },
   );
-  return { ...redacted, secretProviders: withoutUnknownSecretProviderConfigs(redacted) };
+  return redactMcpServerSecrets({
+    ...redacted,
+    secretProviders: withoutUnknownSecretProviderConfigs(redacted),
+  });
 }
 
 // A newer kind's config may hold credentials this build cannot recognize, so it never leaves the server.
@@ -170,6 +182,27 @@ export function applyProviderInstanceMutation(
     delete providerInstances[mutation.instanceId];
   }
   return { ...settings, providerInstances };
+}
+
+/** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
+function setProjectMcpServer(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  name: McpServerName,
+  server: McpServerProjectOverride | null,
+): ServerSettings {
+  const entry = settings.projectSettingsOverrides[projectId];
+  const { [name]: _replaced, ...others } = entry?.mcpServers ?? {};
+  return {
+    ...settings,
+    projectSettingsOverrides: {
+      ...settings.projectSettingsOverrides,
+      [projectId]: {
+        ...entry,
+        mcpServers: server === null ? others : { ...others, [name]: server },
+      },
+    },
+  };
 }
 
 const secretProviderConfigGuards = new Map(
@@ -247,6 +280,13 @@ export class ServerSettingsService extends Context.Service<
       patch?: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
+    readonly updateProjectMcpServer: (
+      projectId: ProjectId,
+      name: McpServerName,
+      server: McpServerProjectOverride | null,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
@@ -312,6 +352,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),
+    updateProjectMcpServer: (projectId, name, server) =>
+      updateTestSettings((currentSettings) =>
+        Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+      ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
     streamChanges: Stream.empty,
@@ -338,6 +382,58 @@ const PersistedResponseStreamingMode = Schema.Union([
     }),
   ),
 );
+/**
+ * An MCP server written the way other agents' configs and server docs write one, as
+ * `{command, args, env}` or `{url, headers}`, read as Houston's shape. Values stay as
+ * written: a plain value is not a secret, and the server never rewrites what it was given.
+ */
+function readMcpServerSnippet(entry: unknown): unknown {
+  if (!Predicate.isObject(entry) || "transport" in entry) return entry;
+  const variables = (values: unknown) =>
+    Predicate.isObject(values)
+      ? Object.entries(values).map(([name, value]) => ({ name, value }))
+      : values;
+  const enabled = "enabled" in entry ? { enabled: entry.enabled } : {};
+  if (typeof entry.command === "string") {
+    const { args, env } = entry;
+    const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
+    return { ...enabled, transport: withoutUndefined(transport) };
+  }
+  if (typeof entry.url === "string") {
+    const transport = { type: "http", url: entry.url, headers: variables(entry.headers) };
+    return { ...enabled, transport: withoutUndefined(transport) };
+  }
+  return entry;
+}
+
+const withoutUndefined = (value: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
+
+function readMcpServerSnippets(file: unknown): unknown {
+  if (!Predicate.isObject(file)) return file;
+  const servers = (value: unknown) =>
+    Predicate.isObject(value)
+      ? Object.fromEntries(
+          Object.entries(value).map(([name, entry]) => [name, readMcpServerSnippet(entry)]),
+        )
+      : value;
+  const projects = file.projectSettingsOverrides;
+  return withoutUndefined({
+    ...file,
+    mcpServers: servers(file.mcpServers),
+    projectSettingsOverrides: Predicate.isObject(projects)
+      ? Object.fromEntries(
+          Object.entries(projects).map(([id, overrides]) => [
+            id,
+            Predicate.isObject(overrides) && overrides.mcpServers !== undefined
+              ? { ...overrides, mcpServers: servers(overrides.mcpServers) }
+              : overrides,
+          ]),
+        )
+      : projects,
+  });
+}
+
 const PersistedServerSettings = Schema.Struct({
   ...ServerSettings.fields,
   responseStreamingMode: PersistedResponseStreamingMode.pipe(
@@ -828,10 +924,27 @@ const make = Effect.gen(function* () {
           );
         if (stored) moved.add(secret.secretName);
       }
-      if (moved.size === 0) return settings;
-      return mapSettingsSecrets(settings, (secret) =>
-        moved.has(secret.secretName) ? { value: "", redacted: true } : secret,
-      );
+      const withMoved =
+        moved.size === 0
+          ? settings
+          : mapSettingsSecrets(settings, (secret) =>
+              moved.has(secret.secretName) ? { value: "", redacted: true } : secret,
+            );
+      // MCP values written into the file stay as written: Houston never rewrites a value it was
+      // given. A redacted value with nothing stored (a server renamed by hand) shows as empty, so
+      // the file stops claiming a secret the server can't send. A failed read counts as stored.
+      const storedMcp = new Set<string>();
+      for (const secretName of mcpServerSecretNames(withMoved)) {
+        const value = yield* secretStore.get(secretName).pipe(Effect.option);
+        if (Option.isNone(value) || Option.isSome(value.value)) storedMcp.add(secretName);
+      }
+      const checked = forgetMissingMcpServerSecrets(withMoved, storedMcp);
+      if (checked.missing.length > 0) {
+        yield* Effect.logWarning("MCP server secrets missing from the secret store", {
+          variables: checked.missing,
+        });
+      }
+      return checked.settings;
     },
   );
 
@@ -847,7 +960,9 @@ const make = Effect.gen(function* () {
       const parsed = decodeSettingsFileJsonExit(raw);
       const decoded = Exit.isFailure(parsed)
         ? parsed
-        : decodePersistedServerSettingsExit(managed.withDefaults(parsed.value));
+        : decodePersistedServerSettingsExit(
+            managed.withDefaults(readMcpServerSnippets(parsed.value)),
+          );
       legacySpeechFromFile = Exit.isSuccess(parsed)
         ? readLegacySpeechKeys(parsed.value)
         : undefined;
@@ -1027,13 +1142,27 @@ const make = Effect.gen(function* () {
           Option.isSome(value) ? textDecoder.decode(value.value) : "",
         );
       }
-      return mapSettingsSecrets(settings, (secret) => ({
-        value:
-          secret.sensitive && secret.redacted
-            ? (storedSecrets.get(secret.secretName) ?? "")
-            : secret.value,
-        redacted: secret.sensitive && secret.kind === "environment" && secret.redacted,
-      }));
+      const mcpSecrets = new Map<string, string>();
+      for (const secretName of mcpServerSecretNames(settings)) {
+        const value = yield* secretStore
+          .get(secretName)
+          .pipe(
+            Effect.mapError(
+              (cause) => new ServerSettingsError({ settingsPath, operation: "read-secret", cause }),
+            ),
+          );
+        if (Option.isSome(value)) mcpSecrets.set(secretName, textDecoder.decode(value.value));
+      }
+      return materializeMcpServerSecrets(
+        mapSettingsSecrets(settings, (secret) => ({
+          value:
+            secret.sensitive && secret.redacted
+              ? (storedSecrets.get(secret.secretName) ?? "")
+              : secret.value,
+          redacted: secret.sensitive && secret.kind === "environment" && secret.redacted,
+        })),
+        mcpSecrets,
+      );
     },
   );
 
@@ -1085,6 +1214,8 @@ const make = Effect.gen(function* () {
     readonly environmentVariable?: string;
   } & (
     | { readonly kind: "write"; readonly value: Uint8Array }
+    // A renamed MCP server or variable: the value moves to the new name.
+    | { readonly kind: "copy"; readonly from: string }
     | { readonly kind: "remove"; readonly operation: "remove-secret" | "remove-stale-secret" }
   );
 
@@ -1142,7 +1273,22 @@ const make = Effect.gen(function* () {
             : {}),
         });
       }
-      return { settings, changes };
+      // MCP server variables keep their own secret names, which follow a rename.
+      const mcp = planMcpServerSecrets(current, settings);
+      for (const change of mcp.changes) {
+        changes.push(
+          change.kind === "write"
+            ? {
+                kind: "write",
+                secretName: change.secretName,
+                value: textEncoder.encode(change.value),
+              }
+            : change.kind === "copy"
+              ? { kind: "copy", secretName: change.secretName, from: change.from }
+              : { kind: "remove", secretName: change.secretName, operation: "remove-secret" },
+        );
+      }
+      return { settings: mcp.settings, changes };
     });
 
   const rollbackSettingsSecretWrites = (
@@ -1179,43 +1325,68 @@ const make = Effect.gen(function* () {
       readonly environmentVariable?: string;
     }> = [];
     const rollback = Effect.suspend(() => rollbackSettingsSecretWrites(applied));
+    const readSecret = (change: SecretChange, secretName: string) =>
+      secretStore.get(secretName).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ServerSettingsError({
+              settingsPath,
+              operation: "read-secret",
+              providerInstanceId: change.providerInstanceId,
+              environmentVariable: change.environmentVariable,
+              cause,
+            }),
+        ),
+      );
+    const apply = (copied: ReadonlyMap<string, Option.Option<Uint8Array>>) =>
+      Effect.forEach(
+        changes,
+        (change) =>
+          Effect.gen(function* () {
+            let value: Uint8Array | undefined;
+            if (change.kind === "write") value = change.value;
+            if (change.kind === "copy") {
+              const source = copied.get(change.secretName) ?? Option.none();
+              // With nothing to copy, the target is removed: its value belongs to the replaced config.
+              if (Option.isSome(source)) value = source.value;
+            }
+            const previousValue = yield* readSecret(change, change.secretName);
+            // A store operation may mutate before reporting an error (for example chmod after rename).
+            applied.push({ ...change, previousValue });
+            yield* (
+              value !== undefined
+                ? secretStore.set(change.secretName, value)
+                : secretStore.remove(change.secretName)
+            ).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ServerSettingsError({
+                    settingsPath,
+                    operation:
+                      change.kind === "remove"
+                        ? change.operation
+                        : value === undefined
+                          ? "remove-secret"
+                          : "write-secret",
+                    providerInstanceId: change.providerInstanceId,
+                    environmentVariable: change.environmentVariable,
+                    cause,
+                  }),
+              ),
+            );
+          }),
+        { discard: true },
+      );
+    // Every copy reads its source before anything is written or removed, so a
+    // rename that swaps two names, or drops the old one, still moves both values.
     return Effect.forEach(
-      changes,
+      changes.filter((change) => change.kind === "copy"),
       (change) =>
-        Effect.gen(function* () {
-          const previousValue = yield* secretStore.get(change.secretName).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ServerSettingsError({
-                  settingsPath,
-                  operation: "read-secret",
-                  providerInstanceId: change.providerInstanceId,
-                  environmentVariable: change.environmentVariable,
-                  cause,
-                }),
-            ),
-          );
-          // A store operation may mutate before reporting an error (for example chmod after rename).
-          applied.push({ ...change, previousValue });
-          yield* (
-            change.kind === "write"
-              ? secretStore.set(change.secretName, change.value)
-              : secretStore.remove(change.secretName)
-          ).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ServerSettingsError({
-                  settingsPath,
-                  operation: change.kind === "write" ? "write-secret" : change.operation,
-                  providerInstanceId: change.providerInstanceId,
-                  environmentVariable: change.environmentVariable,
-                  cause,
-                }),
-            ),
-          );
-        }),
-      { discard: true },
+        readSecret(change, change.from).pipe(
+          Effect.map((source) => [change.secretName, source] as const),
+        ),
     ).pipe(
+      Effect.flatMap((sources) => apply(new Map(sources))),
       Effect.tapError(() => rollback),
       Effect.as(rollback),
     );
@@ -1416,6 +1587,10 @@ const make = Effect.gen(function* () {
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
+      ),
+    updateProjectMcpServer: (projectId, name, server) =>
+      updateAndPersistSettings({}, (current) =>
+        Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
     withSettingsSnapshot,
     get streamChanges() {

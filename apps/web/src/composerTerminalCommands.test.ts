@@ -61,13 +61,13 @@ describe("resolveTerminalCommand", () => {
     ).toMatchObject({ entry: { action: "rewind" } });
   });
 
-  it("opens provider settings for /mcp so MCP servers can be managed", () => {
+  it("opens Tools settings for /mcp so MCP servers can be managed", () => {
     expect(
       resolveTerminalCommand("/mcp", { availableActions: ALL, providerCommandNames: [] }),
-    ).toMatchObject({ entry: { action: "settings-providers" }, argument: "" });
+    ).toMatchObject({ entry: { action: "settings-tools" }, argument: "" });
     expect(
       resolveTerminalCommand("/MCP", { availableActions: ALL, providerCommandNames: [] }),
-    ).toMatchObject({ entry: { action: "settings-providers" }, argument: "" });
+    ).toMatchObject({ entry: { action: "settings-tools" }, argument: "" });
   });
 
   it("leaves /mcp to a provider that reports its own mcp command", () => {
@@ -114,9 +114,9 @@ describe("availableTerminalCommandEntries", () => {
     const mcp = entries.filter((entry) => entry.names.includes("mcp"));
     expect(mcp).toHaveLength(1);
     expect(mcp[0]).toMatchObject({
-      action: "settings-providers",
+      action: "settings-tools",
       names: ["mcp"],
-      description: "Open provider settings, where MCP servers are managed",
+      description: "Open Tools settings, where MCP servers are managed",
     });
 
     const reported = availableTerminalCommandEntries({
@@ -141,13 +141,13 @@ describe("providerCommandsLeftToProvider", () => {
         availableActions: ALL,
         providerCommandNames: left.map((command) => command.name),
       }),
-    ).toMatchObject({ entry: { action: "settings-providers" } });
+    ).toMatchObject({ entry: { action: "settings-tools" } });
   });
 
   it("leaves a name with the provider while Houston's action is unavailable", () => {
     const left = providerCommandsLeftToProvider(reported, {
       provider: "claudeAgent",
-      availableActions: new Set<TerminalActionId>(["settings-providers"]),
+      availableActions: new Set<TerminalActionId>(["settings-tools"]),
     });
     expect(left.map((command) => command.name)).toEqual(["Fast", "context", "review"]);
   });

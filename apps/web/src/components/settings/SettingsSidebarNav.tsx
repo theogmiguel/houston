@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent } f
 import {
   ActivityIcon,
   ArchiveIcon,
+  BlocksIcon,
   BotIcon,
   CalendarClockIcon,
   CpuIcon,
@@ -87,6 +88,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/keybindings": KeyboardIcon,
   "/settings/snap-shot": SnapShotIcon,
   "/settings/providers": BotIcon,
+  "/settings/tools": BlocksIcon,
   "/settings/inference": CpuIcon,
   "/settings/usage": ChartNoAxesColumnIcon,
   "/settings/threads": MessagesSquareIcon,
@@ -407,7 +409,7 @@ export function SettingsSidebarNav({
                   {...sectionNavigation.containerProps}
                   role="tree"
                   aria-label={t("Settings sections")}
-                  className="flex flex-col gap-2.5"
+                  className="flex flex-col gap-2"
                 >
                   {SETTINGS_NAV_GROUPS.map((group, index) => (
                     <div

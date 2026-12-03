@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { sessionRules } from "./adapter.ts";
 
 const READ_ONLY = { type: "readOnly", access: { type: "fullAccess" }, networkAccess: false };
+const NO_USER_TOOLS = { mcpServers: [], staleMcpServers: [], disabledSkills: [] };
 
 const lastFor = (rules: ReturnType<typeof sessionRules>, action: string) =>
   rules.findLast((rule) => rule.action === action || rule.action === "*");
@@ -23,6 +24,7 @@ describe("OpenCode 2 session rules", () => {
         [],
         [{ action: "webfetch", resource: "*", effect: "allow" as const }],
         "houston-thread",
+        NO_USER_TOOLS,
       );
       expect(rules[0], runtimeMode).toEqual({ action: "*", resource: "*", effect: "deny" });
       for (const action of ["read", "glob", "grep"]) {
@@ -58,6 +60,7 @@ describe("OpenCode 2 session rules", () => {
           paths,
           grants,
           "houston-thread",
+          NO_USER_TOOLS,
         );
         const label = `${runtimeMode}/${interactionMode}`;
         expect(lastFor(rules, "shell")?.effect, label).toBe("deny");
@@ -81,6 +84,7 @@ describe("OpenCode 2 session rules", () => {
       [],
       [],
       null,
+      NO_USER_TOOLS,
     );
     expect(plain).toEqual([
       { action: "shell", resource: "*", effect: "ask" },
@@ -88,7 +92,32 @@ describe("OpenCode 2 session rules", () => {
       { action: "external_directory", resource: "*", effect: "ask" },
     ]);
     expect(
-      sessionRules({ runtimeMode: "full-access", interactionMode: "default" }, [], [], null),
+      sessionRules(
+        { runtimeMode: "full-access", interactionMode: "default" },
+        [],
+        [],
+        null,
+        NO_USER_TOOLS,
+      ),
     ).toEqual([{ action: "*", resource: "*", effect: "allow" }]);
+  });
+
+  it("hides switched-off skills and allows only this thread's user servers", () => {
+    const rules = sessionRules(
+      { runtimeMode: "full-access", interactionMode: "default" },
+      [],
+      [],
+      "houston-thread",
+      {
+        mcpServers: ["hu-1-docs"],
+        staleMcpServers: ["hu-1-old"],
+        disabledSkills: ["grill-me"],
+      },
+    );
+    // A skill switch follows every allow, even full access.
+    expect(effectFor(rules, "skill", "grill-me")).toBe("deny");
+    expect(effectFor(rules, "hu-1-docs_search", "*")).toBe("allow");
+    expect(effectFor(rules, "hu-1-old_search", "*")).toBe("deny");
+    expect(effectFor(rules, "hu-other_search", "*")).toBe("deny");
   });
 });

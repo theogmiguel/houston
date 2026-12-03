@@ -1,4 +1,5 @@
 import { OrchestrationDispatchCommandError } from "@houston-app/contracts";
+import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -100,6 +101,8 @@ import {
   ThreadId,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
+  HoustonMcpOAuthError,
+  type McpServerName,
   WS_METHODS,
   WsRpcGroup,
 } from "@houston-app/contracts";
@@ -120,6 +123,8 @@ import * as ThreadManagementService from "./orchestration-v2/ThreadManagementSer
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./houston/mcpSignIn.ts";
+import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
+import * as McpUpstreamServers from "./houston/mcpOAuth/servers.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -242,6 +247,10 @@ import * as InferenceServerRegistry from "./houston/inference/InferenceServerReg
 import * as InferenceRequests from "./houston/inference/InferenceRequests.ts";
 import * as InferenceStops from "./houston/inference/InferenceStops.ts";
 import * as HoustonTerminalShells from "./houston/terminalShells.ts";
+import * as AgentToolsDiscoverNative from "./houston/agentTools/discoverNative.ts";
+import * as AgentToolsPlugins from "./houston/agentTools/plugins.ts";
+import * as AgentToolsProbe from "./houston/agentTools/probe.ts";
+import * as AgentToolsRules from "./houston/agentTools/rules.ts";
 import * as HoustonPreviewBrowserHost from "./houston/previewBrowserHost.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -1583,6 +1592,15 @@ export const layerWsRpc = (
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
+      // The OAuth client is provided by the HTTP server layer; RPC-only builds leave it out.
+      const mcpOAuth = yield* Effect.serviceOption(McpOAuthClient.McpOAuthClient);
+      const mcpOAuthUnavailable = (input: { readonly owner: string; readonly server: string }) =>
+        new HoustonMcpOAuthError({
+          kind: "failed",
+          owner: input.owner,
+          server: input.server,
+          message: `Houston's MCP sign-in is not available on this server, so ${input.server} cannot be signed in.`,
+        });
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -1673,6 +1691,66 @@ export const layerWsRpc = (
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      // A Bearer challenge is recorded once, so every session routes the server through the proxy.
+      const markOAuthManaged = Effect.fn("markOAuthManaged")(function* (input: {
+        readonly owner: string;
+        readonly server: string;
+      }) {
+        const settings = yield* serverSettings.getSettings;
+        const isHttpWithoutAuthorization = (
+          transport:
+            | {
+                readonly type: string;
+                readonly headers?: ReadonlyArray<{ readonly name: string }>;
+                readonly oauth?: boolean;
+              }
+            | undefined,
+        ) =>
+          transport?.type === "http" &&
+          transport.oauth !== true &&
+          !(transport.headers ?? []).some(
+            (variable) => variable.name.toLowerCase() === "authorization",
+          );
+        const projectId = McpUpstreamServers.mcpProjectOwnerId(input.owner);
+        if (projectId !== undefined) {
+          const override =
+            settings.projectSettingsOverrides[projectId as ProjectId]?.mcpServers?.[
+              input.server as McpServerName
+            ];
+          const transport = override?.transport;
+          if (override === undefined || !isHttpWithoutAuthorization(transport)) return;
+          if (transport?.type !== "http") return;
+          yield* serverSettings.updateProjectMcpServer(
+            projectId as ProjectId,
+            input.server as McpServerName,
+            { ...override, transport: { ...transport, oauth: true } },
+          );
+          return;
+        }
+        const entry = settings.mcpServers[input.server];
+        if (entry === undefined || !isHttpWithoutAuthorization(entry.transport)) return;
+        if (entry.transport.type !== "http") return;
+        yield* serverSettings.updateSettings({
+          mcpServers: {
+            [input.server]: { ...entry, transport: { ...entry.transport, oauth: true } },
+          },
+        } as Parameters<typeof serverSettings.updateSettings>[0]);
+      });
+      // One cache per connection: a probe is a setting-scoped action, and results are keyed by config.
+      const agentToolsProbe = AgentToolsProbe.makeAgentToolsProbe({
+        getSettings: serverSettings.getSettings,
+        environment: yield* HostProcess.Environment,
+        platform: yield* HostProcess.Platform,
+        ...(Option.isSome(mcpOAuth)
+          ? {
+              oauth: {
+                status: mcpOAuth.value.status,
+                accessToken: mcpOAuth.value.accessToken,
+                markManaged: (input) => markOAuthManaged(input).pipe(Effect.ignore),
+              },
+            }
+          : {}),
+      });
       // Resolved once: the identity key only changes through an explicit rotate.
       const e2eeIdentity = yield* Effect.serviceOption(ServerE2eeIdentity.ServerE2eeIdentity);
       const e2eeIdentityDescriptor: Effect.Effect<
@@ -2559,6 +2637,33 @@ export const layerWsRpc = (
             workspaceSnapshotsOnDemand: false,
             deferNetworkDiscovery: false,
           }),
+        [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
+          const project =
+            input.projectId === undefined
+              ? Option.none()
+              : yield* projectService
+                  .getById(input.projectId)
+                  .pipe(Effect.orElseSucceed(() => Option.none()));
+          const cwd = Option.isSome(project) ? project.value.workspaceRoot : undefined;
+          // Some providers (Claude) scan skills per folder: the project's workspace root.
+          if (cwd !== undefined) {
+            yield* Effect.forEach(
+              (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
+              (provider) =>
+                providerRegistry.refreshWorkspaceSnapshot({
+                  instanceId: provider.instanceId,
+                  cwd,
+                }),
+              { concurrency: "unbounded", discard: true },
+            );
+          }
+          return listAgentTools({
+            settings: yield* serverSettings.getSettings,
+            projectId: input.projectId ?? null,
+            providers: yield* providerRegistry.getProviders,
+            cwd,
+          });
+        }),
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)
@@ -2763,6 +2868,25 @@ export const layerWsRpc = (
           }),
         [WS_METHODS.houstonMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.houstonMcpSignInComplete]: (input) => mcpSignIn.complete(input),
+        [WS_METHODS.houstonMcpOAuthStatus]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.status(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthSignIn]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? markOAuthManaged({ owner: input.owner, server: input.server }).pipe(
+                Effect.ignore,
+                Effect.andThen(mcpOAuth.value.signIn(input)),
+              )
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthCompleteSignIn]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.completeSignIn(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthSignOut]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.signOut(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
         [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
         [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
         [WS_METHODS.mcpAppsUpdateModelContext]: (input) => mcpAppRequests.updateModelContext(input),
@@ -2895,6 +3019,47 @@ export const layerWsRpc = (
             env: yield* HostProcess.Environment,
           });
         }),
+        [WS_METHODS.houstonAgentToolsDiscoverNative]: Effect.fn(
+          "ws.houstonAgentToolsDiscoverNative",
+        )(function* (input) {
+          return yield* AgentToolsDiscoverNative.discoverNativeMcpServers(
+            {
+              fs: yield* FileSystem.FileSystem,
+              path: yield* Path.Path,
+              home: yield* HostProcess.HomeDirectory,
+              platform: yield* HostProcess.Platform,
+              environment: yield* HostProcess.Environment,
+            },
+            input,
+          );
+        }),
+        [WS_METHODS.houstonAgentToolsRules]: Effect.fn("ws.houstonAgentToolsRules")(
+          function* (input) {
+            return yield* AgentToolsRules.collectAgentToolRules(
+              {
+                fs: yield* FileSystem.FileSystem,
+                path: yield* Path.Path,
+                home: yield* HostProcess.HomeDirectory,
+                platform: yield* HostProcess.Platform,
+                environment: yield* HostProcess.Environment,
+              },
+              input,
+            );
+          },
+        ),
+        [WS_METHODS.houstonAgentToolsPlugins]: Effect.fn("ws.houstonAgentToolsPlugins")(
+          function* () {
+            return yield* AgentToolsPlugins.listInstalledPlugins({
+              fs: yield* FileSystem.FileSystem,
+              path: yield* Path.Path,
+              home: yield* HostProcess.HomeDirectory,
+              platform: yield* HostProcess.Platform,
+              environment: yield* HostProcess.Environment,
+            });
+          },
+        ),
+        [WS_METHODS.houstonAgentToolsProbe]: (input) => agentToolsProbe.probe(input),
+        [WS_METHODS.houstonAgentToolsStatus]: (input) => agentToolsProbe.status(input),
         [WS_METHODS.houstonThreadMemorySubscribe]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
@@ -3937,6 +4102,8 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     const sql = yield* SqlClient.SqlClient;
+    // Optional here, but a handler sees only what this layer passes on, so it is captured now.
+    const mcpOAuthClient = yield* Effect.serviceOption(McpOAuthClient.McpOAuthClient);
     const e2eeEnvironmentId = yield* Effect.flatMap(
       ServerEnvironment.ServerEnvironmentIdentity,
       (identity) => identity.getEnvironmentId,
@@ -4060,6 +4227,12 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
+              Layer.provide(
+                Option.match(mcpOAuthClient, {
+                  onNone: () => Layer.empty,
+                  onSome: (client) => Layer.succeed(McpOAuthClient.McpOAuthClient, client),
+                }),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

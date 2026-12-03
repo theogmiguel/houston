@@ -27,11 +27,13 @@ import {
   type ProviderRequestKind,
   type ProviderThreadId,
   type ProviderUserInputAnswers,
+  type ResolvedMcpServer,
   type RuntimeMode,
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
   type ThreadId,
   isRuntimeModeAbove,
+  mcpServerVariableRecord,
   type TurnTokenUsage,
 } from "@houston-app/contracts";
 import { AgentScope, AgentScopeThreadId } from "@houston-app/shared/AgentScope";
@@ -39,6 +41,8 @@ import { HTML_RENDER_TOOL_NAME } from "@houston-app/shared/htmlRender";
 import { modelSelectionsEqual } from "@houston-app/shared/model";
 import { type SelfInvocation, selfInvocationArgs } from "@houston-app/shared/nodeRuntime";
 import { resolveHoustonMcpToolId } from "@houston-app/shared/houstonMcpToolPresentation";
+import * as HostProcess from "@houston-app/shared/HostProcess";
+import { SpawnExecutableResolution } from "@houston-app/shared/shell";
 import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@houston-app/shared/toolOutput";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
@@ -801,16 +805,51 @@ interface AcpMcpContext {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly endpoint?: string;
   readonly authorization?: string;
+  /** The tools these servers came from; a change needs a new session to apply. */
+  readonly fingerprint?: string;
+}
+
+/**
+ * The user's MCP servers as ACP entries. ACP wants an absolute command, so a bare
+ * name like `npx` is looked up on the agent's PATH (sent as typed if not found).
+ * HTTP entries are dropped later for agents that don't advertise HTTP.
+ */
+export function acpUserMcpServers(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+  resolveCommand: (server: string, command: string) => string,
+): ReadonlyArray<EffectAcpSchema.McpServer> {
+  return servers.map((server) =>
+    server.transport.type === "stdio"
+      ? {
+          // Untyped like Houston's own entry: the shape every ACP version accepts.
+          name: server.name,
+          command: resolveCommand(server.name, server.transport.command),
+          args: [...server.transport.args],
+          env: Object.entries(mcpServerVariableRecord(server.transport.env)).map(
+            ([name, value]) => ({ name, value }),
+          ),
+        }
+      : {
+          type: "http" as const,
+          name: server.name,
+          url: server.transport.url,
+          headers: Object.entries(mcpServerVariableRecord(server.transport.headers)).map(
+            ([name, value]) => ({ name, value }),
+          ),
+        },
+  );
 }
 
 function acpMcpContext(
   session: McpProviderSession.McpProviderSessionConfig | undefined,
   self: SelfInvocation,
   mcpOverHttp: boolean | undefined,
+  resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
   if (session === undefined) {
     return { servers: [], acpServers: [], httpServers: [] };
   }
+  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -824,8 +863,9 @@ function acpMcpContext(
           { name: "HOUSTON_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
         ],
       },
+      ...userServers,
     ],
-    acpServers: [{ type: "acp", name: "houston", serverId: "houston" }],
+    acpServers: [{ type: "acp", name: "houston", serverId: "houston" }, ...userServers],
     httpServers:
       mcpOverHttp === true
         ? [
@@ -835,10 +875,12 @@ function acpMcpContext(
               url: session.endpoint,
               headers: [{ name: "Authorization", value: session.authorizationHeader }],
             },
+            ...userServers,
           ]
         : [],
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
+    fingerprint: session.tools?.fingerprint ?? "",
     processEnvironment: {
       // The thread id every process the agent starts inherits, so a tool run
       // from its shell can find its Houston thread. Claude and Codex sessions set
@@ -1625,12 +1667,42 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const { flavor, selfInvocation: self } = options;
+  const resolveExecutable = yield* SpawnExecutableResolution;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostEnvironment = yield* HostProcess.Environment;
+  // Absolute paths for the user's stdio servers; one not found is sent as typed.
+  // Each server's own env (a PATH of its own, say) applies to finding its command.
+  const resolveCommands = (session: McpProviderSession.McpProviderSessionConfig | undefined) =>
+    Effect.forEach(
+      (session?.tools?.servers ?? []).flatMap((server) =>
+        server.transport.type === "stdio" ? [{ name: server.name, ...server.transport }] : [],
+      ),
+      ({ name, command, env }) =>
+        Effect.promise(async () => {
+          try {
+            const environment = { ...hostEnvironment, ...mcpServerVariableRecord(env) };
+            return [
+              name,
+              (await resolveExecutable(command, hostPlatform, environment)) ?? command,
+            ] as const;
+          } catch {
+            return [name, command] as const;
+          }
+        }),
+    ).pipe(Effect.map((pairs) => new Map(pairs)));
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(acpMcpContext(undefined, self, flavor.mcpOverHttp))
-      : mcpSessions
-          .read(threadId)
-          .pipe(Effect.map((session) => acpMcpContext(session, self, flavor.mcpOverHttp)));
+      : Effect.gen(function* () {
+          const session = yield* mcpSessions.read(threadId);
+          const commands = yield* resolveCommands(session);
+          return acpMcpContext(
+            session,
+            self,
+            flavor.mcpOverHttp,
+            (server, command) => commands.get(server) ?? command,
+          );
+        });
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
   const postSettleContinuationEnabled =
@@ -1842,6 +1914,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             : flavor.extractSubagentUpdate?.(tool);
         let turnAttached = yield* Deferred.make<boolean>();
         const activeSessionId = yield* Ref.make<string | null>(null);
+        // The tools the live runtime was started with; a change re-applies on the next turn.
+        const activeToolsFingerprint = yield* Ref.make<string | null>(null);
         const contextUsageBySessionId = yield* Ref.make(
           new Map<string, ThreadTokenUsageSnapshot>(),
         );
@@ -6781,6 +6855,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           runtimeScope = yield* Scope.make();
           const mcpContext = yield* readMcpContext(threadId);
+          yield* Ref.set(activeToolsFingerprint, mcpContext.fingerprint ?? "");
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
@@ -7088,7 +7163,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   driver,
                   detail: `ACP driver cannot load or resume session ${sessionId}`,
                 });
-          rememberTerminalEnvironment(activated.sessionId, yield* readMcpContext(threadId));
+          yield* Ref.set(activeToolsFingerprint, mcpContext.fingerprint ?? "");
+          rememberTerminalEnvironment(activated.sessionId, mcpContext);
           return activated;
         });
 
@@ -7954,10 +8030,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,
             );
-            const needsSessionActivation =
+            const sessionChanged =
               (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
-            if (needsSessionActivation) {
-              const activated = yield* activateSession(requestedSessionId, turnInput.threadId);
+            // Skill switches and the user's servers only load at session start, so a change
+            // re-activates it before this turn. A running turn is never affected.
+            const toolsFingerprint =
+              (yield* mcpSessions.read(turnInput.threadId))?.tools?.fingerprint ?? "";
+            const knownToolsFingerprint = yield* Ref.get(activeToolsFingerprint);
+            const toolsChanged =
+              knownToolsFingerprint !== null && knownToolsFingerprint !== toolsFingerprint;
+            let activated: AcpSessionRuntime.AcpSessionRuntimeStartResult | undefined;
+            if (sessionChanged) {
+              activated = yield* activateSession(requestedSessionId, turnInput.threadId);
+            } else if (toolsChanged) {
+              const activation = yield* Effect.exit(
+                activateSession(requestedSessionId, turnInput.threadId),
+              );
+              if (Exit.isSuccess(activation)) {
+                activated = activation.value;
+              } else {
+                // The live agent kept its first MCP configuration; a later turn may apply it.
+                yield* Effect.logWarning(
+                  "ACP agent cannot reload its MCP servers mid-session; keeping the running process.",
+                  {
+                    driver,
+                    serverCount:
+                      (yield* mcpSessions.read(turnInput.threadId))?.tools?.servers.length ?? 0,
+                  },
+                );
+              }
+            }
+            if (activated !== undefined) {
               yield* Ref.set(activeSessionId, activated.sessionId);
               yield* setActiveSessionSetup(activated);
               yield* configureSession(activated, turnInput.modelSelection, turnInput.runtimePolicy);

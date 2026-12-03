@@ -628,6 +628,40 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "links the user's rule files and skills config into the private Antigravity home",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const userGemini = path.join(userHome, ".gemini");
+        yield* fs.makeDirectory(path.join(userGemini, "config"), { recursive: true });
+        yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "# user agents\n");
+        yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "# user gemini\n");
+        yield* fs.writeFileString(
+          path.join(userGemini, "config", "skills.json"),
+          '{"disabled":["review"]}\n',
+        );
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+
+        // Windows gets copies: file symlinks there need elevation or Developer Mode.
+        const linked = (yield* HostProcess.Platform) !== "win32";
+        for (const segments of [["AGENTS.md"], ["GEMINI.md"], ["config", "skills.json"]] as const) {
+          const link = path.join(profileDirectory, ...segments);
+          const target = path.join(userGemini, ...segments);
+          if (linked) expect(yield* fs.readLink(link)).toBe(target);
+          expect(yield* fs.readFileString(link)).toBe(yield* fs.readFileString(target));
+        }
+        expect(yield* fs.readFileString(path.join(userGemini, "AGENTS.md"))).toBe(
+          "# user agents\n",
+        );
+      }),
+  );
+
   it.effect("rewrites the GCP block on every launch and never stores the API key", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

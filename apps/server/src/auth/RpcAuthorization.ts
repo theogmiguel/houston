@@ -66,6 +66,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetNpmRelease]: AuthOrchestrationReadScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,
+  [WS_METHODS.toolsList]: AuthOrchestrationReadScope,
   [WS_METHODS.serverUpdateProvider]: AuthProvidersManageScope,
   [WS_METHODS.providerAuthStart]: AuthProvidersManageScope,
   [WS_METHODS.providerConsumeResetCredit]: AuthProvidersManageScope,
@@ -90,11 +91,22 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonDatabaseReclaim]: AuthSettingsWriteScope,
   [WS_METHODS.houstonTerminalShells]: AuthOrchestrationReadScope,
+  // Reads the user's own provider configs and plugin records; never writes them.
+  [WS_METHODS.houstonAgentToolsDiscoverNative]: AuthOrchestrationReadScope,
+  [WS_METHODS.houstonAgentToolsRules]: AuthOrchestrationReadScope,
+  [WS_METHODS.houstonAgentToolsPlugins]: AuthOrchestrationReadScope,
+  // A probe spawns the server's command; status may probe, so both take settings-write scope.
+  [WS_METHODS.houstonAgentToolsProbe]: AuthSettingsWriteScope,
+  [WS_METHODS.houstonAgentToolsStatus]: AuthSettingsWriteScope,
   [WS_METHODS.houstonThreadMemorySubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonPreviewBrowserHost]: AuthOrchestrationReadScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.houstonMcpSignInStart]: AuthProvidersManageScope,
   [WS_METHODS.houstonMcpSignInComplete]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthStatus]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthSignIn]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthCompleteSignIn]: AuthProvidersManageScope,
+  [WS_METHODS.houstonMcpOAuthSignOut]: AuthProvidersManageScope,
   [WS_METHODS.peerLinksList]: AuthAccessReadScope,
   // Sends the query to the machines this environment links to, so it needs the links' read grant.
   [WS_METHODS.houstonPeerLinksSearch]: AuthAccessReadScope,

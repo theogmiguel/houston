@@ -6,7 +6,7 @@ the settings sidebar finds a page, a section or a single setting by name.
 | Group       | Pages                                                                           |
 | ----------- | ------------------------------------------------------------------------------- |
 | —           | General, Appearance, Chat, Voice, Diffs & pull requests, Keybindings, SnapShots |
-| Agents      | Providers, Inference, Usage, Threads, Browser, Devices, Scheduled tasks         |
+| Agents      | Providers, Tools, Inference, Usage, Threads, Browser, Devices, Scheduled tasks  |
 | Code        | Projects, Source control, Worktrees                                             |
 | Connections | Environments, Task sources, Sharing & access, Secrets                           |
 | —           | Maintenance, Labs, About, Archive                                               |
@@ -120,6 +120,11 @@ Claude has two switches, both on by default:
   and drive your Chrome tabs. The extension and a Chromium browser are required.
 - **Artifacts** lets Claude publish pages as private Artifacts on claude.ai. The page's
   content is sent to your Claude account, and the account must have Artifacts.
+
+## Tools
+
+Add MCP servers once for every agent, switch skills off, and see the rules and plugins each
+agent gets. Secrets stay in the secret store. See [Tools](tools.md).
 
 ## Inference
 

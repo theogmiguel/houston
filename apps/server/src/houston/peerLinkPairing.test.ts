@@ -14,6 +14,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import {
@@ -23,6 +25,7 @@ import {
   servePeer,
 } from "../peer/PeerLinks.testkit.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { layerNoReadOnlyThreads } from "./sideThreads.ts";
 import { layerNoWorkspaces } from "./workspaceToolkit/workspaceToolkit.testkit.ts";
 import * as PeerLinkPairing from "./peerLinkPairing.ts";
 
@@ -48,6 +51,9 @@ const serveBox = () =>
       ),
       Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
       Layer.provide(Layer.mock(ThreadCommandExecutor.ThreadCommandExecutor)({})),
+      Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+      Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+      Layer.provide(layerNoReadOnlyThreads),
       Layer.provide(layerNoWorkspaces),
     ),
   );

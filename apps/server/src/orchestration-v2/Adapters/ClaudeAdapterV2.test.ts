@@ -718,6 +718,76 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.notEqual(rotatedKey, initialKey);
   });
 
+  it("adds the user's servers and skill switches next to houston, and reopens when they change", () => {
+    const threadId = ThreadId.make("thread-claude-user-tools");
+    const mcpSession: McpProviderSession.McpProviderSessionConfig = {
+      ...mcpSessionFor(threadId),
+      tools: {
+        servers: [
+          {
+            name: "supabase",
+            transport: {
+              type: "stdio",
+              command: "npx",
+              args: ["-y", "@supabase/mcp-server-supabase"],
+              env: [{ name: "SUPABASE_ACCESS_TOKEN", value: "token", sensitive: true }],
+            },
+          },
+        ],
+        disabledSkills: ["grill-me"],
+        fingerprint: "a",
+      },
+    };
+    const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/workspace",
+      }),
+    );
+    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession,
+      readOnlySandbox: false,
+    });
+    assert.deepEqual(overrides, {
+      // Its tools go through the session's approval like any other tool.
+      allowedTools: [ClaudeAdapterV2.CLAUDE_HOUSTON_MCP_TOOL_WILDCARD],
+      mcpServers: {
+        ...HOUSTON_MCP_SERVERS,
+        supabase: {
+          type: "stdio",
+          command: "npx",
+          args: ["-y", "@supabase/mcp-server-supabase"],
+          env: { SUPABASE_ACCESS_TOKEN: "token" },
+        },
+      },
+      sdkSettings: { skillOverrides: { "grill-me": "off" } },
+    });
+
+    const initialKey = ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, overrides);
+    const clearedKey = ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(
+      queryPolicy,
+      ClaudeAdapterV2.claudeMcpQueryOverrides({
+        mcpSession: { ...mcpSession, tools: { servers: [], disabledSkills: [], fingerprint: "" } },
+        readOnlySandbox: false,
+      }),
+    );
+    assert.notEqual(clearedKey, initialKey);
+  });
+
+  it("adds no user servers for a thread whose session config has none", () => {
+    const threadId = ThreadId.make("thread-claude-read-only-tools");
+    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession: {
+        ...mcpSessionFor(threadId),
+        tools: { servers: [], disabledSkills: [], fingerprint: "" },
+      },
+      readOnlySandbox: true,
+    });
+    assert.deepEqual(Object.keys(overrides.mcpServers ?? {}), ["houston"]);
+    assert.isUndefined(overrides.sdkSettings);
+  });
+
   it("matches the read-only allowlist to the orchestrator toolkit annotations", () => {
     const readOnlyToolNames = [
       ...Object.values(OrchestratorToolkit.tools),
@@ -4452,44 +4522,46 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     );
 
-    it.effect("asks for no statuses when init lists nothing that needs a sign-in", () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const calls: Array<string> = [];
-          const harness = yield* makeWakeHarnessWithOptions({
-            mcp: mcpWith(
-              [{ name: "claude.ai Gmail", status: "needs-auth", scope: "claudeai" }],
-              calls,
-            ),
-          });
-          yield* runTurn(harness, {
-            attempt: "attempt-mcp-sign-in-none",
-            ordinal: 1,
-            init: initWith(
-              [
-                { name: "github", status: "connected" },
-                { name: "claude.ai Gmail", status: "needs-auth" },
-              ],
-              "00000000-0000-4000-8000-000000000a11",
-            ),
-            result: makeResultFrame({
-              uuid: "00000000-0000-4000-8000-000000000a12",
-              result: "Done.",
-            }),
-          });
-          assert.deepEqual(calls, []);
-          assert.lengthOf(notices(harness), 0);
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              IdAllocator.layer,
-              McpProviderSessions.layer,
-              NodeServices.layer,
-              NodeCrypto.layer,
+    it.effect(
+      "reads statuses once for startup failures and ignores unconnected claude.ai connectors",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const calls: Array<string> = [];
+            const harness = yield* makeWakeHarnessWithOptions({
+              mcp: mcpWith(
+                [{ name: "claude.ai Gmail", status: "needs-auth", scope: "claudeai" }],
+                calls,
+              ),
+            });
+            yield* runTurn(harness, {
+              attempt: "attempt-mcp-sign-in-none",
+              ordinal: 1,
+              init: initWith(
+                [
+                  { name: "github", status: "connected" },
+                  { name: "claude.ai Gmail", status: "needs-auth" },
+                ],
+                "00000000-0000-4000-8000-000000000a11",
+              ),
+              result: makeResultFrame({
+                uuid: "00000000-0000-4000-8000-000000000a12",
+                result: "Done.",
+              }),
+            });
+            assert.deepEqual(calls, ["mcpServerStatus"]);
+            assert.lengthOf(notices(harness), 0);
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                IdAllocator.layer,
+                McpProviderSessions.layer,
+                NodeServices.layer,
+                NodeCrypto.layer,
+              ),
             ),
           ),
         ),
-      ),
     );
 
     it.effect(
@@ -6700,7 +6772,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       const { harness, item, mcpRequests } = yield* runClaudeMcpAppToolTurn([]);
       assert.isUndefined(mcpAppFromToolItem(item));
-      assert.deepEqual(mcpRequests, []);
+      // The one status read is the startup-failure check; no MCP Apps request was made.
+      assert.deepEqual(mcpRequests, ["mcpServerStatus"]);
       const exit = yield* Effect.exit(
         harness.runtime.mcpApps!.callTool({
           providerThread: harness.providerThread,
@@ -6710,7 +6783,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       assert.isTrue(Exit.isFailure(exit));
-      assert.deepEqual(mcpRequests, []);
+      assert.deepEqual(mcpRequests, ["mcpServerStatus"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(
