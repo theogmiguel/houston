@@ -54,7 +54,7 @@ const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE =
   "Antigravity is installed. Google account access is not checked yet.";
 // Set while a finished quota read republishes, so that health check does not read again.
-// Each read launches agy, which unpacks about 1 GB, so minute-long health checks read less often.
+// Each read launches agy and asks Google for the quota, so minute-long health checks read less often.
 const USAGE_REFRESH_INTERVAL_MS = 5 * 60_000;
 const PublishingUsage = Context.Reference<boolean>(
   "@houston-app/cli/provider/AntigravityPublishingUsage",
@@ -402,7 +402,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         : detail !== undefined
           ? detail.trim() || "Antigravity could not complete its local health check."
           : missingInstallation
-            ? "Antigravity ACP runtime is not installed or its executable could not be found."
+            ? "Antigravity's agy CLI is not installed or its executable could not be found."
             : failure
               ? "Antigravity could not complete its local health check."
               : `Antigravity did not respond to its local health check within ${timeoutMs / 1_000} seconds.`;
