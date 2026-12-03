@@ -15,8 +15,8 @@ state directory on the machine that runs it.
   Houston contacts its URL, and the authorization server that URL advertises when you sign in to
   it, so agents can use it. A saved sign-in is sent only to the URL it was made for; changing the
   URL asks you to sign in again. Tokens stay in the secret store, and an agent never receives
-  one: it reaches the server through Houston. Turn the server off or remove it and Houston sends
-  nothing to it.
+  one: it reaches the server through Houston. Signing out asks the authorization server to revoke
+  the tokens, then deletes them. Turn the server off or remove it and Houston sends nothing to it.
 - **Features you turn on.** Integrations such as GitHub, Slack, Notion, Linear, usage hubs and
   transcript cleanup contact the services you configure for them, and nothing while they are off.
   A connected Linear tracker sends the API key with each request and reads the teams, issues,

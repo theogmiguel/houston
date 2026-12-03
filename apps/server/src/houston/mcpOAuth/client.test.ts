@@ -246,6 +246,23 @@ describe("MCP OAuth refreshes", () => {
     ),
   );
 
+  it.effect("reports when the user signed in, and keeps it across a refresh", () =>
+    runClient((client, fake) =>
+      Effect.gen(function* () {
+        fake.auth.state.accessExpiresIn = 1;
+        const started = yield* client.signIn({ ...INPUT, callbackMode: "paste" });
+        const callbackUrl = yield* approve(started.authorizationUrl);
+        const completed = yield* client.completeSignIn({ ...INPUT, callbackUrl });
+        const signedIn = yield* client.status(INPUT);
+        expect(signedIn).toMatchObject({ state: "signed-in", signedInAt: completed.signedInAt });
+
+        yield* client.accessToken(INPUT);
+        expect(fake.auth.requests.token.at(-1)?.grantType).toBe("refresh_token");
+        expect(yield* client.status(INPUT)).toMatchObject({ signedInAt: completed.signedInAt });
+      }),
+    ),
+  );
+
   it.effect("moves to needs-sign-in when a refresh is refused", () =>
     runClient((client, fake) =>
       Effect.gen(function* () {

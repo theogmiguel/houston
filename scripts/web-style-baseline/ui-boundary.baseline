@@ -354,10 +354,10 @@
 9 apps/web/src/components/settings/ProviderAccentColorPicker.tsx
 14 apps/web/src/components/settings/ProviderAuthenticationSection.tsx
 4 apps/web/src/components/settings/ProviderAuthTerminal.tsx
-94 apps/web/src/components/settings/ProviderInstanceCard.tsx
+90 apps/web/src/components/settings/ProviderInstanceCard.tsx
 23 apps/web/src/components/settings/ProviderModelsSection.tsx
 9 apps/web/src/components/settings/ProviderSettingsForm.tsx
-30 apps/web/src/components/settings/ProviderSettingsPanel.tsx
+24 apps/web/src/components/settings/ProviderSettingsPanel.tsx
 20 apps/web/src/components/settings/ProviderSetupSection.tsx
 2 apps/web/src/components/settings/PullRequestRoutingSettings.tsx
 10 apps/web/src/components/settings/RedactedSensitiveText.tsx

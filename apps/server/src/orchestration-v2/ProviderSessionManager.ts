@@ -58,6 +58,8 @@ import {
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { withOAuthUpstreamProxy } from "../houston/mcpOAuth/session.ts";
+import { readAccess, readRefresh } from "../houston/mcpOAuth/storage.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -103,8 +105,11 @@ const WORKING_RUN_STATUSES: ReadonlySet<string> = new Set([
   "waiting",
 ]);
 
+const encodeToolsKey = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
 export const ProviderSessionReleaseReason = Schema.Literals([
   "idle_timeout",
+  "tools_changed",
   "runtime_error",
   "manual_shutdown",
   "server_shutdown",
@@ -275,6 +280,8 @@ interface LiveSessionEntry {
   readonly traceContextByThread: Map<ThreadId, TraceContext.TraceContext>;
   /** Turns a caller asked to stop; shared by every copy of the entry. */
   readonly stopRequestedTurns: Set<ProviderTurnId>;
+  /** The opening thread's MCP servers, skills and sign-ins, as the process was started with. */
+  readonly openedTools?: { readonly threadId: ThreadId; readonly key: string };
 }
 
 type ProviderRetryItem = Extract<OrchestrationV2TurnItem, { readonly type: "error" }> & {
@@ -564,6 +571,56 @@ export const layerWithOptions = (
         }).pipe(Effect.orElseSucceed(() => tools));
       });
 
+      const secretStore = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+      /** A sign-in changes what a proxied server answers, so it is part of what a process was given. */
+      const toolsKeyOf = Effect.fnUntraced(function* (tools: McpProviderSessionTools) {
+        // The sign-in time changes when a rejected token is replaced, so it is compared too.
+        const signedIn = yield* Effect.forEach(tools.oauth ?? [], ({ owner, server }) =>
+          Option.isNone(secretStore)
+            ? Effect.succeed(null)
+            : Effect.all([
+                readAccess(secretStore.value, owner, server),
+                readRefresh(secretStore.value, owner, server),
+              ]).pipe(
+                Effect.map(([access, refresh]) =>
+                  Option.isNone(access) && Option.isNone(refresh)
+                    ? null
+                    : (Option.getOrUndefined(access)?.signedInAtMs ??
+                      Option.getOrUndefined(refresh)?.signedInAtMs ??
+                      0),
+                ),
+              ),
+        );
+        return encodeToolsKey([tools.servers, tools.disabledSkills, tools.oauth ?? [], signedIn]);
+      });
+      /**
+       * What a thread's process would be given now; undefined when that can't be read, so a
+       * transient failure never restarts a session.
+       */
+      const currentToolsKey = Effect.fnUntraced(
+        function* (threadId: ThreadId) {
+          if (Option.isNone(serverSettings)) return undefined;
+          const session = yield* mcpSessions.read(threadId);
+          if (session?.tools === undefined) return undefined;
+          const settings = yield* serverSettings.value.getSettings;
+          const thread = yield* projectionStore.getThread(threadId);
+          const resolved = resolveAgentTools(settings, thread.projectId);
+          const tools = (yield* houstonReadOnlyThreads.isReadOnly(threadId))
+            ? agentTools([], resolved.disabledSkills)
+            : yield* withEnvironmentReferences(threadId, resolved);
+          return yield* toolsKeyOf(
+            withOAuthUpstreamProxy({
+              endpoint: session.endpoint,
+              authorizationHeader: session.authorizationHeader,
+              settings,
+              projectId: thread.projectId,
+              tools,
+            }),
+          );
+        },
+        Effect.orElseSucceed(() => undefined),
+      );
+
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId, options: { readonly readOnly: boolean }) {
           if (Option.isNone(serverSettings))
@@ -663,6 +720,8 @@ export const layerWithOptions = (
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
         readonly issued: boolean;
+        /** The tools the credential's session was written with. */
+        readonly tools?: McpProviderSessionTools;
       }
       /** ACP and OpenCode consume credentials during openSession; reserve them against revocation until publication. */
       const mcpCredentialReservations = new Map<string, number>();
@@ -771,11 +830,13 @@ export const layerWithOptions = (
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit.
-                    yield* mcpSessions.set({
-                      ...existing,
-                      tools: yield* withUpstreamProxy(threadId, tools, existing),
-                    });
-                    return { mcpCredentialId: existing.providerSessionId, issued: false };
+                    const proxied = yield* withUpstreamProxy(threadId, tools, existing);
+                    yield* mcpSessions.set({ ...existing, tools: proxied });
+                    return {
+                      mcpCredentialId: existing.providerSessionId,
+                      issued: false,
+                      tools: proxied,
+                    };
                   }
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
                 }
@@ -812,12 +873,14 @@ export const layerWithOptions = (
                           token: inferenceGateway.token,
                         },
                       };
-                yield* mcpSessions.set({
-                  ...config,
-                  tools: yield* withUpstreamProxy(threadId, tools, config),
-                });
+                const proxied = yield* withUpstreamProxy(threadId, tools, config);
+                yield* mcpSessions.set({ ...config, tools: proxied });
                 reserveMcpCredential(threadId, credential.config.providerSessionId);
-                return { mcpCredentialId: credential.config.providerSessionId, issued: true };
+                return {
+                  mcpCredentialId: credential.config.providerSessionId,
+                  issued: true,
+                  tools: proxied,
+                };
               }),
             );
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
@@ -1451,6 +1514,47 @@ export const layerWithOptions = (
             ),
           ),
         );
+
+      /**
+       * A live process keeps the MCP servers it started with, so a turn after a Tools change or
+       * a sign-in reopens it, resuming the same conversation. Only an idle session that serves
+       * this one thread and holds no background work is restarted; any other keeps its tools.
+       */
+      const releaseIfToolsChanged = Effect.fnUntraced(function* (
+        entry: LiveSessionEntry,
+        threadId: ThreadId,
+      ): Effect.fn.Return<boolean> {
+        const opened = entry.openedTools;
+        if (
+          opened === undefined ||
+          opened.threadId !== threadId ||
+          entry.busyTurns.size > 0 ||
+          [...entry.attachedThreadIds].some((attached) => attached !== threadId)
+        ) {
+          return false;
+        }
+        const current = yield* currentToolsKey(threadId);
+        if (current === undefined || current === opened.key) return false;
+        const busy =
+          entry.runtime.hasPendingBackgroundWork === undefined
+            ? false
+            : yield* entry.runtime.hasPendingBackgroundWork.pipe(
+                Effect.catchCause(() => Effect.succeed(true)),
+              );
+        if (busy) return false;
+        const providerSessionId = entry.runtime.providerSessionId;
+        yield* Effect.logInfo("orchestration-v2.provider-session.tools-changed", {
+          providerSessionId,
+          threadId,
+        });
+        yield* releaseEntry({
+          providerSessionId,
+          reason: "tools_changed",
+          onlyIfIdleGeneration: entry.idleGeneration,
+          gracefulSubscribers: true,
+        }).pipe(logReleaseFailure(providerSessionId));
+        return !(yield* Ref.get(sessions)).has(sessionKey(providerSessionId));
+      });
 
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
@@ -2787,7 +2891,11 @@ export const layerWithOptions = (
                 }
               }
               const key = sessionKey(input.providerSessionId);
-              const existing = (yield* Ref.get(sessions)).get(key);
+              const live = (yield* Ref.get(sessions)).get(key);
+              const existing =
+                live !== undefined && (yield* releaseIfToolsChanged(live, input.threadId))
+                  ? undefined
+                  : live;
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
@@ -2825,6 +2933,11 @@ export const layerWithOptions = (
                 input.threadId,
                 input.modelSelection.instanceId,
               );
+              const openedTools = prepared.tools;
+              const openedToolsKey =
+                openedTools === undefined
+                  ? undefined
+                  : yield* toolsKeyOf(openedTools).pipe(Effect.orElseSucceed(() => undefined));
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
@@ -2922,6 +3035,9 @@ export const layerWithOptions = (
                   [input.threadId, yield* TraceContext.currentThreadContext],
                 ]),
                 stopRequestedTurns,
+                ...(openedToolsKey === undefined
+                  ? {}
+                  : { openedTools: { threadId: input.threadId, key: openedToolsKey } }),
               };
               yield* Ref.update(sessions, (current) => {
                 const updated = new Map(current);

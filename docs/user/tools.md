@@ -37,6 +37,16 @@ Read-only threads, such as a task planner or reviewer, and side threads get no u
 servers, because they must not reach the network or change anything. Say so instead of
 assuming a server is available there.
 
+### Sign-in
+
+A URL server that answers with a sign-in challenge shows **Needs sign-in**. **Sign in** opens
+the server's sign-in page; on this machine the page hands the answer back to Houston, and from a
+window on another machine you paste the address the browser ended on. Houston keeps the tokens
+in its secret store and agents reach the server through Houston's local proxy, so neither the
+token nor the server's address is given to an agent. A signed-in row says so, and **Edit ▸ Sign
+out** revokes and deletes the tokens. A thread that needs the sign-in offers the same **Sign
+in** in its timeline.
+
 ## In agents' own config
 
 Agents still load the servers in `~/.claude.json`, `~/.codex/config.toml` and
@@ -70,4 +80,6 @@ takes command servers. Muse and Pi do not get MCP servers. The add dialog names 
 ## From the composer
 
 `/mcp` in the composer, or **MCP servers** and **Add MCP server** in the command palette, open
-this page. A change applies to the next turn; a live session reopens to pick it up.
+this page. A change or a sign-in applies to the next turn: an idle session restarts and resumes
+the same conversation to pick it up. A session still running background work, or serving several
+threads, keeps the tools it started with until it next starts.

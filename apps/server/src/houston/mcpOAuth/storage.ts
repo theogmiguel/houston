@@ -31,12 +31,15 @@ export const StoredAccess = Schema.Struct({
   tokenType: Schema.String,
   /** The server URL the token was issued for; a token is never sent to a different one. */
   resource: Schema.optionalKey(Schema.String),
+  /** When the user signed in; a refresh keeps it, so a client can tell which prompts it answers. */
+  signedInAtMs: Schema.optionalKey(Schema.Number),
 });
 export type StoredAccess = typeof StoredAccess.Type;
 
 export const StoredRefresh = Schema.Struct({
   token: Schema.String,
   resource: Schema.optionalKey(Schema.String),
+  signedInAtMs: Schema.optionalKey(Schema.Number),
 });
 export type StoredRefresh = typeof StoredRefresh.Type;
 

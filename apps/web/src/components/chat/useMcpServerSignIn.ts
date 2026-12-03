@@ -60,11 +60,7 @@ function openAuthorizationPage(url: string): Promise<unknown> {
   return api.shell.openExternal(url);
 }
 
-/**
- * Houston's own sign-in for an MCP server it proxies: loopback when the window shares the
- * server's machine, otherwise the address the browser ended on is pasted back. The settings
- * page can reuse this for the same server without a thread.
- */
+/** Houston's own sign-in for a proxied server: loopback on this machine, otherwise pasted back. */
 export function useMcpServerSignIn(input: {
   readonly environmentId: EnvironmentId;
   readonly owner: string;
@@ -107,6 +103,20 @@ export function useMcpServerSignIn(input: {
     setError(null);
     onSignedInRef.current(at);
   };
+
+  // A reloaded window has forgotten the sign-in; the server remembers when it happened.
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- reads the stored sign-in once per server so a reloaded notice shows it, and drops a reply that arrives after unmount
+  useEffect(() => {
+    let cancelled = false;
+    void status({ environmentId, input: { owner, server } }).then((result) => {
+      if (cancelled || signedIn.current || result._tag !== "Success") return;
+      if (result.value.state !== "signed-in" || result.value.signedInAt === undefined) return;
+      onSignedInRef.current(result.value.signedInAt);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [environmentId, owner, server, status]);
 
   // A loopback listener finishes the flow on the server; the window only learns by asking.
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- keeps a status poll timer in step with the awaiting phase while mounted
