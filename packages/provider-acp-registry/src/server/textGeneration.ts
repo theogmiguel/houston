@@ -18,6 +18,7 @@ import {
   type AcpRegistryConfigurationProbeInput,
 } from "./probe.ts";
 
+// A commit message or PR description on a slow agent can take minutes; longer means it is stuck.
 const TIMEOUT = "3 minutes";
 const isTextGenerationError = Schema.is(TextGenerationError);
 
@@ -99,7 +100,7 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
             Effect.fail(
               new TextGenerationError({
                 operation: request.operation,
-                detail: "The ACP agent did not answer in time.",
+                detail: `The ACP agent did not answer the ${request.operation} request within the ${TIMEOUT} limit.`,
               }),
             ),
         }),

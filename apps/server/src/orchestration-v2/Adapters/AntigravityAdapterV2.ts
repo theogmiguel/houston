@@ -26,7 +26,7 @@ import {
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
-  buildAntigravityPrompt,
+  buildAntigravityAttachmentBlocks,
   type AntigravityAcpRuntimeInput,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import {
@@ -239,14 +239,14 @@ export function makeAntigravityAcpAdapterFlavor(
     mcpOverHttp: true,
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
+    // The shared adapter sends the message text itself; this adds only the attachment blocks.
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
-      buildAntigravityPrompt({
-        input: text,
+      buildAntigravityAttachmentBlocks({
+        text,
         attachments,
         resolveAttachmentPath,
         promptCapabilities,
       }).pipe(
-        Effect.map((blocks) => (text.trim() ? blocks.slice(1) : blocks)),
         Effect.provideService(FileSystem.FileSystem, options.fileSystem),
         Effect.provideService(Path.Path, options.path),
       ),

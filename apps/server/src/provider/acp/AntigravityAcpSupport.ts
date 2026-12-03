@@ -545,3 +545,27 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
   }
   return blocks;
 });
+
+/**
+ * The attachment blocks for a turn whose text the shared adapter sends itself. The text goes into
+ * the builder so attachments it only names by path still make a valid prompt.
+ */
+export const buildAntigravityAttachmentBlocks = Effect.fn("buildAntigravityAttachmentBlocks")(
+  function* (input: {
+    readonly text: string;
+    readonly attachments: NonNullable<ProviderSendTurnInput["attachments"]>;
+    readonly resolveAttachmentPath: (
+      attachment: NonNullable<ProviderSendTurnInput["attachments"]>[number],
+    ) => string | null;
+    readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
+  }) {
+    if (input.attachments.length === 0) return [];
+    const blocks = yield* buildAntigravityPrompt({
+      input: input.text,
+      attachments: input.attachments,
+      resolveAttachmentPath: input.resolveAttachmentPath,
+      promptCapabilities: input.promptCapabilities,
+    });
+    return input.text.trim() ? blocks.slice(1) : blocks;
+  },
+);

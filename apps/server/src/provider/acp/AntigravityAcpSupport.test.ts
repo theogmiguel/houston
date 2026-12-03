@@ -19,6 +19,7 @@ import {
   antigravityServesHouston,
   antigravitySessionMeta,
   antigravitySessionMode,
+  buildAntigravityAttachmentBlocks,
   buildAntigravityPrompt,
 } from "./AntigravityAcpSupport.ts";
 
@@ -521,6 +522,37 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
           mimeType: "application/pdf",
           size: 50 * 1024 * 1024,
         },
+      ]);
+    }),
+  );
+
+  it.effect("adds no blocks for a turn whose only attachment is named by path in its text", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeAttachmentFixture();
+      const pastedText = {
+        ...textAttachment,
+        name: "pasted-text.txt",
+        mimeType: "text/plain",
+        source: { _tag: "pasted-text" as const },
+      } satisfies ChatAttachment;
+      yield* fixture.write(pastedText, "A very large crash report");
+      yield* fixture.write(imageAttachment, Buffer.from("png"));
+      const input = {
+        text: "Review the pasted report.",
+        resolveAttachmentPath: fixture.resolve,
+        promptCapabilities: { image: true, audio: true, embeddedContext: true },
+      };
+
+      expect(
+        yield* buildAntigravityAttachmentBlocks({ ...input, attachments: [pastedText] }),
+      ).toEqual([]);
+      expect(
+        yield* buildAntigravityAttachmentBlocks({
+          ...input,
+          attachments: [pastedText, imageAttachment],
+        }),
+      ).toEqual([
+        { type: "image", data: Buffer.from("png").toString("base64"), mimeType: "image/png" },
       ]);
     }),
   );

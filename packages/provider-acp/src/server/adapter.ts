@@ -137,6 +137,7 @@ import {
   ACP_EMPTY_OPTION_VALUE,
   ACP_LITERAL_EMPTY_OPTION_VALUE,
   ACP_SESSION_MODE_OPTION_ID,
+  acpChoiceId,
   flattenSelectChoices,
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
@@ -10125,28 +10126,42 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         // Re-applying the thread's mode would undo a deliberate exit, such as leaving plan mode once
         // the plan was approved. Report it instead, so picking the old mode again is a real change.
+        // Only a mode the flavor places within the thread's runtime mode is saved to the thread;
+        // any other, possibly the agent's own skip-approval mode, lasts only for this session.
         const reportAgentModeChanges = Effect.fnUntraced(function* (threadId: ThreadId) {
           const selection = yield* Ref.get(activeSelection);
           if (selection === null || selection.options === undefined) return;
           const configured = yield* Ref.get(configuredModes);
+          const runtimeMode = yield* Ref.get(configuredRuntimeMode);
           const live = yield* readModes;
           const changes: Array<{ id: string; from: string; to: string }> = [];
           const options = selection.options.map((option) => {
             const value = live.get(option.id);
+            const choice = value === undefined ? undefined : acpChoiceId(value);
             if (
               value === undefined ||
+              choice === undefined ||
               typeof option.value !== "string" ||
               value === configured.get(option.id) ||
-              value === option.value
+              choice === option.value
             ) {
               return option;
             }
-            changes.push({ id: option.id, from: option.value, to: value });
-            return { ...option, value };
+            const granted = flavor.runtimeModeForSessionMode?.(value);
+            if (
+              runtimeMode === "full-access" ||
+              (runtimeMode !== null &&
+                granted !== undefined &&
+                !isRuntimeModeAbove(granted, runtimeMode))
+            ) {
+              changes.push({ id: option.id, from: option.value, to: choice });
+            }
+            return { ...option, value: choice };
           });
-          if (changes.length === 0) return;
+          if (options.every((option, index) => option === selection.options?.[index])) return;
           yield* Ref.set(activeSelection, { ...selection, options });
           yield* Ref.set(configuredModes, live);
+          if (changes.length === 0) return;
           yield* emitProviderEvent({
             type: "thread_model_selection.updated",
             driver,

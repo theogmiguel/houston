@@ -27,6 +27,8 @@ const choiceId = (value: string): string | undefined =>
     : value === ACP_EMPTY_OPTION_VALUE
       ? ACP_LITERAL_EMPTY_OPTION_VALUE
       : boundedOpaqueValue(value, MAX_TEXT_LENGTH);
+/** The id Houston stores for an ACP choice value; undefined for a value it never offers. */
+export const acpChoiceId = choiceId;
 
 /** Mistral Vibe 3.1 sends its reasoning level under `thinking`, a category ACP reserves but never defined. */
 export const isAcpThoughtLevelOption = (option: EffectAcpSchema.SessionConfigOption): boolean =>

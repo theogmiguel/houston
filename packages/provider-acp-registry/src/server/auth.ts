@@ -51,6 +51,13 @@ export const formatFailureDetail = (detail: string, cause?: unknown): string => 
 };
 
 const MAX_LOGIN_OUTPUT_LINES = 5;
+const URL_QUERY = /(https?:\/\/[^\s?#]+)[?#]\S*/giu;
+// 32+ characters without spaces looks like a key, token or device secret rather than prose.
+const TOKEN_LIKE = /[\w+/=.-]{32,}/gu;
+
+/** Login output reaches an error, so it keeps the CLI's advice but not what looks like a secret. */
+const redactLoginOutput = (output: string): string =>
+  output.replace(URL_QUERY, "$1?…").replace(TOKEN_LIKE, "[redacted]");
 
 const lastPrintedLines = (output: string): string => {
   const lines = NodeUtil.stripVTControlCharacters(output)
@@ -233,6 +240,8 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       );
     // Kept in the callback so output that arrives just before exit is not lost to the reader.
     let printed = "";
+    // Output after the user typed can echo what they typed, such as a pasted key.
+    let typed = false;
     const detachData = process.onData((data) => {
       printed = (printed + data).slice(-4_096);
       Queue.offerUnsafe(output, data.slice(-16_384));
@@ -259,8 +268,10 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
             ? Effect.try({
                 try: () => {
                   if (response.size) process.resize(response.size.cols, response.size.rows);
-                  if (response.data)
+                  if (response.data) {
+                    typed = true;
                     process.write(PtyAdapter.ptyInput(response.data, response.binary));
+                  }
                 },
                 catch: () =>
                   failure("respond", "The provider sign-in terminal is no longer available."),
@@ -281,10 +292,12 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       return yield* new ProviderSetupError({
         instanceId: options.instanceId,
         operation: "start",
-        detail: appendDetail(
-          "The provider login command did not finish successfully.",
-          lastPrintedLines(printed),
-        ),
+        detail: typed
+          ? "The provider login command did not finish successfully."
+          : appendDetail(
+              "The provider login command did not finish successfully.",
+              redactLoginOutput(lastPrintedLines(printed)),
+            ),
       });
   });
 
