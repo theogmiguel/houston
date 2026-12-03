@@ -191,9 +191,10 @@ export function makeAntigravityAcpAdapterFlavor(
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilitiesV2,
     makeRuntime,
-    buildPrompt: ({ text, attachments, promptCapabilities }) =>
+    // The shared adapter sends the message text itself; this adds only the attachment blocks.
+    buildAttachmentPrompt: ({ attachments, promptCapabilities }) =>
       buildAntigravityPrompt({
-        input: text,
+        input: "",
         attachments,
         attachmentsDir: options.host.paths.attachmentsDir,
         promptCapabilities,
