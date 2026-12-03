@@ -195,6 +195,10 @@ const isHermes = (
   initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
 ) => initializeResult.agentInfo?.name === "hermes-agent";
 
+const IS_ANTIGRAVITY_PATTERN = /^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$/i;
+const IS_OMP_PATTERN = /^omp(\.exe|\.cmd)?$/i;
+const IS_OPENCODE_PATTERN = /^opencode(?:-v2)?(\.exe|\.cmd)?$/i;
+
 export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(function* (
   options: AcpRegistryAdapterV2Options,
 ) {
@@ -208,19 +212,15 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   const isDevin = registryAgentId === "devin";
   const isAntigravityCli =
     options.settings.source === "local" &&
-    /^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$/i.test(
-      options.settings.commandPath.split(/[\\/]/).pop() ?? "",
-    );
+    IS_ANTIGRAVITY_PATTERN.test(options.settings.commandPath.split(PATH_SEPARATOR).pop() ?? "");
   const isOmp =
     options.settings.source === "local" &&
-    /^omp(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? "");
+    IS_OMP_PATTERN.test(options.settings.commandPath.split(PATH_SEPARATOR).pop() ?? "");
   const isOpenCode =
     registryAgentId === "opencode" ||
     registryAgentId === "opencode-v2" ||
     (options.settings.source === "local" &&
-      /^opencode(?:-v2)?(\.exe|\.cmd)?$/i.test(
-        options.settings.commandPath.split(/[\\/]/).pop() ?? "",
-      ));
+      IS_OPENCODE_PATTERN.test(options.settings.commandPath.split(PATH_SEPARATOR).pop() ?? ""));
   // Local installs launch the `copilot` binary directly with no registry id.
   const isCopilot =
     registryAgentId === "github-copilot-cli" ||

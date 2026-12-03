@@ -503,10 +503,13 @@ const discoverAcpRegistryModelOptions = Effect.fn("AcpRegistryProbe.discoverMode
   },
 );
 
+const IS_DSH_PATTERN = /^dsh(?:\.cmd|\.exe)?$/iu;
+const PATH_SEPARATOR = /[\\/]/u;
+
 const isolateDeepSeekProbeHistory = Effect.fn("AcpRegistryProbe.isolateDeepSeekProbeHistory")(
   function* (commandPath: string, spawn: AcpSessionRuntime.AcpSpawnInput) {
-    const executable = (commandPath || spawn.command).split(/[\\/]/u).at(-1) ?? "";
-    if (!/^dsh(?:\.cmd|\.exe)?$/iu.test(executable)) return spawn;
+    const executable = (commandPath || spawn.command).split(PATH_SEPARATOR).at(-1) ?? "";
+    if (!IS_DSH_PATTERN.test(executable)) return spawn;
 
     const argumentSeparator = spawn.args.indexOf("--");
     const launcherArgs =

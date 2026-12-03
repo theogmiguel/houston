@@ -765,7 +765,10 @@ describe("AcpRuntimeModel", () => {
       { locations: [...inside, {}] },
       { locations: inside, rawInput: { path: 7 } },
       { locations: inside, content: [{ type: "diff", changes: [{ operation: "_swap" }] }] },
-      { locations: inside, content: [{ type: "_houston_unknown", originalType: "_patch", raw: {} }] },
+      {
+        locations: inside,
+        content: [{ type: "_houston_unknown", originalType: "_patch", raw: {} }],
+      },
     ]) {
       const tracked = trackedToolCall(update);
       // The card still lists the paths it can show.

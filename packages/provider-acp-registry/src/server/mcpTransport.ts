@@ -8,6 +8,8 @@ const COMMAND_CODE_ENTRY_POINTS = [
   /(?:^|[\\/])command-code[\\/]dist[\\/](?:index|cli)\.mjs$/iu,
 ];
 
+const PATH_SEPARATOR = /[\\/]/u;
+
 /**
  * Agents that take Houston's MCP endpoint over ACP HTTP: Command Code cannot start the stdio
  * bridge on Windows, where it spawns MCP commands through cmd.exe and the unquoted Houston
@@ -17,7 +19,7 @@ export function prefersHttpMcpTransport(settings: AcpRegistrySettings): boolean 
   if (settings.source !== "local") {
     return false;
   }
-  const executable = settings.commandPath.split(/[\\/]/u).pop() ?? "";
+  const executable = settings.commandPath.split(PATH_SEPARATOR).pop() ?? "";
   return (
     COMMAND_CODE_EXECUTABLES.test(executable) ||
     settings.commandArgs.some((argument) =>

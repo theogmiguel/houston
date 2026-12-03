@@ -4125,7 +4125,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       } else {
         assert.isTrue(Exit.isSuccess(rollback));
         assert.deepEqual(
-          Exit.isSuccess(rollback) ? (rollback.value.providerTurns ?? []).map((turn) => turn.id) : [],
+          Exit.isSuccess(rollback)
+            ? (rollback.value.providerTurns ?? []).map((turn) => turn.id)
+            : [],
           [kept.id],
         );
       }

@@ -22,6 +22,9 @@ const COLON_HEADING = /^(\S.*):$/;
 const OPENCODE_NUMBERED_LINE = /^\s+Line \d+:/;
 const RIPGREP_NUMBERED_LINE = /^\d+:/;
 
+const LINE_BREAK = /\r?\n/;
+const WHITESPACE_CHAR = /\s/;
+
 /**
  * Grep tool text as one result per matched line, from ripgrep's `path:line:text` and `--heading`
  * forms, OpenCode's `path:` / `Line N: text`, and Gemini's `File: path` / `LN: text`. Returns
@@ -36,7 +39,7 @@ export function parseGrepOutput(
   const notes: string[] = [];
   let file: string | undefined;
   let ripgrepFormat: "heading" | "inline" | undefined;
-  const lines = output.split(/\r?\n/);
+  const lines = output.split(LINE_BREAK);
   for (const [index, line] of lines.entries()) {
     const trimmed = line.trim();
     if (!trimmed) {
@@ -92,7 +95,7 @@ export function parseGrepOutput(
       continue;
     }
     // With no numbered match after it, only a space-free bare path can be a heading.
-    if (!/\s/.test(line.trimEnd())) {
+    if (!WHITESPACE_CHAR.test(line.trimEnd())) {
       file = line;
       ripgrepFormat = undefined;
       continue;

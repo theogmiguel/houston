@@ -1105,9 +1105,11 @@ function isCompactionMessage(message: ProviderAdapter.ProviderAdapterV2TurnMessa
   return message.text.trim() === "/compact" && message.attachments.length === 0;
 }
 
+const COMPACT_COMMAND = /^\/compact(?:\s|$)/;
+
 /** `/compact`, optionally followed by preservation instructions that some agents accept. */
 function isCompactCommand(message: ProviderAdapter.ProviderAdapterV2TurnMessage): boolean {
-  return /^\/compact(?:\s|$)/.test(message.text.trim()) && message.attachments.length === 0;
+  return COMPACT_COMMAND.test(message.text.trim()) && message.attachments.length === 0;
 }
 
 function negotiatedCapabilities(
@@ -1592,6 +1594,8 @@ function acpToolCallDiffUnpreviewable(content: unknown): boolean {
   );
 }
 
+const GIT_DIFF_HEADER = /^diff --git /m;
+
 export function acpToolCallDiffPatch(content: unknown): string | undefined {
   if (!Array.isArray(content) || acpToolCallDiffUnpreviewable(content)) {
     return undefined;
@@ -1643,7 +1647,7 @@ export function acpToolCallDiffPatch(content: unknown): string | undefined {
       : [{ text: formatPatch(structured, FILE_HEADERS_ONLY), path: diff.path }];
   });
   // Diff parsers split at Git headers once one exists, so every section then needs its own.
-  const hasGitHeader = patches.some(({ text }) => /^diff --git /m.test(text));
+  const hasGitHeader = patches.some(({ text }) => GIT_DIFF_HEADER.test(text));
   return patches.length === 0
     ? undefined
     : patches
@@ -1687,6 +1691,10 @@ function pathFromToolCall(toolCall: AcpToolCallState): string | undefined {
   return resolvedPathInfo(toolCall)?.path.trim();
 }
 
+const HTTP_URL_GLOBAL = /https?:\/\/[^\s<>"]+/gu;
+const WEB_SEARCH_TITLE =
+  /^\s*(?:web search|search the web|(?:run(?:ning)?\s+)?(?:web_search|search_web)\s*$)/iu;
+
 function acpBackendWebSearch(
   rawInput: Record<string, unknown> | undefined,
   rawOutput: unknown,
@@ -1697,10 +1705,7 @@ function acpBackendWebSearch(
   const variant = typeof rawInput?.variant === "string" ? rawInput.variant.toLowerCase() : "";
   const rawOutputRecord = unknownRecord(rawOutput);
   const action = unknownRecord(rawOutputRecord?.action);
-  const isWebSearchTitle =
-    /^\s*(?:web search|search the web|(?:run(?:ning)?\s+)?(?:web_search|search_web)\s*$)/iu.test(
-      title ?? "",
-    );
+  const isWebSearchTitle = WEB_SEARCH_TITLE.test(title ?? "");
   const isWebSearchVariant = [
     "xsearch",
     "websearch",
@@ -1739,18 +1744,20 @@ function acpBackendWebSearch(
     if (typeof url === "string" && url.trim().length > 0) urls.add(url.trim());
   }
   if (urls.size === 0) {
-    for (const match of textFromUnknown(rawOutput)?.matchAll(/https?:\/\/[^\s<>"]+/gu) ?? []) {
+    for (const match of textFromUnknown(rawOutput)?.matchAll(HTTP_URL_GLOBAL) ?? []) {
       urls.add(trimCitationUrl(match[0]));
     }
   }
   return { query, results: [...urls].map((url) => ({ url })) };
 }
 
+const TRAILING_URL_PUNCTUATION = /[.,;:]+$/u;
+
 // Prose citations end in punctuation or a closing bracket that is not part of the URL.
 function trimCitationUrl(raw: string): string {
   let url = raw;
   for (;;) {
-    const trimmed = url.replace(/[.,;:]+$/u, "");
+    const trimmed = url.replace(TRAILING_URL_PUNCTUATION, "");
     const close = trimmed.at(-1);
     const open = close === ")" ? "(" : close === "]" ? "[" : undefined;
     if (open && close && trimmed.split(open).length < trimmed.split(close).length) {
@@ -1851,6 +1858,8 @@ function selectAutoApprovedPermissionOption(
 const ACP_FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const ACP_FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
 
+const LINE_BREAK = /\r?\n/;
+
 /**
  * Returns true when unnamed streaming ACP text ends inside an unclosed code fence or inline code
  * span, where splitting the message before a new tool call would break the Markdown.
@@ -1860,7 +1869,7 @@ export function acpUnnamedTextEndsInsideCode(text: string): boolean {
   let fenceLength = 0;
   let inlineCodeTicks = 0;
 
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(LINE_BREAK)) {
     if (fenceChar !== null) {
       const closeMatch = ACP_FENCE_CLOSE_RE.exec(line);
       if (
@@ -2085,9 +2094,10 @@ function acpRootSessionUpdateIngestsOutput(
   }
 }
 
+const MONITOR_EVENT_TEXT = /^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)/i;
+
 /** Monitor wakes arrive as their own chunk led by a tagged `<monitor-event task_id=…>`; bare mentions are content. */
-const acpIsMonitorChatter = (text: string) =>
-  /^\s*(?:<monitor-event\s|Monitor\s+["']?[0-9a-f-]{8,}["']?\s+ended)/i.test(text);
+const acpIsMonitorChatter = (text: string) => MONITOR_EVENT_TEXT.test(text);
 
 export function acpPostSettleWakeEvidence(
   notification: EffectAcpSchema.SessionNotification,
@@ -2273,6 +2283,10 @@ const ACP_SUBAGENT_TRAILING_DRAIN_POLL_MS = [
   500, 1_000, 1_500, 2_000, 2_000, 3_000, 4_000, 5_000, 5_000, 6_000,
 ] as const;
 
+const LINE_BREAK_CHAR = /[\r\n]/;
+const TRAILING_COLON = /:\s*$/u;
+const WEB_SEARCH_TOOL_TITLE = /^\s*(?:run(?:ning)?\s+)?(?:web_search|search_web)\s*$/iu;
+
 function buildAcpStandardToolTurnItem(input: {
   readonly base: {
     readonly id: OrchestrationV2TurnItem["id"];
@@ -2337,7 +2351,7 @@ function buildAcpStandardToolTurnItem(input: {
         toolName: "Read",
         ...(path !== undefined &&
         path.length <= 4096 &&
-        !/[\r\n]/.test(path) &&
+        !LINE_BREAK_CHAR.test(path) &&
         isWorkspaceImagePreviewPath(path)
           ? { viewedImagePath: path }
           : {}),
@@ -2357,9 +2371,9 @@ function buildAcpStandardToolTurnItem(input: {
       );
       if (backendSearch !== undefined) {
         const label = nonEmptyText(toolCall.data.title, title ?? "Web search")
-          .replace(/:\s*$/u, "")
+          .replace(TRAILING_COLON, "")
           // Antigravity titles the call "Running search_web".
-          .replace(/^\s*(?:run(?:ning)?\s+)?(?:web_search|search_web)\s*$/iu, "Web search");
+          .replace(WEB_SEARCH_TOOL_TITLE, "Web search");
         return {
           ...base,
           title: backendSearch.query === undefined ? label : `${label}: ${backendSearch.query}`,
@@ -2560,6 +2574,9 @@ function shouldPersistToolUpdate(
   context.toolUpdatesSkipped.set(key, persist ? 0 : skipped + 1);
   return persist;
 }
+
+const ENDED_WORD = /ended/i;
+const MONITOR_ID_TEXT = /Monitor\s+["']?[0-9a-f-]{8,}/i;
 
 export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   options: AcpAdapterV2Options,
@@ -2946,7 +2963,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const configuredRuntimeMode = yield* Ref.make<
           ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"] | null
         >(null);
-        const promptInstructionStates = yield* Ref.make(new Map<string, HoustonAcpInstructionState>());
+        const promptInstructionStates = yield* Ref.make(
+          new Map<string, HoustonAcpInstructionState>(),
+        );
         const promptRuntimeInstructions = yield* Ref.make(new Map<string, string>());
         const deliveredAppContext = yield* Ref.make(new Map<string, ReadonlyMap<string, string>>());
         // Unique markers keep delayed prompt completions from clearing later compactions.
@@ -5626,7 +5645,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         };
 
         const isMonitorEndNoticeText = (text: string): boolean =>
-          /Monitor\s+["']?[0-9a-f-]{8,}/i.test(text) && /ended/i.test(text);
+          MONITOR_ID_TEXT.test(text) && ENDED_WORD.test(text);
 
         const hasDeferredBackgroundWork = (
           context: ActiveAcpTurn,
@@ -10679,7 +10698,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
-            agentFeedback: instructionState.hasHoustonMcp ? (turnInput.agentFeedback ?? "off") : "off",
+            agentFeedback: instructionState.hasHoustonMcp
+              ? (turnInput.agentFeedback ?? "off")
+              : "off",
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,

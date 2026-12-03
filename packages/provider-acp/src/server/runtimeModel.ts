@@ -665,6 +665,8 @@ function locationsFromToolCallInput(input: {
 const TOOL_CALL_CONTENT_MAX_CHARS = 8_000;
 const TOOL_CALL_CONTENT_TRUNCATION_MARKER = "[Earlier output truncated]\n\n";
 
+const LEADING_LOW_SURROGATE = /^[\uDC00-\uDFFF]/u;
+
 /** The tail to keep, or undefined when the text fits or an adapter already bounded it. */
 function retainedToolCallOutputTail(text: string): string | undefined {
   if (
@@ -675,7 +677,7 @@ function retainedToolCallOutputTail(text: string): string | undefined {
     return undefined;
   }
   // A tail starting inside a surrogate pair is invalid Unicode.
-  return text.slice(-TOOL_CALL_CONTENT_MAX_CHARS).replace(/^[\uDC00-\uDFFF]/u, "");
+  return text.slice(-TOOL_CALL_CONTENT_MAX_CHARS).replace(LEADING_LOW_SURROGATE, "");
 }
 
 function boundToolCallOutputText(text: string): string {
@@ -1150,11 +1152,16 @@ const ANTIGRAVITY_TOOL_TITLE = /^Run(?:ning)? (?<name>[^\s?]+)\??$/;
 
 const HOUSTON_MCP_TOOL_CALL_PROXY = "tool_call";
 
+const HOUSTON_MCP_SERVER_NAME = /^houston(?:_code)?$/i;
+
 function unwrapHoustonToolCallProxy(
   identity: AcpMcpToolCallIdentity,
   rawInput: Record<string, unknown> | undefined,
 ): AcpMcpToolCallIdentity {
-  if (!/^houston(?:_code)?$/i.test(identity.server) || identity.tool !== HOUSTON_MCP_TOOL_CALL_PROXY) {
+  if (
+    !HOUSTON_MCP_SERVER_NAME.test(identity.server) ||
+    identity.tool !== HOUSTON_MCP_TOOL_CALL_PROXY
+  ) {
     return identity;
   }
   // Native MCP wrappers pass `{ name, arguments }` directly; `is_mcp_tool_call` nests them under `arguments`.
@@ -1298,9 +1305,13 @@ export function extractMcpToolCallIdentity(
     if (qualified?.[1] && qualified[2] && !HOUSTON_SERVER_NAME.test(qualified[1]))
       return { server: qualified[1], tool: qualified[2] };
     const name = ANTIGRAVITY_TOOL_TITLE.exec(trimmed)?.groups?.name ?? trimmed;
-    const qualifiedMatch = HOUSTON_MCP_TITLE_CALL.exec(name) ?? HOUSTON_MCP_TITLE_SUFFIX_CALL.exec(name);
+    const qualifiedMatch =
+      HOUSTON_MCP_TITLE_CALL.exec(name) ?? HOUSTON_MCP_TITLE_SUFFIX_CALL.exec(name);
     if (qualifiedMatch?.groups?.tool === HOUSTON_MCP_TOOL_CALL_PROXY) {
-      return unwrapHoustonToolCallProxy({ server: "houston", tool: HOUSTON_MCP_TOOL_CALL_PROXY }, rawInput);
+      return unwrapHoustonToolCallProxy(
+        { server: "houston", tool: HOUSTON_MCP_TOOL_CALL_PROXY },
+        rawInput,
+      );
     }
     const match = qualifiedMatch ?? HOUSTON_MCP_BARE_TITLE_CALL.exec(name);
     const candidateTool = match?.groups?.tool;

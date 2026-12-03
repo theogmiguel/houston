@@ -1,4 +1,7 @@
-import { type OrchestrationV2UserInputQuestion, TrimmedNonEmptyString } from "@houston-app/contracts";
+import {
+  type OrchestrationV2UserInputQuestion,
+  TrimmedNonEmptyString,
+} from "@houston-app/contracts";
 import type { AcpAdapterV2Flavor } from "@houston-app/provider-acp/server/adapter";
 import * as Schema from "effect/Schema";
 
@@ -22,6 +25,8 @@ const isCompanion = Schema.is(
   Schema.Struct({ type: Schema.Literal("string"), title: Schema.Literal("Other (type your own)") }),
 );
 
+const QUESTION_FIELD_ID = /^q\d+$/;
+
 /** OMP askDialog pairs qN choices with qN__other and puts the question in title. */
 export const extractOmpElicitationForm: NonNullable<
   AcpAdapterV2Flavor["extractElicitationForm"]
@@ -30,7 +35,7 @@ export const extractOmpElicitationForm: NonNullable<
   const { properties } = request.requestedSchema;
   const questions: OrchestrationV2UserInputQuestion[] = [];
   for (const [id, field] of Object.entries(properties)) {
-    if (!/^q\d+$/.test(id)) continue;
+    if (!QUESTION_FIELD_ID.test(id)) continue;
     if (!isQuestion(field) || !isCompanion(properties[`${id}__other`])) return undefined;
     const choices = field.oneOf;
     if (choices.length === 0) return undefined;

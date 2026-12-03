@@ -220,8 +220,10 @@ export type AssistantTextSelector = {
   readonly suffix: string;
 };
 
+const WHITESPACE_RUNS = /\s+/g;
+
 function normalizeWhitespace(text: string): string {
-  return text.replace(/\s+/g, " ");
+  return text.replace(WHITESPACE_RUNS, " ");
 }
 
 export function splitsSurrogatePair(text: string, offset: number): boolean {
@@ -229,6 +231,8 @@ export function splitsSurrogatePair(text: string, offset: number): boolean {
   const after = text.charCodeAt(offset);
   return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
 }
+
+const WHITESPACE_CHAR = /\s/;
 
 export function createAssistantTextSelector(
   text: string,
@@ -240,7 +244,11 @@ export function createAssistantTextSelector(
 
   const normalized = normalizeWhitespace(text);
   let start = normalizeWhitespace(text.slice(0, rawStart)).length;
-  if (rawStart > 0 && /\s/.test(text[rawStart - 1]!) && /\s/.test(text[rawStart]!)) {
+  if (
+    rawStart > 0 &&
+    WHITESPACE_CHAR.test(text[rawStart - 1]!) &&
+    WHITESPACE_CHAR.test(text[rawStart]!)
+  ) {
     start -= 1;
   }
   const end = normalizeWhitespace(text.slice(0, rawEnd)).length;

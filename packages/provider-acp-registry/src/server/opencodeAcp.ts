@@ -1,4 +1,7 @@
-import { type OrchestrationV2UserInputQuestion, TrimmedNonEmptyString } from "@houston-app/contracts";
+import {
+  type OrchestrationV2UserInputQuestion,
+  TrimmedNonEmptyString,
+} from "@houston-app/contracts";
 import type { AcpAdapterV2Flavor } from "@houston-app/provider-acp/server/adapter";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -37,12 +40,14 @@ const isCustomCompanion = Schema.is(
 const questionId = /^q\d+$/;
 const companionSuffix = "_custom";
 
+const ATTACHMENT_SUFFIX = /^\n\nAttached (?:image|file) "(?:\\.|[^"\\\r\n])*": "/;
+
 // Intake appends file references to a user's answer; keep them with the custom text.
 const splitAttachments = (value: string) => {
   const marker = value.indexOf("\n\n");
   if (marker < 0) return undefined;
   const suffix = value.slice(marker);
-  if (!/^\n\nAttached (?:image|file) "(?:\\.|[^"\\\r\n])*": "/.test(suffix)) return undefined;
+  if (!ATTACHMENT_SUFFIX.test(suffix)) return undefined;
   return { prefix: value.slice(0, marker), suffix };
 };
 

@@ -284,7 +284,10 @@ describe("acpPermissionDisposition", () => {
       { locations: inside, rawInput: { path: " " } },
       { locations: inside, content: [{ type: "diff", newText: "" }] },
       { locations: inside, content: [{ type: "diff", changes: {} }] },
-      { locations: inside, content: [{ type: "_houston_unknown", originalType: "_patch", raw: {} }] },
+      {
+        locations: inside,
+        content: [{ type: "_houston_unknown", originalType: "_patch", raw: {} }],
+      },
       { locations: inside, content: "diff" },
       { locations: { path: "src/a.ts" } },
       // A diff that carries a path beside its changes changes both.

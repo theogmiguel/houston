@@ -68,7 +68,8 @@ const hangPromptForever = process.env.HOUSTON_ACP_HANG_PROMPT_FOREVER === "1";
 const agentVersion = process.env.HOUSTON_ACP_AGENT_VERSION ?? "0.0.0";
 const geminiApiKey = process.env.GEMINI_API_KEY;
 const idleError = process.env.HOUSTON_ACP_IDLE_ERROR;
-const emitTrackedToolCallKindThenHang = process.env.HOUSTON_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG;
+const emitTrackedToolCallKindThenHang =
+  process.env.HOUSTON_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG;
 // A JSON array of `update` objects written as they are, valid or not, for the tool call
 // "edit-tracked"; an edit permission request naming only that id follows them.
 const editUpdatesThenRequest =

@@ -78,6 +78,8 @@ export type AcpChangedPaths = ReadonlyArray<string> | "unknown";
 /** A change that names more paths than this is treated as unknown rather than resolved one by one. */
 const MAX_ACP_CHANGED_PATHS = 256;
 
+const URI_SCHEME_PREFIX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
 /**
  * The path as given when policy can resolve it the way the agent will. Blank strings, non-strings
  * and NUL bytes name no file. A relative path that starts with `~`, has a URL scheme or drive
@@ -89,7 +91,7 @@ function acpCheckablePath(value: unknown): string | undefined {
     return undefined;
   }
   if (NodePath.isAbsolute(value)) return value;
-  if (value.startsWith("~") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)) return undefined;
+  if (value.startsWith("~") || URI_SCHEME_PREFIX.test(value)) return undefined;
   if (NodePath.sep === "/" && value.includes("\\")) return undefined;
   return value;
 }

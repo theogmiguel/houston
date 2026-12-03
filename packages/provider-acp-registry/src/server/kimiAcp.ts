@@ -32,6 +32,7 @@ type KimiTurnEnded = typeof KimiTurnEnded.Type;
 class KimiTurnNotEnded extends Schema.TaggedError<KimiTurnNotEnded>()("KimiTurnNotEnded", {}) {}
 
 const noOutcome = (_result: EffectAcpSchema.PromptResponse) =>
+  // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
   Effect.succeed<OrchestrationV2ProviderFailure | undefined>(undefined);
 
 function turnFailure(ended: KimiTurnEnded): OrchestrationV2ProviderFailure | undefined {

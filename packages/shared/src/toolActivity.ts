@@ -1,13 +1,14 @@
 import type { OrchestrationV2Notification, ToolLifecycleItemType } from "@houston-app/contracts";
 
+const TRUNCATED_COMMAND_TITLE =
+  /^Command "(.+)…" (?:finished|failed|was stopped|updated)(?: \(exit -?\d+\))?$/u;
+
 export function truncatedCommandNotificationPrefix(
   notification: Pick<OrchestrationV2Notification, "source" | "summary">,
 ): string | undefined {
   if (notification.source.kind !== "command") return undefined;
   // Match the single-command summary written by backgroundWorkNotification.
-  return /^Command "(.+)…" (?:finished|failed|was stopped|updated)(?: \(exit -?\d+\))?$/u.exec(
-    notification.summary,
-  )?.[1];
+  return TRUNCATED_COMMAND_TITLE.exec(notification.summary)?.[1];
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
