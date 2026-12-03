@@ -192,16 +192,19 @@ export function makeAntigravityAcpAdapterFlavor(
     capabilities: AntigravityProviderCapabilitiesV2,
     makeRuntime,
     // The shared adapter sends the message text itself; this adds only the attachment blocks.
+    // The builder rejects an empty prompt, so a text-only turn skips it.
     buildAttachmentPrompt: ({ attachments, promptCapabilities }) =>
-      buildAntigravityPrompt({
-        input: "",
-        attachments,
-        attachmentsDir: options.host.paths.attachmentsDir,
-        promptCapabilities,
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, options.fileSystem),
-        Effect.provideService(Path.Path, options.path),
-      ),
+      attachments.length === 0
+        ? Effect.succeed([])
+        : buildAntigravityPrompt({
+            input: "",
+            attachments,
+            attachmentsDir: options.host.paths.attachmentsDir,
+            promptCapabilities,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+            Effect.provideService(Path.Path, options.path),
+          ),
     // Loading history replays tool calls; resume avoids replay.
     subagentsIdleOnTurnCompletion: true,
     ...(options.onSessionEvent === undefined ? {} : { onSessionEvent: options.onSessionEvent }),
