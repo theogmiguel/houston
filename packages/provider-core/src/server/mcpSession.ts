@@ -4,11 +4,29 @@ import type {
   ResolvedMcpServer,
   ThreadId,
 } from "@houston-app/contracts";
+import type * as Effect from "effect/Effect";
 
 /**
- * The user's tools for one thread, resolved from settings when the session is
- * prepared. Adapters add the servers next to `houston` and hide the skills
- * where their provider can.
+ * Sent by MCP clients that cannot defer tools themselves. `"deferred"` lists a core set plus
+ * `tool_search` (for clients that reload on `notifications/tools/list_changed`); `"deferred-proxy"`
+ * keeps a fixed core set plus `tool_search` (with schemas) and `tool_call` (for clients that
+ * freeze their toolbox per turn).
+ */
+export const MCP_TOOL_EXPOSURE_HEADER = "houston-tool-exposure";
+
+export type McpToolExposureMode = "deferred" | "deferred-proxy";
+
+export function parseMcpToolExposureMode(
+  value: string | undefined,
+): McpToolExposureMode | undefined {
+  const trimmed = value?.trim();
+  return trimmed === "deferred" || trimmed === "deferred-proxy" ? trimmed : undefined;
+}
+
+/**
+ * The user's tools for one thread, resolved from settings and the thread's overrides when the
+ * session is prepared. Adapters add the servers next to `houston` and hide
+ * the skills where their provider can.
  */
 export interface McpProviderSessionTools {
   /** Enabled servers with secrets materialized, sorted by name. */
@@ -45,6 +63,8 @@ export interface McpProviderSessionConfig {
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
+  /** True while a delegated task this thread started will wake it with its result. */
+  readonly hasPendingWake?: Effect.Effect<boolean>;
   /** Present when the instance is linked to an enabled inference server: Houston's gateway for it. */
   readonly inferenceGateway?: InferenceGatewayCredential;
   /** The user's servers and skill switches; absent means none. */

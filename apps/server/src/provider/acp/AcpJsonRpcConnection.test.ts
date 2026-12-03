@@ -28,7 +28,8 @@ const mockAgentPath = NodePath.join(__dirname, "../../../scripts/acp-mock-agent.
 const mockAgentCommand = "node";
 const mockAgentArgs = [mockAgentPath];
 const mockRuntimeOptions = {
-  spawn: { command: mockAgentCommand, args: mockAgentArgs },
+  // A spawn that sets env inherits the parent environment only with extendEnv; node needs PATH.
+  spawn: { command: mockAgentCommand, args: mockAgentArgs, extendEnv: true },
   cwd: process.cwd(),
   clientInfo: { name: "houston-test", version: "0.0.0" },
   authMethodId: "test",
@@ -479,6 +480,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: { HOUSTON_ACP_MCP_ACP: "1" },
           },
           cwd: process.cwd(),
@@ -533,6 +535,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: { HOUSTON_ACP_V2_MANAGEMENT: "1" },
           },
           cwd: process.cwd(),
@@ -575,6 +578,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_AUTH_METHOD_ID: "test",
               HOUSTON_ACP_REQUIRE_AUTH: "1",
@@ -613,6 +617,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_AUTH_METHOD_ID: "test",
               HOUSTON_ACP_REQUIRE_AUTH: "1",
@@ -759,6 +764,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_EMIT_FOREIGN_SESSION_UPDATES: "1",
             },
@@ -820,6 +826,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_EMIT_INTERLEAVED_ASSISTANT_TOOL_CALLS: "1",
             },
@@ -868,6 +875,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: { HOUSTON_ACP_EMIT_BACKGROUND_TOOL_DURING_ANSWER: "1" },
           },
           cwd: process.cwd(),
@@ -913,6 +921,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_EMIT_GENERIC_TOOL_PLACEHOLDERS: "1",
             },
@@ -975,6 +984,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_SESSION_LIFECYCLE: "1",
             },
@@ -1026,6 +1036,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_REQUIRE_AUTH: "1",
               HOUSTON_ACP_SESSION_LIFECYCLE: "1",
@@ -1055,6 +1066,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_FAIL_LOAD_SESSION: "1",
             },
@@ -1087,6 +1099,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_FAIL_LOAD_SESSION_AFTER_CONFIG_REPLAY: "1",
             },
@@ -1123,6 +1136,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_EMIT_LOAD_REPLAY: "1",
             },
@@ -1173,6 +1187,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: {
               HOUSTON_ACP_REQUEST_LOG_PATH: requestLogPath,
             },
@@ -1213,6 +1228,7 @@ describe("AcpSessionRuntime", () => {
           spawn: {
             command: mockAgentCommand,
             args: mockAgentArgs,
+            extendEnv: true,
             env: { HOUSTON_ACP_REQUEST_LOG_PATH: requestLogPath },
           },
           customModels: ["cline-free/custom-model"],

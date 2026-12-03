@@ -200,7 +200,7 @@ describe("OpenCode 1 steer delivery", () => {
         native.push(userMessage(prompts[0]!.messageID!));
         yield* settleEvents;
         const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
-        const activeTurn = snapshot.providerTurns.at(-1)!;
+        const activeTurn = snapshot.providerTurns!.at(-1)!;
         assert.equal(activeTurn.status, "running");
 
         const steerMessageId = MessageId.make("message-opencode-steer");

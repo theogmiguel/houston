@@ -1,6 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { ACP_SESSION_MODE_OPTION_ID, acpProviderOptionDescriptors } from "./sessionConfig.ts";
+import {
+  ACP_LITERAL_EMPTY_OPTION_VALUE,
+  ACP_SESSION_MODE_OPTION_ID,
+  acpProviderOptionDescriptors,
+} from "./sessionConfig.ts";
 
 describe("acpProviderOptionDescriptors", () => {
   it("maps non-model select options and excludes model and collaboration categories", () => {
@@ -36,6 +40,17 @@ describe("acpProviderOptionDescriptors", () => {
             { value: "medium", name: "Medium", description: "Balanced" },
           ],
         },
+        {
+          id: "permission_mode",
+          name: "Permission mode",
+          category: "mode",
+          type: "select",
+          currentValue: "default",
+          options: [
+            { value: "default", name: "Default" },
+            { value: "bypass", name: "Bypass" },
+          ],
+        },
       ],
       modeState: undefined,
     });
@@ -51,6 +66,17 @@ describe("acpProviderOptionDescriptors", () => {
         ],
         currentValue: "medium",
         role: "reasoning",
+      },
+      {
+        id: "permission_mode",
+        label: "Permission mode",
+        type: "select",
+        options: [
+          { id: "default", label: "Default" },
+          { id: "bypass", label: "Bypass" },
+        ],
+        currentValue: "default",
+        role: "mode",
       },
     ]);
   });
@@ -123,6 +149,7 @@ describe("acpProviderOptionDescriptors", () => {
           { id: "yolo", label: "YOLO", description: "No approvals" },
         ],
         currentValue: "safe",
+        role: "mode",
       },
     ]);
   });
@@ -181,6 +208,31 @@ describe("acpProviderOptionDescriptors", () => {
       "unrelated",
       ACP_SESSION_MODE_OPTION_ID,
     ]);
+  });
+
+  it("keeps an empty choice distinct from a literal _houston/empty value", () => {
+    const values = ["", "_houston/empty", "_houston/empty/literal"];
+    const [descriptor] = acpProviderOptionDescriptors({
+      configOptions: [
+        {
+          id: "setting",
+          name: "Setting",
+          type: "select",
+          currentValue: "_houston/empty",
+          options: values.map((value) => ({ value, name: value ? " " : "Auto" })),
+        },
+      ],
+      modeState: undefined,
+    });
+
+    expect(descriptor).toMatchObject({
+      options: [
+        { id: "_houston/empty", label: "Auto" },
+        { id: ACP_LITERAL_EMPTY_OPTION_VALUE, label: "_houston/empty" },
+        { id: "_houston/empty/literal", label: "_houston/empty/literal" },
+      ],
+      currentValue: ACP_LITERAL_EMPTY_OPTION_VALUE,
+    });
   });
 
   it("preserves canonical opaque option values and omits values the wire would mutate", () => {

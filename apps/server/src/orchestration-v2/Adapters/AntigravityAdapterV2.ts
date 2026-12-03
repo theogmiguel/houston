@@ -22,7 +22,7 @@ import {
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
   applyAntigravityAcpModelSelection,
-  buildAntigravityPrompt,
+  buildAntigravityAttachmentBlocks,
   type AntigravityAcpRuntimeInput,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
@@ -191,9 +191,10 @@ export function makeAntigravityAcpAdapterFlavor(
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilitiesV2,
     makeRuntime,
-    buildPrompt: ({ text, attachments, promptCapabilities }) =>
-      buildAntigravityPrompt({
-        input: text,
+    // The shared adapter sends the message text itself; this adds only the attachment blocks.
+    buildAttachmentPrompt: ({ text, attachments, promptCapabilities }) =>
+      buildAntigravityAttachmentBlocks({
+        text,
         attachments,
         attachmentsDir: options.host.paths.attachmentsDir,
         promptCapabilities,

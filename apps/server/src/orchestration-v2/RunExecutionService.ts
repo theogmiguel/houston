@@ -371,6 +371,8 @@ export function routeProviderEvent(
   switch (event.type) {
     case "provider_session.updated":
       return [false, state];
+    case "thread_model_selection.updated":
+      return [event.threadId === input.threadId, state];
     // Houston: a report about a message sent into one of this run's turns.
     case "message.delivery":
       return [
