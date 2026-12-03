@@ -88,9 +88,18 @@ const make = Effect.gen(function* () {
     if (instances.length === 0) return [];
     const roots: Array<string> = [];
     for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
-    for (const { instanceId } of instances) {
-      roots.push(path.join(yield* profileDirectory(instanceId), "antigravity-acp"));
-    }
+    // A Houston profile appears on the instance's first launch; before that it holds no history.
+    const pushProfileRoot = Effect.fn("AntigravityUsage.pushProfileRoot")(function* (
+      profileDir: string,
+    ) {
+      const profileRoot = path.join(profileDir, "antigravity-acp");
+      const exists = yield* fileSystem
+        .exists(profileRoot)
+        .pipe(Effect.catchCause(() => Effect.succeed(false)));
+      if (exists) roots.push(profileRoot);
+    });
+    for (const { instanceId } of instances)
+      yield* pushProfileRoot(yield* profileDirectory(instanceId));
     const unreadProfiles = new Set<string>();
     for (const instanceId of unreadInstanceIds)
       unreadProfiles.add(yield* profileDirectory(instanceId));
@@ -101,7 +110,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
     for (const profile of profiles) {
       const profileDir = path.join(profilesDir, profile);
-      if (!unreadProfiles.has(profileDir)) roots.push(path.join(profileDir, "antigravity-acp"));
+      if (!unreadProfiles.has(profileDir)) yield* pushProfileRoot(profileDir);
     }
     const conversationDirs = new Set<string>();
     for (const root of roots) {
