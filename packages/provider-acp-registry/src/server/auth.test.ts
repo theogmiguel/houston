@@ -390,18 +390,56 @@ it.effect("surfaces what the login command printed when it exits non-zero", () =
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("keeps login output out of the error once the user has typed into the terminal", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    const flow = yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.data("Paste your API key: ");
+    yield* h.controller.respond!("owner", {
+      instanceId,
+      flowId: flow.flowId!,
+      interactionId: "terminal",
+      response: { type: "terminal", data: "sk-pasted-secret\r" },
+    });
+    h.data("sk-pasted-secret\r\nThat key is invalid.\r\n");
+    h.exit(1);
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(failed.message, "The provider login command did not finish successfully.");
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("redacts URL queries and token-like values from login output", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.data(
+      `Open https://login.example.com/device?code=ABCD-1234&state=s3cr3t then retry.\r\nToken ${"a1".repeat(20)} expired.\r\n`,
+    );
+    h.exit(1);
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(
+      failed.message,
+      "The provider login command did not finish successfully. Open https://login.example.com/device?… then retry. Token [redacted] expired.",
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("keeps the end of long terminal login output without splitting a surrogate pair", () =>
   Effect.gen(function* () {
     const h = yield* makeHarness(terminalMethod);
     yield* h.controller.start("owner", Effect.void, "terminal");
     yield* h.phase("waiting");
     // 20 + 2 (surrogate pair) + 498 = 520 UTF-16 units; slicing -499 lands on the low surrogate.
-    h.data(`${"x".repeat(20)}🔑${"y".repeat(498)}\r\n`);
+    // Spaced words, so the output is not redacted as a token.
+    const words = `${"y ".repeat(248)}yy`;
+    h.data(`${"x".repeat(20)}🔑${words}\r\n`);
     h.exit(1);
     const failed = yield* h.phase("failed");
     assert.strictEqual(
       failed.message,
-      `The provider login command did not finish successfully. …${"y".repeat(498)}`,
+      `The provider login command did not finish successfully. …${words}`,
     );
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
