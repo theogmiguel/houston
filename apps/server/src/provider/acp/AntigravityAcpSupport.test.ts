@@ -136,7 +136,7 @@ describe("Antigravity Auto", () => {
   );
 
   it.each(["auto", "auto-accept-edits"] as const)(
-    "runs only server-qualified Houston MCP calls unasked in %s",
+    "runs only Houston MCP calls whose input names its server unasked in %s",
     (runtimeMode) => {
       const policy = { runtimeMode, cwd: "/workspace" };
       const request = (
@@ -148,7 +148,6 @@ describe("Antigravity Auto", () => {
         options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
       });
       for (const houstonCall of [
-        request("Run mcp_houston_houston_thread_list?"),
         request("MCP Tool delegate_task", { ServerName: "houston", ToolName: "delegate_task" }),
       ]) {
         expect(antigravityPermissionDisposition(policy, houstonCall)).toBe("allow");
@@ -168,6 +167,9 @@ describe("Antigravity Auto", () => {
       for (const otherCall of [
         // Names no server, so another MCP server's tool of the same name looks identical.
         request("Running preview_status"),
+        // A user server named `houston_preview` titles its `act` tool this way too.
+        request("Run mcp_houston_preview_act"),
+        request("Run mcp_houston_houston_thread_list?"),
         // Houston serves no tool search, so these name no Houston tool.
         request("Run mcp_houston_tool_search?"),
         request("Run mcp_houston_tool_call?", { name: "preview_status", arguments: {} }),
