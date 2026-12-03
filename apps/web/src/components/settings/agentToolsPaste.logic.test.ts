@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseMcpServerConfig, validateMcpServerName } from "./agentToolsPaste.logic";
+import {
+  initialDialogKind,
+  parseMcpServerConfig,
+  validateMcpServerName,
+} from "./agentToolsPaste.logic";
 
 const serversOf = (text: string) => {
   const result = parseMcpServerConfig(text);
@@ -144,5 +148,23 @@ http_headers = { Authorization = "Bearer token" }
 
     const garbage = parseMcpServerConfig("not a config");
     expect(garbage.ok).toBe(false);
+  });
+});
+
+describe("initialDialogKind", () => {
+  it("opens a copied or edited server on its own form, and a new one on the paste form", () => {
+    expect(initialDialogKind(undefined)).toBe("json");
+    expect(
+      initialDialogKind({
+        enabled: true,
+        transport: { type: "stdio", command: "npx", args: [], env: [] },
+      }),
+    ).toBe("command");
+    expect(
+      initialDialogKind({
+        enabled: true,
+        transport: { type: "http", url: "https://mcp.example.test/mcp", headers: [] },
+      }),
+    ).toBe("url");
   });
 });

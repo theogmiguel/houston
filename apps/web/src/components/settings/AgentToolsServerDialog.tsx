@@ -27,12 +27,12 @@ import { Text } from "../ui/text";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
+  type AgentToolsDialogKind as DialogKind,
   configsFromPaste,
+  initialDialogKind,
   parseMcpServerConfig,
   validateMcpServerName,
 } from "./agentToolsPaste.logic";
-
-type DialogKind = "json" | "url" | "command";
 
 interface VariableDraft {
   /** Identifies the row across edits; the name and position both change while typing. */
@@ -235,6 +235,7 @@ export function AgentToolsServerDialog({
   onClose,
   onSave,
   onRemove,
+  onSignOut,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
@@ -254,15 +255,15 @@ export function AgentToolsServerDialog({
   readonly onClose: () => void;
   readonly onSave: (servers: ReadonlyArray<AgentToolsServerDraft>, oldName?: string) => void;
   readonly onRemove?: (() => void) | undefined;
+  /** Present while Houston holds this server's sign-in. */
+  readonly onSignOut?: (() => void) | undefined;
 }) {
   const probe = useAtomCommand(agentToolsProbe, { reportFailure: false });
   const startingConfig = existing?.config ?? initial?.config;
   // A project entry is a different secret owner, so an inherited secret cannot be reused.
   const writeScopeChangesSecrets = writeScopeIsProject && existing !== undefined;
   const retypeSecrets = writeScopeChangesSecrets || initial !== undefined;
-  const [kind, setKind] = useState<DialogKind>(
-    existing === undefined ? "json" : startingConfig?.transport.type === "http" ? "url" : "command",
-  );
+  const [kind, setKind] = useState<DialogKind>(initialDialogKind(startingConfig));
   const [paste, setPaste] = useState("");
   const [name, setName] = useState(existing?.name ?? initial?.name ?? "");
   const [url, setUrl] = useState(
@@ -549,16 +550,19 @@ export function AgentToolsServerDialog({
           </form>
         </DialogPanel>
         <DialogFooter>
-          {onRemove === undefined ? null : (
-            <Button
-              size="compact"
-              variant="ghost-destructive"
-              type="button"
-              className="me-auto"
-              onClick={onRemove}
-            >
-              Remove
-            </Button>
+          {onRemove === undefined && onSignOut === undefined ? null : (
+            <div className="me-auto flex items-center gap-1">
+              {onRemove === undefined ? null : (
+                <Button size="compact" variant="ghost-destructive" type="button" onClick={onRemove}>
+                  Remove
+                </Button>
+              )}
+              {onSignOut === undefined ? null : (
+                <Button size="compact" variant="ghost" type="button" onClick={onSignOut}>
+                  Sign out
+                </Button>
+              )}
+            </div>
           )}
           <Button size="compact" variant="outline" type="button" onClick={onClose}>
             Cancel
