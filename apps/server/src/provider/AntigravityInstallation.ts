@@ -66,6 +66,7 @@ const LINE_BREAK = /\r?\n/u;
 const DRIVER = ProviderDriverKind.make("antigravity");
 const DOWNLOAD_TIMEOUT = "45 minutes";
 const VALIDATION_TIMEOUT = "90 seconds";
+// agy 1.5's executable is about 275 MiB; twice that still bounds a hostile download.
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES = 512 * 1024 * 1024;
 const UPDATE_CHECK_INTERVAL = 60 * 60 * 1000;
@@ -681,7 +682,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     return yield* installationError(
       "resolve",
       supported
-        ? "Antigravity ACP runtime is not installed. Install it in this environment's provider settings or set a custom ACP executable path. The Antigravity app, IDE, and CLI are separate installations."
+        ? "Antigravity's agy CLI is not installed. Install it in this environment's provider settings, put agy on PATH, or set a custom executable path. The Antigravity app and IDE are separate installations."
         : `Google does not publish an Antigravity runtime for ${platform}-${arch}. Use a supported environment or a custom executable.`,
     );
   });
@@ -785,7 +786,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               ? ChildProcessSpawner.make(
                   Effect.fnUntraced(function* (command) {
                     const child = yield* spawner.spawn(command);
-                    // Stop PyInstaller's tree before ACP closes pipes; after launcher exit, taskkill cannot reach children holding DLLs open.
+                    // Stop agy's process tree before ACP closes its pipes, so no child keeps the staged runtime's files open.
                     yield* Scope.addFinalizer(
                       validationScope,
                       child.kill({ forceKillAfter: "1 second" }).pipe(Effect.orDie),
@@ -796,9 +797,12 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               : spawner,
         });
         const initialized = yield* runtime.initialize();
+        const reportedVersion = initialized.agentInfo?.version;
         if (
           initialized.agentInfo?.name !== "Antigravity ACP Server" ||
-          initialized.agentInfo?.version !== expectedVersion ||
+          // agy reports plain or suffixed semver; the manifest names the plain version.
+          (reportedVersion !== expectedVersion &&
+            !reportedVersion?.startsWith(`${expectedVersion}-`)) ||
           (initialized.protocolVersion !== 1 && initialized.protocolVersion !== 2) ||
           initialized.agentCapabilities?.loadSession !== true ||
           !initialized.agentCapabilities.sessionCapabilities?.resume ||
@@ -807,7 +811,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         ) {
           return yield* installationError(
             "verify",
-            "The downloaded runtime did not identify as the expected Google Antigravity release.",
+            `The downloaded runtime identified as ${JSON.stringify(initialized.agentInfo?.name ?? null)} ${JSON.stringify(reportedVersion ?? null)}; expected "Antigravity ACP Server" ${expectedVersion} with session resume, sign-out and Google sign-in.`,
           );
         }
       },
@@ -952,7 +956,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       ) {
         return yield* installationError(
           "download",
-          `Antigravity needs at least ${Math.ceil(required / 1024 / 1024)} MiB of free space to install.`,
+          `Antigravity needs at least ${Math.ceil(required / 1024 / 1024)} MiB of free space to install; ${(available.value.bavail * available.value.bsize) / 1024n / 1024n} MiB is free in ${versionsDirectory}.`,
         );
       }
       const staging = yield* fs.makeTempDirectoryScoped({
@@ -977,7 +981,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
               if (downloadedBytes > MAX_DOWNLOAD_BYTES) {
                 return yield* installationError(
                   "download",
-                  "The Antigravity download exceeded its allowed size.",
+                  `The Antigravity download exceeded its ${MAX_DOWNLOAD_BYTES / 1024 / 1024} MiB limit after ${downloadedBytes} bytes of ${asset.url}.`,
                 );
               }
               hash.update(chunk);
@@ -1045,7 +1049,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
                 if (extractedBytes > MAX_EXECUTABLE_BYTES)
                   return yield* installationError(
                     "extract",
-                    "The Antigravity executable exceeded its size limit.",
+                    `The Antigravity executable exceeded its ${MAX_EXECUTABLE_BYTES / 1024 / 1024} MiB limit after ${extractedBytes} bytes while extracting ${asset.version}.`,
                   );
               }),
             ),
