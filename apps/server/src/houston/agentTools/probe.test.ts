@@ -11,6 +11,7 @@ import {
 } from "@houston-app/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 
 import { makeAgentToolsProbe } from "./probe.ts";
@@ -357,6 +358,70 @@ it.effect("reports off without probing and caches by config fingerprint", () => 
         yield* Ref.set(ref, changed);
         yield* probe.status({});
         expect(initializes).toBe(afterFirst + 1);
+      }),
+  );
+});
+
+it.effect("probes a managed server again after each sign-in", () => {
+  const upstream = { rejects: false };
+  const handler = mcpHandler(() => undefined);
+  return withHttp(
+    (request, response) => {
+      if (!upstream.rejects) return handler(request, response);
+      response.statusCode = 401;
+      response.setHeader("www-authenticate", "Bearer");
+      response.end();
+    },
+    (url) =>
+      Effect.gen(function* () {
+        const signedInAt = yield* Ref.make<string | undefined>(undefined);
+        const probe = makeAgentToolsProbe({
+          getSettings: Effect.succeed(
+            settingsWith({
+              remote: { enabled: true, transport: { type: "http", url, headers: [], oauth: true } },
+            }),
+          ),
+          environment: { PATH: process.env.PATH, HOME: process.env.HOME },
+          platform: "linux",
+          timeoutMs: 5_000,
+          oauth: {
+            status: ({ owner, server }) =>
+              Ref.get(signedInAt).pipe(
+                Effect.map((at) =>
+                  at === undefined
+                    ? { owner, server, state: "signed-out" as const }
+                    : {
+                        owner,
+                        server,
+                        state: "signed-in" as const,
+                        expiresAt: null,
+                        signedInAt: at,
+                      },
+                ),
+              ),
+            accessToken: () =>
+              Ref.get(signedInAt).pipe(
+                Effect.map((at) =>
+                  at === undefined ? Option.none() : Option.some({ authorization: "Bearer token" }),
+                ),
+              ),
+            markManaged: () => Effect.void,
+          },
+        });
+        const state = Effect.map(probe.status({}), (result) => result.servers[0]?.state);
+
+        expect(yield* state).toBe("needs-sign-in");
+        yield* Ref.set(signedInAt, "2026-03-17T19:00:00.000Z");
+        expect(yield* state).toBe("connected");
+
+        // The server forgets the token, which Houston still holds as signed in.
+        upstream.rejects = true;
+        yield* Ref.set(signedInAt, "2026-03-17T19:10:00.000Z");
+        expect(yield* state).toBe("needs-sign-in");
+        upstream.rejects = false;
+        expect(yield* state).toBe("needs-sign-in");
+        yield* Ref.set(signedInAt, "2026-03-17T19:20:00.000Z");
+        expect(yield* state).toBe("connected");
       }),
   );
 });
