@@ -170,17 +170,19 @@ NodeTest.test(
     }
     const { manifest, text } = translateUpstreamText(JSON.stringify(upstream, null, 2), bundled);
     const byDriver = new Map(manifest.compatibility.map((entry) => [entry.driver, entry]));
-    const houston = new Map(
-      JSON.parse(bundled).compatibility.map((entry) => [entry.driver, entry]),
+    const antigravity = (compatibility) =>
+      compatibility.filter((entry) => entry.driver === "antigravity");
+    NodeAssert.deepEqual(
+      antigravity(manifest.compatibility),
+      antigravity(JSON.parse(bundled).compatibility),
     );
-    NodeAssert.deepEqual(byDriver.get("antigravity"), houston.get("antigravity"));
     NodeAssert.equal(byDriver.get("grok").recommendedRange, ">=1.0.20");
     NodeAssert.deepEqual(JSON.parse(text), manifest);
   },
 );
 
 NodeTest.test(
-  "a held driver split into several upstream entries becomes Houston's one entry",
+  "a held driver's upstream entries, however many, become Houston's entries for it",
   () => {
     const bundled = NodeFS.readFileSync(BUNDLED_PATH, "utf8");
     const renamed = bundled.replaceAll('"houstonCodeRange":', '"t3CodeRange":');
@@ -192,7 +194,10 @@ NodeTest.test(
       '      "recommendedRange": ">=1.5.12 <2",\n' +
       '      "ranges": [{ "range": "<1.5.0", "status": "broken" }]\n    }';
     const upstream = `${renamed.slice(0, close)}${split}${renamed.slice(close)}`;
-    NodeAssert.equal(JSON.parse(upstream).compatibility.length, 13);
+    NodeAssert.equal(
+      JSON.parse(upstream).compatibility.length,
+      JSON.parse(bundled).compatibility.length + 1,
+    );
     const { manifest, text } = translateUpstreamText(upstream, bundled);
     NodeAssert.equal(text, bundled);
     NodeAssert.deepEqual(manifest, JSON.parse(bundled));
@@ -206,7 +211,7 @@ NodeTest.test("a held driver missing from Houston's manifest is refused with its
   );
   NodeAssert.throws(
     () => translateUpstreamText(upstream, houston),
-    /Houston manifest has 0 compatibility entries for held driver "antigravity"; expected exactly 1/,
+    /Houston manifest has 0 compatibility entries for held driver "antigravity"; expected at least 1/,
   );
 });
 
@@ -227,5 +232,5 @@ NodeTest.test("the pull request body names each held driver and why", () => {
     changes: [],
     held: ["antigravity"],
   });
-  NodeAssert.match(body, /- `antigravity`: Houston installs and launches the pinned ACP server/);
+  NodeAssert.match(body, /- `antigravity`: Houston splits these ranges at its own release/);
 });

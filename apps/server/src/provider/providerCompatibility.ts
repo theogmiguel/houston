@@ -1,10 +1,13 @@
 import {
+  ProviderSetupError,
   TrimmedNonEmptyString,
   ServerProviderCompatibilityStatus,
   type ProviderDriverKind,
+  type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderCompatibilityAdvisory,
 } from "@houston-app/contracts";
+import { brokenVersionDetail } from "@houston-app/provider-core/server/compatibility";
 import { satisfiesSemverRange } from "@houston-app/shared/semver";
 import * as Schema from "effect/Schema";
 import packageJson from "../../package.json" with { type: "json" };
@@ -61,7 +64,9 @@ export type ProviderCompatibilityPolicy = typeof ProviderCompatibilityPolicy.Typ
 
 const LEADING_V = /^v/;
 const DATED_RELEASE_VERSION = /^(\d{4}\.\d{2}\.\d{2})-[a-f0-9]+$/;
-const ACP_SERVER_VERSION = /^agy_acp_server_(\d+\.\d+\.\d+)$/;
+// The manifest's Antigravity versionPattern: agy reports plain or suffixed semver, the retired
+// ACP server an `agy_acp_server_` tag.
+const ANTIGRAVITY_VERSION = /^(?:agy_acp_server_)?(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$/;
 const RELEASE_CANDIDATE_VERSION = /^(\d+\.\d+\.\d+)-R\d+(?:\.\d+)?$/;
 
 export function resolveProviderCompatibility(
@@ -76,12 +81,13 @@ export function resolveProviderCompatibility(
   );
   if (!policy) return undefined;
   const unprefixed = version?.replace(LEADING_V, "");
-  // Strip Cursor build hashes, Google ACP release prefixes and Muse revisions; leave semver prereleases unknown.
+  // Strip Cursor build hashes, Antigravity tags and suffixes and Muse revisions; leave other
+  // semver prereleases unknown.
   const stable =
     driver === "cursor"
       ? unprefixed?.replace(DATED_RELEASE_VERSION, "$1")
       : driver === "antigravity"
-        ? unprefixed?.replace(ACP_SERVER_VERSION, "$1")
+        ? unprefixed?.replace(ANTIGRAVITY_VERSION, "$1")
         : driver === "muse"
           ? unprefixed?.replace(RELEASE_CANDIDATE_VERSION, "$1")
           : unprefixed;
@@ -107,6 +113,20 @@ export function resolveProviderCompatibility(
     recommendedVersion,
     recommendedRange,
   };
+}
+
+/** The one refusal for a runtime the policy rates `broken`; `action` names how this runtime is updated. */
+export function brokenRuntimeError(input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly name: string;
+  readonly version: string;
+  readonly advisory: ServerProviderCompatibilityAdvisory | undefined;
+  readonly action?: string;
+}): ProviderSetupError | undefined {
+  const detail = brokenVersionDetail(input);
+  return detail === undefined
+    ? undefined
+    : new ProviderSetupError({ instanceId: input.instanceId, operation: "runtime", detail });
 }
 
 export function applyProviderCompatibility(
