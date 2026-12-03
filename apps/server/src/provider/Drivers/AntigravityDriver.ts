@@ -566,7 +566,7 @@ export const AntigravityDriver: ProviderDriver<
     const codeLogin = Effect.fn("AntigravityDriver.codeLogin")(function* (input: {
       readonly onAuthorizationUrl: (url: string) => Effect.Effect<void, AcpErrors.AcpError>;
     }) {
-      if (auth.authMethod !== "oauth-personal") return undefined;
+      if (!antigravityAuthUsesBrowser(auth.authMethod)) return undefined;
       const cwd = yield* fileSystem
         .makeTempDirectoryScoped({ prefix: "houston-antigravity-login-" })
         .pipe(

@@ -150,8 +150,9 @@ describe("Antigravity process environment", () => {
     expect(business.GEMINI_API_KEY).toBeUndefined();
     expect(business.GOOGLE_API_KEY).toBeUndefined();
 
-    // Only the Google account method has the `--login` sign-in that works without the keyring.
-    for (const env of [geminiKey, vertexKey, business]) expect(env.SSH_CONNECTION).toBeUndefined();
+    // Both Google sign-ins use `--login`, which keeps the sign-in in the profile, not the keyring.
+    for (const env of [geminiKey, vertexKey]) expect(env.SSH_CONNECTION).toBeUndefined();
+    expect(business.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
     expect(
       spawnFor({ authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" })
         .SSH_CONNECTION,
