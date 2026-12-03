@@ -7,6 +7,14 @@ import type {
 import { parse as parseToml } from "smol-toml";
 
 /** Mirrors the contract's rule, so the dialog names the same shape the server enforces. */
+export type AgentToolsDialogKind = "json" | "url" | "command";
+
+/** A dialog that starts from a config, edited or copied, opens on that config's own form. */
+export function initialDialogKind(config: McpServerConfig | undefined): AgentToolsDialogKind {
+  if (config === undefined) return "json";
+  return config.transport.type === "http" ? "url" : "command";
+}
+
 export const MCP_SERVER_NAME_PATTERN = /^[a-z][a-z0-9_-]*$/;
 export const MCP_SERVER_NAME_MAX_CHARS = 48;
 const RESERVED_MCP_SERVER_NAMES: ReadonlySet<string> = new Set(["houston", "houston-direct"]);

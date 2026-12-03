@@ -26,3 +26,9 @@ export const readMcpOAuthStatus = createEnvironmentRpcCommand(connectionAtomRunt
   label: "environment-data:mcp-oauth:status",
   tag: WS_METHODS.houstonMcpOAuthStatus,
 });
+
+export const signOutMcpOAuth = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:mcp-oauth:sign-out",
+  tag: WS_METHODS.houstonMcpOAuthSignOut,
+  concurrency: concurrentPerServer,
+});

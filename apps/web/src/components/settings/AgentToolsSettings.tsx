@@ -1,5 +1,6 @@
 import type {
   AgentToolsList,
+  EnvironmentId,
   AgentToolsMcpServer,
   AgentToolsSkill,
   HoustonAgentToolsServerStatus,
@@ -23,9 +24,11 @@ import {
   agentToolsDiscoverNative,
   agentToolsList,
   agentToolsPlugins,
+  agentToolsProbe,
   agentToolsRules,
   agentToolsStatus,
 } from "../../state/agentTools";
+import { signOutMcpOAuth } from "../../state/mcpOAuth";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   AlertDialog,
@@ -43,8 +46,8 @@ import { Skeleton } from "../ui/skeleton";
 import { Switch } from "../ui/switch";
 import { Text } from "../ui/text";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { AgentToolsServerDialog, type AgentToolsServerDraft } from "./AgentToolsServerDialog";
+import { AgentToolsServerSignIn } from "./AgentToolsServerSignIn";
 import { searchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
@@ -101,7 +104,8 @@ function compactPath(path: string): string {
 function statusDetail(status: HoustonAgentToolsServerStatus | undefined): string | undefined {
   if (status === undefined) return undefined;
   if (status.state === "connected" && status.toolCount !== undefined) {
-    return `${status.toolCount} ${status.toolCount === 1 ? "tool" : "tools"}`;
+    const tools = `${status.toolCount} ${status.toolCount === 1 ? "tool" : "tools"}`;
+    return status.owner === undefined ? tools : `signed in, ${tools}`;
   }
   return undefined;
 }
@@ -116,19 +120,6 @@ function failureMessage(status: HoustonAgentToolsServerStatus): string {
     return `MCP server "${status.name}" needs ${variable}, which is not set.`;
   }
   return status.message ?? `MCP server "${status.name}" failed to answer.`;
-}
-
-function SignInDisabled() {
-  return (
-    <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>
-        <Button size="xs" variant="outline" disabled>
-          Sign in
-        </Button>
-      </TooltipTrigger>
-      <TooltipPopup side="top">Sign-in arrives with the OAuth support.</TooltipPopup>
-    </Tooltip>
-  );
 }
 
 function LoadingRows() {
@@ -148,6 +139,7 @@ function LoadingRows() {
 }
 
 function ServerRow({
+  environmentId,
   server,
   status,
   config,
@@ -155,7 +147,9 @@ function ServerRow({
   onEdit,
   onToggle,
   onCheckAgain,
+  onSignedIn,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly server: AgentToolsMcpServer;
   readonly status: HoustonAgentToolsServerStatus | undefined;
   readonly config: McpServerConfig | undefined;
@@ -163,6 +157,7 @@ function ServerRow({
   readonly onEdit: () => void;
   readonly onToggle: (enabled: boolean) => void;
   readonly onCheckAgain: () => void;
+  readonly onSignedIn: () => void;
 }) {
   const coverage = config === undefined ? undefined : serverCoverage(config);
   const detail = [statusDetail(status), coverage]
@@ -192,13 +187,17 @@ function ServerRow({
         </Text>
       }
       status={
-        status?.state === "needs-sign-in" ? (
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Text as="span" variant="caption" tone="warning">
-              Agents get no {server.name} tools until you sign in.
-            </Text>
-            <SignInDisabled />
-          </span>
+        status?.state === "needs-sign-in" && status.owner !== undefined && canWrite ? (
+          <AgentToolsServerSignIn
+            environmentId={environmentId}
+            owner={status.owner}
+            server={server.name}
+            onSignedIn={onSignedIn}
+          />
+        ) : status?.state === "needs-sign-in" ? (
+          <Text as="span" variant="caption" tone="warning">
+            Agents get no {server.name} tools until it is signed in.
+          </Text>
         ) : attention ? (
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <Text as="span" variant="caption" tone="danger">
@@ -380,9 +379,14 @@ export function AgentToolsSettingsPanel() {
       : undefined;
 
   const listTools = useAtomCommand(agentToolsList, { reportFailure: false });
+  const probeServer = useAtomCommand(agentToolsProbe, { reportFailure: false });
+  const signOut = useAtomCommand(signOutMcpOAuth, { reportFailure: false });
   // The effect below calls the latest command without re-running when its identity changes.
   const requestTools = useEffectEvent((input: Parameters<typeof listTools>[0]) => listTools(input));
-  const [tools, setTools] = useState<AgentToolsList | null>(null);
+  // A switch shows the value it was set to until the reread list arrives.
+  const [switching, setSwitching] = useState<Readonly<Record<string, boolean>>>({});
+  // Kept with the scope it was read for, so a reload after a write keeps the rows in place.
+  const [loaded, setLoaded] = useState<{ scope: string; tools: AgentToolsList } | null>(null);
   const [toolsError, setToolsError] = useState<string | null>(null);
   const [toolsPending, setToolsPending] = useState(true);
   const [toolsReload, setToolsReload] = useState(0);
@@ -410,6 +414,8 @@ export function AgentToolsSettingsPanel() {
     serverConfig?.availableEditors ?? [],
   );
 
+  const toolsScope = `${environmentId ?? ""}\0${projectId ?? ""}`;
+  const tools = loaded?.scope === toolsScope ? loaded.tools : null;
   const servers = tools?.mcpServers ?? [];
   const skills = tools?.skills ?? [];
   const statusByName = new Map(
@@ -424,83 +430,123 @@ export function AgentToolsSettingsPanel() {
           .includes(skillFilter.trim().toLowerCase()),
   );
 
+  // The page reads what the server resolved, so it reads again once a write has landed.
+  const reloadAfterWrite = {
+    onSettled: () => {
+      setToolsReload((value) => value + 1);
+      statusQuery.refresh();
+    },
+  };
+
   const setServerEnabled = (name: string, enabled: boolean) => {
     if (!canWrite) return;
+    setSwitching((current) => ({ ...current, [`server:${name}`]: enabled }));
     const current = settings.mcpServers[name];
     if (current === undefined) return;
     if (writeScopeIsProject) {
-      writeProjectTool("mcpServers", (overrides) => {
-        const existing = overrides[name] as McpServerProjectOverride | undefined;
-        return {
-          ...overrides,
-          [name]:
-            existing?.transport === undefined
-              ? { enabled }
-              : { enabled, transport: existing.transport },
-        };
-      });
+      writeProjectTool(
+        "mcpServers",
+        (overrides) => {
+          const existing = overrides[name] as McpServerProjectOverride | undefined;
+          return {
+            ...overrides,
+            [name]:
+              existing?.transport === undefined
+                ? { enabled }
+                : { enabled, transport: existing.transport },
+          };
+        },
+        reloadAfterWrite,
+      );
       return;
     }
-    updateSettings({ mcpServers: { [name]: { ...current, enabled } } });
+    updateSettings({ mcpServers: { [name]: { ...current, enabled } } }, reloadAfterWrite);
   };
 
   const setSkillEnabled = (skill: AgentToolsSkill, enabled: boolean) => {
     if (!canWrite) return;
+    setSwitching((current) => ({ ...current, [`skill:${skill.name}`]: enabled }));
     if (writeScopeIsProject) {
-      writeProjectTool("disabledSkills", (overrides) => {
-        const next = { ...overrides };
-        if (enabled) delete next[skill.name];
-        else next[skill.name] = true;
-        return next;
-      });
+      writeProjectTool(
+        "disabledSkills",
+        (overrides) => {
+          const next = { ...overrides };
+          if (enabled) delete next[skill.name];
+          else next[skill.name] = true;
+          return next;
+        },
+        reloadAfterWrite,
+      );
       return;
     }
     const disabled = new Set(settings.disabledSkills.map((name) => name.toLowerCase()));
     if (enabled) disabled.delete(skill.name.toLowerCase());
     else disabled.add(skill.name.toLowerCase());
-    updateSettings({
-      disabledSkills: [...disabled].toSorted(),
-    });
+    updateSettings({ disabledSkills: [...disabled].toSorted() }, reloadAfterWrite);
   };
 
   const saveServers = (drafts: ReadonlyArray<AgentToolsServerDraft>, oldName?: string) => {
     if (!canWrite) return;
     if (writeScopeIsProject) {
-      writeProjectTool("mcpServers", (overrides) => {
-        const next = { ...overrides };
-        if (oldName !== undefined && oldName !== drafts[0]?.name) delete next[oldName];
-        for (const draft of drafts) {
-          next[draft.name] = {
-            enabled: draft.config.enabled,
-            transport: draft.config.transport,
-          } satisfies McpServerProjectOverride;
-        }
-        return next;
-      });
+      writeProjectTool(
+        "mcpServers",
+        (overrides) => {
+          const next = { ...overrides };
+          if (oldName !== undefined && oldName !== drafts[0]?.name) delete next[oldName];
+          for (const draft of drafts) {
+            next[draft.name] = {
+              enabled: draft.config.enabled,
+              transport: draft.config.transport,
+            } satisfies McpServerProjectOverride;
+          }
+          return next;
+        },
+        reloadAfterWrite,
+      );
     } else {
       const patch: Record<string, McpServerConfig | null> = {};
       for (const draft of drafts) patch[draft.name] = draft.config;
       if (oldName !== undefined && oldName !== drafts[0]?.name) patch[oldName] = null;
-      updateSettings({ mcpServers: patch });
+      updateSettings({ mcpServers: patch }, reloadAfterWrite);
     }
     setDialog(null);
-    setToolsReload((value) => value + 1);
-    statusQuery.refresh();
   };
 
   const removeServer = (server: AgentToolsMcpServer) => {
     if (!canWrite) return;
     if (writeScopeIsProject) {
-      writeProjectTool("mcpServers", (overrides) => {
-        const next = { ...overrides };
-        delete next[server.name];
-        return next;
-      });
+      writeProjectTool(
+        "mcpServers",
+        (overrides) => {
+          const next = { ...overrides };
+          delete next[server.name];
+          return next;
+        },
+        reloadAfterWrite,
+      );
     } else {
-      updateSettings({ mcpServers: { [server.name]: null } });
+      updateSettings({ mcpServers: { [server.name]: null } }, reloadAfterWrite);
     }
     setDialog(null);
-    setToolsReload((value) => value + 1);
+  };
+
+  // A status read reuses the last answer, so checking again asks the server itself.
+  const checkAgain = async (name: string) => {
+    if (environmentId === null) return;
+    await probeServer({
+      environmentId,
+      input: projectId === null ? { name } : { projectId, name },
+    });
+    statusQuery.refresh();
+  };
+
+  const signOutOf = async (owner: string, name: string) => {
+    setDialog(null);
+    if (environmentId === null) return;
+    const result = await signOut({ environmentId, input: { owner, server: name } });
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: `Could not sign out of ${name}` });
+    }
     statusQuery.refresh();
   };
 
@@ -522,6 +568,10 @@ export function AgentToolsSettingsPanel() {
   const editingServer = dialog?.mode === "edit" ? dialog.server : undefined;
   const editingConfig =
     editingServer === undefined ? undefined : settings.mcpServers[editingServer.name];
+  const editingStatus =
+    editingServer === undefined ? undefined : statusByName.get(editingServer.name);
+  const signedInOwner =
+    editingStatus?.state === "connected" && canWrite ? editingStatus.owner : undefined;
   const copyNative = dialog?.mode === "copy" ? dialog.native : undefined;
   const copyConfig: McpServerConfig | undefined =
     copyNative === undefined
@@ -563,7 +613,8 @@ export function AgentToolsSettingsPanel() {
       if (cancelled) return;
       setToolsPending(false);
       if (outcome._tag === "Success") {
-        setTools(outcome.value);
+        setLoaded({ scope: `${environmentId}\0${projectId ?? ""}`, tools: outcome.value });
+        setSwitching({});
         setToolsError(null);
         return;
       }
@@ -628,7 +679,7 @@ export function AgentToolsSettingsPanel() {
           </Button>
         }
       >
-        {toolsPending ? (
+        {toolsPending && tools === null ? (
           <LoadingRows />
         ) : toolsError !== null ? (
           <SettingsRow
@@ -665,13 +716,15 @@ export function AgentToolsSettingsPanel() {
           servers.map((server) => (
             <ServerRow
               key={server.name}
-              server={server}
+              server={{ ...server, enabled: switching[`server:${server.name}`] ?? server.enabled }}
               status={statusByName.get(server.name)}
+              environmentId={environmentId}
               config={settings.mcpServers[server.name]}
               canWrite={canWrite}
               onEdit={() => setDialog({ mode: "edit", server })}
               onToggle={(enabled) => setServerEnabled(server.name, enabled)}
-              onCheckAgain={statusQuery.refresh}
+              onCheckAgain={() => void checkAgain(server.name)}
+              onSignedIn={statusQuery.refresh}
             />
           ))
         )}
@@ -722,7 +775,7 @@ export function AgentToolsSettingsPanel() {
           ) : null
         }
       >
-        {toolsPending ? (
+        {toolsPending && tools === null ? (
           <LoadingRows />
         ) : visibleSkills.length === 0 ? (
           <SettingsRow
@@ -737,7 +790,7 @@ export function AgentToolsSettingsPanel() {
           visibleSkills.map((skill) => (
             <SkillRow
               key={skill.name}
-              skill={skill}
+              skill={{ ...skill, enabled: switching[`skill:${skill.name}`] ?? skill.enabled }}
               settings={settings}
               canWrite={canWrite}
               onToggle={(enabled) => setSkillEnabled(skill, enabled)}
@@ -866,6 +919,11 @@ export function AgentToolsSettingsPanel() {
                     setRemoving(editingServer);
                     setDialog(null);
                   }
+          }
+          onSignOut={
+            editingServer === undefined || signedInOwner === undefined
+              ? undefined
+              : () => void signOutOf(signedInOwner, editingServer.name)
           }
         />
       )}

@@ -4102,6 +4102,8 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     const sql = yield* SqlClient.SqlClient;
+    // Optional here, but a handler sees only what this layer passes on, so it is captured now.
+    const mcpOAuthClient = yield* Effect.serviceOption(McpOAuthClient.McpOAuthClient);
     const e2eeEnvironmentId = yield* Effect.flatMap(
       ServerEnvironment.ServerEnvironmentIdentity,
       (identity) => identity.getEnvironmentId,
@@ -4225,6 +4227,12 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
+              Layer.provide(
+                Option.match(mcpOAuthClient, {
+                  onNone: () => Layer.empty,
+                  onSome: (client) => Layer.succeed(McpOAuthClient.McpOAuthClient, client),
+                }),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

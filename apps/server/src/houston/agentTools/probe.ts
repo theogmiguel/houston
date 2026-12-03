@@ -195,6 +195,32 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
   const fingerprintOf = (entry: McpServerConfig) =>
     JSON.stringify({ enabled: entry.enabled, transport: entry.transport });
 
+  /**
+   * A server Houston signs in to answers differently once signed in or out without any
+   * settings change, so its sign-in state is part of the key; reading it touches no network.
+   */
+  const cacheKeyOf = Effect.fn("AgentTools.cacheKeyOf")(function* (
+    name: string,
+    entry: McpServerConfig,
+    owner: string,
+  ) {
+    const fingerprint = fingerprintOf(entry);
+    const oauth = dependencies.oauth;
+    if (
+      oauth === undefined ||
+      entry.transport.type !== "http" ||
+      entry.transport.oauth !== true ||
+      hasAuthorizationHeader(entry.transport)
+    ) {
+      return fingerprint;
+    }
+    const status = yield* oauth.status({ owner, server: name }).pipe(Effect.option);
+    if (Option.isNone(status)) return `${fingerprint}\0unknown`;
+    // A new sign-in replaces tokens the server rejected without leaving the signed-in state.
+    const signedInAt = status.value.state === "signed-in" ? (status.value.signedInAt ?? "") : "";
+    return `${fingerprint}\0${status.value.state}\0${signedInAt}`;
+  });
+
   const probeStdio = Effect.fn("AgentTools.probeStdio")(function* (
     transport: Extract<McpServerTransport, { readonly type: "stdio" }>,
   ) {
@@ -353,12 +379,10 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
       const effective = resolveProjectSettings(settings, projectId ?? null).settings;
       const entry = effective.mcpServers[name];
       if (entry === undefined) return unknownServerResult(name, settings, projectId ?? null);
-      const result = yield* runProbe(
-        name,
-        entry,
-        ownerOf(settings, projectId ?? null, name) ?? MCP_UPSTREAM_ENVIRONMENT_OWNER,
-      );
-      cache.set(fingerprintOf(entry), result);
+      const owner = ownerOf(settings, projectId ?? null, name) ?? MCP_UPSTREAM_ENVIRONMENT_OWNER;
+      const key = yield* cacheKeyOf(name, entry, owner);
+      const result = yield* runProbe(name, entry, owner);
+      cache.set(key, result);
       return result;
     }),
     status: Effect.fn("AgentTools.status")(function* ({
@@ -384,15 +408,12 @@ export function makeAgentToolsProbe(dependencies: AgentToolsProbeDependencies): 
         }): Effect.Effect<HoustonAgentToolsServerStatus, ServerSettingsError> =>
           entry.enabled
             ? Effect.gen(function* () {
-                const fingerprint = fingerprintOf(entry);
-                const cached = cache.get(fingerprint);
+                const probeOwner = owner ?? MCP_UPSTREAM_ENVIRONMENT_OWNER;
+                const key = yield* cacheKeyOf(name, entry, probeOwner);
+                const cached = cache.get(key);
                 if (cached !== undefined) return statusOf(name, entry, cached, owner);
-                const result = yield* runProbe(
-                  name,
-                  entry,
-                  owner ?? MCP_UPSTREAM_ENVIRONMENT_OWNER,
-                );
-                cache.set(fingerprint, result);
+                const result = yield* runProbe(name, entry, probeOwner);
+                cache.set(key, result);
                 return statusOf(name, entry, result, owner);
               })
             : Effect.succeed({

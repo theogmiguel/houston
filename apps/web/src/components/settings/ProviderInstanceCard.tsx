@@ -71,6 +71,7 @@ import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
+import { Text } from "../ui/text";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
@@ -726,7 +727,6 @@ interface ProviderInstanceCardProps {
   readonly driverOption: ProviderClientDefinition | undefined;
   readonly liveProvider: ServerProvider | undefined;
   readonly mode: "list" | "editor";
-  readonly selected?: boolean | undefined;
   readonly onSelect?: (() => void) | undefined;
   readonly readOnly?: boolean | undefined;
   readonly canWriteSettings?: boolean;
@@ -774,13 +774,15 @@ const NO_CUSTOM_MODELS: ReadonlyArray<CustomModelDefinition> = [];
 
 /** Unknown drivers stay read-only to preserve fork config. projectOverride switches affect only the
  * project, not instance.enabled. */
+// Read-only sections keep their titles legible and dim only the controls they lock.
+const READ_ONLY_CONTROLS_CLASS_NAME = "select-none [&_[data-slot=settings-row-control]]:opacity-50";
+
 export function ProviderInstanceCard({
   instanceId,
   instance,
   driverOption,
   liveProvider,
   mode,
-  selected = false,
   onSelect,
   readOnly = false,
   canWriteSettings = true,
@@ -962,31 +964,26 @@ export function ProviderInstanceCard({
     updateEnvironment(providerEnvironmentWithoutNames(instance.environment, new Set([field.name])));
   };
 
+  const usesRegistryIcon = readConfigString(instance.config, "source") !== "local";
+  const acpRegistryAgentId = usesRegistryIcon
+    ? (readConfigString(instance.config, "agentId") ?? undefined)
+    : undefined;
+  const acpRegistryIconUrl = usesRegistryIcon
+    ? (readConfigString(instance.config, "registryIconUrl") ?? undefined)
+    : undefined;
   const titleIconNode = (
     <ProviderInstanceIcon
       driverKind={driverKind ?? instance.driver}
       displayName={displayName}
       accentColor={accentColor}
-      acpRegistryAgentId={
-        readConfigString(instance.config, "source") === "local"
-          ? undefined
-          : (readConfigString(instance.config, "agentId") ?? undefined)
-      }
-      acpRegistryIconUrl={
-        readConfigString(instance.config, "source") === "local"
-          ? undefined
-          : (readConfigString(instance.config, "registryIconUrl") ?? undefined)
-      }
+      acpRegistryAgentId={acpRegistryAgentId}
+      acpRegistryIconUrl={acpRegistryIconUrl}
       showBadge={Boolean(accentColor)}
       className="size-5"
       iconClassName="size-4 text-foreground/80"
       badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
     />
   );
-
-  const titleTailNode = headerAction ? (
-    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">{headerAction}</span>
-  ) : null;
 
   const versionCodeNode = versionLabel ? (
     <code className="text-xs text-muted-foreground">{versionLabel}</code>
@@ -1005,24 +1002,22 @@ export function ProviderInstanceCard({
         ? "Unsupported"
         : "Limited support"
     : summary.detail;
+  const inlineStatusDotNode = statusDotNode ? (
+    <span className="me-1.5 inline-flex align-middle">{statusDotNode}</span>
+  ) : null;
   const editorStatusNode =
     isAuthenticated && authEmail ? (
       <>
-        {needsAttention ? statusDotNode : null}
-        <span>Authenticated as</span>
-        <ProviderAuthEmail email={authEmail} />
-        {authLabel ? <span>· {authLabel}</span> : null}
-        {inlineStatusDetail ? (
-          <span className="min-w-0 [overflow-wrap:anywhere]">· {inlineStatusDetail}</span>
-        ) : null}
+        {inlineStatusDotNode}
+        Authenticated as <ProviderAuthEmail email={authEmail} />
+        {authLabel ? ` · ${authLabel}` : null}
+        {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
       </>
     ) : (
       <>
-        {statusDotNode}
-        <span>{summary.headline}</span>
-        {inlineStatusDetail ? (
-          <span className="min-w-0 [overflow-wrap:anywhere]">· {inlineStatusDetail}</span>
-        ) : null}
+        {inlineStatusDotNode}
+        {summary.headline}
+        {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
       </>
     );
   const versionAdvisoryNode = versionAdvisory ? (
@@ -1139,27 +1134,54 @@ export function ProviderInstanceCard({
     </Popover>
   ) : null;
 
+  const enablementControl = (
+    <span className="flex h-5 shrink-0 items-center gap-1">
+      {projectOverride?.value !== undefined ? (
+        <span className="flex items-center">
+          <ProjectOverrideInheritance
+            projectEnabled={projectOverride.value}
+            deviceEnabled={resolveProviderInstanceEnabled(instance)}
+          />
+          <SettingResetButton
+            label={`${displayName} enablement`}
+            tooltip="Reset to the device setting"
+            disabled={readOnly || !canWriteSettings}
+            onClick={projectOverride.onReset}
+          />
+        </span>
+      ) : null}
+      {/* The policy refuses switching it on; switching it off stays the user's call. */}
+      <ManagedControl reason={enabled ? undefined : managedDriverReason}>
+        <Switch
+          checked={enabled}
+          disabled={readOnly || (projectOverride !== undefined && !canWriteSettings)}
+          onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
+          aria-label={`Enable ${displayName}`}
+        />
+      </ManagedControl>
+    </span>
+  );
+
   if (mode === "list") {
     return (
       <div
         data-slot="settings-row"
         className={cn(
           "group flex min-h-18 items-center gap-3 px-4 py-3 transition-colors",
-          selected ? "bg-foreground/[0.06]" : "hover:bg-muted/25",
+          "hover:bg-muted/25",
         )}
       >
         <div
           className={cn(
             "pointer-events-none relative flex min-w-0 flex-1 items-start gap-3 rounded-md text-left transition-opacity",
-            !enabled && !selected && "opacity-60 group-hover:opacity-100",
+            !enabled && "opacity-60 group-hover:opacity-100",
           )}
         >
           <button
             type="button"
             className="pointer-events-auto absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             onClick={onSelect}
-            aria-label={`Select ${displayName}`}
-            aria-pressed={selected}
+            aria-label={`Open ${displayName} settings`}
           />
           {titleIconNode}
           <span className="min-w-0 flex-1">
@@ -1196,29 +1218,7 @@ export function ProviderInstanceCard({
           </span>
         </div>
         <span className="flex h-5 shrink-0 items-center gap-1">
-          {projectOverride?.value !== undefined ? (
-            <span className="flex items-center">
-              <ProjectOverrideInheritance
-                projectEnabled={projectOverride.value}
-                deviceEnabled={resolveProviderInstanceEnabled(instance)}
-              />
-              <SettingResetButton
-                label={`${displayName} enablement`}
-                tooltip="Reset to the device setting"
-                disabled={readOnly || !canWriteSettings}
-                onClick={projectOverride.onReset}
-              />
-            </span>
-          ) : null}
-          {/* The policy refuses switching it on; switching it off stays the user's call. */}
-          <ManagedControl reason={enabled ? undefined : managedDriverReason}>
-            <Switch
-              checked={enabled}
-              disabled={readOnly || (projectOverride !== undefined && !canWriteSettings)}
-              onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
-              aria-label={`Enable ${displayName}`}
-            />
-          </ManagedControl>
+          {enablementControl}
           {onSelect ? (
             <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/70" />
           ) : null}
@@ -1242,17 +1242,18 @@ export function ProviderInstanceCard({
         // Empty, it would still add a flex gap and pull the version off the column edge.
         className={cn("inline-flex items-center gap-1 empty:hidden", readOnly && "opacity-50")}
       >
-        {titleTailNode}
+        {headerAction}
         {onDelete ? (
           <Button
             type="button"
-            size="icon-xs"
+            size="xs"
             variant="ghost-destructive"
             disabled={readOnly}
             onClick={onDelete}
             aria-label={`Delete instance ${instanceId}`}
           >
             <Trash2Icon />
+            Delete
           </Button>
         ) : null}
       </span>
@@ -1265,7 +1266,7 @@ export function ProviderInstanceCard({
       <ProviderStatusDiagnostic detail={statusDiagnostic}>
         <div
           tabIndex={statusDiagnostic ? 0 : undefined}
-          className="flex min-w-0 flex-wrap items-baseline gap-x-1.5"
+          className="min-w-0 [overflow-wrap:anywhere]"
         >
           {editorStatusNode}
         </div>
@@ -1320,8 +1321,34 @@ export function ProviderInstanceCard({
 
   return (
     <>
-      <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
-        <SettingsRow title="Status" status={statusContent} />
+      {/* Narrow, the actions take their own line under the name instead of squeezing it. */}
+      <header className="@container/provider-header flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
+        <ProviderInstanceIcon
+          driverKind={driverKind ?? instance.driver}
+          displayName={displayName}
+          accentColor={accentColor}
+          acpRegistryAgentId={acpRegistryAgentId}
+          acpRegistryIconUrl={acpRegistryIconUrl}
+          showBadge={Boolean(accentColor)}
+          className="size-9 shrink-0"
+          iconClassName="size-7 text-foreground/80"
+          badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3.5 min-w-3.5 px-0.5 text-4xs"
+        />
+        <div className="min-w-0 flex-1">
+          <Text as="h2" variant="title" weight="semibold" truncate>
+            {displayName}
+          </Text>
+          <Text as="div" variant="callout" tone="muted" className="mt-1">
+            {statusContent}
+          </Text>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 pt-1 @max-[30rem]/provider-header:basis-full @max-[30rem]/provider-header:ps-12 @max-[30rem]/provider-header:pt-0">
+          {editorHeaderAction}
+          {enablementControl}
+        </div>
+      </header>
+
+      <SettingsSection title="General">
         <SettingsRow
           title="Display name"
           control={
@@ -1329,16 +1356,10 @@ export function ProviderInstanceCard({
               inert={readOnly}
               aria-disabled={readOnly || undefined}
               className={cn(
-                "flex w-full min-w-0 items-center justify-end gap-2 @min-[32rem]/settings-row:w-auto",
+                "flex w-full min-w-0 items-center justify-end @min-[32rem]/settings-row:w-auto",
                 readOnly && "opacity-50 select-none",
               )}
             >
-              <ProviderAccentColorPicker
-                layout="inline"
-                displayName={displayName}
-                value={accentColor}
-                onCommit={updateAccentColor}
-              />
               <DraftInput
                 id={`provider-instance-${instanceId}-display-name`}
                 size="compact"
@@ -1347,6 +1368,24 @@ export function ProviderInstanceCard({
                 onCommit={updateDisplayName}
                 placeholder={driverOption?.label ?? "Instance label"}
                 spellCheck={false}
+              />
+            </div>
+          }
+        />
+        <SettingsRow
+          title="Accent color"
+          description="Marks this instance's icon so it stands apart from other instances."
+          control={
+            <div
+              inert={readOnly}
+              aria-disabled={readOnly || undefined}
+              className={readOnly ? "opacity-50 select-none" : undefined}
+            >
+              <ProviderAccentColorPicker
+                layout="inline"
+                displayName={displayName}
+                value={accentColor}
+                onCommit={updateAccentColor}
               />
             </div>
           }
@@ -1374,13 +1413,13 @@ export function ProviderInstanceCard({
       </SettingsSection>
 
       {setup || environmentFields.length > 0 ? (
-        <SettingsSection title="Setup">
+        <SettingsSection title="Installation">
           {setup}
           {environmentFields.length > 0 ? (
             <div
               inert={readOnly}
               aria-disabled={readOnly || undefined}
-              className={readOnly ? "opacity-50 select-none" : undefined}
+              className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
             >
               {environmentFields.map((field) => (
                 <ProviderEnvironmentFieldRow
@@ -1409,12 +1448,12 @@ export function ProviderInstanceCard({
         <div
           inert={readOnly}
           aria-disabled={readOnly || undefined}
-          className={readOnly ? "opacity-50 select-none" : undefined}
+          className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
         >
           <FoldedSettingsSection
             key={instanceId}
             id={`provider-instance-${instanceId}-runtime`}
-            title="Runtime"
+            title="Configuration"
             headerPlacement="outside"
           >
             {runtime ?? runtimeFields}
@@ -1422,12 +1461,43 @@ export function ProviderInstanceCard({
         </div>
       ) : !driverOption || deriveProviderSettingsFields(driverOption).length > 0 ? (
         <SettingsSection
-          title="Runtime"
+          title="Configuration"
           inert={readOnly}
           aria-disabled={readOnly || undefined}
-          className={readOnly ? "opacity-50 select-none" : undefined}
+          className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
         >
           {runtimeFields}
+        </SettingsSection>
+      ) : null}
+
+      {driverOption !== undefined ? (
+        <SettingsSection
+          title="Models"
+          footer={
+            <Text as="p" variant="callout" tone="muted" className="mx-1 max-phone:mx-0">
+              Model preferences and custom models are saved on the selected environment and shared
+              across connected devices.
+            </Text>
+          }
+        >
+          <div className="px-4 py-3">
+            <ProviderModelsSection
+              canManageCustomModels={!readOnly}
+              canWritePreferences={canWriteSettings}
+              instanceId={instanceId}
+              driverKind={driverKind}
+              models={modelsForDisplay}
+              customModels={customModels}
+              hiddenModels={hiddenModels}
+              favoriteModels={favoriteModels}
+              modelOrder={modelOrder}
+              onChange={updateCustomModels}
+              onHiddenModelsChange={onHiddenModelsChange}
+              onFavoriteModelsChange={onFavoriteModelsChange}
+              onToggleFavorite={onToggleFavorite}
+              onModelOrderChange={onModelOrderChange}
+            />
+          </div>
         </SettingsSection>
       ) : null}
 
@@ -1435,7 +1505,7 @@ export function ProviderInstanceCard({
         title="Environment"
         inert={readOnly || instanceLocks?.wholeEnvironment}
         aria-disabled={readOnly || instanceLocks?.wholeEnvironment || undefined}
-        className={readOnly ? "opacity-50 select-none" : undefined}
+        className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
       >
         {instanceLocks?.wholeEnvironment ? (
           <ManagedNotice>{instanceLocks.reason}</ManagedNotice>
@@ -1462,33 +1532,6 @@ export function ProviderInstanceCard({
           projects={acpProjects}
           readOnly={readOnly}
         />
-      ) : null}
-
-      {driverOption !== undefined ? (
-        <SettingsSection title="Models">
-          <div className="px-3.5 py-3">
-            <p className="mb-3 text-xs text-muted-foreground">
-              Model preferences and custom models are saved on the selected environment and shared
-              across connected devices.
-            </p>
-            <ProviderModelsSection
-              canManageCustomModels={!readOnly}
-              canWritePreferences={canWriteSettings}
-              instanceId={instanceId}
-              driverKind={driverKind}
-              models={modelsForDisplay}
-              customModels={customModels}
-              hiddenModels={hiddenModels}
-              favoriteModels={favoriteModels}
-              modelOrder={modelOrder}
-              onChange={updateCustomModels}
-              onHiddenModelsChange={onHiddenModelsChange}
-              onFavoriteModelsChange={onFavoriteModelsChange}
-              onToggleFavorite={onToggleFavorite}
-              onModelOrderChange={onModelOrderChange}
-            />
-          </div>
-        </SettingsSection>
       ) : null}
     </>
   );

@@ -54,6 +54,9 @@ import * as McpProviderSessions from "@houston-app/provider-core/server/McpProvi
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as McpOAuthStorage from "../houston/mcpOAuth/storage.ts";
+import { makeMemorySecretStore } from "../houston/mcpOAuth/testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -3536,6 +3539,171 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect("ProviderSessionManagerV2 reopens an idle session whose tools or sign-ins changed", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const mcpConfigs = yield* Ref.make<
+      ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+    >([]);
+    const secrets = makeMemorySecretStore();
+    const docs = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "docs-mcp", args: [], env: [] },
+    };
+    const remote = {
+      enabled: true,
+      transport: {
+        type: "http" as const,
+        url: "https://mcp.example.test/mcp",
+        headers: [],
+        oauth: true,
+      },
+    };
+    const settingsRef = yield* Ref.make<ServerSettingsType>({
+      ...DEFAULT_SERVER_SETTINGS,
+      mcpServers: { docs, remote },
+    });
+    const layerSettings = Layer.effect(
+      ServerSettings.ServerSettingsService,
+      Effect.gen(function* () {
+        const service = yield* ServerSettings.ServerSettingsService;
+        return ServerSettings.ServerSettingsService.of({
+          ...service,
+          getSettings: Ref.get(settingsRef),
+        });
+      }),
+    ).pipe(Layer.provide(ServerSettings.layerTest()));
+
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-tools-reopen");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+      yield* open;
+      yield* open;
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+
+      yield* McpOAuthStorage.writeAccess(secrets.service, "environment", "remote", {
+        token: "signed-in-token",
+        expiresAtMs: null,
+        tokenType: "Bearer",
+        resource: remote.transport.url,
+      });
+      yield* open;
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+
+      // Signing in again over a token the server rejected keeps a token stored, so the
+      // sign-in time is what tells the two apart.
+      yield* McpOAuthStorage.writeAccess(secrets.service, "environment", "remote", {
+        token: "second-token",
+        expiresAtMs: null,
+        tokenType: "Bearer",
+        resource: remote.transport.url,
+        signedInAtMs: 1_000,
+      });
+      yield* open;
+      assert.equal((yield* Ref.get(state)).openCount, 3);
+
+      yield* Ref.set(settingsRef, {
+        ...DEFAULT_SERVER_SETTINGS,
+        mcpServers: { docs: { ...docs, enabled: false }, remote },
+      });
+      yield* open;
+      assert.equal((yield* Ref.get(state)).openCount, 4);
+      const reopened = (yield* Ref.get(mcpConfigs)).at(-1);
+      assert.deepEqual(
+        reopened?.tools?.servers.map((server) => server.name),
+        ["remote"],
+      );
+
+      yield* open;
+      assert.equal((yield* Ref.get(state)).openCount, 4);
+    });
+
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          mcpConfigs,
+          serverSettingsLayer: layerSettings,
+        }),
+      ),
+      Effect.provideService(ServerSecretStore.ServerSecretStore, secrets.service),
+    );
+  }).pipe(Effect.provideService(HostProcess.Environment, {})),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 keeps a session with background work on the tools it started with",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const docs = {
+        enabled: true,
+        transport: { type: "stdio" as const, command: "docs-mcp", args: [], env: [] },
+      };
+      const settingsRef = yield* Ref.make<ServerSettingsType>({
+        ...DEFAULT_SERVER_SETTINGS,
+        mcpServers: { docs },
+      });
+      const layerSettings = Layer.effect(
+        ServerSettings.ServerSettingsService,
+        Effect.gen(function* () {
+          const service = yield* ServerSettings.ServerSettingsService;
+          return ServerSettings.ServerSettingsService.of({
+            ...service,
+            getSettings: Ref.get(settingsRef),
+          });
+        }),
+      ).pipe(Layer.provide(ServerSettings.layerTest()));
+
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-tools-pinned");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* open;
+        yield* Ref.set(settingsRef, {
+          ...DEFAULT_SERVER_SETTINGS,
+          mcpServers: { docs: { ...docs, enabled: false } },
+        });
+        yield* open;
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+      });
+
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            serverSettingsLayer: layerSettings,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }).pipe(Effect.provideService(HostProcess.Environment, {})),
 );
 
 it.effect(

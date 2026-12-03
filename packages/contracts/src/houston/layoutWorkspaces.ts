@@ -14,8 +14,13 @@ export const HOUSTON_LAYOUT_WORKSPACE_LIMITS = {
   tabsPerPane: 50,
   /** Caps a workspace's stored size independently of how its tabs are spread over panes. */
   tabsPerWorkspace: 200,
-  /** The ids a layout mints: workspace, column, pane, tab, draft, launcher and surface. */
+  /** The ids a layout mints: workspace, column, pane, tab, draft and launcher. */
   idChars: 128,
+  /**
+   * A file surface's id is `file:` plus the file's path, which Linux caps at 4096 bytes
+   * (PATH_MAX); the remainder leaves room for the other surface kinds' prefixes.
+   */
+  surfaceIdChars: 4160,
   /** The longest href a page tab keeps; matches the usual URL length ceiling of browsers. */
   hrefChars: 2048,
 } as const;
@@ -28,6 +33,13 @@ const Id = Schema.String.check(
 // A thread id is the server's, not a layout's, and carries no bound here: a subagent's id embeds
 // its parent's percent-encoded, so it grows with every level of nesting.
 const ThreadIdText = Schema.String.check(Schema.isNonEmpty());
+
+// A surface id names what the surface shows, and a file surface's names a host path, so it is held
+// to a path's length rather than to the bound of the ids a layout mints.
+const SurfaceId = Schema.String.check(
+  Schema.isNonEmpty(),
+  Schema.isMaxLength(HOUSTON_LAYOUT_WORKSPACE_LIMITS.surfaceIdChars),
+);
 
 /** A fraction of the strip (column width) or of a column's height (pane size). */
 const Share = Schema.Number.check(
@@ -57,7 +69,7 @@ export const HOUSTON_LAYOUT_PAGES = ["pull-requests", "issues", "tasks"] as cons
 /** A thread or draft (chat), a thread's surface (surface), an empty tab (launcher) or a page. */
 export const HoustonLayoutTabContent = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("chat"), target: ChatTarget }),
-  Schema.Struct({ kind: Schema.Literal("surface"), threadRef: ThreadRef, surfaceId: Id }),
+  Schema.Struct({ kind: Schema.Literal("surface"), threadRef: ThreadRef, surfaceId: SurfaceId }),
   Schema.Struct({
     kind: Schema.Literal("launcher"),
     id: Id,

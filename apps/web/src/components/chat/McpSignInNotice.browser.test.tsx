@@ -22,6 +22,7 @@ import { MessagesTimeline } from "./MessagesTimeline";
 const state = vi.hoisted(() => ({
   start: vi.fn(),
   complete: vi.fn(),
+  oauthStatus: vi.fn(),
   openExternal: vi.fn(),
 }));
 
@@ -30,10 +31,17 @@ vi.mock("../../state/mcpSignIn", () => ({
   completeMcpSignIn: { label: "mcp-sign-in-complete" },
 }));
 
+vi.mock("../../state/mcpOAuth", () => ({
+  startMcpOAuthSignIn: { label: "mcp-oauth-start" },
+  completeMcpOAuthSignIn: { label: "mcp-oauth-complete" },
+  readMcpOAuthStatus: { label: "mcp-oauth-status" },
+}));
+
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { label: string }) => {
     if (command.label === "mcp-sign-in-start") return state.start;
     if (command.label === "mcp-sign-in-complete") return state.complete;
+    if (command.label === "mcp-oauth-status") return state.oauthStatus;
     return async () => AsyncResult.success(undefined);
   },
 }));
@@ -89,6 +97,7 @@ function noticeEntry(input: {
   readonly message?: string;
   readonly createdAt?: string;
   readonly ordinal?: number;
+  readonly oauthOwner?: string;
 }): Entry {
   const server = input.server;
   const message =
@@ -116,7 +125,14 @@ function noticeEntry(input: {
       updatedAt: DateTime.makeUnsafe(input.createdAt ?? CREATED_AT),
       type: "system_notice",
       message,
-      ...(server ? { mcpSignIn: { server } } : {}),
+      ...(server
+        ? {
+            mcpSignIn: {
+              server,
+              ...(input.oauthOwner === undefined ? {} : { oauth: { owner: input.oauthOwner } }),
+            },
+          }
+        : {}),
     },
   };
   const [entry] = deriveTimelineEntriesFromVisibleTurnItems({
@@ -156,6 +172,10 @@ function failure(error: unknown) {
 function resetState() {
   state.start.mockReset();
   state.complete.mockReset();
+  state.oauthStatus.mockReset();
+  state.oauthStatus.mockResolvedValue(
+    AsyncResult.success({ owner: "environment", server: "linear", state: "signed-out" }),
+  );
   state.openExternal.mockReset();
   state.openExternal.mockResolvedValue(true);
   state.start.mockResolvedValue(
@@ -339,5 +359,47 @@ describe("MCP sign-in notice", () => {
     });
     expect(screen.buttons("Sign in")).toHaveLength(1);
     expect(screen.text()).toContain("The sentry MCP server needs a sign-in");
+  });
+
+  it("shows a Houston sign-in made before a reload as signed in", async () => {
+    resetState();
+    state.oauthStatus.mockResolvedValue(
+      AsyncResult.success({
+        owner: "environment",
+        server: "linear",
+        state: "signed-in",
+        expiresAt: null,
+        signedInAt: SIGNED_IN_AT,
+      }),
+    );
+    await using screen = await renderTimeline([
+      noticeEntry({ id: "notice-oauth", server: "linear", oauthOwner: "environment" }),
+    ]);
+
+    await vi.waitFor(() => {
+      expect(screen.text()).toMatch(/linear\s+signed in/);
+    });
+    expect(screen.buttons("Sign in")).toHaveLength(0);
+  });
+
+  it("asks again when the Houston sign-in is older than the notice", async () => {
+    resetState();
+    state.oauthStatus.mockResolvedValue(
+      AsyncResult.success({
+        owner: "environment",
+        server: "linear",
+        state: "signed-in",
+        expiresAt: null,
+        signedInAt: "2026-03-17T19:00:00.000Z",
+      }),
+    );
+    await using screen = await renderTimeline([
+      noticeEntry({ id: "notice-oauth-new", server: "linear", oauthOwner: "environment" }),
+    ]);
+
+    await vi.waitFor(() => {
+      expect(state.oauthStatus).toHaveBeenCalled();
+    });
+    expect(screen.buttons("Sign in")).toHaveLength(1);
   });
 });

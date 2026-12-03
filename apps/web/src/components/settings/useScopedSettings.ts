@@ -51,7 +51,8 @@ export function useScopedSettingSource(keys: readonly (keyof ServerSettings)[]) 
 
 function useRunScopedPlan() {
   const persistServer = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
-  return (plan: ReturnType<typeof planScopedSettingsPatch>, onFailed?: () => void) => {
+  return (plan: ReturnType<typeof planScopedSettingsPatch>, options?: ScopedWriteOptions) => {
+    const onFailed = options?.onFailed;
     if (plan.unavailableReason) {
       toastManager.add({
         type: "warning",
@@ -59,6 +60,7 @@ function useRunScopedPlan() {
         description: plan.unavailableReason,
       });
       onFailed?.();
+      options?.onSettled?.();
       return;
     }
     void persistScopedSettingsPatch(
@@ -80,6 +82,7 @@ function useRunScopedPlan() {
       },
       persistClientSettingsPatch,
     ).then(({ failedEnvironments, savedEnvironments, savedEnvironmentCount }) => {
+      options?.onSettled?.();
       if (failedEnvironments.length === 0) return;
       onFailed?.();
       toastManager.add({
@@ -99,12 +102,18 @@ function useRunScopedPlan() {
   };
 }
 
+interface ScopedWriteOptions {
+  /** Runs when any target rejects or drops the patch, so a draft can fall back. */
+  readonly onFailed?: () => void;
+  /** Runs once every target answered, so a view that reads the saved value can read it again. */
+  readonly onSettled?: () => void;
+}
+
 export function useUpdateScopedSettings() {
   const { scope, environments } = useSettingsScope();
   const run = useRunScopedPlan();
-  /** `onFailed` runs when any target rejects or drops the patch, so a draft can fall back. */
-  return (patch: ScopedSettingsPatch, options?: { readonly onFailed?: () => void }) =>
-    run(planScopedSettingsPatch(scope, environments, patch), options?.onFailed);
+  return (patch: ScopedSettingsPatch, options?: ScopedWriteOptions) =>
+    run(planScopedSettingsPatch(scope, environments, patch), options);
 }
 
 export function useClearScopedSettings() {
@@ -135,9 +144,10 @@ export function useProjectToolOverrideWrite() {
   return (
     key: ProjectToolOverrideKey,
     update: (current: Record<string, unknown>) => Record<string, unknown> | null,
+    options?: ScopedWriteOptions,
   ) => {
     if (context === null) return;
-    run(planProjectToolOverridePatch(context.scope, context.environments, key, update));
+    run(planProjectToolOverridePatch(context.scope, context.environments, key, update), options);
   };
 }
 
