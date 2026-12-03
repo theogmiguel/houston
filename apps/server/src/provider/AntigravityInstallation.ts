@@ -811,7 +811,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         ) {
           return yield* installationError(
             "verify",
-            `The downloaded runtime identified as ${JSON.stringify(initialized.agentInfo?.name ?? null)} ${JSON.stringify(reportedVersion ?? null)}; expected "Antigravity ACP Server" ${expectedVersion} with session resume, sign-out and Google sign-in.`,
+            `The downloaded runtime identified as "${initialized.agentInfo?.name ?? "no name"}" ${reportedVersion ?? "with no version"}; expected "Antigravity ACP Server" ${expectedVersion} with session resume, sign-out and Google sign-in.`,
           );
         }
       },
