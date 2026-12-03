@@ -1753,7 +1753,7 @@ describe("OpenCodeAdapterV2", () => {
         threadId: harness.threadId,
         runId: harness.runId,
         providerThread: harness.providerThread,
-        providerTurnId: snapshot.providerTurns.at(-1)!.id,
+        providerTurnId: snapshot.providerTurns!.at(-1)!.id,
         message: {
           messageId: MessageId.make("message-opencode-steer-agent"),
           text: "also cover the README",
@@ -1982,8 +1982,8 @@ describe("OpenCodeAdapterV2", () => {
       yield* Effect.promise(() => statusCalled.promise);
 
       const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
-      assert.equal(snapshot.providerTurns.at(-1)?.status, "running");
-      const activeTurn = snapshot.providerTurns.at(-1)!;
+      assert.equal(snapshot.providerTurns!.at(-1)?.status, "running");
+      const activeTurn = snapshot.providerTurns!.at(-1)!;
       const steer = yield* runtime
         .steerTurn({
           threadId,
@@ -2090,7 +2090,7 @@ describe("OpenCodeAdapterV2", () => {
         }),
       );
       const interrupted = yield* runtime.readThreadSnapshot({ providerThread });
-      assert.equal(interrupted.providerTurns.at(-1)?.status, "interrupted");
+      assert.equal(interrupted.providerTurns!.at(-1)?.status, "interrupted");
     }).pipe(
       Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)),
       Effect.scoped,
@@ -2140,7 +2140,7 @@ describe("OpenCodeAdapterV2", () => {
       const snapshot = yield* harness.runtime.readThreadSnapshot({
         providerThread: harness.providerThread,
       });
-      const turn = snapshot.providerTurns.at(-1)!;
+      const turn = snapshot.providerTurns!.at(-1)!;
       const steer = yield* harness.runtime
         .steerTurn({
           threadId: harness.threadId,
@@ -2181,7 +2181,7 @@ describe("OpenCodeAdapterV2", () => {
       const stopped = yield* harness.runtime.readThreadSnapshot({
         providerThread: harness.providerThread,
       });
-      assert.equal(stopped.providerTurns.at(-1)?.status, "interrupted");
+      assert.equal(stopped.providerTurns!.at(-1)?.status, "interrupted");
     }).pipe(
       Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)),
       Effect.scoped,
@@ -2319,7 +2319,7 @@ describe("OpenCodeAdapterV2", () => {
 
       yield* Effect.promise(() => promptStarted.promise);
       const running = yield* runtime.readThreadSnapshot({ providerThread });
-      const activeTurn = running.providerTurns.at(-1)!;
+      const activeTurn = running.providerTurns!.at(-1)!;
       const interrupt = yield* runtime
         .interruptTurn({ providerThread, providerTurnId: activeTurn.id })
         .pipe(Effect.forkScoped);
