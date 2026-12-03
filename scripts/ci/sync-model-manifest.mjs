@@ -20,7 +20,7 @@ const SHA = /^[0-9a-f]{40}$/;
 export const HELD_COMPATIBILITY = new Map([
   [
     "antigravity",
-    "Houston installs and launches the pinned ACP server from antigravityRelease.ts; upstream's 1.5 ranges need the native `agy acp` CLI launch (pingdotgg/t3code#35409), which Houston has not ported.",
+    "Houston splits these ranges at its own release that moved to the `agy acp` CLI launch (after 0.22.3); upstream's split at its 0.1.10 does not map onto Houston versions, so port upstream's agy ranges into the later entry by hand.",
   ],
 ]);
 
@@ -122,8 +122,8 @@ function driverSpanIndexes(text, spans, driver) {
 /**
  * Renames keys in the upstream text rather than re-serialising the object, so the
  * formatter's layout survives and the pull request diff shows only real changes. Each held
- * driver's upstream entries, however many, become Houston's one entry from `currentText`,
- * the committed file, at the position of upstream's first.
+ * driver's upstream entries, however many, become Houston's entries for it from
+ * `currentText`, the committed file, in their order and at the position of upstream's first.
  */
 export function translateUpstreamText(text, currentText) {
   const translated = translateUpstreamManifest(JSON.parse(text));
@@ -133,9 +133,9 @@ export function translateUpstreamText(text, currentText) {
   for (const driver of currentText === undefined ? [] : HELD_COMPATIBILITY.keys()) {
     const currentSpans = compatibilitySpans(currentText);
     const heldIndexes = driverSpanIndexes(currentText, currentSpans, driver);
-    if (heldIndexes.length !== 1) {
+    if (heldIndexes.length === 0) {
       throw new Error(
-        `Houston manifest has ${heldIndexes.length} compatibility entries for held driver "${driver}"; expected exactly 1`,
+        `Houston manifest has 0 compatibility entries for held driver "${driver}"; expected at least 1`,
       );
     }
     const spans = compatibilitySpans(output);
@@ -145,8 +145,13 @@ export function translateUpstreamText(text, currentText) {
         `Upstream manifest has 0 compatibility entries for held driver "${driver}"; expected at least 1`,
       );
     }
-    const [heldStart, heldEnd] = currentSpans[heldIndexes[0]];
-    const held = currentText.slice(heldStart, heldEnd);
+    const heldEntries = heldIndexes.map((index) => currentText.slice(...currentSpans[index]));
+    // The formatter puts the same separator between every pair of entries.
+    const separator =
+      currentSpans.length > 1
+        ? currentText.slice(currentSpans[0][1], currentSpans[1][0])
+        : ",\n    ";
+    const held = heldEntries.join(separator);
     // Later entries go first, each with the separator before it, so earlier offsets stay valid.
     for (const index of indexes.slice(1).toReversed()) {
       output = `${output.slice(0, spans[index - 1][1])}${output.slice(spans[index][1])}`;
@@ -155,7 +160,11 @@ export function translateUpstreamText(text, currentText) {
     output = `${output.slice(0, start)}${held}${output.slice(end)}`;
     const first = expected.compatibility.findIndex((entry) => entry.driver === driver);
     expected.compatibility = expected.compatibility.flatMap((entry, index) =>
-      index === first ? [JSON.parse(held)] : entry.driver === driver ? [] : [entry],
+      index === first
+        ? heldEntries.map((entry) => JSON.parse(entry))
+        : entry.driver === driver
+          ? []
+          : [entry],
     );
   }
   if (JSON.stringify(JSON.parse(output)) !== JSON.stringify(expected)) {

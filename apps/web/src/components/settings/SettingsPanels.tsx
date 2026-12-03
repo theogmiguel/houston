@@ -1405,7 +1405,7 @@ export function HoldUnlimitedThreadsRow() {
     <SettingsRow
       serverScoped
       {...searchableSetting("hold-unlimited-threads")}
-      description="Hold automatic turns and new sub-agents on every thread of a provider instance inside a known limit window. Antigravity reports no limit windows, so its threads are not held this way."
+      description="Hold automatic turns and new sub-agents on every thread of a provider instance inside a known limit window. Antigravity is held only with a Google sign-in on 1.5.22 or newer."
       settingKeys={["holdUnlimitedThreads"]}
       resetAction={
         settings.holdUnlimitedThreads !== DEFAULT_UNIFIED_SETTINGS.holdUnlimitedThreads ? (

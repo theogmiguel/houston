@@ -674,7 +674,8 @@ const resolveCommandPathForPlatform = Effect.fn("shell.resolveCommandPathForPlat
   const pathEntries: string[] = [];
   const seenPathEntries = new Set<string>();
   for (const entry of pathValue.split(pathDelimiterForPlatform(platform))) {
-    const pathEntry = stripWrappingQuotes(entry.trim());
+    // Only Windows quotes PATH entries; a POSIX directory name may end in a space or quote.
+    const pathEntry = platform === "win32" ? stripWrappingQuotes(entry.trim()) : entry;
     if (pathEntry.length === 0 || seenPathEntries.has(pathEntry)) continue;
 
     seenPathEntries.add(pathEntry);

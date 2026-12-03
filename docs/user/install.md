@@ -77,9 +77,10 @@ address is sent only to the server that runs the thread, which validates it and 
 agent's own local sign-in listener. Houston keeps no copy; a rejected address stays in the field
 and is never repeated in the error or logged.
 
-Antigravity is reached only through its ACP runtime, where Houston identifies itself as
-Houston. The runtime Houston installs offers Claude and GPT models only to editors Google
-allowlists, so Houston lists the Gemini models it offers.
+Antigravity is reached only through its `agy` CLI, as an ACP runtime where Houston identifies
+itself as Houston, and through `agy usage` for limits. The runtime Houston installs offers
+Claude and GPT models only to editors Google allowlists, so Houston lists the Gemini models it
+offers.
 
 ## First run
 

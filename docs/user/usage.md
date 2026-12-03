@@ -52,9 +52,10 @@ applies to both cache lifetimes.
 reset time and whether you are ahead of, on or under pace. It also shows shared or external
 usage, such as ChatGPT shared usage, when the provider exposes it. A provider that reports
 no limits is named in a line under the windows rather than shown as unlimited, and an account
-whose limits could not be read is named with the reason. Antigravity reports no limits through
-its ACP runtime; Houston does not use your Google sign-in outside it. Its tokens and cost
-still come from Antigravity's local history.
+whose limits could not be read is named with the reason. Antigravity shows limits for a Google
+browser sign-in on Antigravity 1.5.22 or newer, read by running its own `agy usage` command with
+that instance's sign-in; older runtimes and other sign-in methods are named with the reason. Its
+tokens and cost still come from Antigravity's local history.
 
 Each account of a provider is listed with its own plan. Claude shows the session window, the
 weekly window for all models and a weekly window for each model with its own limit. A window
@@ -102,7 +103,7 @@ order; a limit failure waits and retries. A hold with no reported reset is marke
 three failed tests or 15 minutes past its next test release; a hold with a reset time ends at
 that reset. The state survives a server restart. Providers that report
 no limit windows cannot be held this way and are named in the setting's description; Antigravity
-is one. One provider account used from two channels, or from the Windows Subsystem for Linux
+is held only while it reports limits. One provider account used from two channels, or from the Windows Subsystem for Linux
 backend, is tracked separately by each server, so a limit seen in one is not known to the other.
 
 ## Load

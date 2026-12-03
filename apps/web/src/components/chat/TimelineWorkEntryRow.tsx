@@ -304,8 +304,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     );
   }
   if (failureItem?.type === "error" && failureItem.status === "failed") {
-    // The composer-slot card carries this failure; the timeline repeats it only once dismissed.
-    if (cardShowsFailure) return null;
+    const verificationUrl = failureItem.failure.verificationUrl;
+    // The composer-slot card carries this failure; the timeline repeats it only once dismissed,
+    // unless the row carries the account verification link the card lacks.
+    if (cardShowsFailure && verificationUrl === undefined) return null;
     const warning = failureItem.failure.class === "usage_limit";
     const resetAt = failureItem.failure.resetAt;
     const resetTime = resetAt ? formatUpcomingTimestamp(resetAt, timestampFormat) : null;
@@ -351,6 +353,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <p className="whitespace-pre-wrap wrap-anywhere text-callout text-(--t2)">
               {failureItem.failure.message}
             </p>
+          ) : null}
+          {verificationUrl !== undefined ? (
+            <div className="pt-1">
+              <Button
+                size="xs"
+                variant="outline"
+                render={<a href={verificationUrl} target="_blank" rel="noopener noreferrer" />}
+              >
+                {t("Verify Google account")}
+                <ExternalLinkIcon aria-hidden />
+              </Button>
+            </div>
           ) : null}
         </div>
         {retryRunId !== null && onRetryWorkspacePreparation ? (
