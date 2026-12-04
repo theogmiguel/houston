@@ -709,8 +709,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(HoustonProjectRepositoriesSweep.sweep),
   Layer.effectDiscard(HoustonNativeSessionHistory.startNativeSessionBackfill),
   HoustonLayoutWorkspaces.layer,
-  // Model servers registered in Settings: periodic probes, discovery and the image check.
-  layerInferenceServices,
+  // A linked instance re-discovers when what its model server offers changes.
+  InferenceGatewayAccess.layerRefreshLinkedInstances,
   // The gateway's own accounting and stops; the queue layers sit with the route below.
   Layer.mergeAll(InferenceRequests.layer, InferenceStops.layer),
   Layer.effectDiscard(
@@ -783,6 +783,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
     Layer.provideMerge(ProviderRegistry.layer),
     Layer.provideMerge(ProviderInstanceRegistryHydration.layer),
+    // Model servers registered in Settings: periodic probes, discovery, the image check and the
+    // gateway access the provider drivers above resolve their linked server through. The secrets
+    // layer is the same one provided above, so both share one instance.
+    Layer.provideMerge(layerInferenceServices.pipe(Layer.provide(layerHoustonSecrets))),
     // Provider hydration builds the Claude runner, which reports agents to the same scanner the
     // terminal and preview layers share.
     Layer.provideMerge(layerPortScanner),

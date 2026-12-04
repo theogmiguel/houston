@@ -30,6 +30,7 @@ import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestra
 import * as AcpRegistrySupport from "@houston-app/provider-acp-registry/server/AcpRegistrySupport";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import type * as ProviderHost from "@houston-app/provider-core/server/ProviderHost";
+import * as InferenceGateway from "@houston-app/provider-core/server/inferenceGateway";
 import type * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import type * as PortScanner from "../preview/PortScanner.ts";
@@ -49,7 +50,10 @@ type ProviderInstanceRegistryHydrationEnv =
   // Secret provider reads.
   | SecureRandom.SecureRandom
   // The Claude runner counts its CLIs as running agents for port discovery.
-  | PortScanner.PortDiscovery;
+  | PortScanner.PortDiscovery
+  // Drivers look the gateway up optionally, so only this requirement makes the server provide it
+  // beneath the registry; without it an instance linked to a model server runs unmanaged.
+  | InferenceGateway.InferenceGatewayAccess;
 
 export const deriveProviderInstanceConfigMap = (
   settings: ServerSettings,
@@ -186,6 +190,7 @@ export const layer: Layer.Layer<
 > = Layer.unwrap(
   Effect.gen(function* () {
     const serverSettings = yield* Settings.ServerSettingsService;
+    const inferenceGatewayAccess = yield* InferenceGateway.InferenceGatewayAccess;
     yield* seedDevReplayInstance().pipe(
       Effect.catchCause((cause) => Effect.logWarning("Dev replay agent unavailable", cause)),
     );
@@ -220,6 +225,7 @@ export const layer: Layer.Layer<
       Layer.provide(ProviderHostLive.layer),
       Layer.provide(Layer.succeed(HostProcess.Environment, hostEnvironment)),
       Layer.provide(SecretResolver.layer),
+      Layer.provide(Layer.succeed(InferenceGateway.InferenceGatewayAccess, inferenceGatewayAccess)),
     );
 
     return layerSettingsWatcher(settingsChanges, initialSettings).pipe(
