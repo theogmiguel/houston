@@ -595,6 +595,7 @@ const controlledBody = (init: ResponseInit = {}) => {
 
 interface LifecycleOptions {
   readonly fallback?: boolean;
+  readonly firstContentTimeoutMinutes?: number;
   readonly snapshots?: ReadonlyArray<InferenceServerSnapshot>;
 }
 
@@ -646,6 +647,9 @@ const makeLifecycle = Effect.fnUntraced(function* (options: LifecycleOptions = {
     baseUrl: "http://rtx.test/v1",
     enabled: true,
     ...(options.fallback === true ? { fallbackServerId: spark } : {}),
+    ...(options.firstContentTimeoutMinutes === undefined
+      ? {}
+      : { watchdog: { firstContentTimeoutMinutes: options.firstContentTimeoutMinutes } }),
   };
   const secrets = HoustonSecrets.makeMemory();
   secrets.entries.set("houston-inference-server-rtx", "rtx-key");
@@ -769,6 +773,23 @@ it.effect("stops a server that holds back its headers past the first-content lim
     yield* Deferred.succeed(gate, undefined);
     const { handler } = yield* start();
     const exchange = yield* Queue.take(exchanges);
+    yield* TestClock.adjust("5 minutes");
+    expect((yield* Fiber.join(handler)).status).toBe(504);
+    yield* Deferred.await(exchange.aborted);
+    expect(yield* settledOnce()).toMatchObject({ status: "failed", failureCause: "watchdog-idle" });
+  }),
+);
+
+it.effect("waits as long as a server's own first-content limit before stopping it", () =>
+  Effect.gen(function* () {
+    const { start, exchanges, gate, settledOnce } = yield* makeLifecycle({
+      firstContentTimeoutMinutes: 15,
+    });
+    yield* Deferred.succeed(gate, undefined);
+    const { handler } = yield* start();
+    const exchange = yield* Queue.take(exchanges);
+    yield* TestClock.adjust("10 minutes");
+    expect(handler.pollUnsafe()).toBeUndefined();
     yield* TestClock.adjust("5 minutes");
     expect((yield* Fiber.join(handler)).status).toBe(504);
     yield* Deferred.await(exchange.aborted);

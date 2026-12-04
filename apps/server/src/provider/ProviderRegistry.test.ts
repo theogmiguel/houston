@@ -57,6 +57,7 @@ import * as McpProviderSessions from "@houston-app/provider-core/server/McpProvi
 import * as OpenCodeRuntime from "@houston-app/provider-opencode/server/OpenCodeRuntime";
 import * as OpenCodeServerLedger from "@houston-app/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderEventLoggers from "@houston-app/provider-core/server/ProviderEventLoggers";
+import * as InferenceGateway from "@houston-app/provider-core/server/inferenceGateway";
 import * as ProviderInstanceRegistryHydration from "./ProviderInstanceRegistryHydration.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerConfig from "../config.ts";
@@ -119,6 +120,18 @@ const layerTestHttpClient = Layer.succeed(
     Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }))),
   ),
 ).pipe(Layer.provideMerge(ModelManifest.layerTest));
+
+/** The gateway access with no instance linked; `resolve` overrides what a link resolves to. */
+const layerInferenceGatewayAccess = (
+  resolve: InferenceGateway.InferenceGatewayAccess["Service"]["resolve"] = () => Effect.undefined,
+) =>
+  Layer.succeed(InferenceGateway.InferenceGatewayAccess, {
+    resolve,
+    managedServer: () => Effect.undefined,
+    backgroundCredential: () => Effect.undefined,
+    instanceCredential: () => Effect.undefined,
+    attributeSessions: () => Effect.void,
+  });
 
 const layerBackgroundPolicyAlwaysRun = Layer.mock(BackgroundPolicy.BackgroundPolicy)({
   reportClientActivity: () => Effect.void,
@@ -2699,7 +2712,9 @@ it.layer(
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const layerProviderRegistry = ProviderRegistry.layer.pipe(
           Layer.provideMerge(
-            ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(PortScanner.layerTest)),
+            ProviderInstanceRegistryHydration.layer.pipe(
+              Layer.provide(Layer.merge(PortScanner.layerTest, layerInferenceGatewayAccess())),
+            ),
           ),
           Layer.provideMerge(AntigravityInstallation.AntigravityInstallation.layer),
           Layer.provideMerge(
@@ -2796,6 +2811,90 @@ it.layer(
       }),
     );
 
+    it.effect("a Pi instance linked to a model server resolves the link through the gateway", () =>
+      Effect.gen(function* () {
+        const piInstanceId = ProviderInstanceId.make("pi");
+        const reason = "Inference server homelab is not ready.";
+        const resolved: Array<string> = [];
+        const serverSettings = yield* makeMutableServerSettingsService(
+          decodeServerSettings(
+            deepMerge(encodedDefaultServerSettings, {
+              providerInstances: {
+                ...disabledDefaultSlots("codex", "claudeAgent", "cursor", "grok", "opencode"),
+                [piInstanceId]: {
+                  driver: ProviderDriverKind.make("pi"),
+                  enabled: true,
+                  inference: "local",
+                  inferenceServerId: "homelab",
+                },
+              },
+            }),
+          ),
+        );
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+        const layerProviderRegistry = ProviderRegistry.layer.pipe(
+          Layer.provideMerge(
+            ProviderInstanceRegistryHydration.layer.pipe(
+              Layer.provide(
+                Layer.merge(
+                  PortScanner.layerTest,
+                  layerInferenceGatewayAccess((instanceId, protocol) =>
+                    Effect.sync(() => {
+                      resolved.push(`${instanceId}:${protocol}`);
+                      return instanceId === piInstanceId
+                        ? { managed: false, reason, local: true }
+                        : undefined;
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Layer.provideMerge(AntigravityInstallation.AntigravityInstallation.layer),
+          Layer.provideMerge(
+            Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),
+          ),
+          Layer.provideMerge(ServerSecretStore.layer),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), {
+              prefix: "houston-provider-registry-",
+            }),
+          ),
+          Layer.provideMerge(layerTestHttpClient),
+          Layer.provideMerge(
+            Layer.succeed(
+              ProviderEventLoggers.ProviderEventLoggers,
+              ProviderEventLoggers.NoOpProviderEventLoggers,
+            ),
+          ),
+          Layer.provideMerge(ProviderLatestVersions.layer),
+          Layer.provideMerge(McpProviderSessions.layer),
+          Layer.provideMerge(ModelManifest.layerTest),
+          Layer.provideMerge(ResetCreditCoordinator.layerTest),
+          Layer.provideMerge(
+            OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+        );
+        const runtimeServices = yield* Layer.build(layerProviderRegistry).pipe(
+          Scope.provide(scope),
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const pi = (yield* registry.refreshInstance(piInstanceId)).find(
+            (provider) => provider.instanceId === piInstanceId,
+          );
+          // Pi's own sign-in check would report it signed out instead of waiting on the server.
+          assert.include(resolved, "pi:chat-completions");
+          assert.strictEqual(pi?.message, reason);
+          assert.deepStrictEqual(pi?.models, []);
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
     it.effect("includes unavailable instance snapshots in getProviders", () =>
       Effect.gen(function* () {
         const serverSettings = yield* makeMutableServerSettingsService(
@@ -2817,7 +2916,9 @@ it.layer(
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         const layerProviderRegistry = ProviderRegistry.layer.pipe(
           Layer.provideMerge(
-            ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(PortScanner.layerTest)),
+            ProviderInstanceRegistryHydration.layer.pipe(
+              Layer.provide(Layer.merge(PortScanner.layerTest, layerInferenceGatewayAccess())),
+            ),
           ),
           Layer.provideMerge(AntigravityInstallation.AntigravityInstallation.layer),
           Layer.provideMerge(
@@ -2952,7 +3053,9 @@ it.layer(
       );
       readSeed = false;
       const services = yield* Layer.build(
-        ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(PortScanner.layerTest)),
+        ProviderInstanceRegistryHydration.layer.pipe(
+          Layer.provide(Layer.merge(PortScanner.layerTest, layerInferenceGatewayAccess())),
+        ),
       ).pipe(Effect.provide(dependencies));
       failCurrentRead = input.failCurrentRead ?? false;
       yield* PubSub.publish(changes, undefined);

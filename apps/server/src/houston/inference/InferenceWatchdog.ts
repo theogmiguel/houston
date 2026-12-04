@@ -1,3 +1,5 @@
+import { INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES } from "@houston-app/contracts/houston/inference";
+
 import type { DeltaChannel } from "./inferenceUsage.ts";
 
 /** Why the gateway stopped a reply: it repeated itself, only thought, or went quiet. */
@@ -16,7 +18,7 @@ const PROBE_CHARS = 64;
 // Without an answer or a tool call, this much reasoning is a model thinking in circles.
 const DEFAULT_REASONING_LIMIT_CHARS = 128 * 1024;
 // Ahead of the first generated text a long prompt may still be prefilling.
-export const FIRST_CONTENT_TIMEOUT_MS = 300_000;
+export const FIRST_CONTENT_TIMEOUT_MS = INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES.default * 60_000;
 export const IDLE_TIMEOUT_MS = 120_000;
 
 /** Whether `text` ends in one unit repeated back to back over the loop thresholds. */
