@@ -23,6 +23,14 @@ export const HELD_COMPATIBILITY = new Map([
     "Houston splits these ranges at its own release that moved to the `agy acp` CLI launch (after 0.22.3); upstream's split at its 0.1.10 does not map onto Houston versions, so port upstream's agy ranges into the later entry by hand.",
   ],
 ]);
+/**
+ * Drivers whose compatibility entries exist only in Houston's manifest, with the reason shown in
+ * the pull request. Houston's entries stay at their place; upstream shipping one again fails the
+ * run so a maintainer decides between holding Houston's entries and taking upstream's.
+ */
+export const HOUSTON_ONLY_COMPATIBILITY = new Map([
+  ["grok", "upstream no longer lists Grok, which Houston still runs over ACP."],
+]);
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -167,6 +175,44 @@ export function translateUpstreamText(text, currentText) {
           : [entry],
     );
   }
+  for (const driver of currentText === undefined ? [] : HOUSTON_ONLY_COMPATIBILITY.keys()) {
+    const currentSpans = compatibilitySpans(currentText);
+    const keptIndexes = driverSpanIndexes(currentText, currentSpans, driver);
+    if (keptIndexes.length === 0) {
+      throw new Error(
+        `Houston manifest has 0 compatibility entries for Houston-only driver "${driver}"; expected at least 1`,
+      );
+    }
+    const spans = compatibilitySpans(output);
+    const upstreamCount = driverSpanIndexes(output, spans, driver).length;
+    if (upstreamCount > 0) {
+      throw new Error(
+        `Upstream manifest has ${upstreamCount} compatibility entries for Houston-only driver "${driver}"; expected 0. Move it to HELD_COMPATIBILITY or drop it from HOUSTON_ONLY_COMPATIBILITY in scripts/ci/sync-model-manifest.mjs`,
+      );
+    }
+    if (spans.length === 0) {
+      throw new Error("Upstream manifest has 0 compatibility entries; expected at least 1");
+    }
+    const keptEntries = keptIndexes.map((index) => currentText.slice(...currentSpans[index]));
+    const separator =
+      currentSpans.length > 1
+        ? currentText.slice(currentSpans[0][1], currentSpans[1][0])
+        : ",\n    ";
+    // Houston's entries follow the nearest driver before them in Houston's file that upstream
+    // still lists, or open the array when there is none.
+    const outputDrivers = spans.map(([start, end]) => JSON.parse(output.slice(start, end)).driver);
+    let anchor = -1;
+    for (let index = keptIndexes[0] - 1; index >= 0 && anchor === -1; index--) {
+      const previous = JSON.parse(currentText.slice(...currentSpans[index])).driver;
+      anchor = outputDrivers.lastIndexOf(previous);
+    }
+    const kept = keptEntries.join(separator);
+    output =
+      anchor === -1
+        ? `${output.slice(0, spans[0][0])}${kept}${separator}${output.slice(spans[0][0])}`
+        : `${output.slice(0, spans[anchor][1])}${separator}${kept}${output.slice(spans[anchor][1])}`;
+    expected.compatibility.splice(anchor + 1, 0, ...keptEntries.map((entry) => JSON.parse(entry)));
+  }
   if (JSON.stringify(JSON.parse(output)) !== JSON.stringify(expected)) {
     throw new Error(
       'Renaming "t3CodeRange" in the upstream text changed more than the compatibility entries; expected the key only there',
@@ -202,7 +248,7 @@ function code(value) {
   return `\`${value}\``;
 }
 
-export function formatPullRequestBody({ upstreamSha, changes, held = [] }) {
+export function formatPullRequestBody({ upstreamSha, changes, held = [], houstonOnly = [] }) {
   if (!SHA.test(upstreamSha)) {
     throw new Error(`Got upstream commit "${upstreamSha}"; expected a 40-character hex SHA`);
   }
@@ -227,6 +273,16 @@ export function formatPullRequestBody({ upstreamSha, changes, held = [] }) {
           "Kept Houston's compatibility entry instead of upstream's for:",
           "",
           ...held.map((driver) => `- ${code(driver)}: ${HELD_COMPATIBILITY.get(driver)}`),
+        ]
+      : []),
+    ...(houstonOnly.length > 0
+      ? [
+          "",
+          "Kept Houston's compatibility entries for drivers upstream does not list:",
+          "",
+          ...houstonOnly.map(
+            (driver) => `- ${code(driver)}: ${HOUSTON_ONLY_COMPATIBILITY.get(driver)}`,
+          ),
         ]
       : []),
     "",
@@ -271,6 +327,7 @@ function main() {
     upstreamSha: values["upstream-sha"],
     changes: summarizeModelChanges(JSON.parse(currentText), after),
     held: [...HELD_COMPATIBILITY.keys()],
+    houstonOnly: [...HOUSTON_ONLY_COMPATIBILITY.keys()],
   });
   NodeFS.writeFileSync(values.target, text);
   NodeFS.writeFileSync(values.body, body);
