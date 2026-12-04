@@ -275,6 +275,17 @@ describe("InferenceServerRegistry probes", () => {
     }),
   );
 
+  it.effect("reads the served context a router reports as its context window", () =>
+    Effect.gen(function* () {
+      const snapshot = yield* probe({
+        [`${HOST}/v1/models`]: {
+          data: [{ id: "routed", owned_by: "router", context_window: 131072 }],
+        },
+      });
+      expect(snapshot?.models).toEqual([{ id: "routed", servedContextWindow: 131072 }]);
+    }),
+  );
+
   it.effect("keeps a successful model list when every enrichment fails", () =>
     Effect.gen(function* () {
       const snapshot = yield* probe({

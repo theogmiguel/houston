@@ -138,7 +138,11 @@ const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unkno
 
 function readModel(raw: unknown): InferenceServerModel | undefined {
   if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.trim() === "") return undefined;
-  const served = positiveInt(raw.context_length) ?? positiveInt(raw.max_model_len);
+  // `context_window` is the name some OpenAI-compatible routers use for the same limit.
+  const served =
+    positiveInt(raw.context_length) ??
+    positiveInt(raw.max_model_len) ??
+    positiveInt(raw.context_window);
   // llama.cpp reports what the weights were trained for, not the --ctx-size it serves.
   const trained = isRecord(raw.meta) ? positiveInt(raw.meta.n_ctx_train) : undefined;
   const maxOutputTokens = positiveInt(raw.max_output_tokens);
@@ -498,6 +502,7 @@ export const make = Effect.gen(function* () {
       ...(config.fallbackServerId === undefined
         ? {}
         : { fallbackServerId: config.fallbackServerId }),
+      ...(config.watchdog === undefined ? {} : { watchdog: config.watchdog }),
     } as const;
     if (!config.enabled) {
       return { ...base, status: "unreachable", checkedAt: null, message: "Turned off." } as const;
