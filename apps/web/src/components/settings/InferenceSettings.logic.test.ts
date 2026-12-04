@@ -6,6 +6,7 @@ import * as Result from "effect/Result";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  draftFromInferenceServer,
   EMPTY_INFERENCE_SERVER_DRAFT,
   inferenceServerFromDraft,
   inferenceServerIdFromName,
@@ -87,6 +88,7 @@ describe("inferenceServerFromDraft", () => {
         apiKey: "key",
         enabled: true,
         maxConcurrentRequests: 4,
+        watchdog: {},
       }),
     );
     for (const maxConcurrentRequests of ["0", "1.5", "two"]) {
@@ -98,6 +100,47 @@ describe("inferenceServerFromDraft", () => {
         }),
       );
     }
+  });
+
+  it("saves the watchdog switch and the first-reply wait in seconds", () => {
+    const target = {
+      mode: "edit",
+      id: InferenceServerIdSchema.make("rtx"),
+      enabled: true,
+    } as const;
+    const raised = inferenceServerFromDraft(
+      { ...draft, firstReplyMinutes: "20" },
+      new Set(["rtx"]),
+      target,
+    );
+    expect(Result.isSuccess(raised) && raised.success.watchdog).toEqual({
+      firstContentTimeoutSeconds: 1200,
+    });
+    // An edit with the defaults sends an empty watchdog, which clears a saved wait or switch.
+    const cleared = inferenceServerFromDraft(draft, new Set(["rtx"]), target);
+    expect(Result.isSuccess(cleared) && cleared.success.watchdog).toEqual({});
+    const off = inferenceServerFromDraft(
+      { ...draft, watchdogEnabled: false },
+      new Set(["rtx"]),
+      target,
+    );
+    expect(Result.isSuccess(off) && off.success.watchdog).toEqual({ enabled: false });
+    expect(
+      draftFromInferenceServer({
+        displayName: "RTX",
+        baseUrl: "http://rtx:8888/v1",
+        watchdog: { enabled: false, firstContentTimeoutSeconds: 900 },
+      }),
+    ).toMatchObject({ watchdogEnabled: false, firstReplyMinutes: "15" });
+    for (const firstReplyMinutes of ["0", "61", "2.5", "soon"]) {
+      expect(inferenceServerFromDraft({ ...draft, firstReplyMinutes }, new Set(), target)).toEqual(
+        Result.fail({
+          firstReplyMinutes: "Enter whole minutes from 1 to 60, or leave it empty for 5.",
+        }),
+      );
+    }
+    const added = inferenceServerFromDraft(draft, new Set(), { mode: "add" });
+    expect(Result.isSuccess(added) && "watchdog" in added.success).toBe(false);
   });
 
   it("omits an empty API key so editing keeps a saved one", () => {

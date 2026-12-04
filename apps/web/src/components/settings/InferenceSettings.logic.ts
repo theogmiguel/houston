@@ -1,4 +1,5 @@
 import {
+  INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS,
   InferenceServerId,
   type InferenceServerConfig,
   type InferenceServerSaveInput,
@@ -60,6 +61,9 @@ export interface InferenceServerDraft {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly maxConcurrentRequests: string;
+  readonly watchdogEnabled: boolean;
+  /** Minutes the gateway waits for a reply's first token; empty keeps the default. */
+  readonly firstReplyMinutes: string;
 }
 
 export const EMPTY_INFERENCE_SERVER_DRAFT: InferenceServerDraft = {
@@ -67,11 +71,23 @@ export const EMPTY_INFERENCE_SERVER_DRAFT: InferenceServerDraft = {
   baseUrl: "",
   apiKey: "",
   maxConcurrentRequests: "",
+  watchdogEnabled: true,
+  firstReplyMinutes: "",
 };
 
+export const FIRST_REPLY_MINUTES = {
+  default: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.default / 60,
+  minimum: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.minimum / 60,
+  maximum: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.maximum / 60,
+} as const;
+
 export function draftFromInferenceServer(
-  snapshot: Pick<InferenceServerSnapshot, "displayName" | "baseUrl" | "maxConcurrentRequests">,
+  snapshot: Pick<
+    InferenceServerSnapshot,
+    "displayName" | "baseUrl" | "maxConcurrentRequests" | "watchdog"
+  >,
 ): InferenceServerDraft {
+  const firstReplySeconds = snapshot.watchdog?.firstContentTimeoutSeconds;
   return {
     name: snapshot.displayName,
     baseUrl: snapshot.baseUrl,
@@ -79,6 +95,8 @@ export function draftFromInferenceServer(
     apiKey: "",
     maxConcurrentRequests:
       snapshot.maxConcurrentRequests === undefined ? "" : String(snapshot.maxConcurrentRequests),
+    watchdogEnabled: snapshot.watchdog?.enabled !== false,
+    firstReplyMinutes: firstReplySeconds === undefined ? "" : String(firstReplySeconds / 60),
   };
 }
 
@@ -121,6 +139,27 @@ export function inferenceServerFromDraft(
     issues.maxConcurrentRequests = "Enter a whole number of 1 or more, or leave it empty.";
   }
 
+  const firstReplyText = draft.firstReplyMinutes.trim();
+  const firstReplyMinutes = firstReplyText === "" ? undefined : Number(firstReplyText);
+  if (
+    firstReplyMinutes !== undefined &&
+    (!Number.isInteger(firstReplyMinutes) ||
+      firstReplyMinutes < FIRST_REPLY_MINUTES.minimum ||
+      firstReplyMinutes > FIRST_REPLY_MINUTES.maximum)
+  ) {
+    issues.firstReplyMinutes = `Enter whole minutes from ${FIRST_REPLY_MINUTES.minimum} to ${FIRST_REPLY_MINUTES.maximum}, or leave it empty for ${FIRST_REPLY_MINUTES.default}.`;
+  }
+  // An edit always sends it, so turning it back on or clearing the wait restores the defaults.
+  const watchdog =
+    target.mode === "add" && draft.watchdogEnabled && firstReplyMinutes === undefined
+      ? undefined
+      : {
+          ...(draft.watchdogEnabled ? {} : { enabled: false }),
+          ...(firstReplyMinutes === undefined
+            ? {}
+            : { firstContentTimeoutSeconds: firstReplyMinutes * 60 }),
+        };
+
   const apiKey = draft.apiKey.trim();
   if (id === null || Result.isFailure(baseUrl) || Object.keys(issues).length > 0) {
     return Result.fail(issues);
@@ -132,6 +171,7 @@ export function inferenceServerFromDraft(
     ...(apiKey === "" ? {} : { apiKey }),
     enabled: target.mode === "edit" ? target.enabled : true,
     ...(maxConcurrentRequests === undefined ? {} : { maxConcurrentRequests }),
+    ...(watchdog === undefined ? {} : { watchdog }),
   });
 }
 
