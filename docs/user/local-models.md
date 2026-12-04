@@ -15,12 +15,12 @@ default for new threads. It is offered during first-run setup, in **Settings →
 the model picker while no local model exists, and in the command palette.
 
 It searches the environment's machine and the servers you already registered. A registered server
-that requires an API key is offered with the models Houston reads using its saved key. Pick the server
-and model, then the agent: Pi and OpenCode are offered, in that order, when they speak the
+that requires an API key is offered with the models Houston reads using its saved key. Pick the
+server and model, then the agent: Pi and OpenCode are offered, in that order, when they speak the
 server's API. The dialog states what it will change before it does: add or reuse the server, link
 the agent, and set the default. Each change is a normal settings entry, so it can be changed or
-undone in **Settings → Inference** and **Settings → Providers**. Running it again reuses the
-server and linked agent it created.
+undone in **Settings → Inference** and **Settings → Providers**. Running it again reuses the server
+and linked agent it created.
 
 If the agent is not installed or has not listed the model yet, the server and link are kept and
 the dialog says what is missing. A search that only knows well-known ports on Windows says so;
@@ -48,14 +48,15 @@ again immediately. A row shows:
 - the engine it reports, such as Ollama, LM Studio, llama.cpp, vLLM or TensorFold;
 - its models and the context window each one serves, or the trained window when it serves none.
   Houston reads the served window from the model list's `context_length`, `max_model_len` or
-  `context_window`. A router such as llama-swap reports it once the model's context is
-  configured there (`capabilities.context` in llama-swap); otherwise agents assume their default;
+  `context_window`. A router such as llama-swap reports it once the model's context is configured
+  there (`capabilities.context` in llama-swap); otherwise agents assume their default;
 - whether the engine reports, or a check found, that a model reads images;
 - running and waiting requests when the engine exposes metrics;
 - how long ago it was checked.
 
 **Edit** changes a server's address, name, key, request limit and watchdog. A blank API key keeps
-the saved one. A row shows a changed first-reply wait, or that the watchdog is off. **Remove** deletes the server and its saved key.
+the saved one. A row shows a changed first-reply wait, or that the watchdog is off. **Remove**
+deletes the server and its saved key.
 
 ## Check whether a model reads images
 
@@ -160,10 +161,11 @@ well-known ports 11434 (Ollama), 1234 (LM Studio), 8080, 8000 and 30000 on loopb
 also checks every port the machine listens on, so a server on another port is still found.
 
 The search never sends a saved API key. A server that requires one is listed as **Needs an API
-key**; add it and enter the key. Once it is registered and ready, the search lists its models as
-the registered server reports them. A service that refuses the model list without an
-authentication challenge or an error body, as some local agents do for every path, is not listed. Servers on another machine are searched only on the well-known
-ports when you enter that address with **Add server**.
+key**; add it and enter the key. Once it is registered and ready, the search lists its models as the
+registered server reports them. A service that refuses the model list without an authentication
+challenge or an error body, as some local agents do for every path, is not listed. Servers on
+another machine are searched only on the well-known ports when you enter that address with **Add
+server**.
 
 On Windows, only the well-known ports are searched; Windows has no equivalent of the Linux
 listening-port table, so a server on another port must be added by its address.
@@ -213,13 +215,13 @@ continues an earlier Responses API reply stays on the server that issued it.
 
 ### Watchdog
 
-While a reply streams, the gateway stops it if the model repeats the same text (a 64–1024
-character unit at least 8 times and over 4 KiB, seen twice), if it reasons for 128 KiB without
-answering or calling a tool, if no first token arrives within the server's first-reply wait
-(5 minutes unless changed in **Edit**), or if nothing arrives
-for 2 minutes after it started. A stopped reply ends with the protocol's own error event so the
-agent ends the turn instead of treating it as complete. It cannot retry the same run for a
-minute; send a new message to continue. Turn the watchdog off per server in **Edit**.
+While a reply streams, the gateway stops it if the model repeats the same text (a 64–1024 character
+unit at least 8 times and over 4 KiB, seen twice), if it reasons for 128 KiB without answering or
+calling a tool, if no first token arrives within the server's first-reply wait (5 minutes unless
+changed in **Edit**), or if nothing arrives for 2 minutes after it started. A stopped reply ends
+with the protocol's own error event so the agent ends the turn instead of treating it as complete.
+It cannot retry the same run for a minute; send a new message to continue. Turn the watchdog off per
+server in **Edit**.
 
 ### What is recorded
 

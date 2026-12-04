@@ -471,9 +471,9 @@ const make = Effect.gen(function* () {
     const watching = prepared.streaming && config.watchdog?.enabled !== false;
     // A slow server (a model loading, a long prompt on modest hardware) may be given longer.
     const firstContentTimeoutMs =
-      config.watchdog?.firstContentTimeoutSeconds === undefined
+      config.watchdog?.firstContentTimeoutMinutes === undefined
         ? FIRST_CONTENT_TIMEOUT_MS
-        : config.watchdog.firstContentTimeoutSeconds * 1000;
+        : config.watchdog.firstContentTimeoutMinutes * 60_000;
     const watchdog = makeInferenceWatchdog();
     let pendingStop: WatchdogReason | undefined;
     let upstreamHttpStatus: number | null = null;

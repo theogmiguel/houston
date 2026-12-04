@@ -102,7 +102,7 @@ describe("inferenceServerFromDraft", () => {
     }
   });
 
-  it("saves the watchdog switch and the first-reply wait in seconds", () => {
+  it("saves the watchdog switch and the first-reply wait", () => {
     const target = {
       mode: "edit",
       id: InferenceServerIdSchema.make("rtx"),
@@ -114,7 +114,7 @@ describe("inferenceServerFromDraft", () => {
       target,
     );
     expect(Result.isSuccess(raised) && raised.success.watchdog).toEqual({
-      firstContentTimeoutSeconds: 1200,
+      firstContentTimeoutMinutes: 20,
     });
     // An edit with the defaults sends an empty watchdog, which clears a saved wait or switch.
     const cleared = inferenceServerFromDraft(draft, new Set(["rtx"]), target);
@@ -129,7 +129,7 @@ describe("inferenceServerFromDraft", () => {
       draftFromInferenceServer({
         displayName: "RTX",
         baseUrl: "http://rtx:8888/v1",
-        watchdog: { enabled: false, firstContentTimeoutSeconds: 900 },
+        watchdog: { enabled: false, firstContentTimeoutMinutes: 15 },
       }),
     ).toMatchObject({ watchdogEnabled: false, firstReplyMinutes: "15" });
     for (const firstReplyMinutes of ["0", "61", "2.5", "soon"]) {

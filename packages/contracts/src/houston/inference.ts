@@ -190,21 +190,21 @@ export const InferenceApiProtocol = Schema.Literals([
 export type InferenceApiProtocol = typeof InferenceApiProtocol.Type;
 
 /** Bounds of the wait for a reply's first token; the default suits a long prompt's prefill. */
-export const INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS = {
-  default: 300,
-  minimum: 60,
-  maximum: 3600,
+export const INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES = {
+  default: 5,
+  minimum: 1,
+  maximum: 60,
 } as const;
 
 /** The gateway stops a reply that loops, only reasons, or goes silent; on unless turned off. */
 export const InferenceWatchdogConfig = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   /** How long a request may wait for its first token, including a model load or long prefill. */
-  firstContentTimeoutSeconds: Schema.optional(
+  firstContentTimeoutMinutes: Schema.optional(
     Schema.Int.check(
       Schema.isBetween({
-        minimum: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.minimum,
-        maximum: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.maximum,
+        minimum: INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES.minimum,
+        maximum: INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES.maximum,
       }),
     ),
   ),

@@ -1,5 +1,5 @@
 import {
-  INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS,
+  INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES,
   InferenceServerId,
   type InferenceServerConfig,
   type InferenceServerSaveInput,
@@ -75,11 +75,7 @@ export const EMPTY_INFERENCE_SERVER_DRAFT: InferenceServerDraft = {
   firstReplyMinutes: "",
 };
 
-export const FIRST_REPLY_MINUTES = {
-  default: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.default / 60,
-  minimum: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.minimum / 60,
-  maximum: INFERENCE_FIRST_CONTENT_TIMEOUT_SECONDS.maximum / 60,
-} as const;
+export const FIRST_REPLY_MINUTES = INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES;
 
 export function draftFromInferenceServer(
   snapshot: Pick<
@@ -87,7 +83,7 @@ export function draftFromInferenceServer(
     "displayName" | "baseUrl" | "maxConcurrentRequests" | "watchdog"
   >,
 ): InferenceServerDraft {
-  const firstReplySeconds = snapshot.watchdog?.firstContentTimeoutSeconds;
+  const firstReplyMinutes = snapshot.watchdog?.firstContentTimeoutMinutes;
   return {
     name: snapshot.displayName,
     baseUrl: snapshot.baseUrl,
@@ -96,7 +92,7 @@ export function draftFromInferenceServer(
     maxConcurrentRequests:
       snapshot.maxConcurrentRequests === undefined ? "" : String(snapshot.maxConcurrentRequests),
     watchdogEnabled: snapshot.watchdog?.enabled !== false,
-    firstReplyMinutes: firstReplySeconds === undefined ? "" : String(firstReplySeconds / 60),
+    firstReplyMinutes: firstReplyMinutes === undefined ? "" : String(firstReplyMinutes),
   };
 }
 
@@ -157,7 +153,7 @@ export function inferenceServerFromDraft(
           ...(draft.watchdogEnabled ? {} : { enabled: false }),
           ...(firstReplyMinutes === undefined
             ? {}
-            : { firstContentTimeoutSeconds: firstReplyMinutes * 60 }),
+            : { firstContentTimeoutMinutes: firstReplyMinutes }),
         };
 
   const apiKey = draft.apiKey.trim();
