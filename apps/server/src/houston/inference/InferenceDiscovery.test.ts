@@ -5,8 +5,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
+import type { InferenceServerSnapshot } from "@houston-app/contracts/houston/inference";
+
 import * as ServerSettings from "../../serverSettings.ts";
 import * as InferenceDiscovery from "./InferenceDiscovery.ts";
+import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
 
 const rtx = InferenceServerId.make("rtx");
 const spark1 = InferenceServerId.make("spark1");
@@ -18,6 +21,24 @@ const PROC_NET_TCP = `  sl  local_address rem_address   st tx_queue rx_queue tr 
    2: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 5003 1 0000000000000000 100 0 0 10 0
 `;
 
+/** A 401 reply, as a model server or an unrelated service sends it. */
+class Refusal {
+  readonly body: string;
+  readonly headers: Record<string, string>;
+  constructor(
+    body: string,
+    headers: Record<string, string> = { "content-type": "application/json" },
+  ) {
+    this.body = body;
+    this.headers = headers;
+  }
+}
+const OPENAI_REFUSAL = new Refusal(
+  JSON.stringify({
+    error: { message: "invalid or missing API key", type: "authentication_error" },
+  }),
+);
+
 const glm = {
   object: "list",
   data: [{ id: "GLM-5.3-Flash", owned_by: "tensorfold", context_length: 702464 }],
@@ -27,6 +48,7 @@ function discover(
   input: Parameters<InferenceDiscovery.InferenceDiscovery["Service"]["discover"]>[0],
   routes: Readonly<Record<string, unknown>>,
   inferenceServers: Record<string, { baseUrl: string; enabled: boolean }>,
+  snapshots: ReadonlyArray<InferenceServerSnapshot> = [],
 ) {
   const seen: Array<{ url: string; auth: string | undefined }> = [];
   const http = Layer.succeed(
@@ -48,7 +70,9 @@ function discover(
         const response =
           typeof route === "number"
             ? new Response("", { status: route })
-            : Response.json(route, { status: 200 });
+            : route instanceof Refusal
+              ? new Response(route.body, { status: 401, headers: route.headers })
+              : Response.json(route, { status: 200 });
         return Effect.succeed(HttpClientResponse.fromWeb(request, response));
       }),
     ),
@@ -66,6 +90,9 @@ function discover(
           path === "/proc/net/tcp" ? Effect.succeed(PROC_NET_TCP) : missing.readFileString(path),
       }),
       http,
+      Layer.mock(InferenceServerRegistry.InferenceServerRegistry)({
+        current: Effect.succeed(snapshots),
+      }),
     ]),
   );
 }
@@ -105,7 +132,7 @@ describe("InferenceDiscovery", () => {
       const { result } = yield* discover(
         {},
         {
-          "http://localhost:11434/v1/models": 401,
+          "http://localhost:11434/v1/models": OPENAI_REFUSAL,
           "http://127.0.0.1:1234/v1/models": glm,
         },
         { [rtx]: { baseUrl: "http://127.0.0.1:1234/v1", enabled: true } },
@@ -124,6 +151,63 @@ describe("InferenceDiscovery", () => {
           registeredServerId: undefined,
         },
       ]);
+    }),
+  );
+
+  it.effect("ignores a service that refuses without saying it is a model server", () =>
+    Effect.gen(function* () {
+      const { result } = yield* discover(
+        {},
+        {
+          // A network agent's local API answers every unknown path with 401 and an empty object.
+          "http://localhost:8030/v1/models": new Refusal("{}"),
+          "http://localhost:5432/v1/models": 401,
+          "http://localhost:8000/v1/models": new Refusal("unauthorized", {
+            "www-authenticate": 'Basic realm="models"',
+          }),
+          "http://localhost:11434/v1/models": OPENAI_REFUSAL,
+        },
+        {},
+      );
+      expect(result.servers.map(({ baseUrl, status }) => ({ baseUrl, status }))).toEqual([
+        { baseUrl: "http://localhost:11434/v1", status: "needs-key" },
+        { baseUrl: "http://localhost:8000/v1", status: "needs-key" },
+      ]);
+    }),
+  );
+
+  it.effect("offers the models of a registered server that requires a key", () =>
+    Effect.gen(function* () {
+      const { result, seen } = yield* discover(
+        {},
+        { "http://localhost:8030/v1/models": OPENAI_REFUSAL },
+        { [rtx]: { baseUrl: "http://localhost:8030/v1", enabled: true } },
+        [
+          {
+            id: rtx,
+            displayName: "rtx",
+            baseUrl: "http://localhost:8030/v1",
+            enabled: true,
+            status: "ready",
+            checkedAt: null,
+            engine: "llama.cpp",
+            models: [{ id: "qwen", servedContextWindow: 131072 }],
+            apiProtocols: ["chat-completions", "messages"],
+            hasApiKey: true,
+          },
+        ],
+      );
+      expect(result.servers).toEqual([
+        {
+          baseUrl: "http://localhost:8030/v1",
+          status: "ready",
+          registeredServerId: rtx,
+          engine: "llama.cpp",
+          models: [{ id: "qwen", servedContextWindow: 131072 }],
+          apiProtocols: ["chat-completions"],
+        },
+      ]);
+      expect(seen.some((request) => request.url.startsWith("http://localhost:8030/"))).toBe(false);
     }),
   );
 });

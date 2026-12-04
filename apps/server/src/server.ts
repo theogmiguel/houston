@@ -652,9 +652,11 @@ const layerHoustonSecrets = HoustonSecrets.layer.pipe(
 // Model servers: verdicts back the probes, and the image check shares the registry and the
 // admission queue with the gateway that carries threads.
 const layerInferenceVerdicts = InferenceImageVerdicts.layer;
-const layerInferenceServers = Layer.mergeAll(
-  InferenceServerRegistry.layer.pipe(Layer.provideMerge(layerInferenceVerdicts)),
-  InferenceDiscovery.layer,
+// Discovery reports a registered server as the registry, which holds its key, sees it.
+const layerInferenceServers = InferenceDiscovery.layer.pipe(
+  Layer.provideMerge(
+    InferenceServerRegistry.layer.pipe(Layer.provideMerge(layerInferenceVerdicts)),
+  ),
 );
 const layerInferenceAdmission = InferenceAdmission.layer.pipe(
   Layer.provideMerge(layerInferenceServers),
