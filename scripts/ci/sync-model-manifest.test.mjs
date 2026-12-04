@@ -26,6 +26,14 @@ function upstreamShaped(manifest) {
   };
 }
 
+/** Upstream no longer lists grok; drops its entries from a copy of the bundled text. */
+function withoutGrok(text) {
+  const start = text.indexOf('    {\n      "driver": "grok"');
+  const end = text.indexOf("\n    },\n", start) + "\n    },\n".length;
+  NodeAssert.ok(start !== -1 && text.indexOf('"driver": "grok"', end) === -1);
+  return `${text.slice(0, start)}${text.slice(end)}`;
+}
+
 function manifest(providers, compatibility = []) {
   return {
     version: 1,
@@ -166,8 +174,9 @@ NodeTest.test(
     const upstream = JSON.parse(bundled.replaceAll('"houstonCodeRange":', '"t3CodeRange":'));
     for (const entry of upstream.compatibility) {
       if (entry.driver === "antigravity") entry.recommendedRange = ">=1.5.1 <2";
-      if (entry.driver === "grok") entry.recommendedRange = ">=1.0.20";
+      if (entry.driver === "cursor") entry.recommendedRange = ">=2026.06.01";
     }
+    upstream.compatibility = upstream.compatibility.filter((entry) => entry.driver !== "grok");
     const { manifest, text } = translateUpstreamText(JSON.stringify(upstream, null, 2), bundled);
     const byDriver = new Map(manifest.compatibility.map((entry) => [entry.driver, entry]));
     const antigravity = (compatibility) =>
@@ -176,7 +185,7 @@ NodeTest.test(
       antigravity(manifest.compatibility),
       antigravity(JSON.parse(bundled).compatibility),
     );
-    NodeAssert.equal(byDriver.get("grok").recommendedRange, ">=1.0.20");
+    NodeAssert.equal(byDriver.get("cursor").recommendedRange, ">=2026.06.01");
     NodeAssert.deepEqual(JSON.parse(text), manifest);
   },
 );
@@ -185,7 +194,7 @@ NodeTest.test(
   "a held driver's upstream entries, however many, become Houston's entries for it",
   () => {
     const bundled = NodeFS.readFileSync(BUNDLED_PATH, "utf8");
-    const renamed = bundled.replaceAll('"houstonCodeRange":', '"t3CodeRange":');
+    const renamed = withoutGrok(bundled.replaceAll('"houstonCodeRange":', '"t3CodeRange":'));
     // Composed: upstream splits a driver by t3CodeRange, as it did for antigravity.
     const anchor = '"driver": "antigravity",';
     const close = renamed.indexOf("\n    }", renamed.indexOf(anchor)) + "\n    }".length;
@@ -196,7 +205,7 @@ NodeTest.test(
     const upstream = `${renamed.slice(0, close)}${split}${renamed.slice(close)}`;
     NodeAssert.equal(
       JSON.parse(upstream).compatibility.length,
-      JSON.parse(bundled).compatibility.length + 1,
+      JSON.parse(bundled).compatibility.length,
     );
     const { manifest, text } = translateUpstreamText(upstream, bundled);
     NodeAssert.equal(text, bundled);
@@ -233,4 +242,68 @@ NodeTest.test("the pull request body names each held driver and why", () => {
     held: ["antigravity"],
   });
   NodeAssert.match(body, /- `antigravity`: Houston splits these ranges at its own release/);
+});
+
+NodeTest.test("a Houston-only driver keeps its entries, in place, when upstream lists none", () => {
+  const bundled = NodeFS.readFileSync(BUNDLED_PATH, "utf8");
+  const upstream = withoutGrok(bundled.replaceAll('"houstonCodeRange":', '"t3CodeRange":'));
+  const { manifest, text } = translateUpstreamText(upstream, bundled);
+  NodeAssert.equal(text, bundled);
+  NodeAssert.deepEqual(manifest, JSON.parse(bundled));
+});
+
+NodeTest.test("a Houston-only driver goes first when no driver before it is upstream", () => {
+  const houston = JSON.stringify(
+    manifest({}, [
+      { driver: "grok", houstonCodeRange: "*", ranges: [] },
+      { driver: "codex", houstonCodeRange: "*", ranges: [] },
+      { driver: "antigravity", houstonCodeRange: "*", ranges: [] },
+    ]),
+    null,
+    2,
+  );
+  const upstream = JSON.stringify(
+    manifest({}, [
+      { driver: "codex", t3CodeRange: ">=1", ranges: [] },
+      { driver: "antigravity", t3CodeRange: ">=1", ranges: [] },
+    ]),
+    null,
+    2,
+  );
+  const { manifest: translated } = translateUpstreamText(upstream, houston);
+  NodeAssert.deepEqual(
+    translated.compatibility.map((entry) => `${entry.driver}:${entry.houstonCodeRange}`),
+    ["grok:*", "codex:>=1", "antigravity:*"],
+  );
+});
+
+NodeTest.test("a Houston-only driver that upstream lists again is refused with its count", () => {
+  const houston = JSON.stringify(
+    manifest({}, [
+      { driver: "grok", houstonCodeRange: "*", ranges: [] },
+      { driver: "antigravity", houstonCodeRange: "*", ranges: [] },
+    ]),
+  );
+  const upstream = JSON.stringify(
+    manifest({}, [
+      { driver: "grok", t3CodeRange: "*", ranges: [] },
+      { driver: "antigravity", t3CodeRange: "*", ranges: [] },
+    ]),
+  );
+  NodeAssert.throws(
+    () => translateUpstreamText(upstream, houston),
+    /Upstream manifest has 1 compatibility entries for Houston-only driver "grok"; expected 0/,
+  );
+});
+
+NodeTest.test("the pull request body names each Houston-only driver and why", () => {
+  const body = formatPullRequestBody({
+    upstreamSha: "0123456789abcdef0123456789abcdef01234567",
+    changes: [],
+    houstonOnly: ["grok"],
+  });
+  NodeAssert.match(
+    body,
+    /drivers upstream does not list:\n\n- `grok`: upstream no longer lists Grok/,
+  );
 });
