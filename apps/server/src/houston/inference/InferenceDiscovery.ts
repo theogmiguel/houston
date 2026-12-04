@@ -158,7 +158,10 @@ export function refusalWantsKey(challenge: boolean, body: string | undefined): b
     const parsed: unknown = JSON.parse(body);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
     const error = (parsed as { readonly error?: unknown }).error;
-    return (typeof error === "string" && error.trim() !== "") || typeof error === "object";
+    return (
+      (typeof error === "string" && error.trim() !== "") ||
+      (typeof error === "object" && error !== null)
+    );
   } catch {
     return false;
   }

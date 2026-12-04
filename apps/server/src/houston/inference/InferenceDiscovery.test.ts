@@ -162,6 +162,7 @@ describe("InferenceDiscovery", () => {
           // A network agent's local API answers every unknown path with 401 and an empty object.
           "http://localhost:8030/v1/models": new Refusal("{}"),
           "http://localhost:5432/v1/models": 401,
+          "http://localhost:1234/v1/models": new Refusal('{"error":null}'),
           "http://localhost:8000/v1/models": new Refusal("unauthorized", {
             "www-authenticate": 'Basic realm="models"',
           }),

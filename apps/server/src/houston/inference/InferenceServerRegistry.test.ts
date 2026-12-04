@@ -376,6 +376,23 @@ describe("InferenceServerRegistry probes", () => {
     }),
   );
 
+  it("shows a server's saved settings before its first probe lands", () => {
+    const config = {
+      baseUrl: `${HOST}/v1/`,
+      enabled: true,
+      maxConcurrentRequests: 1,
+      watchdog: { enabled: false, firstContentTimeoutMinutes: 15 },
+    };
+    expect(InferenceServerRegistry.savedServerFields(rtx, config)).toEqual({
+      id: rtx,
+      displayName: "rtx.test",
+      baseUrl: `${HOST}/v1`,
+      enabled: true,
+      maxConcurrentRequests: 1,
+      watchdog: { enabled: false, firstContentTimeoutMinutes: 15 },
+    });
+  });
+
   it.effect("lists a turned-off server without probing it", () =>
     Effect.gen(function* () {
       const seen: Array<{ url: string; auth: string | undefined }> = [];

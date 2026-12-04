@@ -119,6 +119,21 @@ function displayNameOf(id: string, config: InferenceServerConfig): string {
   }
 }
 
+/** What a snapshot shows of a server's saved settings, whatever its probe found. */
+export function savedServerFields(id: InferenceServerId, config: InferenceServerConfig) {
+  return {
+    id,
+    displayName: displayNameOf(id, config),
+    baseUrl: parseBaseUrl(config.baseUrl).display,
+    enabled: config.enabled,
+    ...(config.maxConcurrentRequests === undefined
+      ? {}
+      : { maxConcurrentRequests: config.maxConcurrentRequests }),
+    ...(config.fallbackServerId === undefined ? {} : { fallbackServerId: config.fallbackServerId }),
+    ...(config.watchdog === undefined ? {} : { watchdog: config.watchdog }),
+  } as const;
+}
+
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -490,19 +505,9 @@ export const make = Effect.gen(function* () {
     const endpoint = parseBaseUrl(config.baseUrl);
     const apiKey = yield* readApiKey(id);
     const base = {
-      id,
-      displayName: displayNameOf(id, config),
-      baseUrl: endpoint.display,
-      enabled: config.enabled,
+      ...savedServerFields(id, config),
       models: [],
       ...(apiKey === undefined ? {} : { hasApiKey: apiKey !== "" }),
-      ...(config.maxConcurrentRequests === undefined
-        ? {}
-        : { maxConcurrentRequests: config.maxConcurrentRequests }),
-      ...(config.fallbackServerId === undefined
-        ? {}
-        : { fallbackServerId: config.fallbackServerId }),
-      ...(config.watchdog === undefined ? {} : { watchdog: config.watchdog }),
     } as const;
     if (!config.enabled) {
       return { ...base, status: "unreachable", checkedAt: null, message: "Turned off." } as const;
@@ -723,10 +728,8 @@ export const make = Effect.gen(function* () {
       entries.map(
         ([id, config]) =>
           previous.get(id) ?? {
-            id,
-            displayName: displayNameOf(id, config),
-            baseUrl: parseBaseUrl(config.baseUrl).display,
-            enabled: config.enabled,
+            // Carries the saved settings, so editing a server still checking keeps them.
+            ...savedServerFields(id, config),
             status: "checking" as const,
             checkedAt: null,
             models: [],
