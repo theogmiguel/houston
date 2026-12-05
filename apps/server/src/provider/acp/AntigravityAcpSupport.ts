@@ -10,20 +10,32 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
-import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "@houston-app/provider-acp/server/AcpSessionRuntime";
+import {
+  acpPermissionDisposition,
+  unknownRecord,
+  type AcpRuntimePolicy,
+} from "@houston-app/provider-acp/server/clientPolicy";
+import type { AcpSessionModeState } from "@houston-app/provider-acp/server/runtimeModel";
+import { imageMimeTypeFromBytes } from "@houston-app/shared/image";
+import { HOUSTON_MCP_TOOL_NAMES } from "@houston-app/shared/houstonMcpToolPresentation";
+import packageJson from "../../../package.json" with { type: "json" };
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+
+const ANTIGRAVITY_VERSION_PREFIX = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/;
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -34,13 +46,69 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   | "clientInfo"
   | "onStderr"
   | "resumeMethod"
+  | "sessionMeta"
   | "transformSessionUpdate"
   | "transformStdout"
 > {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly onAuthorizationUrl?: (url: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+  /** Serve `fs/read_text_file` from Houston instead of the agent's native reader. */
   readonly clientFileReads?: boolean;
+  readonly clientCapabilities?: AcpSessionRuntime.AcpSessionRuntimeOptions["clientCapabilities"];
+  /** Conversational sessions only; helpers and probes leave the system prompt untouched. */
+  readonly sessionSystemPromptAppend?: string;
   readonly authMethod?: AntigravityAuthMethod;
+}
+
+function parseAntigravityVersion(version: string | null | undefined) {
+  const match = ANTIGRAVITY_VERSION_PREFIX.exec(version?.trim() ?? "");
+  return match === null ? undefined : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareVersions(left: ReadonlyArray<number>, right: ReadonlyArray<number>) {
+  for (let index = 0; index < 3; index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+// `agy acp` 1.5.1 offers every model to every ACP client; older runtimes allowlist editors.
+export const OPEN_MODEL_ACCESS_RELEASE = [1, 5, 1] as const;
+// `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
+const PROMPT_STEERING_RELEASE = [1, 5, 0] as const;
+
+export const antigravitySteersWithPrompt = (
+  initializeResult: EffectAcpSchema.InitializeResponse,
+) => {
+  const parsed = parseAntigravityVersion(initializeResult.agentInfo?.version);
+  return parsed !== undefined && compareVersions(parsed, PROMPT_STEERING_RELEASE) >= 0;
+};
+
+/** Whether a runtime that reported its version serves Houston, not only allowlisted editors. */
+export const antigravityServesHouston = (version: string) => {
+  const parsed = parseAntigravityVersion(version);
+  return parsed === undefined || compareVersions(parsed, OPEN_MODEL_ACCESS_RELEASE) >= 0;
+};
+
+export const antigravityAppendsSystemPrompt = (
+  initializeResult: EffectAcpSchema.InitializeResponse,
+) => {
+  const extension = initializeResult.agentCapabilities?._meta?.antigravity;
+  return (
+    Predicate.isObject(extension) &&
+    Predicate.isObject(extension.systemPrompt) &&
+    extension.systemPrompt.append === true
+  );
+};
+
+export function antigravitySessionMeta(
+  initializeResult: EffectAcpSchema.InitializeResponse,
+  systemPromptAppend?: string,
+): EffectAcpSchema.NewSessionRequest["_meta"] | undefined {
+  return systemPromptAppend !== undefined && antigravityAppendsSystemPrompt(initializeResult)
+    ? { antigravity: { systemPrompt: { append: systemPromptAppend } } }
+    : undefined;
 }
 
 export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(function* (
@@ -57,11 +125,16 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       authenticateEagerly: true,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
-      // The agent offers non-Gemini models only to allowlisted clients such as Zed.
-      clientInfo: { name: "zed", version: "0.0.0" },
+      clientInfo: { name: "houston", title: "Houston", version: packageJson.version },
+      sessionMeta: (initializeResult) =>
+        antigravitySessionMeta(initializeResult, input.sessionSystemPromptAppend),
       clientCapabilities: {
+        ...input.clientCapabilities,
         // Advertising writes swaps the agent's diff edits for whole-file client_edit_file.
-        fs: { readTextFile: input.clientFileReads === true, writeTextFile: false },
+        fs: {
+          readTextFile: input.clientFileReads === true,
+          writeTextFile: false,
+        },
         terminal: false,
       },
       transformStdout: makeAntigravityStdoutTransform(
@@ -87,9 +160,65 @@ export function antigravityPermissionMode(runtimeMode: RuntimeMode): string {
     case "auto-accept-edits":
       return "auto_edit";
     case "auto":
+      return "auto";
     case "approval-required":
       return "default";
   }
+}
+
+/**
+ * The agy CLI rejects `yolo` and `auto_edit`, and sessions without native Auto reject `auto`.
+ * Those stay in `default`, where it asks before acting and Houston answers from the live runtime
+ * policy, so permission changes apply on the next turn without a restart.
+ */
+export function antigravitySessionMode(
+  modeId: string,
+  modeState: AcpSessionModeState | undefined,
+): string {
+  if (modeId === "auto") {
+    return modeState?.availableModes.some((mode) => mode.id === "auto") === true
+      ? "auto"
+      : "default";
+  }
+  return modeId === "yolo" || modeId === "auto_edit" ? "default" : modeId;
+}
+
+// Only call_mcp_tool names its server and tool in structured input; every other call's rawInput is
+// the tool's own arguments. A `Run mcp_<server>_<tool>` title cannot tell Houston's `preview_act`
+// from a `houston_preview` server's `act`, and agy also loads MCP servers from profile and
+// workspace configs Houston does not see, so titles never qualify.
+const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
+
+function isAntigravityHoustonMcpRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  const title = request.toolCall.title?.trim() ?? "";
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
+  return (
+    proxiedTool !== undefined &&
+    rawInput?.ServerName === "houston" &&
+    rawInput.ToolName === proxiedTool &&
+    HOUSTON_MCP_TOOL_NAMES.has(proxiedTool)
+  );
+}
+
+export function antigravityPermissionDisposition(
+  policy: AcpRuntimePolicy,
+  request: EffectAcpSchema.RequestPermissionRequest,
+) {
+  const disposition = acpPermissionDisposition(policy, request);
+  if (disposition === "deny") return "deny";
+  // Houston authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.
+  if (
+    (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
+    (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") &&
+    isAntigravityHoustonMcpRequest(request)
+  ) {
+    return "allow";
+  }
+  // agy's Auto has already reviewed what it sends; the user decides unless the sandbox forbids it.
+  return policy.runtimeMode === "auto" ? "ask" : disposition;
 }
 
 /** The runtime mode an Antigravity session mode grants; the inverse of `antigravityPermissionMode`. */
@@ -99,6 +228,8 @@ export function antigravityRuntimeModeForSessionMode(modeId: string): RuntimeMod
       return "full-access";
     case "auto_edit":
       return "auto-accept-edits";
+    case "auto":
+      return "auto";
     case "default":
       return "approval-required";
     default:
@@ -277,7 +408,9 @@ const MAX_TOTAL_ATTACHMENT_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
 export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(function* (input: {
   readonly input: ProviderSendTurnInput["input"];
   readonly attachments: ProviderSendTurnInput["attachments"];
-  readonly attachmentsDir: string;
+  readonly resolveAttachmentPath: (
+    attachment: NonNullable<ProviderSendTurnInput["attachments"]>[number],
+  ) => string | null;
   readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
 }): Effect.fn.Return<
   ReadonlyArray<EffectAcpSchema.ContentBlock>,
@@ -297,7 +430,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
       "source" in attachment &&
       attachment.source?._tag === "pasted-text";
     // The text already carries the path; keep folded pastes lazy so agents can search without embedding the whole file.
-    const mimeType = attachment.mimeType.toLowerCase().split(";", 1)[0] ?? "";
+    const mimeType = attachment.mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
     const image = attachment.type === "image" && IMAGE_MIME_TYPES.has(mimeType);
     const audio = attachment.type === "file" && AUDIO_MIME_TYPES.has(mimeType);
     const pdf = attachment.type === "file" && mimeType === "application/pdf";
@@ -312,13 +445,8 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
         (isPastedText ||
           (audio
             ? input.promptCapabilities?.audio !== true
-            : pdf || textFile
-              ? input.promptCapabilities?.embeddedContext !== true
-              : true)));
-    const attachmentPath = resolveAttachmentPath({
-      attachmentsDir: input.attachmentsDir,
-      attachment,
-    });
+            : !(pdf || textFile) || input.promptCapabilities?.embeddedContext !== true)));
+    const attachmentPath = input.resolveAttachmentPath(attachment);
     if (!attachmentPath) {
       return yield* EffectAcpErrors.AcpRequestError.invalidParams(
         `Invalid attachment '${attachment.name}'.`,
@@ -366,7 +494,7 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
       ),
     );
     if (pdf) {
-      blocks.push({ type: "resource_link", uri, name: attachment.name, mimeType });
+      blocks.push({ type: "resource_link", uri, name: attachment.name, mimeType, size });
       continue;
     }
     const bytes = yield* fileSystem.stream(attachmentPath, { bytesToRead: limit + 1 }).pipe(
@@ -385,23 +513,29 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
       );
     }
     if (image) {
-      blocks.push({ type: "image", data: Buffer.from(bytes).toString("base64"), mimeType });
+      blocks.push({
+        type: "image",
+        data: Buffer.from(bytes).toString("base64"),
+        mimeType: imageMimeTypeFromBytes(bytes) ?? mimeType,
+      });
     } else if (audio) {
       blocks.push({ type: "audio", data: Buffer.from(bytes).toString("base64"), mimeType });
     } else {
-      const decoded = yield* Effect.try({
-        try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-        catch: () =>
-          EffectAcpErrors.AcpRequestError.invalidParams(
-            `Attachment '${attachment.name}' is not a UTF-8 text file.`,
-          ),
-      });
-      if (decoded.includes("\0")) {
-        return yield* EffectAcpErrors.AcpRequestError.invalidParams(
-          `Attachment '${attachment.name}' contains binary data.`,
-        );
+      const encoding =
+        bytes[0] === 0xff && bytes[1] === 0xfe
+          ? "UTF-16LE"
+          : bytes[0] === 0xfe && bytes[1] === 0xff
+            ? "UTF-16BE"
+            : "UTF-8";
+      const decoded = Option.liftThrowable((data: Uint8Array) =>
+        new TextDecoder(encoding, { fatal: true }).decode(data),
+      )(bytes);
+      // Other encodings and binary data stay path-only so the agent reads them with its own tools.
+      if (Option.isNone(decoded) || decoded.value.includes("\0")) {
+        totalBytes -= bytes.length;
+        continue;
       }
-      blocks.push({ type: "resource", resource: { uri, mimeType, text: decoded } });
+      blocks.push({ type: "resource", resource: { uri, mimeType, text: decoded.value } });
     }
   }
   if (blocks.length === 0) {
@@ -411,3 +545,27 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
   }
   return blocks;
 });
+
+/**
+ * The attachment blocks for a turn whose text the shared adapter sends itself. The text goes into
+ * the builder so attachments it only names by path still make a valid prompt.
+ */
+export const buildAntigravityAttachmentBlocks = Effect.fn("buildAntigravityAttachmentBlocks")(
+  function* (input: {
+    readonly text: string;
+    readonly attachments: NonNullable<ProviderSendTurnInput["attachments"]>;
+    readonly resolveAttachmentPath: (
+      attachment: NonNullable<ProviderSendTurnInput["attachments"]>[number],
+    ) => string | null;
+    readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
+  }) {
+    if (input.attachments.length === 0) return [];
+    const blocks = yield* buildAntigravityPrompt({
+      input: input.text,
+      attachments: input.attachments,
+      resolveAttachmentPath: input.resolveAttachmentPath,
+      promptCapabilities: input.promptCapabilities,
+    });
+    return input.text.trim() ? blocks.slice(1) : blocks;
+  },
+);

@@ -9,6 +9,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import { useClosedViewStore } from "./closedViewStore";
 import { resolveStorage } from "./lib/storage";
+import { cycleTerminalId, type TerminalCycleDirection } from "./lib/terminalCycle";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
 
@@ -210,6 +211,11 @@ interface RightPanelStoreState {
     direction?: "horizontal" | "vertical",
   ) => void;
   activateTerminal: (ref: ScopedThreadRef, surfaceId: string, terminalId: string) => void;
+  cycleTerminal: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    direction: TerminalCycleDirection,
+  ) => void;
   closeTerminal: (ref: ScopedThreadRef, surfaceId: string, terminalId: string) => void;
   activateSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
@@ -733,6 +739,15 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
 const WINDOWS_DRIVE_ROOT_SLASHES = /^[A-Za-z]:\/+$/;
 const TRAILING_SLASHES = /\/+$/;
 
+/** A workspace file surface's id, normalized as `openFile` stores it. */
+export function fileSurfaceId(path: string): `file:${string}` {
+  // Workspace entry paths use '/', including on Windows.
+  const relativePath = WINDOWS_DRIVE_ROOT_SLASHES.test(path)
+    ? path
+    : path.replace(TRAILING_SLASHES, "") || path;
+  return `file:${relativePath}`;
+}
+
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
@@ -929,14 +944,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             if (requestedPath === ".") {
               return upsertSurface(current, singletonSurface("files"));
             }
-            // Workspace entry paths use '/', including on Windows.
-            const relativePath = WINDOWS_DRIVE_ROOT_SLASHES.test(requestedPath)
-              ? requestedPath
-              : requestedPath.replace(TRAILING_SLASHES, "") || requestedPath;
+            const surfaceId = fileSurfaceId(requestedPath);
+            const relativePath = surfaceId.slice("file:".length);
             const withoutStandaloneExplorer = current.surfaces.filter(
               (surface) => surface.kind !== "files",
             );
-            const surfaceId = `file:${relativePath}` as const;
             const existing = withoutStandaloneExplorer.find(
               (surface): surface is Extract<RightPanelSurface, { kind: "file" }> =>
                 surface.id === surfaceId && surface.kind === "file",
@@ -1055,6 +1067,26 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 : surface,
             ),
           })),
+        ),
+      cycleTerminal: (ref, surfaceId, direction) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const surface = current.surfaces.find((entry) => entry.id === surfaceId);
+            if (surface?.kind !== "terminal") return current;
+            const nextTerminalId = cycleTerminalId(
+              surface.terminalIds,
+              surface.activeTerminalId,
+              direction,
+            );
+            if (nextTerminalId === null) return current;
+            return {
+              ...current,
+              activeSurfaceId: surfaceId,
+              surfaces: current.surfaces.map((entry) =>
+                entry === surface ? { ...surface, activeTerminalId: nextTerminalId } : entry,
+              ),
+            };
+          }),
         ),
       closeTerminal: (ref, surfaceId, terminalId) =>
         set((state) =>

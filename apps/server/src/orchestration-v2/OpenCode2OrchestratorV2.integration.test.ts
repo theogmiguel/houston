@@ -64,6 +64,7 @@ const labelled = (entry: ProviderReplayEntry, label: string): ProviderReplayEntr
 const mcpRules = (name: string) => [
   { action: "houston-*", resource: "*", effect: "deny" },
   { action: `houston-thread_${name}_*`, resource: "*", effect: "allow" },
+  { action: "hu-*", resource: "*", effect: "deny" },
 ];
 const FULL_ACCESS = [{ action: "*", resource: "*", effect: "allow" }];
 

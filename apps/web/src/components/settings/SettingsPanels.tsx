@@ -15,7 +15,9 @@ import {
 import {
   DEFAULT_UNIFIED_SETTINGS,
   type DiffLayout,
+  MAX_CONCURRENT_RUNS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_CONCURRENT_RUNS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   SidebarProjectSortOrder,
 } from "@houston-app/contracts/settings";
@@ -66,6 +68,7 @@ import { ensureLocalApi, readLocalApi } from "../../localApi";
 import { isMacPlatform } from "../../lib/utils";
 import { RESET_THREAD_DETAILS_ITEMS } from "../chat/threadDetailsItems";
 import { useEnvironmentProviders } from "../../state/environments";
+import { useThreadShells } from "../../state/entities";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { Button, InlineButton } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
@@ -248,6 +251,90 @@ function AboutVersionSection() {
   );
 }
 
+/** The settings a default restore writes, exposed so a test can prove every row is covered. */
+export function settingsRestoreDefaultsPatch() {
+  return {
+    appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
+    diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
+    chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
+    effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
+    mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
+    language: DEFAULT_UNIFIED_SETTINGS.language,
+    timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
+    notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
+    inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
+    wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
+    persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
+    diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
+    diffIgnoreWhitespace: DEFAULT_UNIFIED_SETTINGS.diffIgnoreWhitespace,
+    diffLayout: DEFAULT_UNIFIED_SETTINGS.diffLayout,
+    proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
+    showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
+    composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
+    showCommentButtonOnSelection: DEFAULT_UNIFIED_SETTINGS.showCommentButtonOnSelection,
+    notifyWhenThreadWaits: DEFAULT_UNIFIED_SETTINGS.notifyWhenThreadWaits,
+    sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
+    followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
+    contextWindowMeterEnabled: DEFAULT_UNIFIED_SETTINGS.contextWindowMeterEnabled,
+    environmentIdentificationMode: DEFAULT_UNIFIED_SETTINGS.environmentIdentificationMode,
+    glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity,
+    animationsEnabled: DEFAULT_UNIFIED_SETTINGS.animationsEnabled,
+    sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
+    sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
+    sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
+    sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
+    sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
+    autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
+    snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
+    holdUnlimitedThreads: DEFAULT_UNIFIED_SETTINGS.holdUnlimitedThreads,
+    holdAgentMessagesAfterStop: DEFAULT_UNIFIED_SETTINGS.holdAgentMessagesAfterStop,
+    holdNewSubagentsUnderLoad: DEFAULT_UNIFIED_SETTINGS.holdNewSubagentsUnderLoad,
+    concurrentRuns: DEFAULT_UNIFIED_SETTINGS.concurrentRuns,
+    snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
+    responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
+    enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+    continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
+    keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
+    backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
+    backgroundActivityProfile: DEFAULT_UNIFIED_SETTINGS.backgroundActivityProfile,
+    automaticGitFetchInterval: DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
+    providerHealthRefreshInterval: DEFAULT_UNIFIED_SETTINGS.providerHealthRefreshInterval,
+    defaultThreadEnvMode: DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode,
+    newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
+    addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
+    hostFolderCloneLayout: DEFAULT_UNIFIED_SETTINGS.hostFolderCloneLayout,
+    confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
+    confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
+    confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
+    confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
+    textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+    textGenerationModelSelectionExplicit: false,
+    threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
+    fontFamilySans: DEFAULT_UNIFIED_SETTINGS.fontFamilySans,
+    fontFamilyComposer: DEFAULT_UNIFIED_SETTINGS.fontFamilyComposer,
+    fontFamilyCode: DEFAULT_UNIFIED_SETTINGS.fontFamilyCode,
+    fontFamilyTerminal: DEFAULT_UNIFIED_SETTINGS.fontFamilyTerminal,
+    fontSizeInterface: DEFAULT_UNIFIED_SETTINGS.fontSizeInterface,
+    fontSizePrompt: DEFAULT_UNIFIED_SETTINGS.fontSizePrompt,
+    fontSizeCode: DEFAULT_UNIFIED_SETTINGS.fontSizeCode,
+    fontSizeTerminal: DEFAULT_UNIFIED_SETTINGS.fontSizeTerminal,
+    fontSmoothing: DEFAULT_UNIFIED_SETTINGS.fontSmoothing,
+    ...RESET_THREAD_DETAILS_ITEMS,
+    browserDefaultViewport: DEFAULT_UNIFIED_SETTINGS.browserDefaultViewport,
+    browserDefaultZoomFactor: DEFAULT_UNIFIED_SETTINGS.browserDefaultZoomFactor,
+    browserDefaultAppearance: DEFAULT_UNIFIED_SETTINGS.browserDefaultAppearance,
+    browserRecordingFrameRate: DEFAULT_UNIFIED_SETTINGS.browserRecordingFrameRate,
+    browserRecordingShowKeyPresses: DEFAULT_UNIFIED_SETTINGS.browserRecordingShowKeyPresses,
+    browserRecordingShowMousePresses: DEFAULT_UNIFIED_SETTINGS.browserRecordingShowMousePresses,
+    browserLinkTarget: DEFAULT_UNIFIED_SETTINGS.browserLinkTarget,
+    browserSearchEngine: DEFAULT_UNIFIED_SETTINGS.browserSearchEngine,
+    browserCustomSearchUrl: DEFAULT_UNIFIED_SETTINGS.browserCustomSearchUrl,
+    browserAutoShowFloatingPreview: DEFAULT_UNIFIED_SETTINGS.browserAutoShowFloatingPreview,
+    pullRequestLinksOpenInApp: DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp,
+    enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
+  } as const;
+}
+
 export function useSettingsRestore(onRestored?: () => void) {
   const {
     theme,
@@ -299,6 +386,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
       ? ["In-app notifications"]
       : []),
+    ...(settings.notifyWhenThreadWaits !== DEFAULT_UNIFIED_SETTINGS.notifyWhenThreadWaits
+      ? ["Notify when a thread waits"]
+      : []),
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? ["Project Grouping"]
       : []),
@@ -320,6 +410,12 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? ["Hold until limits reset"]
+      : []),
+    ...(settings.holdUnlimitedThreads !== DEFAULT_UNIFIED_SETTINGS.holdUnlimitedThreads
+      ? ["Also hold threads that have not hit the limit"]
+      : []),
+    ...(settings.holdAgentMessagesAfterStop !== DEFAULT_UNIFIED_SETTINGS.holdAgentMessagesAfterStop
+      ? ["Hold agent messages after Stop"]
       : []),
     ...(!Equal.equals(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
       ? ["Hold options"]
@@ -346,6 +442,10 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.composerRichTextEnabled !== DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled
       ? ["Rich text composer"]
+      : []),
+    ...(settings.showCommentButtonOnSelection !==
+    DEFAULT_UNIFIED_SETTINGS.showCommentButtonOnSelection
+      ? ["Comment button on selection"]
       : []),
     ...(settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? ["Send shortcut"] : []),
     ...(settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior
@@ -451,80 +551,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       notifyThemeRestoreFailure();
       return;
     }
-    updateSettings({
-      appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
-      diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
-      chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
-      effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
-      mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
-      language: DEFAULT_UNIFIED_SETTINGS.language,
-      timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
-      notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
-      inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
-      wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
-      persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
-      diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
-      diffIgnoreWhitespace: DEFAULT_UNIFIED_SETTINGS.diffIgnoreWhitespace,
-      diffLayout: DEFAULT_UNIFIED_SETTINGS.diffLayout,
-      proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
-      showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
-      composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
-      sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
-      followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
-      contextWindowMeterEnabled: DEFAULT_UNIFIED_SETTINGS.contextWindowMeterEnabled,
-      environmentIdentificationMode: DEFAULT_UNIFIED_SETTINGS.environmentIdentificationMode,
-      glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity,
-      animationsEnabled: DEFAULT_UNIFIED_SETTINGS.animationsEnabled,
-      sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
-      sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
-      sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
-      sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
-      sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
-      autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
-      snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
-      snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
-      responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
-      enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
-      continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
-      keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
-      backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
-      backgroundActivityProfile: DEFAULT_UNIFIED_SETTINGS.backgroundActivityProfile,
-      automaticGitFetchInterval: DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
-      providerHealthRefreshInterval: DEFAULT_UNIFIED_SETTINGS.providerHealthRefreshInterval,
-      defaultThreadEnvMode: DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode,
-      newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
-      addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
-      hostFolderCloneLayout: DEFAULT_UNIFIED_SETTINGS.hostFolderCloneLayout,
-      confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
-      confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
-      confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
-      confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
-      textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
-      textGenerationModelSelectionExplicit: false,
-      threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
-      fontFamilySans: DEFAULT_UNIFIED_SETTINGS.fontFamilySans,
-      fontFamilyComposer: DEFAULT_UNIFIED_SETTINGS.fontFamilyComposer,
-      fontFamilyCode: DEFAULT_UNIFIED_SETTINGS.fontFamilyCode,
-      fontFamilyTerminal: DEFAULT_UNIFIED_SETTINGS.fontFamilyTerminal,
-      fontSizeInterface: DEFAULT_UNIFIED_SETTINGS.fontSizeInterface,
-      fontSizePrompt: DEFAULT_UNIFIED_SETTINGS.fontSizePrompt,
-      fontSizeCode: DEFAULT_UNIFIED_SETTINGS.fontSizeCode,
-      fontSizeTerminal: DEFAULT_UNIFIED_SETTINGS.fontSizeTerminal,
-      fontSmoothing: DEFAULT_UNIFIED_SETTINGS.fontSmoothing,
-      ...RESET_THREAD_DETAILS_ITEMS,
-      browserDefaultViewport: DEFAULT_UNIFIED_SETTINGS.browserDefaultViewport,
-      browserDefaultZoomFactor: DEFAULT_UNIFIED_SETTINGS.browserDefaultZoomFactor,
-      browserDefaultAppearance: DEFAULT_UNIFIED_SETTINGS.browserDefaultAppearance,
-      browserRecordingFrameRate: DEFAULT_UNIFIED_SETTINGS.browserRecordingFrameRate,
-      browserRecordingShowKeyPresses: DEFAULT_UNIFIED_SETTINGS.browserRecordingShowKeyPresses,
-      browserRecordingShowMousePresses: DEFAULT_UNIFIED_SETTINGS.browserRecordingShowMousePresses,
-      browserLinkTarget: DEFAULT_UNIFIED_SETTINGS.browserLinkTarget,
-      browserSearchEngine: DEFAULT_UNIFIED_SETTINGS.browserSearchEngine,
-      browserCustomSearchUrl: DEFAULT_UNIFIED_SETTINGS.browserCustomSearchUrl,
-      browserAutoShowFloatingPreview: DEFAULT_UNIFIED_SETTINGS.browserAutoShowFloatingPreview,
-      pullRequestLinksOpenInApp: DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp,
-      enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
-    });
+    updateSettings(settingsRestoreDefaultsPatch());
     onRestored?.();
   };
 
@@ -923,6 +950,8 @@ export function ChatSettingsPanel() {
                 onClick={() =>
                   updateSettings({
                     composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
+                    showCommentButtonOnSelection:
+                      DEFAULT_UNIFIED_SETTINGS.showCommentButtonOnSelection,
                   })
                 }
               />
@@ -982,6 +1011,33 @@ export function ChatSettingsPanel() {
                 ))}
               </SelectPopup>
             </Select>
+          }
+        />
+        <SettingsRow
+          {...searchableSetting("comment-button-selection")}
+          description="Show a floating comment button when you select text in a response."
+          resetAction={
+            settings.showCommentButtonOnSelection !==
+            DEFAULT_UNIFIED_SETTINGS.showCommentButtonOnSelection ? (
+              <SettingResetButton
+                label="comment button on selection"
+                onClick={() =>
+                  updateSettings({
+                    showCommentButtonOnSelection:
+                      DEFAULT_UNIFIED_SETTINGS.showCommentButtonOnSelection,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.showCommentButtonOnSelection}
+              onCheckedChange={(checked) =>
+                updateSettings({ showCommentButtonOnSelection: Boolean(checked) })
+              }
+              aria-label="Comment button on selection"
+            />
           }
         />
         <SettingsRow
@@ -1304,6 +1360,77 @@ function ScopedCompactIdleThreadsRow() {
   );
 }
 
+export function HoldAgentMessagesAfterStopRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["holdAgentMessagesAfterStop"]}
+      {...searchableSetting("hold-agent-messages-after-stop")}
+      description="After you press Stop, agent messages, scheduled tasks and merge-queue notes wait until you press Resume or send a message."
+      resetAction={
+        settings.holdAgentMessagesAfterStop !==
+        DEFAULT_UNIFIED_SETTINGS.holdAgentMessagesAfterStop ? (
+          <SettingResetButton
+            label="hold agent messages after Stop"
+            onClick={() =>
+              updateSettings({
+                holdAgentMessagesAfterStop: DEFAULT_UNIFIED_SETTINGS.holdAgentMessagesAfterStop,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["holdAgentMessagesAfterStop"]}
+          checked={settings.holdAgentMessagesAfterStop}
+          onCheckedChange={(checked) =>
+            updateSettings({ holdAgentMessagesAfterStop: Boolean(checked) })
+          }
+          aria-label="Hold agent messages after Stop"
+        />
+      }
+    />
+  );
+}
+
+export function HoldUnlimitedThreadsRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("hold-unlimited-threads")}
+      description="Hold automatic turns and new sub-agents on every thread of a provider instance inside a known limit window. Antigravity is held only with a Google sign-in on 1.5.22 or newer."
+      settingKeys={["holdUnlimitedThreads"]}
+      resetAction={
+        settings.holdUnlimitedThreads !== DEFAULT_UNIFIED_SETTINGS.holdUnlimitedThreads ? (
+          <SettingResetButton
+            label="hold threads that have not hit the limit"
+            onClick={() =>
+              updateSettings({
+                holdUnlimitedThreads: DEFAULT_UNIFIED_SETTINGS.holdUnlimitedThreads,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["holdUnlimitedThreads"]}
+          checked={settings.holdUnlimitedThreads}
+          onCheckedChange={(checked) => updateSettings({ holdUnlimitedThreads: Boolean(checked) })}
+          aria-label="Also hold threads that have not hit the limit"
+        />
+      }
+    />
+  );
+}
+
 export function ThreadsSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -1321,6 +1448,16 @@ export function ThreadsSettingsPanel() {
   const supportsAutoSettlementScope = connectedEnvironments.every(
     (target) => target.serverConfig?.environment.capabilities.threadAutoSettlementScope === true,
   );
+  const threadShells = useThreadShells();
+  const activeRunCount = threadShells.filter(
+    (thread) =>
+      (environmentId === null || thread.environmentId === environmentId) &&
+      thread.runtime !== null &&
+      (thread.runtime.status === "starting" ||
+        thread.runtime.status === "running" ||
+        thread.runtime.status === "waiting"),
+  ).length;
+  const concurrentRunsValue = String(settings.concurrentRuns);
 
   const textGenerationProviders = serverProviders.filter(
     (provider) => provider.supportsTextGeneration !== false,
@@ -1368,7 +1505,7 @@ export function ThreadsSettingsPanel() {
         serverScoped
         settingKeys={["addProjectBaseDirectory"]}
         {...searchableSetting("add-project-starts-in")}
-        description='Leave empty to use "~/" when the Add Project browser opens.'
+        description="The Add folder browser searches this after the parents of registered projects. Leave empty to search your home folder."
         resetAction={
           settings.addProjectBaseDirectory !== DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory ? (
             <SettingResetButton
@@ -1458,6 +1595,74 @@ export function ThreadsSettingsPanel() {
     <SettingsPageContainer>
       <ProjectDefaultsSettings category="general" extraRows={extraNewThreadRows} />
 
+      <SettingsSection id="stopped-threads" title="Stopped threads">
+        <HoldAgentMessagesAfterStopRow />
+      </SettingsSection>
+
+      <SettingsSection id="load" title="Load">
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("hold-new-subagents-under-load")}
+          description={`New sub-agents wait while the ceiling is reached or memory is short. Runs you start always start. ${
+            settings.concurrentRuns === "auto"
+              ? "Auto picks a ceiling from installed memory."
+              : `The ceiling is ${settings.concurrentRuns} runs.`
+          } ${activeRunCount} ${activeRunCount === 1 ? "run is" : "runs are"} active.`}
+          settingKeys={["holdNewSubagentsUnderLoad", "concurrentRuns"]}
+          control={
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={concurrentRunsValue}
+                onValueChange={(value) => {
+                  if (value === "auto") {
+                    updateSettings({ concurrentRuns: "auto" });
+                    return;
+                  }
+                  const parsed = Number(value);
+                  if (Number.isInteger(parsed)) {
+                    updateSettings({
+                      concurrentRuns: Math.min(
+                        MAX_CONCURRENT_RUNS,
+                        Math.max(MIN_CONCURRENT_RUNS, parsed),
+                      ),
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" className="w-32" aria-label="Concurrent runs">
+                  <SelectValue>
+                    {settings.concurrentRuns === "auto"
+                      ? "Auto"
+                      : `${settings.concurrentRuns} runs`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem hideIndicator value="auto">
+                    Auto
+                  </SelectItem>
+                  {Array.from(
+                    { length: MAX_CONCURRENT_RUNS - MIN_CONCURRENT_RUNS + 1 },
+                    (_, index) => MIN_CONCURRENT_RUNS + index,
+                  ).map((runs) => (
+                    <SelectItem hideIndicator key={runs} value={String(runs)}>
+                      {runs} {runs === 1 ? "run" : "runs"}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <ScopedSwitch
+                settingKeys={["holdNewSubagentsUnderLoad"]}
+                checked={settings.holdNewSubagentsUnderLoad}
+                onCheckedChange={(checked) =>
+                  updateSettings({ holdNewSubagentsUnderLoad: Boolean(checked) })
+                }
+                aria-label="Hold new sub-agents under load"
+              />
+            </div>
+          }
+        />
+      </SettingsSection>
+
       <SettingsSection id="usage-limits" title="Usage limits">
         <SettingsRow
           serverScoped
@@ -1491,6 +1696,7 @@ export function ThreadsSettingsPanel() {
             />
           }
         />
+        <HoldUnlimitedThreadsRow />
         {!isProjectScope ? <SnoozePresetsRow /> : null}
       </SettingsSection>
 

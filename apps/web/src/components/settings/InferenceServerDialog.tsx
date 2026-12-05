@@ -17,10 +17,12 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Switch } from "../ui/switch";
 import { Text } from "../ui/text";
 import {
   draftFromInferenceServer,
   EMPTY_INFERENCE_SERVER_DRAFT,
+  FIRST_REPLY_MINUTES,
   inferenceServerFromDraft,
   type InferenceServerDraft,
 } from "./InferenceSettings.logic";
@@ -192,6 +194,48 @@ export function InferenceServerDialog({
               <FieldError
                 id="inference-server-concurrency-error"
                 message={shown.maxConcurrentRequests}
+              />
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <div className="grid gap-0.5">
+                <Label htmlFor="inference-server-watchdog">Watchdog</Label>
+                <Text as="p" variant="caption" tone="muted">
+                  Stops a streamed reply that loops, only reasons, or stops arriving.
+                </Text>
+              </div>
+              <Switch
+                id="inference-server-watchdog"
+                checked={draft.watchdogEnabled}
+                onCheckedChange={(watchdogEnabled) => update({ watchdogEnabled })}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="inference-server-first-reply">
+                Wait for the first reply, in minutes (optional)
+              </Label>
+              <Input
+                id="inference-server-first-reply"
+                inputMode="numeric"
+                placeholder={`${FIRST_REPLY_MINUTES.default}`}
+                disabled={!draft.watchdogEnabled}
+                value={draft.firstReplyMinutes}
+                onChange={(event) => update({ firstReplyMinutes: event.target.value })}
+                aria-invalid={shown.firstReplyMinutes !== undefined}
+                aria-describedby={
+                  shown.firstReplyMinutes !== undefined
+                    ? "inference-server-first-reply-error"
+                    : "inference-server-first-reply-hint"
+                }
+              />
+              {shown.firstReplyMinutes === undefined ? (
+                <Text as="p" id="inference-server-first-reply-hint" variant="caption" tone="muted">
+                  Houston stops a request that has no reply by then. Raise it for a server that
+                  loads models on demand or reads long prompts slowly.
+                </Text>
+              ) : null}
+              <FieldError
+                id="inference-server-first-reply-error"
+                message={shown.firstReplyMinutes}
               />
             </div>
             {failure === null ? null : (

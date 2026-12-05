@@ -27,7 +27,6 @@ import {
   ProviderCompatibilityPolicy,
   resolveProviderCompatibility,
 } from "./providerCompatibility.ts";
-import { resolveAntigravityReleaseAsset } from "./antigravityRelease.ts";
 import bundledManifest from "./model-manifest.json" with { type: "json" };
 
 const decodeCompatibilityPolicies = Schema.decodeUnknownSync(
@@ -117,7 +116,7 @@ describe("provider compatibility", () => {
     );
   });
 
-  it("recognizes Antigravity semver release tags while keeping dated candidates unknown", () => {
+  it("reads Antigravity tags and suffixed versions while keeping dated candidates unknown", () => {
     const antigravity = ProviderDriverKind.make("antigravity");
     const taggedPolicy = {
       ...policy,
@@ -127,8 +126,8 @@ describe("provider compatibility", () => {
     for (const [version, expected] of [
       ["agy_acp_server_2.0.0", "supported"],
       ["2.0.0", "supported"],
+      ["2.0.0-beta.1", "supported"],
       ["agy_acp_server_2.0.1", "unknown"],
-      ["agy_acp_server_2.0.0-beta.1", "unknown"],
       ["agy_acp_server_20260818_01_RC01", "unknown"],
     ] as const) {
       assert.strictEqual(
@@ -138,17 +137,28 @@ describe("provider compatibility", () => {
     }
   });
 
-  it("supports the managed Antigravity runtime in the bundled manifest", () => {
+  it("rates Antigravity by the Houston release that launches it", () => {
     const policies = decodeCompatibilityPolicies(bundledManifest.compatibility);
-    const release = resolveAntigravityReleaseAsset("darwin", "arm64");
-    assert.strictEqual(
-      resolveProviderCompatibility(
-        policies,
-        ProviderDriverKind.make("antigravity"),
-        `agy_acp_server_${release?.version}`,
-      )?.status,
-      "supported",
-    );
+    const antigravity = ProviderDriverKind.make("antigravity");
+    // Releases up to 0.22.3 launch the pinned ACP server and keep the policy they shipped with.
+    for (const version of ["agy_acp_server_1.4.1", "1.3.0", "1.1.1"]) {
+      assert.strictEqual(
+        resolveProviderCompatibility(policies, antigravity, version, "0.22.3")?.status,
+        "supported",
+        version,
+      );
+    }
+    // Later releases launch `agy acp`, which needs agy 1.5.
+    for (const version of ["1.1.1", "1.4.1", "1.4.9", "agy_acp_server_1.4.1", "1.4.5-beta"]) {
+      assert.strictEqual(
+        resolveProviderCompatibility(policies, antigravity, version, "0.22.4")?.status,
+        "broken",
+        version,
+      );
+    }
+    const supported = resolveProviderCompatibility(policies, antigravity, "1.5.11", "0.22.4");
+    assert.strictEqual(supported?.status, "supported");
+    assert.strictEqual(supported?.recommendedRange, ">=1.5.22 <2");
   });
 
   it("classifies boundaries and treats unlisted versions and release tags as unknown", () => {

@@ -45,12 +45,18 @@ import {
   MessageDeliveryJson,
   MessageDeliveryQueueHoldReason,
 } from "./houston/messageDelivery.ts";
+import { RunStartOrigin } from "./houston/runStart.ts";
 import { HoustonBlockingBackgroundWork } from "./houston/backgroundWork.ts";
+import { OrchestrationV2CompactionReason } from "./houston/compactionReason.ts";
 import { HoustonProviderTurnCompaction } from "./houston/contextWindow.ts";
 import { HoustonSideThread, makeHoustonSideThreadCommands } from "./houston/sideThreads.ts";
 import { HoustonMergeQueueNotifyCommand } from "./houston/mergeQueue.ts";
 import { RuntimeRequestAnsweredBy } from "./houston/runtimeRequestAuthor.ts";
 import { HoustonSlackAnswerCommand } from "./houston/slack.ts";
+import {
+  HoustonProjectRequestFields,
+  HoustonProjectRequestRecordCommand,
+} from "./houston/projectRequest.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import {
@@ -85,6 +91,8 @@ import {
   UserInputAttachmentAnswerPayload,
   RuntimeMode,
 } from "./providerPolicy.ts";
+import { HoustonMcpServerName } from "./houston/mcpSignIn.ts";
+import { HoustonMcpOAuthOwner } from "./houston/mcpOAuth.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
@@ -288,10 +296,13 @@ export const OrchestrationV2ThreadCapabilities = Schema.Struct({
 export type OrchestrationV2ThreadCapabilities = typeof OrchestrationV2ThreadCapabilities.Type;
 
 export const OrchestrationV2TurnCapabilities = Schema.Struct({
+  supportsNativeGoals: Schema.optional(Schema.Boolean),
   exposesNativeTurnId: Schema.Boolean,
   emitsTurnStarted: Schema.Boolean,
   emitsTurnCompleted: Schema.Boolean,
   supportsInterrupt: Schema.Boolean,
+  // Continues an interrupted turn without a new message; absent on sessions recorded before it existed.
+  supportsNativeResume: Schema.optional(Schema.Boolean),
   supportsActiveSteering: Schema.Boolean,
   // Some native steering mechanisms cancel pending tools before consuming the message.
   activeSteeringInterruptsTools: Schema.optional(Schema.Boolean),
@@ -322,6 +333,8 @@ export const OrchestrationV2ToolCapabilities = Schema.Struct({
   emitsToolOutput: Schema.Boolean,
   supportsMcpTools: Schema.Boolean,
   supportsDynamicToolCallbacks: Schema.Boolean,
+  /** The agent can mark background work it resumes from, so the thread holds as waiting. */
+  supportsBackgroundWait: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ToolCapabilities = typeof OrchestrationV2ToolCapabilities.Type;
 
@@ -506,6 +519,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  /** The user pressed Stop; automatic starts wait until the user resumes or sends a message. */
+  heldAfterStop: Schema.optional(Schema.Boolean),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -573,6 +588,7 @@ interface CompactionMessageFields {
   readonly createdBy?: OrchestrationV2Actor | undefined;
   readonly creationSource?: OrchestrationV2CreationSource | undefined;
   readonly idleCompaction?: OrchestrationV2IdleCompaction | undefined;
+  readonly compactionReason?: OrchestrationV2CompactionReason | undefined;
 }
 
 /** A prompt that only asks the provider to compact, so its turn is the compaction itself. */
@@ -623,9 +639,36 @@ export function idleCompactionOf(
 ): OrchestrationV2IdleCompaction | undefined {
   if (!isCompactionCommandMessage(message)) return undefined;
   if (message.idleCompaction !== undefined) return message.idleCompaction;
+  // A wake compaction carries its own reason; only the two idle modes have an idle label.
+  if (
+    message.compactionReason !== undefined &&
+    message.compactionReason !== "beforeCacheExpires" &&
+    message.compactionReason !== "onReturn"
+  )
+    return undefined;
   // Servers before `idleCompaction` marked their own as agent-created.
   return message.createdBy === "agent" && message.creationSource === "server"
     ? "beforeCacheExpires"
+    : undefined;
+}
+
+/**
+ * The reason a stored `/compact` message carries. `idleCompaction` remains for older clients;
+ * a message from before the typed field has none and keeps its older title.
+ */
+export function compactionReasonForMessage(message: {
+  readonly compactionReason?: OrchestrationV2CompactionReason | undefined;
+  readonly idleCompaction?: OrchestrationV2IdleCompaction | undefined;
+  readonly text: string;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+}): OrchestrationV2CompactionReason | undefined {
+  if (message.compactionReason !== undefined) return message.compactionReason;
+  if (message.idleCompaction !== undefined) return message.idleCompaction;
+  return message.createdBy === "user" &&
+    isCompactCommandText(message.text) &&
+    (message.attachments?.length ?? 0) === 0
+    ? "onRequest"
     : undefined;
 }
 
@@ -710,6 +753,11 @@ export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
     baseRef: TrimmedNonEmptyString,
     branch: Schema.optional(TrimmedNonEmptyString),
     startFromOrigin: Schema.optional(Schema.Boolean),
+    /**
+     * The project's repositories to check out in a multi-repository task folder, by key. Absent
+     * selects every repository; a single-repository project ignores it and keeps one worktree.
+     */
+    repositoryKeys: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
 ]);
 export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
@@ -732,6 +780,10 @@ export const OrchestrationV2Run = Schema.Struct({
   queueHeld: Schema.optional(Schema.Boolean),
   /** Why this queued run cannot start; cleared when it starts or its hold is released. */
   queueHeldReason: Schema.optional(Schema.NullOr(MessageDeliveryQueueHoldReason)),
+  /** The user released this thread's usage-limit hold explicitly, so admission must not re-hold it. */
+  releasedUsageLimitHold: Schema.optional(Schema.Boolean),
+  /** Who asked for this queued run; kept so a drain does not re-derive it from the message. */
+  startOrigin: Schema.optionalKey(RunStartOrigin),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -959,6 +1011,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "cancelled",
     "interrupted",
   ]),
+  /** Why this sub-agent's new work is held before it reaches the provider; absent when running. */
+  holdReason: Schema.optional(Schema.NullOr(MessageDeliveryQueueHoldReason)),
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
@@ -1008,6 +1062,13 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
       }),
     ).check(Schema.isMaxLength(32)),
   ).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
+   * The slow step a provider is in while it starts a turn, such as `plugins`. A string, because
+   * clients already released reject a literal they do not know; they show the ones they do.
+   */
+  startupPhase: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
+  /** Set by a session that serves several threads: the one thread whose start the phase describes. */
+  startupPhaseThreadId: Schema.optionalKey(ThreadId),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   lastError: Schema.NullOr(Schema.String),
@@ -1241,6 +1302,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   tokenUsage: Schema.optional(OrchestrationV2ProviderTurnTokenUsage),
   turnTokenUsage: Schema.optional(TurnTokenUsage),
+  /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
+  model: Schema.optional(TrimmedNonEmptyString),
 });
 export type OrchestrationV2ProviderTurn = typeof OrchestrationV2ProviderTurn.Type;
 
@@ -1348,6 +1411,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   senderThreadId: Schema.optional(ThreadId),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+  compactionReason: Schema.optional(OrchestrationV2CompactionReason),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
    * the workflow's opening instead and keep the script behind a disclosure.
@@ -1518,6 +1582,13 @@ const OrchestrationV2ProviderFailureMessage = TrimmedNonEmptyString.check(
 );
 const OrchestrationV2ProviderFailureCode = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 
+export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(4_096),
+  Schema.isPattern(
+    /^https:\/\/accounts\.google\.com\/(?:v3\/)?signin\/continue\?[^\s\p{Cc}\\#]+$/u,
+  ),
+);
+
 /** Producers must redact credentials before construction. */
 export const OrchestrationV2ProviderFailure = Schema.Struct({
   class: OrchestrationV2ProviderFailureClass,
@@ -1525,6 +1596,7 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
   retryable: Schema.NullOr(Schema.Boolean),
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
@@ -1543,6 +1615,23 @@ export const OrchestrationV2UserMessageInputIntent = Schema.Literals([
 ]);
 export type OrchestrationV2UserMessageInputIntent =
   typeof OrchestrationV2UserMessageInputIntent.Type;
+
+const OrchestrationV2SystemNoticeLevel = Schema.Literals(["info", "warning", "error"]);
+
+/**
+ * A notice about an MCP server that a sign-in from the thread would fix. `oauth` marks a
+ * server Houston manages itself, so one sign-in serves every agent instead of each provider's.
+ */
+const OrchestrationV2McpSignIn = Schema.Struct({
+  server: HoustonMcpServerName,
+  oauth: Schema.optional(Schema.Struct({ owner: HoustonMcpOAuthOwner })),
+});
+
+/** A notice that an MCP server failed to start, with a bounded reason from the provider's status. */
+const OrchestrationV2McpFailure = Schema.Struct({
+  server: HoustonMcpServerName,
+  reason: Schema.String,
+});
 
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
@@ -1665,6 +1754,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    compactionReason: Schema.optional(OrchestrationV2CompactionReason),
     workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
     freshContext: OrchestrationV2Run.fields.freshContext,
     inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -1786,6 +1876,9 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("system_notice"),
     message: Schema.String,
+    level: Schema.optional(OrchestrationV2SystemNoticeLevel),
+    mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    mcpFailure: Schema.optional(OrchestrationV2McpFailure),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1798,6 +1891,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     type: Schema.Literal("compaction"),
     driver: Schema.NullOr(ProviderDriverKind),
     summary: Schema.optional(Schema.String),
+    /** The provider's own trigger for a compaction it ran without Houston asking. */
+    trigger: Schema.optional(Schema.Literals(["manual", "auto"])),
     beforeTokenCount: Schema.optional(NonNegativeInt),
     afterTokenCount: Schema.optional(NonNegativeInt),
   }),
@@ -1850,6 +1945,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     ...OrchestrationV2LinkRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemBaseFields,
+    ...HoustonProjectRequestFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2506,6 +2605,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    compactionReason: Schema.optional(OrchestrationV2CompactionReason),
     workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
     freshContext: OrchestrationV2Run.fields.freshContext,
     inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -2619,6 +2719,9 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("system_notice"),
     message: Schema.String,
+    level: Schema.optional(OrchestrationV2SystemNoticeLevel),
+    mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    mcpFailure: Schema.optional(OrchestrationV2McpFailure),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2631,6 +2734,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("compaction"),
     driver: Schema.NullOr(ProviderDriverKind),
     summary: Schema.optional(Schema.String),
+    /** The provider's own trigger for a compaction it ran without Houston asking. */
+    trigger: Schema.optional(Schema.Literals(["manual", "auto"])),
     beforeTokenCount: Schema.optional(NonNegativeInt),
     afterTokenCount: Schema.optional(NonNegativeInt),
   }),
@@ -2683,6 +2788,10 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     ...OrchestrationV2LinkRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemJsonBaseFields,
+    ...HoustonProjectRequestFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2964,6 +3073,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     reason: Schema.optional(Schema.String),
+    /** Who asked for the stop; only the user's own Stop holds later automatic starts. */
+    requestedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     /**
      * False when the caller stops the thread's delegated tasks itself, as the server's tree walks
      * do under their caller's dispatch limit. Otherwise Stop also stops every task under the thread.
@@ -3223,8 +3334,11 @@ export const OrchestrationV2Command = Schema.Union([
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    compactionReason: Schema.optional(OrchestrationV2CompactionReason),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
+    /** Who asked for this start; only `automatic` work may be held before it reaches the provider. */
+    startOrigin: Schema.optionalKey(RunStartOrigin),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -3312,6 +3426,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     reason: Schema.optional(Schema.String),
+    /** Who asked for the interrupt; only the user's own Stop holds later automatic starts. */
+    requestedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     holdQueue: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
@@ -3337,6 +3453,8 @@ export const OrchestrationV2Command = Schema.Union([
      * Absent keeps the selection it was queued with.
      */
     modelSelection: Schema.optional(ModelSelection),
+    /** The banner starts the thread's held usage-limit items together, not one row's item. */
+    releaseThreadHolds: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.reorder"),
@@ -3469,10 +3587,21 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  /** A server release of due usage-limit holds; user Resume and Send now use their own commands. */
+  Schema.Struct({
+    type: Schema.Literal("queued-run.release"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    /** Release every held usage-limit item on the thread, not only this run. */
+    releaseThreadHolds: Schema.optionalKey(Schema.Boolean),
+  }),
   /** A Slack answer, fenced by the server; a client could otherwise send it unfenced. */
   HoustonSlackAnswerCommand,
   /** A merge queue notice; a client could otherwise post one into any thread. */
   HoustonMergeQueueNotifyCommand,
+  /** Records the one approved add-project call; a client could otherwise forge one. */
+  HoustonProjectRequestRecordCommand,
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),
@@ -4126,6 +4255,27 @@ export const OrchestrationV2GetWorkflowScriptResult = Schema.Struct({
 });
 export type OrchestrationV2GetWorkflowScriptResult =
   typeof OrchestrationV2GetWorkflowScriptResult.Type;
+
+export const OrchestrationV2NativeChildStep = Schema.Struct({
+  index: NonNegativeInt,
+  type: Schema.String,
+  status: Schema.NullOr(Schema.String),
+  text: Schema.NullOr(Schema.String),
+  toolCalls: Schema.Array(Schema.Struct({ name: Schema.String, input: Schema.String })),
+});
+export type OrchestrationV2NativeChildStep = typeof OrchestrationV2NativeChildStep.Type;
+
+/** Read-only: native children cannot take messages. */
+export const OrchestrationV2NativeChildWork = Schema.Struct({
+  conversationId: TrimmedNonEmptyString,
+  role: Schema.String,
+  prompt: Schema.String,
+  /** Null when the provider has no readable transcript for this child. */
+  steps: Schema.NullOr(Schema.Array(OrchestrationV2NativeChildStep)),
+  /** Earlier steps were left out to keep the read bounded. */
+  truncated: Schema.Boolean,
+});
+export type OrchestrationV2NativeChildWork = typeof OrchestrationV2NativeChildWork.Type;
 
 const WORKFLOW_FILE_ERROR_MESSAGES = {
   "invalid-path": "Workflow files must be absolute paths with the expected extension.",

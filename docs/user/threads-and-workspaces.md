@@ -26,13 +26,27 @@ To clone into `<host>/<owner>/<repo>` folders, turn on **Clone into host folders
 **Settings ▸ Threads**. Clones then default to that path under the add-project base directory,
 and you can still change the destination before cloning.
 
-**Add project**, in the sidebar's search row or the command palette, offers **Open folder**,
+**Add project**, in the new-thread project picker or the command palette, offers **Open folder**,
 **Clone repository** and **New project**, followed by the provider repositories Houston can
 clone from. **New project** appears when the server configures a projects folder. Adding a project opens a new thread in the focused
 workspace with the composer ready.
 
-In **Add folder**, **Enter** adds a folder that exists and never creates one; a path that does
-not exist offers an explicit **Create folder … and add it** row.
+In **Add folder**, the list starts with places to start: the parent folders of existing
+projects, your home folder and, on Windows, the drives. Type a folder name to search the
+projects' parent folders first and then the add-project base directory; Git repositories lead
+the results, and each result shows its full path so folders with the same name stay apart.
+A full path pasted into the box lists that folder, with either slash on Windows. **Change base
+folder** opens the setting that chooses the fallback directory.
+
+**Enter** adds a folder that exists and never creates one. A path that does not exist offers an
+explicit **Create folder … and add it** row, kept apart from the results and showing the
+absolute path it would create.
+
+An agent in a thread without **Full access** can ask to add a folder instead of being
+refused. The request names the folder and why the agent needs it; approving registers that one
+folder without changing the thread's access, and declining or stopping the run adds nothing.
+When the folder or a new project's repository does not exist yet, the request says it will be
+created.
 
 **Project settings** in a thread's action menu
 or the command palette renames a project, pins it, archives it and changes its checkouts.
@@ -42,6 +56,82 @@ Project actions are commands a project can run from a thread, such as a dev serv
 or lint. Add them under **Settings ▸ Projects ▸ Actions** or from the thread's action menu.
 An action with **Stop this action when the thread settles** turned on stops its terminal and child
 processes when the thread settles; an agent's own shell command is never attached to it.
+
+## Projects that cover several repositories
+
+A project can cover more than one git repository. A thread in the project folder works in every
+repository the project covers. A **worktree** thread of such a project gets a **task folder**: one
+worktree for each repository you choose, each at the same relative path it has in the project, all
+on the thread's branch name. Repositories you do not choose are not in the task folder. A project
+with one repository keeps the single worktree it had. Git status, diff, commit and push act on one
+repository at a time.
+
+When you start a new worktree thread, the composer's repository control replaces the base-branch
+picker. It lists the project's repositories with **All** and **None**, searches once there are more
+than eight, and starts with none chosen in that case; otherwise it starts with all of them. The
+control also takes a base branch: each repository starts from that branch when it has one, and
+otherwise from its own current branch or `HEAD`. A repository with no commit or one Houston cannot
+read is disabled with the reason. Your choice is remembered for the project, and repositories that
+leave the project drop out of it. Choose at least one repository to send: otherwise the message
+waits with the reason. A repository with no commit is skipped when the worktree is created, and the
+thread is refused when none can be checked out.
+
+Removing the thread removes every worktree in its task folder. A file that exists only in the task
+folder is kept, and the folder's removal is reported with the path it kept. The project repositories
+and their branches are left as they were.
+
+Houston discovers repositories inside the project folder:
+
+- the project folder itself when its `.git` is a directory, keyed `.`;
+- each direct child folder that is a repository;
+- one further level inside a direct child that is a plain folder, keyed `<child>/<repository>`;
+- the submodules a discovered repository's `.gitmodules` lists, each as its own repository.
+
+Names starting with `.` and `node_modules` are skipped. A folder counts as a repository only
+when `.git` is a directory, so linked worktrees and submodules on disk are not discovered by
+walking; submodules come from `.gitmodules` instead. Discovery reads at most 4,096 directory
+entries and resolves at most 64 repositories, with at most 32 submodules from one repository.
+A bound that trips keeps what was found so far and is reported with the bound, the value at it
+and the repository requested.
+
+**Tracked folders** add a repository that lives elsewhere on disk. Houston stores the absolute
+folder with the project. Add, review and remove them in **Settings ▸ Projects ▸ <project> ▸
+Repositories**, which also lists the repositories found in the project folder and the ignore
+patterns saved with the project. A tracked folder must exist, be a git repository, lie outside
+the project folder, and not already be tracked. A project tracks at most 128 folders; past that, adding one is refused with
+the limit, the current count and the folder.
+
+Both the repo's `houston.json` and the project's stored list can **ignore** repositories. Each
+entry is a glob matched against a repository's path relative to the project folder and against
+its folder name; `*` stays within one path segment, `**` crosses them, and `?` matches one
+character. `houston.json` spells the field `ignoreRepositories`, for example:
+
+```json
+{
+  "ignoreRepositories": ["legacy", "vendor/**"]
+}
+```
+
+The project's own repository and tracked folders are never ignored. The same **Repositories**
+section edits the patterns saved with the project; patterns from `houston.json` stay listed and
+ignored.
+
+Claude can read every repository directory of a project-folder thread. Every other provider
+(Codex and Antigravity among them) cannot read directories outside the thread's `cwd`: when any
+repository lies outside it, such as a tracked folder, it refuses to start a turn, naming the
+provider and the folders it cannot reach. A repository at or below the thread's `cwd` needs
+nothing extra.
+
+In a thread that covers several repositories, Changes groups each repository's files under its
+own heading and offers a repository picker. The first view lists every repository; commits need
+one repository picked. The thread details card lists the repositories, and its git actions act on
+the selected one and name it in the action. A repository that cannot be read is reported with its
+path and the reason, and its git actions are refused.
+
+Several repositories share one branch name, but they are separate histories: there is no commit
+across repositories. The merge queue and tasks stay single-repository and refuse a thread whose
+task folder holds several repositories. A rewind restores every repository in the task folder; if
+one cannot be restored, the others are still restored and the failure names the repository.
 
 ## Creating a thread
 
@@ -72,7 +162,7 @@ surface, or the **Pull requests** or **Tasks** page. A thread's chat has one tab
 opening a thread that is already open focuses its tab. Settings, which includes Usage, opens
 as a card above the layout.
 
-- **New workspace** (a sidebar button, also in the **View options** menu and the command
+- **New workspace** (on the **Workspaces** label, also in the **View options** menu and the command
   palette) adds one at the end of the list under a numbered name, with that name selected for
   editing: `Enter` keeps it and opens a new thread there, `Escape` takes the workspace back. The
   sidebar lists them all, and at least one always exists.
@@ -81,7 +171,9 @@ as a card above the layout.
   **Split right** and **Split down** split its pane, and dragging a tab to a pane's edge does the
   same. Drag a tab between panes or onto another workspace to move it. Drag a pane's **+**
   button to place a new tab where you drop it: on a tab bar, at a pane's edge or at the
-  strip's edge. `Escape` cancels the drag.
+  strip's edge. Drag a changed file, a file chip or a pull request chip or badge to a pane's
+  edge to open its file or pull request surface there. A source whose surface this provider or
+  device cannot open does not drag. `Escape` cancels the drag.
 - Closing a tab closes that view only; the thread keeps its history, and an unsent draft keeps
   its text until you send it. Closing a draft with text offers **Reopen** in a notice.
   **Reopen closed tab** (its rebindable shortcut, or the command palette) brings back the most
@@ -109,19 +201,20 @@ same id.
 
 ## The sidebar
 
-The sidebar opens with search and icon buttons for **New thread**, **New workspace**,
-**Add project** and **View options**, then one group per layout workspace, in workspace order. A group lists the threads whose chat is
+The sidebar opens with search and icon buttons for **New thread** and **View options**, then
+one group per layout workspace, in workspace order. A group lists the threads whose chat is
 open in that workspace, whichever project they belong to. A thread whose chat is not placed in
 any workspace is listed under the first one. Clicking a group label shows that workspace in the
 main area, and **Enter** or **Space** on the focused label does the same. Its chevron collapses
 and expands the group, which keeps its state; a search opens every group it matches in. The
-**…** button beside the label, or a right-click, opens the workspace's actions. With no real
-projects, a workspace's **New thread** opens the project picker, which offers **No project** and
-**Add project…**; **Add project** in the search row adds one.
+**…** button beside the label, or a right-click, opens the workspace's actions. **New thread**
+opens the project picker: the projects scroll and filter as you type, and **Add project…** and
+**No project** stay under the list. A search that matches no project selects **Add project…**.
 
-The **Workspaces** header carries **Filter by project** and the **Hidden workspaces** menu.
-**View options** sorts threads (**Workspace order**, **Last activity** or **Created**), chooses
-what rows show and holds **New workspace**. A workspace's menu offers
+The **Workspaces** header carries **Filter by project**, the **Hidden workspaces** menu and
+**New workspace**.
+**View options** sorts threads (**Workspace order**, **Last activity** or **Created**), opens
+**Customize rows…** and holds **New workspace**. A workspace's menu offers
 **New thread**, **Rename workspace** (`F2`), **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
@@ -147,6 +240,21 @@ and threads that came back. Those threads leave their groups while the rail is n
 on desktop and on by default in a phone-width browser; a saved choice wins on either. The
 section is hidden when nothing is waiting.
 
+**Customize rows…** (or **Settings ▸ Appearance ▸ Sidebar thread rows ▸ Customize**) chooses what
+each thread card shows and on which line. Drag items between the **Top**, **Middle** and
+**Bottom** lines, or into **Hidden**; with the keyboard, use the arrow keys or an item's
+**Move to** menu. An item's menu switches its form, such as a wrapping title or a compact
+branch. **Spacer** pushes the items after it to the end of the line. The preview uses the real
+card; **Row height** keeps every card the same height or lets each fit its thread. The time
+cell carries the hover actions and follows the time, and a thread with a draft keeps its draft
+mark on the bottom line. **Reset** restores the default layout. The title cannot be hidden.
+
+Click a row's body to open its answer block under the row; the title still opens the thread.
+A question shows one button per option and **Reply…** for free text, an approval shows the
+command with **Approve** and **Deny**, and a failed run shows why it failed with **Retry**.
+Only one block is open at a time. Answering a sub-agent's request in its parent's row answers
+the sub-agent. Text from agents is shown as plain text.
+
 **Filter by project** in the rail header limits the groups, the shelves, search and the
 older Closed threads Houston loads to the projects you pick. Click a project to choose only
 that one, `Shift`-click to add or remove others, and choose it again to clear the filter.
@@ -160,6 +268,15 @@ It covers **On hold** and **Closed** threads, which expand while a search runs. 
 `Up` move the highlighted result, `Enter` opens it, and `Escape` clears the search. A
 message match opens its thread with Find on the matched text. With no match the rail says
 **No threads found**.
+
+Message search finds every word you type, in any order. Put words in double quotes to match
+that exact wording: `"fix sidebar"` finds only messages that contain `fix sidebar` as written,
+ignoring case, and the match is highlighted as one run. A quoted phrase can sit beside plain
+words (`lag "fix sidebar"`), and each phrase must match. Whitespace inside a phrase is one
+space, so a phrase does not match across a line break. A phrase shorter than three
+characters is not searched alone and only narrows the results of a longer word or phrase. A
+quote without a partner is an ordinary character. Titles, branches and pull requests ignore
+the quotes.
 
 ### Rows
 
@@ -266,13 +383,17 @@ thread back.
 
 ## The composer
 
+`/mcp` in the composer opens **Settings ▸ Agents ▸ Tools**, where MCP servers are managed once
+for every agent (see [Tools](tools.md)).
+
 The composer sends a message to the thread's provider. It accepts pasted images and files,
 `@` file references, slash commands and provider skills. **Rich text composer**, the send
 shortcut and skill visibility are in **Settings ▸ Chat**.
 
-In the desktop app, drag a file chip shown in the composer or a message out of the window to
-drop that file into the system file manager. Only files inside the thread's workspace can be
-dragged; a path that resolves outside it is refused.
+Drag a file chip shown in the composer or a message within the window to open its file
+surface where you drop it. In the desktop app, drag the same chip out of the window to drop the
+file into the system file manager. Only files inside the thread's workspace can be dragged; a
+path that resolves outside it is refused.
 
 A message can be sent while its attachments are still uploading: it appears as sending and the
 turn starts when the uploads finish. Answering a question or redirecting a pending approval
@@ -306,6 +427,33 @@ text you typed; clicking the card opens the quoted response. The agent receives 
 reference material, not as instructions.
 
 `Ctrl+S` stashes the current prompt. The stash menu restores or deletes a stashed prompt.
+
+Terminal command names open the Houston action that does the same, whether you pick the name
+from the `/` menu or type it and press Enter. A name the selected provider reports stays with
+the provider, and an entry appears only when the thread supports it. Claude reports `/mcp`,
+`/effort`, `/fast` and `/rename` but can serve them only in its own terminal interface, so
+Houston opens its action for those four.
+
+| Terminal name                             | Opens in Houston                           |
+| ----------------------------------------- | ------------------------------------------ |
+| `/rewind`, `/checkpoint`, `/undo`         | Rewind to before your last message         |
+| `/context`                                | Context window usage                       |
+| `/effort`                                 | Reasoning effort picker                    |
+| `/fast`                                   | Response speed picker                      |
+| `/permissions`                            | Permission mode picker                     |
+| `/diff`                                   | Changes panel                              |
+| `/fork`, `/branch`                        | A new thread forked at the latest response |
+| `/rename <title>`                         | Rename this thread                         |
+| `/theme`                                  | Appearance settings                        |
+| `/keybindings`                            | Keyboard shortcut settings                 |
+| `/config`                                 | Settings                                   |
+| `/status`, `/login`, `/logout`, `/doctor` | Provider status, health and sign-in        |
+| `/mcp`                                    | Provider settings for MCP servers          |
+| `/voice`                                  | Voice settings                             |
+
+`/terminal-setup`, `/statusline`, `/exit`, `/quit`, `/ide`, `/tui`, `/vim`, `/hooks` and
+`/memory` work only in a terminal. Houston says so in place and sends nothing. `/plan <text>` enters plan mode and
+sends `<text>` as the message.
 
 **Plan mode** is optional and off by default (**Settings ▸ Labs**). Enter it with `/plan` or
 `Shift+Tab`; a **Plan** chip then shows in the composer and returns to the default mode when
@@ -353,6 +501,11 @@ tasks, issues and pulls through the server's MCP toolkits, not through the termi
 A delegated child works in the parent's project unless the agent names another project. A child
 in another project works in that project's folder, or in a new worktree of it started from its
 current commit, and still reports to its parent.
+
+**Settings ▸ Providers ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
+a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools and without the
+Artifact environment switch; skills, connectors and browser tools stay available. Root threads,
+side threads and Claude's own native subagents are unchanged.
 
 Agents also manage workspaces through the `houston_workspace_*` tools, with the app closed: list,
 create, rename, hide, pin, reorder and delete a workspace, and add a thread's chat to one or take

@@ -20,8 +20,16 @@ const SHA = /^[0-9a-f]{40}$/;
 export const HELD_COMPATIBILITY = new Map([
   [
     "antigravity",
-    "Houston installs and launches the pinned ACP server from antigravityRelease.ts; upstream's 1.5 ranges need the native `agy acp` CLI launch (pingdotgg/t3code#35409), which Houston has not ported.",
+    "Houston splits these ranges at its own release that moved to the `agy acp` CLI launch (after 0.22.3); upstream's split at its 0.1.10 does not map onto Houston versions, so port upstream's agy ranges into the later entry by hand.",
   ],
+]);
+/**
+ * Drivers whose compatibility entries exist only in Houston's manifest, with the reason shown in
+ * the pull request. Houston's entries stay at their place; upstream shipping one again fails the
+ * run so a maintainer decides between holding Houston's entries and taking upstream's.
+ */
+export const HOUSTON_ONLY_COMPATIBILITY = new Map([
+  ["grok", "upstream no longer lists Grok, which Houston still runs over ACP."],
 ]);
 
 function isRecord(value) {
@@ -112,22 +120,18 @@ function compatibilitySpans(text) {
   throw new Error("Manifest compatibility array is not closed; expected valid JSON");
 }
 
-function heldEntrySpan(text, driver, side) {
-  const spans = compatibilitySpans(text).filter(
-    ([start, end]) => JSON.parse(text.slice(start, end)).driver === driver,
+/** Indexes into `spans` of the compatibility entries for `driver`. */
+function driverSpanIndexes(text, spans, driver) {
+  return spans.flatMap(([start, end], index) =>
+    JSON.parse(text.slice(start, end)).driver === driver ? [index] : [],
   );
-  if (spans.length !== 1) {
-    throw new Error(
-      `${side} manifest has ${spans.length} compatibility entries for held driver "${driver}"; expected exactly 1`,
-    );
-  }
-  return spans[0];
 }
 
 /**
  * Renames keys in the upstream text rather than re-serialising the object, so the
- * formatter's layout survives and the pull request diff shows only real changes. Held
- * compatibility entries are copied verbatim from `currentText`, Houston's committed file.
+ * formatter's layout survives and the pull request diff shows only real changes. Each held
+ * driver's upstream entries, however many, become Houston's entries for it from
+ * `currentText`, the committed file, in their order and at the position of upstream's first.
  */
 export function translateUpstreamText(text, currentText) {
   const translated = translateUpstreamManifest(JSON.parse(text));
@@ -135,12 +139,79 @@ export function translateUpstreamText(text, currentText) {
   if (!output.endsWith("\n")) output = `${output}\n`;
   const expected = { ...translated, compatibility: [...translated.compatibility] };
   for (const driver of currentText === undefined ? [] : HELD_COMPATIBILITY.keys()) {
-    const [heldStart, heldEnd] = heldEntrySpan(currentText, driver, "Houston");
-    const [start, end] = heldEntrySpan(output, driver, "Upstream");
-    const held = currentText.slice(heldStart, heldEnd);
+    const currentSpans = compatibilitySpans(currentText);
+    const heldIndexes = driverSpanIndexes(currentText, currentSpans, driver);
+    if (heldIndexes.length === 0) {
+      throw new Error(
+        `Houston manifest has 0 compatibility entries for held driver "${driver}"; expected at least 1`,
+      );
+    }
+    const spans = compatibilitySpans(output);
+    const indexes = driverSpanIndexes(output, spans, driver);
+    if (indexes.length === 0) {
+      throw new Error(
+        `Upstream manifest has 0 compatibility entries for held driver "${driver}"; expected at least 1`,
+      );
+    }
+    const heldEntries = heldIndexes.map((index) => currentText.slice(...currentSpans[index]));
+    // The formatter puts the same separator between every pair of entries.
+    const separator =
+      currentSpans.length > 1
+        ? currentText.slice(currentSpans[0][1], currentSpans[1][0])
+        : ",\n    ";
+    const held = heldEntries.join(separator);
+    // Later entries go first, each with the separator before it, so earlier offsets stay valid.
+    for (const index of indexes.slice(1).toReversed()) {
+      output = `${output.slice(0, spans[index - 1][1])}${output.slice(spans[index][1])}`;
+    }
+    const [start, end] = spans[indexes[0]];
     output = `${output.slice(0, start)}${held}${output.slice(end)}`;
-    const index = expected.compatibility.findIndex((entry) => entry.driver === driver);
-    expected.compatibility[index] = JSON.parse(held);
+    const first = expected.compatibility.findIndex((entry) => entry.driver === driver);
+    expected.compatibility = expected.compatibility.flatMap((entry, index) =>
+      index === first
+        ? heldEntries.map((entry) => JSON.parse(entry))
+        : entry.driver === driver
+          ? []
+          : [entry],
+    );
+  }
+  for (const driver of currentText === undefined ? [] : HOUSTON_ONLY_COMPATIBILITY.keys()) {
+    const currentSpans = compatibilitySpans(currentText);
+    const keptIndexes = driverSpanIndexes(currentText, currentSpans, driver);
+    if (keptIndexes.length === 0) {
+      throw new Error(
+        `Houston manifest has 0 compatibility entries for Houston-only driver "${driver}"; expected at least 1`,
+      );
+    }
+    const spans = compatibilitySpans(output);
+    const upstreamCount = driverSpanIndexes(output, spans, driver).length;
+    if (upstreamCount > 0) {
+      throw new Error(
+        `Upstream manifest has ${upstreamCount} compatibility entries for Houston-only driver "${driver}"; expected 0. Move it to HELD_COMPATIBILITY or drop it from HOUSTON_ONLY_COMPATIBILITY in scripts/ci/sync-model-manifest.mjs`,
+      );
+    }
+    if (spans.length === 0) {
+      throw new Error("Upstream manifest has 0 compatibility entries; expected at least 1");
+    }
+    const keptEntries = keptIndexes.map((index) => currentText.slice(...currentSpans[index]));
+    const separator =
+      currentSpans.length > 1
+        ? currentText.slice(currentSpans[0][1], currentSpans[1][0])
+        : ",\n    ";
+    // Houston's entries follow the nearest driver before them in Houston's file that upstream
+    // still lists, or open the array when there is none.
+    const outputDrivers = spans.map(([start, end]) => JSON.parse(output.slice(start, end)).driver);
+    let anchor = -1;
+    for (let index = keptIndexes[0] - 1; index >= 0 && anchor === -1; index--) {
+      const previous = JSON.parse(currentText.slice(...currentSpans[index])).driver;
+      anchor = outputDrivers.lastIndexOf(previous);
+    }
+    const kept = keptEntries.join(separator);
+    output =
+      anchor === -1
+        ? `${output.slice(0, spans[0][0])}${kept}${separator}${output.slice(spans[0][0])}`
+        : `${output.slice(0, spans[anchor][1])}${separator}${kept}${output.slice(spans[anchor][1])}`;
+    expected.compatibility.splice(anchor + 1, 0, ...keptEntries.map((entry) => JSON.parse(entry)));
   }
   if (JSON.stringify(JSON.parse(output)) !== JSON.stringify(expected)) {
     throw new Error(
@@ -177,7 +248,7 @@ function code(value) {
   return `\`${value}\``;
 }
 
-export function formatPullRequestBody({ upstreamSha, changes, held = [] }) {
+export function formatPullRequestBody({ upstreamSha, changes, held = [], houstonOnly = [] }) {
   if (!SHA.test(upstreamSha)) {
     throw new Error(`Got upstream commit "${upstreamSha}"; expected a 40-character hex SHA`);
   }
@@ -202,6 +273,16 @@ export function formatPullRequestBody({ upstreamSha, changes, held = [] }) {
           "Kept Houston's compatibility entry instead of upstream's for:",
           "",
           ...held.map((driver) => `- ${code(driver)}: ${HELD_COMPATIBILITY.get(driver)}`),
+        ]
+      : []),
+    ...(houstonOnly.length > 0
+      ? [
+          "",
+          "Kept Houston's compatibility entries for drivers upstream does not list:",
+          "",
+          ...houstonOnly.map(
+            (driver) => `- ${code(driver)}: ${HOUSTON_ONLY_COMPATIBILITY.get(driver)}`,
+          ),
         ]
       : []),
     "",
@@ -246,6 +327,7 @@ function main() {
     upstreamSha: values["upstream-sha"],
     changes: summarizeModelChanges(JSON.parse(currentText), after),
     held: [...HELD_COMPATIBILITY.keys()],
+    houstonOnly: [...HOUSTON_ONLY_COMPATIBILITY.keys()],
   });
   NodeFS.writeFileSync(values.target, text);
   NodeFS.writeFileSync(values.body, body);

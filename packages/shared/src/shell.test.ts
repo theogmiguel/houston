@@ -552,6 +552,24 @@ effectIt.layer(NodeServices.layer)("resolveCommandPath", (it) => {
     ),
   );
 
+  it.effect("keeps the trailing space of a POSIX PATH directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = path.join(yield* fs.makeTempDirectoryScoped(), "bin ");
+      yield* fs.makeDirectory(directory);
+      const tool = path.join(directory, "tool");
+      yield* fs.writeFileString(tool, "");
+      yield* fs.chmod(tool, 0o755);
+
+      expect(yield* resolveCommandPath("tool", { env: { PATH: directory } })).toBe(tool);
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(CommandResolutionCache, new Map()),
+      Effect.provideService(PathDirectoryListingCache, new Map()),
+    ),
+  );
+
   it.effect("relists a directory once its listing expires, even with an unchanged mtime", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

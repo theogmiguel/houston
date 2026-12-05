@@ -31,6 +31,7 @@ import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
   getFilesystemBrowseTabCompletion,
+  isFilesystemNameQuery,
 } from "@houston-app/client-runtime/state/filesystem";
 import {
   isAtomCommandInterrupted,
@@ -44,6 +45,9 @@ import {
   type DesktopWslState,
   type EnvironmentId,
   type FilesystemBrowseResult,
+  type HoustonProjectFolderMatch,
+  type HoustonProjectFolderPlace,
+  HOUSTON_PROJECT_FOLDER_SEARCH_LIMITS,
   type ProjectId,
   SourceControlProviderKind,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
@@ -82,6 +86,8 @@ import {
   TrashIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { AddEnvironmentDialog } from "./settings/AddEnvironmentDialog";
+import { LinkedSearchStatus } from "./ui/command-result-meta";
 import {
   useDeferredValue,
   useEffect,
@@ -104,6 +110,7 @@ import {
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
 import { useClientSettings } from "../hooks/useSettings";
+import { useDebouncedValue } from "../state/queries";
 import { useT } from "~/i18n/useT";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
@@ -190,6 +197,7 @@ import {
   resolveCommandPaletteProject,
   ADDON_ICON_CLASS,
   browseInputEndPaddingClass,
+  buildAddProjectFolderGroups,
   buildBrowseGroups,
   commandPaletteEmptyStateMessage,
   availablePaletteActions,
@@ -197,7 +205,6 @@ import {
   buildLinkedThreadActionItems,
   buildCommandPaletteRows,
   enumerateCommandPaletteItems,
-  newThreadNoProjectIndex,
   findHighlightedCommandPaletteItem,
   type CommandPaletteActionItem,
   type CommandPaletteOpenIntent,
@@ -247,6 +254,7 @@ import { openAddProjectDialog } from "./AddProjectDialog";
 import { useCommandPaletteThreadItems } from "./CommandPaletteThreadItems";
 import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
 import {
+  CommandPaletteFixedRows,
   CommandPaletteVirtualizedResults,
   scrollCommandPaletteRowIntoView,
 } from "./CommandPaletteResults";
@@ -259,7 +267,7 @@ import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog"
 import { settingsForThisPlatform, SETTINGS_SECTION_LABELS } from "./settings/settingsSearch";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
-import { CommandFooterAction } from "./ui/command";
+import { CommandFooterAction, CommandScopeBar, CommandStatus } from "./ui/command";
 import { Kbd } from "./ui/kbd";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
@@ -310,6 +318,7 @@ function openIntentView(intent: CommandPaletteOpenIntent | null): CommandPalette
 
 const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
 const NEW_THREAD_ADD_PROJECT_VALUE = "new-thread-in:add-project";
+const NEW_THREAD_FIXED_GROUP = "new-thread-in:fixed";
 
 /** The palette's content for its mode; CommandPaletteShell loads it on demand. */
 export function CommandPaletteBody(props: {
@@ -416,6 +425,8 @@ function OpenCommandPaletteDialog(props: {
     reportFailure: false,
   });
   const { environments } = useEnvironments();
+  const [linkedAddEnvironmentHost, setLinkedAddEnvironmentHost] = useState<string | null>(null);
+  const [linkedAddEnvironmentError, setLinkedAddEnvironmentError] = useState<string | null>(null);
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const availableSettingsSearchItems = useAvailableSettingsSearchItems();
@@ -754,8 +765,6 @@ function OpenCommandPaletteDialog(props: {
     browseEnvironmentId && currentProjectEnvironmentId === browseEnvironmentId
       ? currentProjectCwd
       : null;
-  const getBrowseCwdForEnvironment = (environmentId: EnvironmentId | null): string | null =>
-    environmentId && currentProjectEnvironmentId === environmentId ? currentProjectCwd : null;
   const relativePathNeedsActiveProject =
     isExplicitRelativeProjectPath(query.trim()) && currentProjectCwdForBrowse === null;
   const browseAccess = useFilesystemReadAccess(browseEnvironmentId);
@@ -791,6 +800,64 @@ function OpenCommandPaletteDialog(props: {
           caseSensitive: !isWindowsPlatform(browseEnvironmentPlatform),
         })
       : filterFilesystemBrowseEntries(browseEntries, browsePath.filterQuery);
+
+  const isAddProjectBrowseView =
+    canBrowsePaths &&
+    addProjectEnvironmentId !== null &&
+    currentView !== null &&
+    currentView.groups.length === 0 &&
+    addProjectCloneFlow === null &&
+    newProjectFlow === null;
+  const addProjectBaseDirectory =
+    browseEnvironment?.serverConfig?.settings.addProjectBaseDirectory?.trim() ?? "";
+  const addProjectProjectFolders =
+    isAddProjectBrowseView && browseEnvironmentId !== null
+      ? [
+          ...new Set(
+            projects
+              .filter(
+                (project) =>
+                  project.environmentId === browseEnvironmentId &&
+                  project.archivedAt == null &&
+                  !isScratchProject(project, scratchWorkspaceRootFor(project.environmentId)),
+              )
+              .map((project) => project.workspaceRoot),
+          ),
+        ].slice(0, HOUSTON_PROJECT_FOLDER_SEARCH_LIMITS.roots)
+      : [];
+  const addProjectNameQuery = isAddProjectBrowseView ? query.trim() : "";
+  const isAddProjectNameSearch =
+    isAddProjectBrowseView && isFilesystemNameQuery(query, browseEnvironmentPlatform);
+  const isAddProjectPlaces = isAddProjectBrowseView && addProjectNameQuery.length === 0;
+  const isAddProjectFolderLookup = isAddProjectNameSearch || isAddProjectPlaces;
+  const debouncedAddProjectNameQuery = useDebouncedValue(
+    isAddProjectFolderLookup ? addProjectNameQuery : "",
+    180,
+  );
+  const addProjectFolderSearchTarget =
+    browseEnvironmentId !== null &&
+    isAddProjectBrowseView &&
+    isAddProjectFolderLookup &&
+    browseAccess.canReadFiles
+      ? filesystemEnvironment.searchFolders({
+          environmentId: browseEnvironmentId,
+          input: {
+            query: debouncedAddProjectNameQuery,
+            ...(addProjectBaseDirectory.length > 0
+              ? { baseDirectory: addProjectBaseDirectory }
+              : {}),
+            projectFolders: addProjectProjectFolders,
+          },
+        })
+      : null;
+  const addProjectFolderSearchQuery = useEnvironmentQuery(addProjectFolderSearchTarget);
+  const addProjectFolderSearch = addProjectFolderSearchQuery.data;
+  const isAddProjectFolderSearchPending =
+    isAddProjectNameSearch &&
+    (debouncedAddProjectNameQuery !== addProjectNameQuery || addProjectFolderSearchQuery.isPending);
+  const addProjectFolderSearchError = isAddProjectNameSearch
+    ? addProjectFolderSearchQuery.error
+    : null;
 
   const prefetchBrowsePath = async (
     partialPath: string,
@@ -919,60 +986,47 @@ function OpenCommandPaletteDialog(props: {
           await (opensInNewTab ? runInNewLayoutTab(startThread) : startThread());
         },
       });
-      if (scratchTargetEnvironmentId === null) {
-        return [...projectItems, newThreadAddProjectItem];
-      }
-
-      const noProjectIndex = newThreadNoProjectIndex(
-        projectPickerEntries.map(({ group, targetProject, isPreferred }) => ({
-          isScratch: isScratchProject(
-            targetProject,
-            scratchWorkspaceRootFor(targetProject.environmentId),
-          ),
-          pinned: group.pinned,
-          isPreferred,
-        })),
-      );
-      return [
-        ...projectItems.slice(0, noProjectIndex),
-        {
-          kind: "action" as const,
-          value: NEW_THREAD_NO_PROJECT_VALUE,
-          searchTerms: ["no project", "without project", "none"],
-          title: "No project",
-          icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-          shortcutCommand: "chat.newWithoutProject" as const,
-          run: () =>
-            opensInNewTab
-              ? runInNewLayoutTab(() => startScratchThread(scratchTargetEnvironmentId))
-              : startScratchThread(scratchTargetEnvironmentId),
-        },
-        ...projectItems.slice(noProjectIndex),
-        newThreadAddProjectItem,
-      ];
+      return projectItems;
     })(),
     rowOrderKey("new-thread-in"),
     true,
   );
   // Jump shortcuts follow the rows as shown, so a pin cannot move a number to another row.
-  const projectJumpItems = new Map(
-    enumerateCommandPaletteItems(
-      openingOrderThreadItems.filter(
-        (item) =>
-          item.value !== NEW_THREAD_NO_PROJECT_VALUE && item.value !== NEW_THREAD_ADD_PROJECT_VALUE,
-      ),
-    ).map((item) => [item.value, item] as const),
-  );
-  const projectThreadItems = openingOrderThreadItems.map(
-    (item) => projectJumpItems.get(item.value) ?? item,
-  );
+  const projectThreadItems = enumerateCommandPaletteItems(openingOrderThreadItems);
+  // The actions under the project list: they stay in place while the projects scroll and filter.
+  // Add project… leads so that a search with no match opens it on Enter.
+  const newThreadFixedItems: CommandPaletteActionItem[] = [
+    newThreadAddProjectItem,
+    ...(scratchTargetEnvironmentId === null
+      ? []
+      : [
+          {
+            kind: "action" as const,
+            value: NEW_THREAD_NO_PROJECT_VALUE,
+            searchTerms: ["no project", "without project", "none"],
+            title: "No project",
+            icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+            shortcutCommand: "chat.newWithoutProject" as const,
+            run: () =>
+              opensInNewTab
+                ? runInNewLayoutTab(() => startScratchThread(scratchTargetEnvironmentId))
+                : startScratchThread(scratchTargetEnvironmentId),
+          },
+        ]),
+  ];
 
   const {
     threadItems: allThreadItems,
     threadMessageItems,
+    linkedMachineItems,
+    linkedSearch,
     now: searchNow,
     isSearchPending: isThreadSearchPending,
-  } = useCommandPaletteThreadItems({ activeThread: activeThread ?? null, threadSearchQuery });
+  } = useCommandPaletteThreadItems({
+    activeThread: activeThread ?? null,
+    threadSearchQuery,
+    onRequestAddEnvironment: setLinkedAddEnvironmentHost,
+  });
   // Recent means used recently: written in or opened, whichever is later. The
   // open thread would always lead that list, so it is left out.
   const activeThreadValue = activeThread
@@ -1017,24 +1071,15 @@ function OpenCommandPaletteDialog(props: {
   }
 
   const startAddProjectBrowse = async (environmentId: EnvironmentId): Promise<void> => {
-    const initialQuery = getAddProjectInitialQueryForEnvironment(environmentId);
-    const initialBrowsePath = getBrowseDirectoryPath(initialQuery);
-    const browseCwd = getBrowseCwdForEnvironment(environmentId);
-    const view: CommandPaletteView = {
-      addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
-      groups: [],
-      initialQuery,
-    };
-
     await browseNavigation.run(
-      () =>
-        initialBrowsePath.length > 0
-          ? prefetchBrowsePath(initialBrowsePath, environmentId, browseCwd)
-          : Promise.resolve(),
+      () => Promise.resolve(),
       () => {
         setAddProjectEnvironmentId(environmentId);
         setAddProjectCloneFlow(null);
-        pushPaletteView(view);
+        pushPaletteView({
+          addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+          groups: [],
+        });
       },
     );
   };
@@ -1853,21 +1898,16 @@ function OpenCommandPaletteDialog(props: {
       });
     },
   }));
-  const activeGroups =
-    currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP
-      ? [
-          {
-            value: NEW_THREAD_IN_GROUP,
-            label: t("Projects"),
-            // Every project archived and no "No project" home leaves only adding one.
-            items: projectThreadItems.length > 0 ? projectThreadItems : [addProjectAction],
-          },
-        ]
-      : currentView?.groups[0]?.value === "themes"
-        ? changeThemeItem.groups
-        : currentView?.groups[0]?.value === "appearance"
-          ? changeAppearanceItem.groups
-          : (currentView?.groups ?? rootGroups);
+  const isNewThreadInView = currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP;
+  const activeGroups = isNewThreadInView
+    ? projectThreadItems.length > 0
+      ? [{ value: NEW_THREAD_IN_GROUP, label: t("Projects"), items: projectThreadItems }]
+      : []
+    : currentView?.groups[0]?.value === "themes"
+      ? changeThemeItem.groups
+      : currentView?.groups[0]?.value === "appearance"
+        ? changeAppearanceItem.groups
+        : (currentView?.groups ?? rootGroups);
 
   const isLinkedThreadSearch =
     linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;
@@ -1875,7 +1915,8 @@ function OpenCommandPaletteDialog(props: {
     activeGroups,
     query: deferredQuery,
     isInSubmenu: currentView !== null,
-    ...(deferredQuery.trim().length > 0
+    // The project picker answers a search with no match by offering Add project…, not other results.
+    ...(deferredQuery.trim().length > 0 && !isNewThreadInView
       ? {
           allOptions: {
             rootGroups,
@@ -1907,6 +1948,7 @@ function OpenCommandPaletteDialog(props: {
           })
         : allThreadItems,
     threadMessageItems: isLinkedThreadSearch ? [] : threadMessageItems,
+    linkedMachineItems: isLinkedThreadSearch ? [] : linkedMachineItems,
     now: searchNow,
   });
 
@@ -2325,6 +2367,18 @@ function OpenCommandPaletteDialog(props: {
     );
   };
 
+  const browseToPath = async (folderPath: string): Promise<void> => {
+    const nextQuery = ensureBrowseDirectoryPath(folderPath);
+    await browseNavigation.run(
+      () => prefetchBrowsePath(getBrowseDirectoryPath(nextQuery)),
+      () => {
+        setHighlightedItemValue(null);
+        setQuery(nextQuery);
+        setBrowseGeneration((generation) => generation + 1);
+      },
+    );
+  };
+
   const browseUp = async (): Promise<void> => {
     const parentPath = browsePath.parentPath;
     if (parentPath === null) {
@@ -2387,14 +2441,18 @@ function OpenCommandPaletteDialog(props: {
 
   const canBrowseUp = !relativePathNeedsActiveProject && browsePath.canBrowseUp;
 
-  const createFolderItem: CommandPaletteActionItem | null =
+  const creatableFolderAbsolutePath =
     creatableFolderPath === null
+      ? null
+      : resolveProjectPathForDispatch(creatableFolderPath, currentProjectCwdForBrowse);
+  const createFolderItem: CommandPaletteActionItem | null =
+    creatableFolderPath === null || creatableFolderAbsolutePath === null
       ? null
       : {
           kind: "action",
           value: "browse:create-folder",
-          searchTerms: [creatableFolderPath, "create", "folder"],
-          title: `Create folder ${creatableFolderPath} and add it`,
+          searchTerms: [creatableFolderPath, creatableFolderAbsolutePath, "create", "folder"],
+          title: `Create folder ${creatableFolderAbsolutePath} and add it`,
           icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
           run: async () => {
             await handleAddProject(creatableFolderPath);
@@ -2408,11 +2466,30 @@ function OpenCommandPaletteDialog(props: {
     directoryIcon: <FolderIcon className={ITEM_ICON_CLASS} />,
     browseUp,
     browseTo,
-    extraItems: createFolderItem === null ? [] : [createFolderItem],
   });
+  // Creating a folder is a deliberate, separate choice from adding an existing result.
+  const browseDisplayGroups: CommandPaletteGroup[] =
+    createFolderItem === null
+      ? browseGroups
+      : [...browseGroups, { value: "create-folder", label: "Create", items: [createFolderItem] }];
   const cloneDestinationBrowseGroups = browseGroups.map((group) =>
     group.value === "directories" ? { ...group, label: "Select where to clone" } : group,
   );
+  const addProjectFolderGroups =
+    isAddProjectBrowseView &&
+    !isAddProjectFolderSearchPending &&
+    addProjectFolderSearchError === null
+      ? buildAddProjectFolderGroups({
+          query: isAddProjectNameSearch ? addProjectNameQuery : "",
+          places: isAddProjectPlaces ? (addProjectFolderSearch?.places ?? []) : [],
+          folders: isAddProjectNameSearch ? (addProjectFolderSearch?.folders ?? []) : [],
+          placeIcon: <FolderIcon className={ITEM_ICON_CLASS} />,
+          folderIcon: <FolderIcon className={ITEM_ICON_CLASS} />,
+          gitFolderIcon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
+          runPlace: (place: HoustonProjectFolderPlace) => browseToPath(place.path),
+          runFolder: (folder: HoustonProjectFolderMatch) => handleAddProject(folder.path),
+        })
+      : [];
 
   const newProjectsRoot = newProjectFlow ? newProjectsRootFor(newProjectFlow.environmentId) : null;
   const newProjectPathPreview =
@@ -2542,11 +2619,27 @@ function OpenCommandPaletteDialog(props: {
   } else if (addProjectCloneFlow?.step === "confirm") {
     displayedGroups = relativePathNeedsActiveProject ? [] : cloneDestinationBrowseGroups;
   } else if (isBrowsing) {
-    displayedGroups = relativePathNeedsActiveProject ? [] : browseGroups;
+    displayedGroups = relativePathNeedsActiveProject
+      ? []
+      : isAddProjectBrowseView
+        ? browseDisplayGroups
+        : browseGroups;
+  } else if (isAddProjectBrowseView) {
+    displayedGroups = relativePathNeedsActiveProject ? [] : addProjectFolderGroups;
   }
-  const resultRows = buildCommandPaletteRows(displayedGroups);
+  // The fixed rows follow the project rows in keyboard order but render under the list.
+  const fixedItems =
+    isNewThreadInView && displayedGroups === filteredGroups ? newThreadFixedItems : [];
+  const navigableGroups: CommandPaletteView["groups"] =
+    fixedItems.length > 0
+      ? [...displayedGroups, { value: NEW_THREAD_FIXED_GROUP, label: "", items: fixedItems }]
+      : displayedGroups;
+  const resultRows = buildCommandPaletteRows(navigableGroups);
+  const listRows =
+    fixedItems.length > 0 ? resultRows.rows.slice(0, -fixedItems.length) : resultRows.rows;
+  const fixedItemStartIndex = resultRows.itemValues.length - fixedItems.length;
   const autoHighlightsFirstRow =
-    !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
+    !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null && !isAddProjectBrowseView;
 
   const inputPlaceholder =
     newProjectFlow !== null
@@ -2619,7 +2712,7 @@ function OpenCommandPaletteDialog(props: {
     });
     if (command === "thread.pin") {
       const highlightedItem = findHighlightedCommandPaletteItem(
-        displayedGroups,
+        navigableGroups,
         highlightedItemValue ??
           (autoHighlightsFirstRow ? (resultRows.itemValues[0] ?? null) : null),
       );
@@ -2640,7 +2733,7 @@ function OpenCommandPaletteDialog(props: {
         command === "chat.newWithoutProject");
     const matchingItem =
       isJump || isNewThread
-        ? displayedGroups
+        ? navigableGroups
             .flatMap((group) => group.items)
             .find((item) => item.shortcutCommand === command)
         : undefined;
@@ -2785,7 +2878,7 @@ function OpenCommandPaletteDialog(props: {
     // Virtualization may unmount the highlighted row; handle Enter directly instead of Base UI's click.
     if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       const highlightedItem = findHighlightedCommandPaletteItem(
-        displayedGroups,
+        navigableGroups,
         highlightedItemValue ?? firstItemValue ?? null,
       );
       if (highlightedItem) {
@@ -2993,6 +3086,20 @@ function OpenCommandPaletteDialog(props: {
             : undefined
           : "Open";
 
+  const linkedFooter =
+    linkedSearch.isSearching || linkedSearch.failed.length > 0 ? (
+      <LinkedSearchStatus
+        searchingLabels={
+          linkedSearch.isSearching
+            ? linkedSearch.machines
+                .filter((machine) => machine.status === "searching")
+                .map((machine) => machine.label)
+            : []
+        }
+        failed={linkedSearch.failed.map(({ label, status }) => ({ label, status }))}
+        onRetry={linkedSearch.retry}
+      />
+    ) : null;
   const footerTrailing = canOpenProjectFromFileManager ? (
     <CommandFooterAction
       disabled={isPickingProjectFolder}
@@ -3002,6 +3109,8 @@ function OpenCommandPaletteDialog(props: {
     >
       {`Open in ${fileManagerName}`}
     </CommandFooterAction>
+  ) : linkedFooter !== null ? (
+    linkedFooter
   ) : isThreadSearchPending && !isLinkedThreadSearch && !isBrowsing ? (
     // In the footer, so the list keeps its height while message results may
     // still arrive below it.
@@ -3012,114 +3121,199 @@ function OpenCommandPaletteDialog(props: {
     isBrowsing,
     relativePathNeedsActiveProject,
     isThreadSearchPending,
+    linkedMachinesSearching: linkedSearch.isSearching,
+    linkedMachinesFailed: linkedSearch.failed.length > 0,
   });
+  const addProjectFolderEmptyMessage = (() => {
+    if (!isAddProjectBrowseView) return undefined;
+    if (isAddProjectNameSearch) {
+      if (addProjectFolderSearchError !== null) return "";
+      if (isAddProjectFolderSearchPending) return "";
+      return `No folders match "${addProjectNameQuery}".`;
+    }
+    if (isAddProjectPlaces) {
+      if (addProjectFolderSearchQuery.isPending && addProjectFolderSearch === null) {
+        return "Looking for places to start…";
+      }
+      return "No places to start. Type a folder name or path.";
+    }
+    return undefined;
+  })();
+  const addProjectResultEmptyStateMessage = addProjectFolderEmptyMessage ?? emptyStateMessage;
 
   // Browsing mode edits the query in place; swapping the view would remount the
   // input and drop its caret and focus mid-edit.
   const viewKey = `${viewStack.length}-${browseGeneration}-${newProjectFlow ? "new-project" : (addProjectCloneFlow?.step ?? "none")}`;
 
+  const linkedAddEnvironmentDialog =
+    linkedAddEnvironmentHost === null ? null : (
+      <AddEnvironmentDialog
+        open
+        initialHost={linkedAddEnvironmentHost}
+        routeTarget={null}
+        error={linkedAddEnvironmentError}
+        savedEnvironments={environments}
+        onOpenChange={(open) => {
+          if (open) return;
+          setLinkedAddEnvironmentHost(null);
+          setLinkedAddEnvironmentError(null);
+        }}
+        onErrorChange={setLinkedAddEnvironmentError}
+      />
+    );
+
   return (
-    <Swap swapKey={viewKey}>
-      <CommandPaletteContent
-        aria-label="Command palette"
-        autoHighlight={autoHighlightsFirstRow ? "always" : false}
-        footerActionLabel={footerActionLabel}
-        footerTrailing={footerTrailing}
-        inputAccessory={inputAccessory}
-        inputEndAddon={inputAccessory === null ? <Kbd>Esc</Kbd> : undefined}
-        inputProps={{
-          className: hasHighlightedNewProjectItem
-            ? "*:data-[slot=autocomplete-input]:pe-38!"
-            : addProjectCloneFlow?.step === "repository" || newProjectFlow !== null
-              ? "*:data-[slot=autocomplete-input]:pe-32!"
+    <>
+      {linkedAddEnvironmentDialog}
+      <Swap swapKey={viewKey}>
+        <CommandPaletteContent
+          aria-label="Command palette"
+          autoHighlight={autoHighlightsFirstRow ? "always" : false}
+          footerActionLabel={footerActionLabel}
+          footerTrailing={footerTrailing}
+          inputAccessory={inputAccessory}
+          inputEndAddon={inputAccessory === null ? <Kbd>Esc</Kbd> : undefined}
+          inputProps={{
+            className: hasHighlightedNewProjectItem
+              ? "*:data-[slot=autocomplete-input]:pe-38!"
+              : addProjectCloneFlow?.step === "repository" || newProjectFlow !== null
+                ? "*:data-[slot=autocomplete-input]:pe-32!"
+                : isBrowsing
+                  ? browseInputEndPaddingClass({
+                      willCreateProjectPath,
+                      hasHighlightedBrowseItem,
+                    })
+                  : undefined,
+            placeholder: inputPlaceholder,
+            ...(isSubmenu
+              ? {
+                  startAddon: (
+                    <button
+                      type="button"
+                      className="flex cursor-pointer items-center"
+                      aria-label="Back"
+                      onClick={popView}
+                    >
+                      <ArrowLeftIcon />
+                    </button>
+                  ),
+                }
               : isBrowsing
-                ? browseInputEndPaddingClass({
-                    willCreateProjectPath,
-                    hasHighlightedBrowseItem,
-                  })
-                : undefined,
-          placeholder: inputPlaceholder,
-          ...(isSubmenu
-            ? {
-                startAddon: (
-                  <button
-                    type="button"
-                    className="flex cursor-pointer items-center"
-                    aria-label="Back"
-                    onClick={popView}
-                  >
-                    <ArrowLeftIcon />
-                  </button>
-                ),
-              }
-            : isBrowsing
-              ? { startAddon: <FolderPlusIcon /> }
-              : {}),
-          onKeyDown: handleKeyDown,
-        }}
-        mode="none"
-        items={resultRows.itemValues}
-        virtualized
-        onItemHighlighted={(value, eventDetails) => {
-          if (eventDetails.reason === "none" && highlightClearedRef.current) return;
-          highlightClearedRef.current = false;
-          setHighlightedItemValue(typeof value === "string" ? value : null);
-          const rowIndex = resultRows.rowIndexByItemIndex[eventDetails.index];
-          if (eventDetails.reason === "keyboard" && rowIndex !== undefined) {
-            scrollCommandPaletteRowIntoView(resultListRef.current, rowIndex);
-          }
-        }}
-        onValueChange={handleQueryChange}
-        showBackHint={isSubmenu}
-        value={query}
-      >
-        {newProjectPathPreview !== null ? (
-          <NewProjectSummary
-            name={newProjectName}
-            pathPreview={newProjectPathPreview}
-            projectsRoot={newProjectsRoot}
-            environmentLabel={newProjectEnvironmentLabel}
-          />
-        ) : null}
-        {addProjectCloneFlow?.step === "confirm" ? (
-          <RemoteRepositorySummary
-            source={addProjectCloneFlow.source}
-            title={
-              addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
+                ? { startAddon: <FolderPlusIcon /> }
+                : {}),
+            onKeyDown: handleKeyDown,
+          }}
+          mode="none"
+          items={resultRows.itemValues}
+          virtualized
+          onItemHighlighted={(value, eventDetails) => {
+            if (eventDetails.reason === "none" && highlightClearedRef.current) return;
+            highlightClearedRef.current = false;
+            setHighlightedItemValue(typeof value === "string" ? value : null);
+            const rowIndex = resultRows.rowIndexByItemIndex[eventDetails.index];
+            if (
+              eventDetails.reason === "keyboard" &&
+              rowIndex !== undefined &&
+              rowIndex < listRows.length
+            ) {
+              scrollCommandPaletteRowIntoView(resultListRef.current, rowIndex);
             }
-            description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
-          />
-        ) : null}
-        {browseAccessError ? (
-          <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
-            {browseAccessError}
-          </div>
-        ) : isBrowsePending && browseResult === null ? (
-          <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
-            Loading folders...
-          </div>
-        ) : null}
-        <CommandPaletteVirtualizedResults
-          rows={resultRows.rows}
-          listRef={resultListRef}
-          highlightedItemValue={highlightedItemValue}
-          isActionsOnly={isActionsOnly}
-          keybindings={keybindings}
-          onExecuteItem={executeItem}
-          {...(addProjectCloneFlow?.step === "repository"
-            ? {
-                emptyStateMessage:
-                  addProjectCloneFlow.source === "url"
-                    ? "Enter a Git clone URL and press Enter to continue."
-                    : "Enter a repository path and press Enter to look it up.",
+          }}
+          onValueChange={handleQueryChange}
+          showBackHint={isSubmenu}
+          value={query}
+        >
+          {newProjectPathPreview !== null ? (
+            <NewProjectSummary
+              name={newProjectName}
+              pathPreview={newProjectPathPreview}
+              projectsRoot={newProjectsRoot}
+              environmentLabel={newProjectEnvironmentLabel}
+            />
+          ) : null}
+          {addProjectCloneFlow?.step === "confirm" ? (
+            <RemoteRepositorySummary
+              source={addProjectCloneFlow.source}
+              title={
+                addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
               }
-            : addProjectCloneFlow?.step === "confirm"
-              ? { emptyStateMessage: "Choose a destination path and press Enter to clone." }
-              : emptyStateMessage === undefined
-                ? {}
-                : { emptyStateMessage })}
-        />
-      </CommandPaletteContent>
-    </Swap>
+              description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
+            />
+          ) : null}
+          {isAddProjectBrowseView && !relativePathNeedsActiveProject ? (
+            <CommandScopeBar
+              title={
+                isBrowsing
+                  ? "Folders in"
+                  : isAddProjectNameSearch
+                    ? "Searching folders near your projects and in"
+                    : "Start in a folder, or type a name to search"
+              }
+              {...(isBrowsing || isAddProjectNameSearch
+                ? { path: isBrowsing ? browseDirectoryPath : addProjectBaseDirectory || "Home" }
+                : {})}
+              actionLabel="Change base folder"
+              onAction={() => {
+                setOpen(false);
+                void navigate({ to: "/settings/threads", hash: "add-project-starts-in" });
+              }}
+            />
+          ) : null}
+          {addProjectFolderSearchError !== null ? (
+            <CommandStatus role="alert">{addProjectFolderSearchError}</CommandStatus>
+          ) : isAddProjectFolderSearchPending ? (
+            <CommandStatus>Searching folders…</CommandStatus>
+          ) : null}
+          {browseAccessError ? (
+            <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
+              {browseAccessError}
+            </div>
+          ) : isBrowsePending && browseResult === null ? (
+            <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
+              Loading folders...
+            </div>
+          ) : null}
+          <CommandPaletteVirtualizedResults
+            rows={listRows}
+            listRef={resultListRef}
+            highlightedItemValue={highlightedItemValue}
+            isActionsOnly={isActionsOnly}
+            keybindings={keybindings}
+            onExecuteItem={executeItem}
+            {...(addProjectCloneFlow?.step === "repository"
+              ? {
+                  emptyStateMessage:
+                    addProjectCloneFlow.source === "url"
+                      ? "Enter a Git clone URL and press Enter to continue."
+                      : "Enter a repository path and press Enter to look it up.",
+                }
+              : addProjectCloneFlow?.step === "confirm"
+                ? { emptyStateMessage: "Choose a destination path and press Enter to clone." }
+                : fixedItems.length > 0
+                  ? {
+                      emptyStateMessage:
+                        deferredQuery.trim().length > 0
+                          ? `No project matches "${deferredQuery.trim()}".`
+                          : "No projects yet.",
+                    }
+                  : addProjectResultEmptyStateMessage === undefined
+                    ? {}
+                    : { emptyStateMessage: addProjectResultEmptyStateMessage })}
+          />
+          {fixedItems.length > 0 ? (
+            <CommandPaletteFixedRows
+              items={fixedItems}
+              startIndex={fixedItemStartIndex}
+              // With no project row, Enter runs the first fixed row, so it shows as selected.
+              highlightedItemValue={
+                highlightedItemValue ?? (listRows.length === 0 ? fixedItems[0]!.value : null)
+              }
+              keybindings={keybindings}
+              onExecuteItem={executeItem}
+            />
+          ) : null}
+        </CommandPaletteContent>
+      </Swap>
+    </>
   );
 }

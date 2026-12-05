@@ -1,9 +1,13 @@
 import { OrchestrationDispatchCommandError } from "@houston-app/contracts";
+import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
+import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as PeerLinkSearch from "./houston/peerLinkSearch.ts";
+import * as PeerLinkPairing from "./houston/peerLinkPairing.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -16,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -96,6 +101,8 @@ import {
   ThreadId,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
+  HoustonMcpOAuthError,
+  type McpServerName,
   WS_METHODS,
   WsRpcGroup,
 } from "@houston-app/contracts";
@@ -115,6 +122,9 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
+import * as McpSignIn from "./houston/mcpSignIn.ts";
+import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
+import * as McpUpstreamServers from "./houston/mcpOAuth/servers.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -122,6 +132,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
+import * as ProjectRequests from "./houston/projects/ProjectRequests.ts";
 import {
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
@@ -228,14 +239,22 @@ import * as HoustonLayoutWorkspaces from "./houston/layoutWorkspaces.ts";
 import * as HoustonSlackService from "./houston/slack/Service.ts";
 import * as HoustonSlackV1Import from "./houston/slack/V1Import.ts";
 import * as HoustonMergeQueueService from "./houston/mergeQueue/Service.ts";
+import * as HoustonProjectRepositories from "./houston/projects/ProjectRepositoriesService.ts";
+import * as HoustonProjectFolderSearch from "./houston/projects/FolderSearchService.ts";
 import * as InferenceDiscovery from "./houston/inference/InferenceDiscovery.ts";
 import * as InferenceImageChecks from "./houston/inference/InferenceImageChecks.ts";
 import * as InferenceServerRegistry from "./houston/inference/InferenceServerRegistry.ts";
 import * as InferenceRequests from "./houston/inference/InferenceRequests.ts";
 import * as InferenceStops from "./houston/inference/InferenceStops.ts";
 import * as HoustonTerminalShells from "./houston/terminalShells.ts";
+import * as AgentToolsDiscoverNative from "./houston/agentTools/discoverNative.ts";
+import * as AgentToolsPlugins from "./houston/agentTools/plugins.ts";
+import * as AgentToolsProbe from "./houston/agentTools/probe.ts";
+import * as AgentToolsRules from "./houston/agentTools/rules.ts";
+import * as HoustonPreviewBrowserHost from "./houston/previewBrowserHost.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import { repositoriesOf } from "./project/threadRepositories.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
@@ -262,6 +281,7 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as ThreadMemory from "./houston/memory/ThreadMemory.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -739,6 +759,7 @@ const SPLIT_WS_RPC_PREFIXES = [
   "issueTrackers",
   "provider",
   "orchestration",
+  "vcs",
 ] as const;
 type SplitWsRpc = Extract<
   ServerWsRpc,
@@ -1512,6 +1533,36 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+/** The requested thread and every subagent below it, but never a fork or its children. */
+const threadMemoryThreadIds = Effect.fn("ws.threadMemoryThreadIds")(function* (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  threadId: ThreadId,
+) {
+  const snapshot = yield* orchestrator.getShellSnapshot({ familyOf: threadId });
+  const shells = [...snapshot.threads, ...snapshot.archivedThreads];
+  const byId = new Map(shells.map((shell) => [shell.id, shell]));
+  const isSubagentDescendant = (id: ThreadId) => {
+    const seen = new Set<ThreadId>();
+    let current = byId.get(id);
+    while (current !== undefined && !seen.has(current.id)) {
+      if (current.id === threadId) return true;
+      if (current.lineage.relationshipToParent !== "subagent") return false;
+      seen.add(current.id);
+      const parent = current.lineage.parentThreadId;
+      if (parent === null) return false;
+      current = byId.get(parent);
+    }
+    return false;
+  };
+  const ids: Array<ThreadId> = [threadId];
+  for (const shell of shells) {
+    if (shell.id === threadId) continue;
+    if (shell.lineage.relationshipToParent !== "subagent") continue;
+    if (isSubagentDescendant(shell.id)) ids.push(shell.id);
+  }
+  return ids;
+});
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
@@ -1540,11 +1591,22 @@ export const layerWsRpc = (
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
+      const mcpSignIn = yield* McpSignIn.McpSignIn;
+      // The OAuth client is provided by the HTTP server layer; RPC-only builds leave it out.
+      const mcpOAuth = yield* Effect.serviceOption(McpOAuthClient.McpOAuthClient);
+      const mcpOAuthUnavailable = (input: { readonly owner: string; readonly server: string }) =>
+        new HoustonMcpOAuthError({
+          kind: "failed",
+          owner: input.owner,
+          server: input.server,
+          message: `Houston's MCP sign-in is not available on this server, so ${input.server} cannot be signed in.`,
+        });
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const secretRequests = yield* SecretRequests.SecretRequests;
+      const projectRequests = yield* Effect.serviceOption(ProjectRequests.ProjectRequests);
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
       const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -1600,6 +1662,8 @@ export const layerWsRpc = (
       const houstonSlack = yield* HoustonSlackService.HoustonSlackService;
       const houstonSlackImport = yield* HoustonSlackV1Import.HoustonSlackV1Import;
       const houstonMergeQueue = yield* HoustonMergeQueueService.HoustonMergeQueueService;
+      const houstonProjectRepositories =
+        yield* HoustonProjectRepositories.HoustonProjectRepositories;
       const inferenceRegistry = yield* InferenceServerRegistry.InferenceServerRegistry;
       const inferenceDiscovery = yield* InferenceDiscovery.InferenceDiscovery;
       const inferenceImageChecks = yield* InferenceImageChecks.InferenceImageChecks;
@@ -1627,6 +1691,66 @@ export const layerWsRpc = (
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      // A Bearer challenge is recorded once, so every session routes the server through the proxy.
+      const markOAuthManaged = Effect.fn("markOAuthManaged")(function* (input: {
+        readonly owner: string;
+        readonly server: string;
+      }) {
+        const settings = yield* serverSettings.getSettings;
+        const isHttpWithoutAuthorization = (
+          transport:
+            | {
+                readonly type: string;
+                readonly headers?: ReadonlyArray<{ readonly name: string }>;
+                readonly oauth?: boolean;
+              }
+            | undefined,
+        ) =>
+          transport?.type === "http" &&
+          transport.oauth !== true &&
+          !(transport.headers ?? []).some(
+            (variable) => variable.name.toLowerCase() === "authorization",
+          );
+        const projectId = McpUpstreamServers.mcpProjectOwnerId(input.owner);
+        if (projectId !== undefined) {
+          const override =
+            settings.projectSettingsOverrides[projectId as ProjectId]?.mcpServers?.[
+              input.server as McpServerName
+            ];
+          const transport = override?.transport;
+          if (override === undefined || !isHttpWithoutAuthorization(transport)) return;
+          if (transport?.type !== "http") return;
+          yield* serverSettings.updateProjectMcpServer(
+            projectId as ProjectId,
+            input.server as McpServerName,
+            { ...override, transport: { ...transport, oauth: true } },
+          );
+          return;
+        }
+        const entry = settings.mcpServers[input.server];
+        if (entry === undefined || !isHttpWithoutAuthorization(entry.transport)) return;
+        if (entry.transport.type !== "http") return;
+        yield* serverSettings.updateSettings({
+          mcpServers: {
+            [input.server]: { ...entry, transport: { ...entry.transport, oauth: true } },
+          },
+        } as Parameters<typeof serverSettings.updateSettings>[0]);
+      });
+      // One cache per connection: a probe is a setting-scoped action, and results are keyed by config.
+      const agentToolsProbe = AgentToolsProbe.makeAgentToolsProbe({
+        getSettings: serverSettings.getSettings,
+        environment: yield* HostProcess.Environment,
+        platform: yield* HostProcess.Platform,
+        ...(Option.isSome(mcpOAuth)
+          ? {
+              oauth: {
+                status: mcpOAuth.value.status,
+                accessToken: mcpOAuth.value.accessToken,
+                markManaged: (input) => markOAuthManaged(input).pipe(Effect.ignore),
+              },
+            }
+          : {}),
+      });
       // Resolved once: the identity key only changes through an explicit rotate.
       const e2eeIdentity = yield* Effect.serviceOption(ServerE2eeIdentity.ServerE2eeIdentity);
       const e2eeIdentityDescriptor: Effect.Effect<
@@ -1645,6 +1769,8 @@ export const layerWsRpc = (
         : Effect.as(Effect.void, undefined);
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
+      const peerLinkSearch = yield* PeerLinkSearch.PeerLinkSearch;
+      const peerLinkPairing = yield* PeerLinkPairing.PeerLinkPairing;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -2487,6 +2613,15 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(secretRequests.answer(input)),
           ),
+        [WS_METHODS.houstonProjectRequestAnswer]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(
+              Option.match(projectRequests, {
+                onNone: () => Effect.die("Project request answering is unavailable here."),
+                onSome: (service) => service.answer(input),
+              }),
+            ),
+          ),
         [WS_METHODS.scheduledTasksListWebhookDeliveries]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.listWebhookDeliveries(input)),
@@ -2502,6 +2637,33 @@ export const layerWsRpc = (
             workspaceSnapshotsOnDemand: false,
             deferNetworkDiscovery: false,
           }),
+        [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
+          const project =
+            input.projectId === undefined
+              ? Option.none()
+              : yield* projectService
+                  .getById(input.projectId)
+                  .pipe(Effect.orElseSucceed(() => Option.none()));
+          const cwd = Option.isSome(project) ? project.value.workspaceRoot : undefined;
+          // Some providers (Claude) scan skills per folder: the project's workspace root.
+          if (cwd !== undefined) {
+            yield* Effect.forEach(
+              (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
+              (provider) =>
+                providerRegistry.refreshWorkspaceSnapshot({
+                  instanceId: provider.instanceId,
+                  cwd,
+                }),
+              { concurrency: "unbounded", discard: true },
+            );
+          }
+          return listAgentTools({
+            settings: yield* serverSettings.getSettings,
+            projectId: input.projectId ?? null,
+            providers: yield* providerRegistry.getProviders,
+            cwd,
+          });
+        }),
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)
@@ -2704,6 +2866,27 @@ export const layerWsRpc = (
                 })),
             };
           }),
+        [WS_METHODS.houstonMcpSignInStart]: (input) => mcpSignIn.start(input),
+        [WS_METHODS.houstonMcpSignInComplete]: (input) => mcpSignIn.complete(input),
+        [WS_METHODS.houstonMcpOAuthStatus]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.status(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthSignIn]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? markOAuthManaged({ owner: input.owner, server: input.server }).pipe(
+                Effect.ignore,
+                Effect.andThen(mcpOAuth.value.signIn(input)),
+              )
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthCompleteSignIn]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.completeSignIn(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
+        [WS_METHODS.houstonMcpOAuthSignOut]: (input) =>
+          Option.isSome(mcpOAuth)
+            ? mcpOAuth.value.signOut(input)
+            : Effect.fail(mcpOAuthUnavailable(input)),
         [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
         [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
         [WS_METHODS.mcpAppsUpdateModelContext]: (input) => mcpAppRequests.updateModelContext(input),
@@ -2836,8 +3019,75 @@ export const layerWsRpc = (
             env: yield* HostProcess.Environment,
           });
         }),
+        [WS_METHODS.houstonAgentToolsDiscoverNative]: Effect.fn(
+          "ws.houstonAgentToolsDiscoverNative",
+        )(function* (input) {
+          return yield* AgentToolsDiscoverNative.discoverNativeMcpServers(
+            {
+              fs: yield* FileSystem.FileSystem,
+              path: yield* Path.Path,
+              home: yield* HostProcess.HomeDirectory,
+              platform: yield* HostProcess.Platform,
+              environment: yield* HostProcess.Environment,
+            },
+            input,
+          );
+        }),
+        [WS_METHODS.houstonAgentToolsRules]: Effect.fn("ws.houstonAgentToolsRules")(
+          function* (input) {
+            return yield* AgentToolsRules.collectAgentToolRules(
+              {
+                fs: yield* FileSystem.FileSystem,
+                path: yield* Path.Path,
+                home: yield* HostProcess.HomeDirectory,
+                platform: yield* HostProcess.Platform,
+                environment: yield* HostProcess.Environment,
+              },
+              input,
+            );
+          },
+        ),
+        [WS_METHODS.houstonAgentToolsPlugins]: Effect.fn("ws.houstonAgentToolsPlugins")(
+          function* () {
+            return yield* AgentToolsPlugins.listInstalledPlugins({
+              fs: yield* FileSystem.FileSystem,
+              path: yield* Path.Path,
+              home: yield* HostProcess.HomeDirectory,
+              platform: yield* HostProcess.Platform,
+              environment: yield* HostProcess.Environment,
+            });
+          },
+        ),
+        [WS_METHODS.houstonAgentToolsProbe]: (input) => agentToolsProbe.probe(input),
+        [WS_METHODS.houstonAgentToolsStatus]: (input) => agentToolsProbe.status(input),
+        [WS_METHODS.houstonThreadMemorySubscribe]: (input) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const threadMemory = yield* Effect.serviceOption(ThreadMemory.ThreadMemory);
+              const read: ThreadMemory.ThreadMemory["Service"]["read"] = Option.isSome(threadMemory)
+                ? threadMemory.value.read
+                : () => Effect.die("Thread memory service is unavailable.");
+              return Stream.fromEffectSchedule(
+                Effect.gen(function* () {
+                  const threadIds = yield* threadMemoryThreadIds(
+                    orchestrationEngine,
+                    input.threadId,
+                  ).pipe(Effect.catchCause(() => Effect.succeed([input.threadId])));
+                  return yield* read(threadIds);
+                }),
+                Schedule.spaced("5 seconds"),
+              );
+            }),
+          ),
+        [WS_METHODS.houstonPreviewBrowserHost]: () => HoustonPreviewBrowserHost.hostSetup,
         [WS_METHODS.peerLinksList]: (_input) =>
           peerLinks.list.pipe(Effect.map((links) => ({ links }))),
+        [WS_METHODS.houstonPeerLinksSearch]: (input) => peerLinkSearch.search(input),
+        [WS_METHODS.houstonPeerLinksPairClient]: (input) =>
+          peerLinkPairing.pairClient(input, {
+            scopes: currentSession.scopes,
+            clientLabel: currentSession.client?.label ?? "Houston client",
+          }),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
         [WS_METHODS.peerLinksUnlink]: ({ environmentId }) =>
           peerLinks.unlink(environmentId).pipe(Effect.map((removed) => ({ removed }))),
@@ -3288,9 +3538,13 @@ export const layerWsRpc = (
                 resource: input.resource,
               });
             }
+            const [repository] = yield* repositoriesOf(
+              thread.thread,
+              Effect.succeedSome(project.value),
+            ).pipe(Effect.orDie);
             return yield* issueAssetUrl({
               resource: input.resource,
-              workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
+              workspaceRoot: repository.root,
             });
           }),
         [WS_METHODS.assetsPersistChatAttachments]: (input) =>
@@ -3466,6 +3720,16 @@ export const layerWsRpc = (
           houstonMergeQueue.handToThread(input),
         [WS_METHODS.houstonMergeQueueRevert]: (input) => houstonMergeQueue.revert(input),
         [WS_METHODS.houstonMergeQueueAcknowledge]: (input) => houstonMergeQueue.acknowledge(input),
+        [WS_METHODS.houstonProjectsRepositoriesList]: (input) =>
+          houstonProjectRepositories.list(input),
+        [WS_METHODS.houstonProjectsRepositoriesTrack]: (input) =>
+          houstonProjectRepositories.track(input),
+        [WS_METHODS.houstonProjectsRepositoriesUntrack]: (input) =>
+          houstonProjectRepositories.untrack(input),
+        [WS_METHODS.houstonProjectsRepositoriesIgnore]: (input) =>
+          houstonProjectRepositories.setIgnorePatterns(input),
+        [WS_METHODS.houstonProjectsSearchFolders]: (input) =>
+          HoustonProjectFolderSearch.searchProjectFolders(input),
         [WS_METHODS.houstonInferenceSubscribe]: () =>
           inferenceRegistry.streamChanges.pipe(Stream.map((servers) => ({ servers }))),
         [WS_METHODS.houstonInferenceRefresh]: (input) =>
@@ -3834,8 +4098,12 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const peerForwarding = yield* PeerForwarding.PeerForwarding;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     const sql = yield* SqlClient.SqlClient;
+    // Optional here, but a handler sees only what this layer passes on, so it is captured now.
+    const mcpOAuthClient = yield* Effect.serviceOption(McpOAuthClient.McpOAuthClient);
     const e2eeEnvironmentId = yield* Effect.flatMap(
       ServerEnvironment.ServerEnvironmentIdentity,
       (identity) => identity.getEnvironmentId,
@@ -3949,7 +4217,22 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
+              Layer.provide(
+                Layer.merge(PeerLinkSearch.layer, PeerLinkPairing.layer).pipe(
+                  Layer.provideMerge(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
+                  Layer.provideMerge(Layer.succeed(PeerForwarding.PeerForwarding, peerForwarding)),
+                  Layer.provideMerge(
+                    Layer.succeed(ServerEnvironment.ServerEnvironment, serverEnvironment),
+                  ),
+                ),
+              ),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
+              Layer.provide(
+                Option.match(mcpOAuthClient, {
+                  onNone: () => Layer.empty,
+                  onSome: (client) => Layer.succeed(McpOAuthClient.McpOAuthClient, client),
+                }),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

@@ -6,9 +6,9 @@ import {
   COMMAND_PALETTE_LIST_BOTTOM_INSET_PX,
   RECENT_THREAD_LIMIT,
   availablePaletteActions,
+  buildAddProjectFolderGroups,
   buildRootGroups,
   snapCommandPaletteListHeight,
-  newThreadNoProjectIndex,
   buildNestedSearchItems,
   resolveCommandPaletteProject,
   buildThreadActionItems,
@@ -821,6 +821,101 @@ describe("buildThreadActionItems", () => {
   });
 });
 
+describe("add-project folder search groups", () => {
+  const place = (kind: "home" | "project-parent" | "base", path: string, label: string) => ({
+    kind,
+    label,
+    path,
+  });
+
+  it("lists places to start when nothing is typed", () => {
+    const groups = buildAddProjectFolderGroups({
+      query: "",
+      places: [
+        place("home", "/home/me", "Home"),
+        place("project-parent", "/home/me/dev", "dev"),
+        place("base", "/home/me/work", "Base folder"),
+      ],
+      folders: [],
+      placeIcon: null,
+      folderIcon: null,
+      gitFolderIcon: null,
+      runPlace: () => undefined,
+      runFolder: () => undefined,
+    });
+
+    expect(groups).toEqual([
+      {
+        value: "folder-places",
+        label: "Places to start",
+        items: [
+          expect.objectContaining({
+            title: "Home",
+            description: "/home/me",
+            value: "folder-place:home:/home/me",
+          }),
+          expect.objectContaining({
+            title: "dev",
+            description: "/home/me/dev",
+            value: "folder-place:project-parent:/home/me/dev",
+          }),
+          expect.objectContaining({
+            title: "Base folder",
+            description: "/home/me/work",
+            value: "folder-place:base:/home/me/work",
+          }),
+        ],
+      },
+    ]);
+  });
+
+  it("shows a result's full path so equal names can be told apart", () => {
+    const groups = buildAddProjectFolderGroups({
+      query: "houston",
+      places: [],
+      folders: [
+        {
+          name: "houston",
+          path: "/home/me/dev/houston",
+          gitRepository: true,
+        },
+        {
+          name: "houston",
+          path: "/home/me/clients/houston",
+          gitRepository: false,
+        },
+      ],
+      placeIcon: null,
+      folderIcon: null,
+      gitFolderIcon: null,
+      runPlace: () => undefined,
+      runFolder: () => undefined,
+    });
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ value: "folder-results", label: "Folders" });
+    expect(groups[0]?.items.map((item) => item.description)).toEqual([
+      "/home/me/dev/houston",
+      "/home/me/clients/houston",
+    ]);
+  });
+
+  it("shows nothing rather than a stale result list while searching", () => {
+    expect(
+      buildAddProjectFolderGroups({
+        query: "hou",
+        places: [],
+        folders: [],
+        placeIcon: null,
+        folderIcon: null,
+        gitFolderIcon: null,
+        runPlace: () => undefined,
+        runFolder: () => undefined,
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("filterPinnedBrowseEntries", () => {
   it("matches an existing pinned destination without Windows casing", () => {
     const windowsEntries = [
@@ -981,28 +1076,6 @@ it("resolves project metadata and browse roots within the active environment", (
   );
   expect(resolveCommandPaletteProject(projects, null, sharedId)).toBeUndefined();
   expect(resolveCommandPaletteProject(projects, EnvironmentId.make("local"), null)).toBeUndefined();
-});
-
-describe("newThreadNoProjectIndex", () => {
-  const entry = (pinned = false, isPreferred = false, isScratch = false) => ({
-    pinned,
-    isPreferred,
-    isScratch,
-  });
-
-  it("goes after the pinned projects and the first unpinned one", () => {
-    expect(newThreadNoProjectIndex([entry(true), entry(true), entry(false, true), entry()])).toBe(
-      3,
-    );
-    expect(newThreadNoProjectIndex([entry(false, true), entry(), entry(false, false, true)])).toBe(
-      1,
-    );
-  });
-
-  it("keeps a pinned or current scratch project in its own place", () => {
-    expect(newThreadNoProjectIndex([entry(false, true, true), entry()])).toBe(0);
-    expect(newThreadNoProjectIndex([entry(true), entry(true, false, true), entry()])).toBe(1);
-  });
 });
 
 describe("add-project intent", () => {

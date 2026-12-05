@@ -536,6 +536,7 @@ describe("read-only runs per family", () => {
         [],
         [],
         null,
+        { mcpServers: [], staleMcpServers: [], disabledSkills: [] },
       );
       assert.equal(
         plain.findLast((rule: { readonly action: string }) => rule.action === "shell")?.effect,

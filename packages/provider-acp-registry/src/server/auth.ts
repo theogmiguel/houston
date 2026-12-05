@@ -5,6 +5,7 @@ import {
 } from "@houston-app/contracts";
 import type { AcpRegistrySettings } from "../settings.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as NodeUtil from "node:util";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -33,20 +34,47 @@ const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
 
+const appendDetail = (detail: string, reason: string): string => {
+  let message = reason.trim();
+  if (message.length > MAX_ERROR_MESSAGE_LENGTH) {
+    message = `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;
+  }
+  if (message.length === 0) return detail;
+  const trimmed = detail.trimEnd();
+  const prefix = trimmed.endsWith(".") ? `${trimmed} ` : `${trimmed}. `;
+  return `${prefix}${message}`;
+};
+
 export const formatFailureDetail = (detail: string, cause?: unknown): string => {
   const unwrapped = Cause.isCause(cause) ? Cause.squash(cause) : cause;
-  if (isAcpRequestError(unwrapped)) {
-    let message = unwrapped.errorMessage.trim();
-    if (message.length > MAX_ERROR_MESSAGE_LENGTH) {
-      message = `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;
-    }
-    if (message.length > 0) {
-      const trimmed = detail.trimEnd();
-      const prefix = trimmed.endsWith(".") ? `${trimmed} ` : `${trimmed}. `;
-      return `${prefix}${message}`;
-    }
+  return isAcpRequestError(unwrapped) ? appendDetail(detail, unwrapped.errorMessage) : detail;
+};
+
+const MAX_LOGIN_OUTPUT_LINES = 5;
+const URL_QUERY = /(https?:\/\/[^\s?#]+)[?#]\S*/giu;
+// 32+ characters without spaces looks like a key, token or device secret rather than prose.
+const TOKEN_LIKE = /[\w+/=.-]{32,}/gu;
+
+/** Login output reaches an error, so it keeps the CLI's advice but not what looks like a secret. */
+const redactLoginOutput = (output: string): string =>
+  output.replace(URL_QUERY, "$1?…").replace(TOKEN_LIKE, "[redacted]");
+
+const lastPrintedLines = (output: string): string => {
+  const lines = NodeUtil.stripVTControlCharacters(output)
+    .split("\n")
+    .map((line) => line.trimEnd())
+    // A carriage return inside a line redraws it, so only the text after the last one is visible.
+    .map((line) => line.slice(line.lastIndexOf("\r") + 1).trim())
+    .filter((line) => line.length > 0)
+    .slice(-MAX_LOGIN_OUTPUT_LINES)
+    .join(" ");
+  if (lines.length <= MAX_ERROR_MESSAGE_LENGTH) return lines;
+  let tail = lines.slice(-(MAX_ERROR_MESSAGE_LENGTH - 1));
+  const firstCodeUnit = tail.charCodeAt(0);
+  if (firstCodeUnit >= 0xdc00 && firstCodeUnit <= 0xdfff) {
+    tail = tail.slice(1);
   }
-  return detail;
+  return `…${tail.trimStart()}`;
 };
 
 type Runtime = Pick<
@@ -210,7 +238,12 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
           failure("start", "Could not open the provider sign-in terminal.", cause),
         ),
       );
+    // Kept in the callback so output that arrives just before exit is not lost to the reader.
+    let printed = "";
+    // Output after the user typed can echo what they typed, such as a pasted key.
+    let typed = false;
     const detachData = process.onData((data) => {
+      printed = (printed + data).slice(-4_096);
       Queue.offerUnsafe(output, data.slice(-16_384));
     });
     const detachExit = process.onExit(({ exitCode }) => {
@@ -235,7 +268,10 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
             ? Effect.try({
                 try: () => {
                   if (response.size) process.resize(response.size.cols, response.size.rows);
-                  if (response.data) process.write(response.data);
+                  if (response.data) {
+                    typed = true;
+                    process.write(PtyAdapter.ptyInput(response.data, response.binary));
+                  }
                 },
                 catch: () =>
                   failure("respond", "The provider sign-in terminal is no longer available."),
@@ -253,7 +289,16 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
       Effect.forkScoped,
     );
     if ((yield* Deferred.await(exited)) !== 0)
-      return yield* failure("start", "The provider login command did not finish successfully.");
+      return yield* new ProviderSetupError({
+        instanceId: options.instanceId,
+        operation: "start",
+        detail: typed
+          ? "The provider login command did not finish successfully."
+          : appendDetail(
+              "The provider login command did not finish successfully.",
+              redactLoginOutput(lastPrintedLines(printed)),
+            ),
+      });
   });
 
   const authenticate = Effect.fn("AcpRegistryAuth.authenticate")(function* (

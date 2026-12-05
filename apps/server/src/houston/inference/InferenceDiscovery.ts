@@ -6,6 +6,7 @@ import type {
   InferenceDiscoveryInput,
   InferenceDiscoveryResult,
   InferenceServerId,
+  InferenceServerSnapshot,
 } from "@houston-app/contracts/houston/inference";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -19,12 +20,16 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { parseProcNetTcp } from "../../preview/PortScanner.ts";
 import * as Settings from "../../serverSettings.ts";
+import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
 import { PROTOCOL_PATHS, parseBaseUrl, readModelList } from "./InferenceServerRegistry.ts";
 
 export class InferenceDiscovery extends Context.Service<
   InferenceDiscovery,
   {
-    /** Model servers answering on this machine or a registered host. Probes never carry a saved key. */
+    /**
+     * Model servers answering on this machine or a registered host. Probes never carry a saved key;
+     * a registered server the registry reaches with its key is reported as the registry sees it.
+     */
     readonly discover: (input: InferenceDiscoveryInput) => Effect.Effect<InferenceDiscoveryResult>;
   }
 >()("@houston-app/cli/houston/inference/InferenceDiscovery") {}
@@ -142,6 +147,26 @@ const portOf = (baseUrl: string) => {
   }
 };
 
+/**
+ * Whether a refusal comes from a model server, not any service that refuses an unknown path: an
+ * authentication challenge, or an error body as OpenAI-compatible servers send.
+ */
+export function refusalWantsKey(challenge: boolean, body: string | undefined): boolean {
+  if (challenge) return true;
+  if (body === undefined) return false;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    const error = (parsed as { readonly error?: unknown }).error;
+    return (
+      (typeof error === "string" && error.trim() !== "") ||
+      (typeof error === "object" && error !== null)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Ready before needing a key, then servers on chosen ports, then ones not yet registered. */
 const rank = (server: InferenceDiscoveredServer) =>
   (server.status === "ready" ? 0 : 4) +
@@ -152,6 +177,7 @@ export const make = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
   const settingsService = yield* Settings.ServerSettingsService;
+  const registry = yield* InferenceServerRegistry.InferenceServerRegistry;
 
   const listeningPorts = Effect.forEach(PROC_TABLES, (path) =>
     fileSystem.readFileString(path).pipe(Effect.option),
@@ -186,6 +212,7 @@ export const make = Effect.gen(function* () {
           Stream.mkString,
           Effect.map((body) => ({
             status: response.status,
+            challenge: response.headers["www-authenticate"] !== undefined,
             body: read > MAX_BODY_BYTES ? undefined : body,
           })),
         );
@@ -215,17 +242,36 @@ export const make = Effect.gen(function* () {
       );
   });
 
-  const probe = Effect.fnUntraced(function* (candidate: Candidate) {
-    const listed = yield* get(`${candidate.base}/models`);
-    if (listed === undefined) return undefined;
+  const probe = Effect.fnUntraced(function* (
+    candidate: Candidate,
+    snapshots: ReadonlyArray<InferenceServerSnapshot>,
+  ) {
     const common = {
       baseUrl: candidate.base,
       ...(candidate.registeredServerId === undefined
         ? {}
         : { registeredServerId: candidate.registeredServerId }),
     };
+    // A probe without the key would only be refused by a server that requires one.
+    const known = snapshots.find((snapshot) => snapshot.id === candidate.registeredServerId);
+    if (known?.enabled === true && known.status === "ready" && known.models.length > 0) {
+      const protocols = (known.apiProtocols ?? []).filter((protocol) =>
+        AGENT_PROTOCOLS.includes(protocol),
+      );
+      return {
+        ...common,
+        status: "ready",
+        models: known.models,
+        ...(known.engine === undefined ? {} : { engine: known.engine }),
+        ...(protocols.length === 0 ? {} : { apiProtocols: protocols }),
+      } satisfies InferenceDiscoveredServer;
+    }
+    const listed = yield* get(`${candidate.base}/models`);
+    if (listed === undefined) return undefined;
     if (listed.status === 401 || listed.status === 403) {
-      return { ...common, status: "needs-key", models: [] } satisfies InferenceDiscoveredServer;
+      return refusalWantsKey(listed.challenge, listed.body)
+        ? ({ ...common, status: "needs-key", models: [] } satisfies InferenceDiscoveredServer)
+        : undefined;
     }
     if (listed.status < 200 || listed.status >= 300 || listed.body === undefined) return undefined;
     const list = readModelList(listed.body);
@@ -266,12 +312,13 @@ export const make = Effect.gen(function* () {
       listeningPorts: listeners.ports,
       hostname,
     });
+    const snapshots = yield* registry.current;
     const found = yield* Ref.make<ReadonlyArray<InferenceDiscoveredServer>>([]);
     // A slow host cannot hold the answer back; whatever answered by the deadline is shown.
     yield* Effect.forEach(
       candidates,
       (candidate) =>
-        probe(candidate).pipe(
+        probe(candidate, snapshots).pipe(
           Effect.flatMap((server) =>
             server === undefined ? Effect.void : Ref.update(found, (all) => [...all, server]),
           ),

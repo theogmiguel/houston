@@ -1775,6 +1775,75 @@ describe("CursorAdapterV2", () => {
     assert.notInclude(logged, "secret-cursor-mcp-token");
   });
 
+  it("adds the user's servers next to houston, and none for a read-only session", () => {
+    const threadId = ThreadId.make("thread-cursor-user-mcp");
+    const mcpSession = {
+      environmentId: EnvironmentId.make("environment-cursor-user-mcp"),
+      threadId,
+      providerSessionId: "mcp-session-cursor-user-mcp",
+      providerInstanceId: ProviderInstanceId.make("cursor"),
+      endpoint: "http://127.0.0.1:43123/mcp",
+      authorizationHeader: "Bearer secret-cursor-mcp-token",
+      browserToolsAvailable: true,
+      tools: {
+        servers: [
+          {
+            name: "docs",
+            transport: {
+              type: "stdio",
+              command: "npx",
+              args: ["docs-mcp"],
+              env: [{ name: "DOCS_TOKEN", value: "secret-docs-token", sensitive: true }],
+            },
+          },
+          {
+            name: "linear",
+            transport: {
+              type: "http",
+              url: "https://mcp.linear.app/mcp",
+              headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
+            },
+          },
+        ],
+        disabledSkills: [],
+        fingerprint: "a",
+      },
+    } as const;
+
+    assert.deepEqual(cursorMcpServers(mcpSession), {
+      docs: {
+        type: "stdio",
+        command: "npx",
+        args: ["docs-mcp"],
+        env: { DOCS_TOKEN: "secret-docs-token" },
+      },
+      linear: {
+        type: "http",
+        url: "https://mcp.linear.app/mcp",
+        headers: { Authorization: "Bearer lin" },
+      },
+      houston: {
+        type: "http",
+        url: "http://127.0.0.1:43123/mcp",
+        headers: { Authorization: "Bearer secret-cursor-mcp-token" },
+      },
+    });
+
+    assert.deepEqual(
+      cursorMcpServers({
+        ...mcpSession,
+        tools: { servers: [], disabledSkills: [], fingerprint: "" },
+      }),
+      {
+        houston: {
+          type: "http",
+          url: "http://127.0.0.1:43123/mcp",
+          headers: { Authorization: "Bearer secret-cursor-mcp-token" },
+        },
+      },
+    );
+  });
+
   it("recognizes direct and SDK-wrapped abort failures as cancellation", () => {
     assert.isTrue(CursorAgentSdk.isCursorCancellationError({ name: "AbortError" }));
     assert.isTrue(

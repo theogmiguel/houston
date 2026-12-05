@@ -18,6 +18,8 @@ import {
   collectLimitAccounts,
   collectExternalUsageLinks,
   collectLimitNotices,
+  collectProvidersWithoutLimits,
+  settleRolledOverWindow,
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
@@ -129,9 +131,6 @@ describe("new thread model fallback", () => {
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false],
     ["cursor", ["autoPercentUsed"], "composer-2.5", false],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true],
-    ["antigravity", ["gemini-weekly"], "claude-opus-5-5", false],
-    ["antigravity", ["3p-weekly"], "claude-opus-5-5", true],
-    ["antigravity", ["gemini-weekly"], "antigravity-default", true],
     ["opencode", ["go_weekly"], "opencode/big-pickle", false],
     ["opencode", ["go_weekly"], "opencode-go/big-pickle", true],
   ] as const)("matches %s pools %s to %s", (driver, ids, model, usesFallback) => {
@@ -1448,5 +1447,83 @@ describe("usage limits command names", () => {
     expect(isUsageLimitsCommand("/usage please")).toBe(false);
     expect(isUsageLimitsCommand("/usages")).toBe(false);
     expect(isUsageLimitsCommandName("cost")).toBe(false);
+  });
+});
+
+describe("providers without a limits reader", () => {
+  const environment = (providers: ServerProvider[]) =>
+    new Map([
+      [
+        EnvironmentId.make("env-a"),
+        { entry: { target: { label: "A" } }, serverConfig: { providers } },
+      ],
+    ]);
+
+  it("names a signed-in provider whose driver reports no limits", () => {
+    const kiro = provider({
+      instanceId: ProviderInstanceId.make("kiro"),
+      driver: ProviderDriverKind.make("kiro"),
+    });
+    const codex = provider({
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+    });
+    expect(collectProvidersWithoutLimits(environment([kiro, codex]))).toEqual([
+      { driver: "kiro", name: "kiro" },
+    ]);
+  });
+
+  it("skips disabled, missing and signed-out providers and counts a driver once", () => {
+    const kiro = provider({
+      instanceId: ProviderInstanceId.make("kiro"),
+      driver: ProviderDriverKind.make("kiro"),
+    });
+    const second = { ...kiro, instanceId: ProviderInstanceId.make("kiro-2") };
+    expect(
+      collectProvidersWithoutLimits(
+        environment([
+          { ...kiro, enabled: false },
+          { ...kiro, installed: false },
+          { ...kiro, auth: { status: "unauthenticated" } },
+        ]),
+      ),
+    ).toEqual([]);
+    expect(collectProvidersWithoutLimits(environment([kiro, second]))).toHaveLength(1);
+  });
+});
+
+describe("a window that reset after it was read", () => {
+  const read = "2026-09-03T11:00:00.000Z";
+  const spent = { ...window, usedPercent: 90, resetsAt: "2026-09-03T11:30:00.000Z" };
+
+  it("starts the next period empty without a reset clock", () => {
+    expect(settleRolledOverWindow(spent, read, now)).toEqual({
+      id: "five_hour",
+      kind: "session",
+      label: "Session",
+      usedPercent: 0,
+    });
+  });
+
+  it("leaves a window that has not reset, or whose reset predates the read", () => {
+    const future = { ...spent, resetsAt: "2026-09-03T14:00:00.000Z" };
+    expect(settleRolledOverWindow(future, read, now)).toBe(future);
+    const past = { ...spent, resetsAt: "2026-09-03T10:00:00.000Z" };
+    expect(settleRolledOverWindow(past, read, now)).toBe(past);
+  });
+
+  it("applies when the accounts are collected with a clock", () => {
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          entry: { target: { label: "A" } },
+          serverConfig: {
+            providers: [provider({ usageLimits: { checkedAt: read, windows: [spent] } })],
+          },
+        },
+      ],
+    ]);
+    expect(collectLimitAccounts(input)[0]?.limits.windows[0]?.usedPercent).toBe(90);
+    expect(collectLimitAccounts(input, now)[0]?.limits.windows[0]?.usedPercent).toBe(0);
   });
 });

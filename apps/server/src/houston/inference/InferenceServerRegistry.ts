@@ -119,6 +119,21 @@ function displayNameOf(id: string, config: InferenceServerConfig): string {
   }
 }
 
+/** What a snapshot shows of a server's saved settings, whatever its probe found. */
+export function savedServerFields(id: InferenceServerId, config: InferenceServerConfig) {
+  return {
+    id,
+    displayName: displayNameOf(id, config),
+    baseUrl: parseBaseUrl(config.baseUrl).display,
+    enabled: config.enabled,
+    ...(config.maxConcurrentRequests === undefined
+      ? {}
+      : { maxConcurrentRequests: config.maxConcurrentRequests }),
+    ...(config.fallbackServerId === undefined ? {} : { fallbackServerId: config.fallbackServerId }),
+    ...(config.watchdog === undefined ? {} : { watchdog: config.watchdog }),
+  } as const;
+}
+
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -138,7 +153,11 @@ const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unkno
 
 function readModel(raw: unknown): InferenceServerModel | undefined {
   if (!isRecord(raw) || typeof raw.id !== "string" || raw.id.trim() === "") return undefined;
-  const served = positiveInt(raw.context_length) ?? positiveInt(raw.max_model_len);
+  // `context_window` is the name some OpenAI-compatible routers use for the same limit.
+  const served =
+    positiveInt(raw.context_length) ??
+    positiveInt(raw.max_model_len) ??
+    positiveInt(raw.context_window);
   // llama.cpp reports what the weights were trained for, not the --ctx-size it serves.
   const trained = isRecord(raw.meta) ? positiveInt(raw.meta.n_ctx_train) : undefined;
   const maxOutputTokens = positiveInt(raw.max_output_tokens);
@@ -486,18 +505,9 @@ export const make = Effect.gen(function* () {
     const endpoint = parseBaseUrl(config.baseUrl);
     const apiKey = yield* readApiKey(id);
     const base = {
-      id,
-      displayName: displayNameOf(id, config),
-      baseUrl: endpoint.display,
-      enabled: config.enabled,
+      ...savedServerFields(id, config),
       models: [],
       ...(apiKey === undefined ? {} : { hasApiKey: apiKey !== "" }),
-      ...(config.maxConcurrentRequests === undefined
-        ? {}
-        : { maxConcurrentRequests: config.maxConcurrentRequests }),
-      ...(config.fallbackServerId === undefined
-        ? {}
-        : { fallbackServerId: config.fallbackServerId }),
     } as const;
     if (!config.enabled) {
       return { ...base, status: "unreachable", checkedAt: null, message: "Turned off." } as const;
@@ -718,10 +728,8 @@ export const make = Effect.gen(function* () {
       entries.map(
         ([id, config]) =>
           previous.get(id) ?? {
-            id,
-            displayName: displayNameOf(id, config),
-            baseUrl: parseBaseUrl(config.baseUrl).display,
-            enabled: config.enabled,
+            // Carries the saved settings, so editing a server still checking keeps them.
+            ...savedServerFields(id, config),
             status: "checking" as const,
             checkedAt: null,
             models: [],

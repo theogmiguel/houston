@@ -243,6 +243,11 @@ function ServerRow({
     server.maxConcurrentRequests === undefined
       ? undefined
       : `${server.maxConcurrentRequests} at once`,
+    server.watchdog?.enabled === false
+      ? "Watchdog off"
+      : server.watchdog?.firstContentTimeoutMinutes === undefined
+        ? undefined
+        : `First reply within ${server.watchdog.firstContentTimeoutMinutes} min`,
     queue === undefined || (queue.active.length === 0 && queue.waiting.length === 0)
       ? undefined
       : `Houston queue: ${queue.active.length} running, ${queue.waiting.length} waiting of ${queue.capacity}`,

@@ -14,6 +14,8 @@ import * as NodeOS from "node:os";
 
 import { refuseHostedDefault, refuseV1ChannelDir } from "./houston/baseDir.ts";
 
+const SHELL_SAFE_NAME = /^[A-Z0-9_]+$/;
+
 function logPathHydrationWarning(message: string, error?: unknown): void {
   process.stderr.write(
     `[server] ${message} ${error instanceof Error ? error.message : (error ?? "")}\n`,
@@ -105,6 +107,32 @@ export const fixPath = Effect.fn("fixPath")(function* (options?: {
     Effect.catchDefect((defect) =>
       Effect.sync(() => {
         logPathHydrationWarning("Failed to hydrate PATH from the user environment.", defect);
+      }),
+    ),
+  );
+});
+
+/**
+ * Reads `names` from the user's login shell, where a desktop launch never saw their exports.
+ * Gives nothing on Windows or when the shell can't be read.
+ */
+export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(function* (
+  names: ReadonlyArray<string>,
+) {
+  const platform = yield* HostProcess.Platform;
+  // Windows has no login shell to read, and the host already passes its environment down.
+  if (names.length === 0 || (platform !== "darwin" && platform !== "linux")) return {};
+  const environment = yield* HostProcess.Environment;
+  const [shell] = listLoginShellCandidates(platform, environment.SHELL);
+  if (!shell) return {};
+  // The capture command only accepts shell-safe names; a lowercase reference stays unexpanded.
+  const readable = names.filter((name) => SHELL_SAFE_NAME.test(name));
+  if (readable.length === 0) return {};
+  return yield* Effect.sync(() => readEnvironmentFromLoginShell(shell, readable)).pipe(
+    Effect.catchDefect((defect) =>
+      Effect.sync(() => {
+        logPathHydrationWarning(`Failed to read variables from login shell ${shell}.`, defect);
+        return {};
       }),
     ),
   );

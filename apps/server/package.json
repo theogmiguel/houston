@@ -1,6 +1,6 @@
 {
   "name": "@houston-app/cli",
-  "version": "0.21.3",
+  "version": "0.22.3",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -73,6 +73,7 @@
     "playwright-core": "1.60.0",
     "proper-lockfile": "4.1.2",
     "saxes": "6.0.0",
+    "smol-toml": "1.9.1",
     "stream-chain": "^4.2.5",
     "stream-json": "3.7.0",
     "transcribe-cpp": "0.4.1",

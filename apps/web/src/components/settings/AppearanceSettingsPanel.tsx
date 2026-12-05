@@ -40,6 +40,7 @@ import { searchableSetting } from "./settingsSearch";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { LayoutSettingsSection } from "../../layout/LayoutSettingsSection";
 import { TypographySection, WordWrapRow } from "./TypographySettings";
+import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 
 const CHAT_WIDTH_LABELS: Record<ChatWidth, string> = {
@@ -334,6 +335,7 @@ export function AppearanceSettingsPanel() {
           }
         />
         <ThreadDetailsItemsRow />
+        <SidebarRowLayoutRow />
         <SettingsRow
           {...searchableSetting("effort-display")}
           description="Show reasoning effort in the composer as its name, such as High, or as bars."

@@ -111,6 +111,11 @@ import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIng
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as HoustonProjectFileLoader from "./project/HoustonProjectFileLoader.ts";
+import * as HoustonProjectRepositories from "./houston/projects/ProjectRepositoriesService.ts";
+import * as HoustonTaskFolders from "./houston/worktrees/TaskFolders.ts";
+import * as HoustonTaskFolderStore from "./houston/worktrees/TaskFolderStore.ts";
+import * as HoustonProjectRepositoriesStore from "./houston/projects/ProjectRepositoriesStore.ts";
+import * as HoustonProjectRepositoriesSweep from "./houston/projects/ProjectRepositoriesSweep.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
@@ -179,6 +184,9 @@ import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts"
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as McpOAuth from "./auth/McpOAuth.ts";
 import * as McpOAuthHttp from "./auth/mcpOAuthHttp.ts";
+import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
+import * as McpOAuthProxy from "./houston/mcpOAuth/proxy.ts";
+import * as McpUpstreamServers from "./houston/mcpOAuth/servers.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
@@ -187,6 +195,7 @@ import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
+import * as ThreadMemory from "./houston/memory/ThreadMemory.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -320,6 +329,7 @@ const layerUsage = UsageService.layer.pipe(
 
 const layerResourceDiagnostics = Layer.mergeAll(
   HostResources.layer,
+  ThreadMemory.layer,
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -445,10 +455,31 @@ const layerKnownWorkspaces = KnownWorkspaces.layer.pipe(
   Layer.provide(GitVcsDriver.layer),
 );
 
+const layerHoustonProjectRepositories = HoustonProjectRepositories.layer.pipe(
+  Layer.provideMerge(HoustonProjectRepositoriesStore.layer),
+  Layer.provide(HoustonProjectFileLoader.layer),
+  Layer.provide(ProjectStore.layer),
+);
+
+// The resolver reads the same service, so provide that instance rather than leaving the
+// resolver's requirement on the merged layer.
+const layerProjectRepositories = Layer.merge(
+  layerHoustonProjectRepositories,
+  HoustonProjectRepositories.layerThreadRepositoryResolver.pipe(
+    Layer.provide(layerHoustonProjectRepositories),
+  ),
+);
+
 const layerGitWorkflow = GitWorkflowService.layer.pipe(
   Layer.provideMerge(layerVcsDriverRegistry),
   Layer.provideMerge(layerGit),
   Layer.provideMerge(layerKnownWorkspaces),
+);
+
+const layerHoustonTaskFolders = HoustonTaskFolders.layer.pipe(
+  Layer.provideMerge(HoustonTaskFolderStore.layer),
+  Layer.provide(layerGitWorkflow),
+  Layer.provide(layerServerSettings),
 );
 
 const layerSourceControlRepositoryService = SourceControlRepositoryService.layer.pipe(
@@ -544,6 +575,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(RuntimeLayer.layerProjectService),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
+  Layer.provide(ThreadMemory.layer),
   Layer.provide(
     RunFinalizationService.layerObserver.pipe(
       Layer.provide(ProjectionStoreV2.layer),
@@ -620,9 +652,11 @@ const layerHoustonSecrets = HoustonSecrets.layer.pipe(
 // Model servers: verdicts back the probes, and the image check shares the registry and the
 // admission queue with the gateway that carries threads.
 const layerInferenceVerdicts = InferenceImageVerdicts.layer;
-const layerInferenceServers = Layer.mergeAll(
-  InferenceServerRegistry.layer.pipe(Layer.provideMerge(layerInferenceVerdicts)),
-  InferenceDiscovery.layer,
+// Discovery reports a registered server as the registry, which holds its key, sees it.
+const layerInferenceServers = InferenceDiscovery.layer.pipe(
+  Layer.provideMerge(
+    InferenceServerRegistry.layer.pipe(Layer.provideMerge(layerInferenceVerdicts)),
+  ),
 );
 const layerInferenceAdmission = InferenceAdmission.layer.pipe(
   Layer.provideMerge(layerInferenceServers),
@@ -674,10 +708,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
   Layer.effectDiscard(HoustonTaskProjectSweep.sweep),
   Layer.effectDiscard(HoustonSlackStore.sweep),
+  Layer.effectDiscard(HoustonProjectRepositoriesSweep.sweep),
   Layer.effectDiscard(HoustonNativeSessionHistory.startNativeSessionBackfill),
   HoustonLayoutWorkspaces.layer,
-  // Model servers registered in Settings: periodic probes, discovery and the image check.
-  layerInferenceServices,
+  // A linked instance re-discovers when what its model server offers changes.
+  InferenceGatewayAccess.layerRefreshLinkedInstances,
   // The gateway's own accounting and stops; the queue layers sit with the route below.
   Layer.mergeAll(InferenceRequests.layer, InferenceStops.layer),
   Layer.effectDiscard(
@@ -728,6 +763,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(layerOrchestrationApplication),
     Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
     Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
+    Layer.provideMerge(layerProjectRepositories),
+    Layer.provideMerge(layerHoustonTaskFolders),
     // Above the settings the theme service writes when an agent applies a theme.
     Layer.provideMerge(Layer.merge(SecretResolver.layer, EnvironmentTheme.layer)),
     Layer.provideMerge(layerServerSettings),
@@ -740,6 +777,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
     // Below the orchestration runtime so its ProjectService sees the store on project deletion.
     Layer.provideMerge(HoustonMergeQueueStore.layer),
+    Layer.provideMerge(HoustonProjectRepositoriesStore.layer),
     Layer.provideMerge(HoustonSlackStore.layer),
     Layer.provideMerge(layerHoustonSecrets),
     Layer.provideMerge(layerHoustonTaskPersistence),
@@ -747,6 +785,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
     Layer.provideMerge(ProviderRegistry.layer),
     Layer.provideMerge(ProviderInstanceRegistryHydration.layer),
+    // Model servers registered in Settings: periodic probes, discovery, the image check and the
+    // gateway access the provider drivers above resolve their linked server through. The secrets
+    // layer is the same one provided above, so both share one instance.
+    Layer.provideMerge(layerInferenceServices.pipe(Layer.provide(layerHoustonSecrets))),
     // Provider hydration builds the Claude runner, which reports agents to the same scanner the
     // terminal and preview layers share.
     Layer.provideMerge(layerPortScanner),
@@ -818,6 +860,12 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+// The OAuth client and the proxy share one instance, so a refresh changes the token for both.
+const layerMcpOAuth = McpOAuthClient.layer.pipe(
+  Layer.provide(McpUpstreamServers.layer),
+  Layer.provide(FetchHttpClient.layer),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -844,6 +892,13 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+  ),
+  // Remote (http) MCP servers an agent reaches through Houston, which adds the current token.
+  McpOAuthProxy.routeLayer.pipe(
+    Layer.provide(McpHttpServer.layerMcpRequestAuthenticator),
+    Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+    Layer.provide(McpUpstreamServers.layer),
+    Layer.provide(FetchHttpClient.layer),
   ),
   // The gateway authenticates its own bearer credential; environment auth does not apply.
   InferenceGateway.routeLayer.pipe(
@@ -1041,10 +1096,13 @@ const layerMakeServer = Layer.unwrap(
       ).pipe(Effect.asVoid),
     }).pipe(Layer.provideMerge(layerRuntimeDependencies), Layer.provide(layerLauncher));
 
-    const layerRoutes = HttpRouter.serve(layerMakeRoutes.pipe(Layer.provide(layerLauncher)), {
-      disableLogger: !config.logWebSocketEvents,
-      routerConfig: HTTP_ROUTER_CONFIG,
-    }).pipe(
+    const layerRoutes = HttpRouter.serve(
+      layerMakeRoutes.pipe(Layer.provide(layerMcpOAuth), Layer.provide(layerLauncher)),
+      {
+        disableLogger: !config.logWebSocketEvents,
+        routerConfig: HTTP_ROUTER_CONFIG,
+      },
+    ).pipe(
       withUntracedRequests,
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
     );

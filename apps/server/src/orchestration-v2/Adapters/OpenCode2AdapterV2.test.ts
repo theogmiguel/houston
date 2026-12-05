@@ -85,6 +85,7 @@ const durable = { durable: { aggregateID: SESSION, seq: 1, version: 1 } };
 const mcpRules = [
   { action: "houston-*", resource: "*", effect: "deny" },
   { action: "houston-thread_opencode2-adapter_*", resource: "*", effect: "allow" },
+  { action: "hu-*", resource: "*", effect: "deny" },
 ];
 const houstonRules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
 const TITLE = "Prime check";
@@ -2653,6 +2654,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
               { action: "*", resource: "*", effect: "allow" },
               { action: "houston-*", resource: "*", effect: "deny" },
               { action: `${server}_*`, resource: "*", effect: "allow" },
+              { action: "hu-*", resource: "*", effect: "deny" },
             ],
           }),
         ),
@@ -3989,7 +3991,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         providerThreadTurns: [first!, second!],
       });
       assert.deepEqual(
-        snapshot.providerTurns.map((turn) => turn.id),
+        (snapshot.providerTurns ?? []).map((turn) => turn.id),
         [first!.id],
       );
     }).pipe(Effect.scoped),
@@ -4123,7 +4125,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       } else {
         assert.isTrue(Exit.isSuccess(rollback));
         assert.deepEqual(
-          Exit.isSuccess(rollback) ? rollback.value.providerTurns.map((turn) => turn.id) : [],
+          Exit.isSuccess(rollback)
+            ? (rollback.value.providerTurns ?? []).map((turn) => turn.id)
+            : [],
           [kept.id],
         );
       }
@@ -4165,6 +4169,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             { action: "*", resource: "*", effect: "allow" },
             { action: "houston-*", resource: "*", effect: "deny" },
             { action: "houston-thread_opencode2-adapter_fork_*", resource: "*", effect: "allow" },
+            { action: "hu-*", resource: "*", effect: "deny" },
           ],
         }),
         reply("session.update", null),

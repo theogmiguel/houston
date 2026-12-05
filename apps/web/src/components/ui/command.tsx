@@ -169,6 +169,61 @@ function CommandFooter({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
+/** Rows that stay under the list while it scrolls and filters. */
+function CommandFixedRows({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      className={cn("shrink-0 border-t border-border p-2", className)}
+      data-slot="command-fixed-rows"
+      {...props}
+    />
+  );
+}
+
+/** Names the folder a picker is listing, with a link to the setting that chooses it. */
+function CommandScopeBar({
+  title,
+  path,
+  actionLabel,
+  onAction,
+}: {
+  title: string;
+  path?: string | undefined;
+  actionLabel?: string | undefined;
+  onAction?: (() => void) | undefined;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 px-4 pt-3 pb-1">
+      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+        {title}
+        {path === undefined ? null : (
+          <>
+            {" "}
+            <span className="font-mono">{path}</span>
+          </>
+        )}
+      </span>
+      {actionLabel !== undefined && onAction !== undefined ? (
+        <CommandFooterAction onClick={onAction}>{actionLabel}</CommandFooterAction>
+      ) : null}
+    </div>
+  );
+}
+
+function CommandStatus({
+  role = "status",
+  children,
+}: {
+  role?: "status" | "alert" | undefined;
+  children: React.ReactNode;
+}) {
+  return (
+    <div role={role} className="px-4 py-3 text-sm text-muted-foreground">
+      {children}
+    </div>
+  );
+}
+
 function CommandFooterAction({
   className,
   ...props
@@ -186,6 +241,7 @@ function CommandFooterAction({
 export {
   Command,
   CommandCollection,
+  CommandFixedRows,
   CommandFooter,
   CommandFooterAction,
   CommandGroup,
@@ -196,5 +252,7 @@ export {
   CommandListHeading,
   CommandListVirtualized,
   CommandPanel,
+  CommandScopeBar,
   CommandShortcut,
+  CommandStatus,
 };

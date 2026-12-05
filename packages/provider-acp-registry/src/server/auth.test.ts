@@ -54,6 +54,8 @@ const catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"] = {
   resolve: () => Effect.succeed(resolved),
   search: () => Effect.die("unused"),
   prepare: () => Effect.die("unused"),
+  refreshIndex: () => Effect.succeed(false),
+  invalidateIndex: () => Effect.void,
   uninstallManagedBinary: () => Effect.die("unused"),
 };
 
@@ -78,7 +80,7 @@ const makeHarness = (
     let exit: ((event: PtyAdapter.PtyExitEvent) => void) | undefined;
     let killed = false;
     let closedBeforeTerminal = false;
-    const written: string[] = [];
+    const written: Array<string | Buffer> = [];
     const sizes: number[][] = [];
     const controller = yield* makeAcpRegistryAuth({
       instanceId: providerInstanceId,
@@ -313,7 +315,13 @@ it.effect(
         interactionId: "terminal",
         response: { type: "terminal", data: "123\r", size: { cols: 100, rows: 30 } },
       });
-      assert.deepEqual(h.written, ["123\r"]);
+      yield* h.controller.respond!("owner", {
+        instanceId,
+        flowId: flow.flowId!,
+        interactionId: "terminal",
+        response: { type: "terminal", data: "\x1b[M \x80(", binary: true },
+      });
+      assert.deepEqual(h.written, ["123\r", Buffer.from([0x1b, 0x5b, 0x4d, 0x20, 0x80, 0x28])]);
       assert.deepEqual(h.sizes, [[100, 30]]);
       h.exit(0);
       yield* h.phase("verifying");
@@ -362,6 +370,76 @@ it.effect("does not report authentication when post-login verification fails", (
     assert.strictEqual(
       failed.message,
       "The provider could not create a session after terminal sign-in. Authentication required",
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("surfaces what the login command printed when it exits non-zero", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.data("Connect to the VPN, then sign in again.\r\n");
+    h.exit(1);
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(
+      failed.message,
+      "The provider login command did not finish successfully. Connect to the VPN, then sign in again.",
+    );
+    assert.deepEqual(h.changed, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps login output out of the error once the user has typed into the terminal", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    const flow = yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.data("Paste your API key: ");
+    yield* h.controller.respond!("owner", {
+      instanceId,
+      flowId: flow.flowId!,
+      interactionId: "terminal",
+      response: { type: "terminal", data: "sk-pasted-secret\r" },
+    });
+    h.data("sk-pasted-secret\r\nThat key is invalid.\r\n");
+    h.exit(1);
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(failed.message, "The provider login command did not finish successfully.");
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("redacts URL queries and token-like values from login output", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    h.data(
+      `Open https://login.example.com/device?code=ABCD-1234&state=s3cr3t then retry.\r\nToken ${"a1".repeat(20)} expired.\r\n`,
+    );
+    h.exit(1);
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(
+      failed.message,
+      "The provider login command did not finish successfully. Open https://login.example.com/device?… then retry. Token [redacted] expired.",
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps the end of long terminal login output without splitting a surrogate pair", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(terminalMethod);
+    yield* h.controller.start("owner", Effect.void, "terminal");
+    yield* h.phase("waiting");
+    // 20 + 2 (surrogate pair) + 498 = 520 UTF-16 units; slicing -499 lands on the low surrogate.
+    // Spaced words, so the output is not redacted as a token.
+    const words = `${"y ".repeat(248)}yy`;
+    h.data(`${"x".repeat(20)}🔑${words}\r\n`);
+    h.exit(1);
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(
+      failed.message,
+      `The provider login command did not finish successfully. …${words}`,
     );
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

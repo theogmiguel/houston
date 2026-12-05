@@ -111,9 +111,11 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { repositoriesOf } from "../project/threadRepositories.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { returnsHeldTaskAtOnce } from "./heldTaskResult.ts";
 import {
   clientModeCeiling,
   type McpInvocationScope,
@@ -983,6 +985,8 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return item.linkStatus === "linked"
         ? `Linked ${item.linkedLabel ?? item.label ?? item.url ?? "an environment"} (${item.linkedAccess}).`
         : `Asked the user to link ${item.label ?? item.url ?? "an environment"}: ${item.linkStatus}.`;
+    case "project_request":
+      return `Asked the user to add ${item.title} at ${item.workspaceRoot}: ${item.projectRequestStatus}.`;
     case "subagent":
       return item.result ?? item.progress ?? item.prompt;
     case "dynamic_tool":
@@ -1650,6 +1654,14 @@ const make = Effect.gen(function* () {
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
       status,
+      ...(status === "queued" && childRun?.queueHeld === true && childRun.queueHeldReason != null
+        ? {
+            queuedReason: childRun.queueHeldReason.message,
+            ...(childRun.queueHeldReason.releaseAt === undefined
+              ? {}
+              : { queuedReleaseAt: childRun.queueHeldReason.releaseAt }),
+          }
+        : {}),
       workState,
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
       providerInstanceId: modelSelection.instanceId,
@@ -2513,12 +2525,15 @@ const make = Effect.gen(function* () {
       if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
         const project = otherProject ?? (yield* requireProject(parent.thread.projectId));
         // Another project's repository lacks the parent's commit, so its child starts from its HEAD.
+        const baseCwd =
+          otherProject === undefined
+            ? (yield* repositoriesOf(parent.thread, Effect.succeedSome(project)).pipe(
+                Effect.orDie,
+              ))[0].root
+            : project.workspaceRoot;
         const base = yield* gitDriver
           .resolveCommit({
-            cwd:
-              otherProject === undefined
-                ? (parent.thread.worktreePath ?? project.workspaceRoot)
-                : project.workspaceRoot,
+            cwd: baseCwd,
             revision: "HEAD",
           })
           .pipe(
@@ -2619,8 +2634,11 @@ const make = Effect.gen(function* () {
         }),
       );
 
+      const initial = yield* readTask(scope, taskId, false, true);
+      // A held task returns at once in both modes; the parent is woken when the child finishes.
+      if (returnsHeldTaskAtOnce(initial)) return initial;
       if (input.mode !== "wait") {
-        return yield* readTask(scope, taskId, false, true);
+        return initial;
       }
       const timeoutMs = Math.min(
         MAX_WAIT_TIMEOUT_MS,
@@ -2752,6 +2770,7 @@ const make = Effect.gen(function* () {
             threadId: childThreadId,
             stopDelegatedTasks: false,
             reason,
+            requestedBy: "agent",
           })
           .pipe(
             Effect.mapError((error) =>
@@ -3004,6 +3023,7 @@ const make = Effect.gen(function* () {
                     attachments: [],
                     modelSelection: resolvedModelSelection,
                     dispatchMode: { type: "start_immediately" },
+                    startOrigin: "automatic",
                   })
                   .pipe(
                     Effect.mapError((error) =>
@@ -3346,6 +3366,7 @@ const make = Effect.gen(function* () {
             commandId,
             threadId: input.threadId,
             ...(input.reason === undefined ? {} : { reason: input.reason }),
+            requestedBy: "agent",
           })
           .pipe(Effect.catch(stopFailed));
         // A retry with the same clientRequestId repeats only the stops that failed.

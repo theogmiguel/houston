@@ -27,6 +27,7 @@ import {
 } from "./claudeWorkflowProgress.ts";
 
 import { isWorkspaceImagePreviewPath } from "@houston-app/shared/filePreview";
+import { oauthCallbackUrl, pastedUrl } from "@houston-app/shared/oauthCallback";
 import {
   claudeReportedContextWindows,
   normalizeClaudeTurnTokenUsage,
@@ -116,6 +117,7 @@ import {
   type OrchestrationV2WorkflowRunHandles,
   type OrchestrationV2TurnItem,
   type OrchestrationV2WebSearchResult,
+  HoustonMcpSignInError,
   type ProviderApprovalDecision,
   type ProviderApprovalFullAccessOverride,
   type ProviderApprovalOption,
@@ -124,10 +126,13 @@ import {
   type ProviderRequestKind,
   type ProviderUserInputAnswers,
   type ProviderThreadId,
+  type ResolvedMcpServer,
   type RunId,
   type ThreadId,
+  mcpServerVariableRecord,
   compactCommandInstructions,
   isDelegatedAppThread,
+  isProviderNativeSubagentThread,
   resolveIdleCompaction,
 } from "@houston-app/contracts";
 
@@ -158,6 +163,16 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { CHECK_TIMEOUT, checkWorkingDirectory } from "../../houston/nonBlockingSpawner.ts";
 import * as TraceContext from "../../houston/observability/TraceContext.ts";
+import {
+  ClaudeSdkMethodMissingError,
+  claudeMcpSignInSdk,
+} from "../../houston/claudeMcpSignInSdk.ts";
+import {
+  McpServerNoticeLedger,
+  mcpSignInNoticeText,
+  mcpSignInServerName,
+  mcpStartupFailureText,
+} from "../../houston/mcpSignInNotice.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import { resolveClaudeSdkExecutablePath } from "../../provider/Drivers/ClaudeExecutable.ts";
 import {
@@ -640,6 +655,18 @@ export interface ClaudeAgentSdkQuerySession {
     { readonly contents: ReadonlyArray<unknown> },
     ClaudeAgentSdkQueryRunnerError
   >;
+  /** Starts an MCP server's sign-in. The CLI never opens a browser; null means none is needed. */
+  readonly mcpAuthenticate: (
+    server: string,
+  ) => Effect.Effect<string | null, ClaudeAgentSdkQueryRunnerError>;
+  /** Finishes it with the address the browser was sent to; the CLI checks its state. */
+  readonly mcpSubmitOAuthCallbackUrl: (input: {
+    readonly server: string;
+    readonly callbackUrl: string;
+  }) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  readonly reconnectMcpServer: (
+    server: string,
+  ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Runs an MCP tool without a model turn and returns the server's raw `CallToolResult`. */
   readonly callMcpTool: (input: {
     readonly tool: string;
@@ -804,6 +831,13 @@ async function sendClaudeControlRequest(
   return Predicate.isObject(reply) ? reply.response : undefined;
 }
 
+const decodeClaudeMcpAuthenticateReply = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    authUrl: Schema.optional(Schema.String),
+    requiresUserAction: Schema.optional(Schema.Boolean),
+  }),
+);
+
 const ClaudePermissionRules = Schema.Struct({
   state: Schema.Struct({
     rules: Schema.Array(
@@ -827,6 +861,35 @@ const CLAUDE_MCP_APP_CAPABILITIES = [
 ] as const;
 // Captured inline, unlike Codex's shared app-server: a slow read delays only this session's stream, and only this long.
 const CLAUDE_MCP_APP_CAPTURE_TIMEOUT = "20 seconds";
+
+const mcpSignInFailure = (
+  server: string,
+  step: "start" | "complete" | "submit" | "reconnect",
+  cause?: unknown,
+) =>
+  new HoustonMcpSignInError({
+    kind: "failed",
+    server,
+    // The runner's cause can hold the pasted address, so only a fixed line per step is kept.
+    message:
+      cause instanceof ClaudeSdkMethodMissingError
+        ? cause.message
+        : step === "start"
+          ? `Claude couldn't start the sign-in to ${server}.`
+          : step === "reconnect"
+            ? `Signed in, but ${server} didn't reconnect. Restart the agent session to use it.`
+            : step === "submit"
+              ? "Claude didn't accept that address. Paste the address your browser went to after you approved, or start again."
+              : `Claude couldn't finish the sign-in to ${server}.`,
+  });
+
+// claude.ai connectors the user never connected report needs-auth without being a sign-in this
+// session can finish.
+const isClaudeAiConnector = (name: string) => name.startsWith("claude.ai ");
+
+// The status call runs while a result is processed, so a stalled process must not hold the stream
+// for long; two seconds covers a healthy local round trip with margin.
+const CLAUDE_MCP_SIGN_IN_STATUS_TIMEOUT = Duration.seconds(2);
 
 function claudeSupportsMcpApps(capabilities: ReadonlySet<string>): boolean {
   return CLAUDE_MCP_APP_CAPABILITIES.every((capability) => capabilities.has(capability));
@@ -1533,6 +1596,29 @@ export const layerQueryRunner: Layer.Layer<
                 try: () => queryRuntime.readMcpResource(server, uri),
                 catch: (cause) => queryRunnerError(cause, "readMcpResource"),
               }),
+            mcpAuthenticate: (server) =>
+              Effect.tryPromise({
+                try: () => claudeMcpSignInSdk(queryRuntime).authenticate(server),
+                catch: (cause) => queryRunnerError(cause, "mcpAuthenticate"),
+              }).pipe(
+                Effect.flatMap(decodeClaudeMcpAuthenticateReply),
+                Effect.map((reply) =>
+                  reply.requiresUserAction === true && reply.authUrl !== undefined
+                    ? reply.authUrl
+                    : null,
+                ),
+                Effect.mapError((cause) => queryRunnerError(cause, "mcpAuthenticate")),
+              ),
+            mcpSubmitOAuthCallbackUrl: ({ server, callbackUrl }) =>
+              Effect.tryPromise({
+                try: () => claudeMcpSignInSdk(queryRuntime).submitCallbackUrl(server, callbackUrl),
+                catch: (cause) => queryRunnerError(cause, "mcpSubmitOAuthCallbackUrl"),
+              }).pipe(Effect.asVoid),
+            reconnectMcpServer: (server) =>
+              Effect.tryPromise({
+                try: () => queryRuntime.reconnectMcpServer(server),
+                catch: (cause) => queryRunnerError(cause, "reconnectMcpServer"),
+              }),
             callMcpTool: (call) =>
               Effect.tryPromise({
                 try: () =>
@@ -1734,6 +1820,24 @@ export function withClaudeArtifacts(
   return { ...environment, CLAUDE_CODE_ARTIFACT: "1" };
 }
 
+/** A delegated child's session starts without these; Claude's native subagents keep them. */
+export const CLAUDE_LEAN_DELEGATED_CHILD_DISALLOWED_TOOLS: ReadonlyArray<string> = [
+  "Artifact",
+  "Workflow",
+  "ScheduleWakeup",
+];
+
+/** Only a Houston-delegated child, and only with the setting on; root and side threads stay full. */
+export function claudeLeanDelegatedChildTools(
+  appThread: Pick<OrchestrationV2AppThread, "lineage" | "creationSource" | "delegatedFrom">,
+  enabled: boolean,
+): ReadonlyArray<string> | undefined {
+  if (!enabled || !isDelegatedAppThread(appThread) || isProviderNativeSubagentThread(appThread)) {
+    return undefined;
+  }
+  return CLAUDE_LEAN_DELEGATED_CHILD_DISALLOWED_TOOLS;
+}
+
 // A delegated child is its own SDK session, so Claude Code gives it the main-conversation cache
 // TTL. When the user sets Claude's subagentPromptCacheTtl, the child follows it like a native
 // subagent would. An explicit CLAUDE_CODE_PROMPT_CACHE_TTL on the instance still wins.
@@ -1806,6 +1910,8 @@ export function makeClaudeQueryOptions(input: {
   readonly resume: boolean;
   readonly resumeSessionAt?: string;
   readonly cwd: string | null;
+  /** The runtime policy's directory list; defaults to `cwd` alone. */
+  readonly directories?: readonly string[];
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   /** The provider's Claude in Chrome switch; `--chrome` is passed only when it is on. */
@@ -1838,6 +1944,8 @@ export function makeClaudeQueryOptions(input: {
     "dangerously-skip-permissions": launchArgSkipPermissions,
     "append-system-prompt": launchArgAppendSystemPrompt,
     "append-system-prompt-file": _launchArgAppendSystemPromptFile,
+    // Folded into options.disallowedTools beside the setting's, as the SDK prefers the option.
+    disallowedTools: launchArgDisallowedTools,
     // The SDK replaces this flag with options.settings, so it arrives read as sdkSettings.
     settings: _launchArgSettings,
     ...extraArgs
@@ -1871,6 +1979,17 @@ export function makeClaudeQueryOptions(input: {
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
   const selectedTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  // A launch argument is the comma-separated CLI form; keep every entry it already removes.
+  const launchDisallowedTools =
+    launchArgDisallowedTools === undefined || launchArgDisallowedTools === null
+      ? []
+      : launchArgDisallowedTools
+          .split(",")
+          .map((name) => name.trim())
+          .filter((name) => name.length > 0);
+  const disallowedTools = [
+    ...new Set([...(input.disallowedTools ?? []), ...launchDisallowedTools]),
+  ];
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined
@@ -1941,7 +2060,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools.length === 0 ? {} : { disallowedTools }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -1992,7 +2111,7 @@ export function makeClaudeQueryOptions(input: {
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
   };
   const additionalDirectories = [
-    ...(input.cwd === null ? [] : [input.cwd]),
+    ...(input.directories ?? (input.cwd === null ? [] : [input.cwd])),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
   ];
@@ -2090,6 +2209,7 @@ export const CLAUDE_READ_ONLY_HOUSTON_MCP_ALLOWED_TOOLS: ReadonlyArray<string> =
   "mcp__houston__houston_preview_list",
   "mcp__houston__houston_environment_read",
   "mcp__houston__houston_environment_links",
+  "mcp__houston__houston_mcp_servers_read",
   "mcp__houston__houston_theme_read",
   "mcp__houston__html_preview",
   "mcp__houston__html_render",
@@ -2110,11 +2230,13 @@ export function claudeMcpQueryOverrides(input: {
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly sdkSettings?: ClaudeSdkSettings;
 } {
   const session = input.mcpSession;
   if (session === undefined) {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
+  const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   const mcpAllowedTools = input.readOnlySandbox
     ? [
         ...CLAUDE_READ_ONLY_HOUSTON_MCP_ALLOWED_TOOLS,
@@ -2123,9 +2245,12 @@ export function claudeMcpQueryOverrides(input: {
           : [`mcp__houston__${input.houstonTaskSubmitTool}`]),
       ]
     : [CLAUDE_HOUSTON_MCP_TOOL_WILDCARD];
+  // The user's servers are not pre-approved: full access already skips the
+  // prompt, so an allow rule would only bypass the modes that ask to approve.
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
+      ...claudeUserMcpServers(tools.servers),
       houston: {
         type: "http",
         url: session.endpoint,
@@ -2135,7 +2260,41 @@ export function claudeMcpQueryOverrides(input: {
         timeout: CLAUDE_HOUSTON_MCP_TOOL_TIMEOUT_MS,
       },
     },
+    ...(tools.disabledSkills.length === 0
+      ? {}
+      : {
+          // The flag-settings layer outranks the user's and project's settings
+          // files, so an "off" here hides the skill from both the model and the
+          // slash menu whatever those files say.
+          sdkSettings: {
+            skillOverrides: Object.fromEntries(
+              tools.disabledSkills.map((name) => [name, "off" as const]),
+            ),
+          },
+        }),
   };
+}
+
+function claudeUserMcpServers(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+): NonNullable<ClaudeQueryOptions["mcpServers"]> {
+  return Object.fromEntries(
+    servers.map((server) => [
+      server.name,
+      server.transport.type === "stdio"
+        ? {
+            type: "stdio" as const,
+            command: server.transport.command,
+            args: [...server.transport.args],
+            env: mcpServerVariableRecord(server.transport.env),
+          }
+        : {
+            type: "http" as const,
+            url: server.transport.url,
+            headers: mcpServerVariableRecord(server.transport.headers),
+          },
+    ]),
+  );
 }
 
 function providerSession(input: {
@@ -3073,6 +3232,19 @@ function claudeSdkLaunchArgSettings(settings: ClaudeSdkSettings): ClaudeSdkSetti
     : (claudeSdkBypassSettings(decoded.value) as ClaudeSdkSettings);
 }
 
+/** --settings with the thread's skill switches on top: a skill either one turns off stays off. */
+function withThreadSkillSettings(
+  launch: ClaudeSdkSettings | undefined,
+  thread: ClaudeSdkSettings | undefined,
+): ClaudeSdkSettings | undefined {
+  if (launch === undefined || thread === undefined) return launch ?? thread;
+  return {
+    ...launch,
+    ...thread,
+    skillOverrides: { ...launch.skillOverrides, ...thread.skillOverrides },
+  };
+}
+
 const ClaudePromptCacheTtl = Schema.Literals(["5m", "1h"]);
 const decodeClaudePromptCacheTtl = Schema.decodeUnknownOption(ClaudePromptCacheTtl);
 const decodeClaudeSubagentCacheSettings = Schema.decodeUnknownEffect(
@@ -3134,6 +3306,7 @@ export function claudeEffectiveQueryPolicyKey(
   mcpOverrides: {
     readonly allowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+    readonly sdkSettings?: ClaudeSdkSettings;
   },
 ): string {
   return JSON.stringify({
@@ -3144,6 +3317,8 @@ export function claudeEffectiveQueryPolicyKey(
         : { allowedTools: mcpOverrides.allowedTools }),
     }),
     mcpServers: mcpOverrides.mcpServers,
+    // Skill switches load at process start, so a change reopens the query.
+    sdkSettings: mcpOverrides.sdkSettings,
   });
 }
 
@@ -3286,7 +3461,10 @@ function commandInputFromClaudeTool(toolName: string, input: ClaudeNativeToolInp
 const CLAUDE_OPAQUE_BACKGROUND_TASK_KINDS: ReadonlyMap<
   string,
   Exclude<OrchestrationV2PendingBackgroundTask["kind"], "subagent">
-> = new Map([["local_bash", "command"]]);
+> = new Map([
+  ["local_bash", "command"],
+  ["monitor_ws", "monitor"],
+]);
 
 // Claude Code 2.1.292 defers its goal Stop hook for these subagent types.
 // local_bash tasks defer it through the opaque-task roster.
@@ -4619,6 +4797,10 @@ interface ClaudeLiveQueryContext {
   // The CLI may fall back from the requested mode on its first init frame.
   openedPermissionMode: PermissionMode;
   receivedInit: boolean;
+  // Init listed a server still connecting or needing a sign-in; a result checks which it was.
+  checkMcpSignIns: boolean;
+  // The first result reports every failed server; later results only when a server is still pending.
+  checkedMcpServerStatus: boolean;
   // From system/init; feature-detects control requests such as MCP Apps.
   capabilities: ReadonlySet<string>;
   permissionMode: PermissionMode;
@@ -5247,6 +5429,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
+    supportsAdditionalDirectories: true,
     getCapabilities: Effect.fn("ClaudeAdapterV2.getCapabilities")(function () {
       return Effect.succeed(ClaudeProviderCapabilitiesV2);
     }),
@@ -7663,6 +7846,156 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             registry: target.toolCalls,
           });
 
+        // Keyed by native thread and server: one notice per server for as long as the session runs.
+        const announcedMcpSignIns = new McpServerNoticeLedger();
+        const announcedMcpFailures = new McpServerNoticeLedger();
+        const emitMcpNotice = Effect.fn("ClaudeAdapterV2.emitMcpNotice")(function* (
+          context: ActiveClaudeTurnContext,
+          nativeItemId: string,
+          notice:
+            | { readonly kind: "sign-in"; readonly server: string; readonly owner?: string }
+            | { readonly kind: "failure"; readonly server: string; readonly reason: string },
+        ) {
+          const now = yield* DateTime.now;
+          const text =
+            notice.kind === "sign-in"
+              ? mcpSignInNoticeText(notice.server, "Claude")
+              : mcpStartupFailureText(notice.server, notice.reason);
+          yield* emitProviderEvent({
+            type: "turn_item.updated",
+            driver: CLAUDE_PROVIDER,
+            turnItem: {
+              id: idAllocator.derive.turnItemFromProviderItem({
+                driver: CLAUDE_PROVIDER,
+                nativeItemId,
+              }),
+              threadId: context.input.threadId,
+              runId: context.input.runId,
+              nodeId: context.input.rootNodeId,
+              providerThreadId: context.input.providerThread.id,
+              providerTurnId: context.providerTurnId,
+              nativeItemRef: {
+                driver: CLAUDE_PROVIDER,
+                nativeId: nativeItemId,
+                strength: "weak",
+              },
+              parentItemId: null,
+              ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+              type: "system_notice",
+              status: "completed",
+              title: text.title,
+              message: text.message,
+              ...(notice.kind === "sign-in"
+                ? {
+                    mcpSignIn: {
+                      server: notice.server,
+                      ...(notice.owner === undefined ? {} : { oauth: { owner: notice.owner } }),
+                    },
+                  }
+                : {
+                    mcpFailure: { server: notice.server, reason: notice.reason },
+                  }),
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          });
+        });
+        /** Claude reports a server that needs a sign-in or failed to start in its status. */
+        const announceMcpSignIns = Effect.fn("ClaudeAdapterV2.announceMcpSignIns")(function* (
+          liveQuery: ClaudeLiveQueryContext,
+          context: ActiveClaudeTurnContext,
+        ) {
+          if (liveQuery.checkedMcpServerStatus && !liveQuery.checkMcpSignIns) return;
+          const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
+            Effect.timeoutOrElse({
+              duration: CLAUDE_MCP_SIGN_IN_STATUS_TIMEOUT,
+              orElse: () => Effect.succeed<ReadonlyArray<ClaudeMcpServerStatus>>([]),
+            }),
+            Effect.orElseSucceed((): ReadonlyArray<ClaudeMcpServerStatus> => []),
+          );
+          liveQuery.checkedMcpServerStatus = true;
+          liveQuery.checkMcpSignIns = statuses.some((status) => status.status === "pending");
+          // Every claude.ai connector the user never connected reports needs-auth too.
+          const reported = statuses.filter(
+            (status) =>
+              status.scope !== "claudeai" &&
+              (status.status === "needs-auth" || status.status === "failed"),
+          );
+          // Most turns report nothing, so the session is read only when there is a notice to show.
+          if (reported.length === 0) return;
+          const mcpSession = yield* mcpSessions.read(context.input.threadId);
+          const oauthOwners = new Map(
+            (mcpSession?.tools?.oauth ?? []).map((entry) => [entry.server, entry.owner]),
+          );
+          for (const status of reported) {
+            const server = mcpSignInServerName(status.name);
+            if (server === undefined) continue;
+            const oauthOwner = oauthOwners.get(server);
+            if (oauthOwner !== undefined) {
+              if (!announcedMcpSignIns.claim(liveQuery.nativeThreadId, server)) continue;
+              yield* emitMcpNotice(context, `mcp-sign-in:${context.providerTurnId}:${server}`, {
+                kind: "sign-in",
+                server,
+                owner: oauthOwner,
+              });
+              continue;
+            }
+            if (status.status === "needs-auth") {
+              if (!announcedMcpSignIns.claim(liveQuery.nativeThreadId, server)) continue;
+              yield* emitMcpNotice(context, `mcp-sign-in:${context.providerTurnId}:${server}`, {
+                kind: "sign-in",
+                server,
+              });
+              continue;
+            }
+            if (
+              status.status === "failed" &&
+              announcedMcpFailures.claim(liveQuery.nativeThreadId, server)
+            ) {
+              yield* emitMcpNotice(context, `mcp-failure:${context.providerTurnId}:${server}`, {
+                kind: "failure",
+                server,
+                reason: status.error ?? "The server reported no reason.",
+              });
+            }
+          }
+        });
+
+        const liveQueryForThread = Effect.fn("ClaudeAdapterV2.liveQueryForThread")(function* (
+          providerThread: OrchestrationV2ProviderThread,
+        ) {
+          const liveQuery = yield* Ref.get(queryContext);
+          if (
+            liveQuery === null ||
+            liveQuery.stopping ||
+            liveQuery.nativeThreadId !== providerThread.nativeThreadRef?.nativeId
+          ) {
+            return yield* new ProviderAdapter.ProviderAdapterSessionStoppedError({
+              driver: CLAUDE_PROVIDER,
+            });
+          }
+          return liveQuery;
+        });
+
+        // What the pasted address must match, from the page `start` returned. Without it
+        // (a page that names no redirect or state) the CLI's own check is the only one.
+        const pendingMcpSignIns = new Map<string, { redirectUri: string; state: string }>();
+        const pendingMcpSignInKey = (liveQuery: ClaudeLiveQueryContext, server: string) =>
+          `${liveQuery.nativeThreadId}\u0000${server}`;
+        const expectedCallback = (authorizationUrl: string) => {
+          try {
+            const url = new URL(authorizationUrl);
+            const redirectUri = url.searchParams.get("redirect_uri");
+            const state = url.searchParams.get("state");
+            return redirectUri === null || state === null || state === ""
+              ? undefined
+              : { redirectUri, state };
+          } catch {
+            return undefined;
+          }
+        };
+
         // App requests never start a CLI; they reuse the live process that ran the tool.
         const mcpAppQuery = Effect.fn("ClaudeAdapterV2.mcpAppQuery")(function* (
           providerThread: OrchestrationV2ProviderThread,
@@ -9362,6 +9695,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           yield* trackClaudeGoal({ nativeThreadId: liveQuery.nativeThreadId, context, message });
 
+          if (message.type === "system" && message.subtype === "local_command_output") {
+            // A command the CLI ran itself reports its output here, not as an assistant message.
+            // A compaction's output is carried by its compaction item instead.
+            if (
+              message.content.trim().length > 0 &&
+              !isCompactionCommandMessage({ role: "user", ...context.input.message })
+            ) {
+              yield* emitAssistantTextArtifacts({
+                context,
+                nativeItemId: message.uuid,
+                text: message.content,
+              });
+            }
+            return;
+          }
+
           if (message.type === "stream_event" && !message.parent_tool_use_id) {
             const event = message.event;
             const reasoning = context.reasoning;
@@ -9656,6 +10005,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 title: "Context compacted",
                 completedAt: compaction.completedAt ?? now,
                 updatedAt: now,
+                trigger: message.compact_metadata.trigger,
                 ...(message.compact_metadata.pre_tokens === undefined
                   ? {}
                   : { beforeTokenCount: message.compact_metadata.pre_tokens }),
@@ -10412,6 +10762,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (message.type === "result") {
+            if (context === (yield* Ref.get(activeTurn))) {
+              yield* announceMcpSignIns(liveQuery, context);
+            }
             const contextUsage = context.streamUsage?.usage ?? context.compactionTokens;
             if (resultsReportingNewContextWindow.has(message) && contextUsage !== undefined) {
               yield* emitContextUsage(context, contextUsage);
@@ -11473,6 +11826,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.runtimePolicy.cwd,
             launchArgSettings,
           );
+          const leanDelegatedChildTools = claudeLeanDelegatedChildTools(
+            turnInput.appThread,
+            adapterOptions.settings.leanDelegatedChildren,
+          );
+          const sdkSettings = withThreadSkillSettings(
+            launchArgSettings === undefined
+              ? undefined
+              : claudeSdkLaunchArgSettings(launchArgSettings),
+            mcpOverrides.sdkSettings,
+          );
           const queryOptions = makeClaudeQueryOptions({
             modelSelection: turnInput.modelSelection,
             claudeInChrome: adapterOptions.settings.claudeInChrome,
@@ -11481,14 +11844,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             resume: shouldResume,
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,
+            ...(turnInput.runtimePolicy.directories === undefined
+              ? {}
+              : { directories: turnInput.runtimePolicy.directories }),
             attachmentsDir,
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
-            ...(launchArgSettings === undefined
-              ? {}
-              : { sdkSettings: claudeSdkLaunchArgSettings(launchArgSettings) }),
+            ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: withClaudeArtifacts(
               claudeQueryEnvironment(
                 queryEnvironment,
@@ -11497,8 +11861,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
                   : undefined,
               ),
-              adapterOptions.settings.claudeArtifacts,
+              adapterOptions.settings.claudeArtifacts && leanDelegatedChildTools === undefined,
             ),
+            ...(leanDelegatedChildTools === undefined
+              ? {}
+              : { disallowedTools: [...leanDelegatedChildTools] }),
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
             ...(mcpOverrides.allowedTools === undefined
               ? {}
@@ -11571,6 +11938,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             promptEchoMode: "unknown",
             openedPermissionMode: queryOptions.permissionMode,
             receivedInit: false,
+            checkMcpSignIns: false,
+            checkedMcpServerStatus: false,
             capabilities: new Set(),
             permissionMode: queryOptions.permissionMode,
             stopping: false,
@@ -11624,6 +11993,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         message.permissionMode ?? context.openedPermissionMode;
                       context.receivedInit = true;
                       context.capabilities = new Set(message.capabilities ?? []);
+                    }
+                    if (message.type === "system" && message.subtype === "init") {
+                      // Recorded frames from older CLIs can omit the list.
+                      context.checkMcpSignIns = (message.mcp_servers ?? []).some(
+                        (server) =>
+                          (server.status === "pending" || server.status === "needs-auth") &&
+                          !isClaudeAiConnector(server.name),
+                      );
                     }
                     if (
                       message.type === "system" &&
@@ -12671,6 +13048,68 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         cause,
                       }),
                   ),
+                );
+            }),
+          },
+          mcpSignIn: {
+            start: Effect.fn("ClaudeAdapterV2.mcpSignIn.start")(function* ({
+              providerThread,
+              server,
+            }) {
+              const liveQuery = yield* liveQueryForThread(providerThread);
+              const authorizationUrl = yield* liveQuery.query
+                .mcpAuthenticate(server)
+                .pipe(Effect.mapError((error) => mcpSignInFailure(server, "start", error.cause)));
+              const expected =
+                authorizationUrl === null ? undefined : expectedCallback(authorizationUrl);
+              const key = pendingMcpSignInKey(liveQuery, server);
+              if (expected === undefined) pendingMcpSignIns.delete(key);
+              else pendingMcpSignIns.set(key, expected);
+              return { authorizationUrl };
+            }),
+            complete: Effect.fn("ClaudeAdapterV2.mcpSignIn.complete")(function* ({
+              providerThread,
+              server,
+              callbackUrl,
+            }) {
+              const liveQuery = yield* liveQueryForThread(providerThread);
+              const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
+                Effect.mapError((error) => mcpSignInFailure(server, "complete", error.cause)),
+              );
+              // A browser on this machine may already have finished it on Claude's own page.
+              if (statuses.find((status) => status.name === server)?.status === "connected") return;
+              const expected = pendingMcpSignIns.get(pendingMcpSignInKey(liveQuery, server));
+              const pasted = yield* Effect.try({
+                try: () =>
+                  expected === undefined
+                    ? pastedUrl(callbackUrl).toString()
+                    : oauthCallbackUrl(
+                        callbackUrl,
+                        expected.redirectUri,
+                        expected.state,
+                      ).toString(),
+                // The parser's own message can repeat the pasted address, so only ours is kept.
+                catch: (cause) =>
+                  new HoustonMcpSignInError({
+                    kind: "callback-rejected",
+                    server,
+                    message:
+                      expected === undefined
+                        ? "That isn't an address. Paste the whole address from your browser."
+                        : cause instanceof Error
+                          ? cause.message
+                          : "This redirect URL does not belong to the current sign-in.",
+                  }),
+              });
+              yield* liveQuery.query
+                .mcpSubmitOAuthCallbackUrl({ server, callbackUrl: pasted })
+                .pipe(Effect.mapError((error) => mcpSignInFailure(server, "submit", error.cause)));
+              pendingMcpSignIns.delete(pendingMcpSignInKey(liveQuery, server));
+              // The CLI reconnects after its own callback page, but not after a pasted address.
+              yield* liveQuery.query
+                .reconnectMcpServer(server)
+                .pipe(
+                  Effect.mapError((error) => mcpSignInFailure(server, "reconnect", error.cause)),
                 );
             }),
           },

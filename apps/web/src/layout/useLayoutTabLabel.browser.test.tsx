@@ -5,7 +5,7 @@ import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/m
 import { ProviderDriverKind, ProviderInstanceId } from "@houston-app/contracts";
 
 import { render } from "../../test/render";
-import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow";
+import type { SidebarProviderEntry } from "../components/sidebar/SidebarProviderStack";
 import { DraftId as DraftIdValue, useComposerDraftStore } from "../composerDraftStore";
 import type { LayoutTab } from "./layoutModel";
 import { ChatTabIcon, useLayoutTabLabel } from "./useLayoutTabLabel";

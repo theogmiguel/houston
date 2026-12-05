@@ -25,6 +25,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
+  | "/settings/tools"
   | "/settings/inference"
   | "/settings/usage"
   | "/settings/threads"
@@ -93,6 +94,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": "Keybindings",
   "/settings/snap-shot": "SnapShots",
   "/settings/providers": "Providers",
+  "/settings/tools": "Tools",
   "/settings/inference": "Inference",
   "/settings/usage": "Usage",
   "/settings/threads": "Threads",
@@ -123,6 +125,7 @@ export const SETTINGS_SECTION_DESCRIPTIONS: Readonly<Record<SettingsPath, string
   "/settings/keybindings": "Keyboard shortcuts for commands.",
   "/settings/snap-shot": "Capture shortcut and what a SnapShot includes.",
   "/settings/providers": "Agent providers, their health and usage limits.",
+  "/settings/tools": "MCP servers, skills, rules and plugins agents get.",
   "/settings/inference": "OpenAI-compatible model servers on this machine or your network.",
   "/settings/usage": "What your agent sessions would cost at API prices, read locally.",
   "/settings/threads": "Default model, permissions and what happens when limits hit.",
@@ -162,6 +165,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
     heading: "Agents",
     paths: [
       "/settings/providers",
+      "/settings/tools",
       "/settings/inference",
       "/settings/usage",
       "/settings/threads",
@@ -251,6 +255,47 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
   .join(" ");
 
 export const SETTINGS_SEARCH_ITEMS = [
+  {
+    id: "mcp-servers",
+    title: "MCP servers",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: [
+      "model context protocol tools agent servers github linear sentry playwright postgres url command",
+    ],
+  },
+  {
+    id: "mcp-add-server",
+    targetId: "mcp-add-server",
+    title: "Add MCP server",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["paste config json toml url command headers secret copy to houston"],
+  },
+  {
+    id: "skills",
+    targetId: "skills",
+    title: "Skills",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["skill switch disable hide filter agent"],
+  },
+  {
+    id: "rules",
+    targetId: "rules",
+    title: "Rules",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["claude.md agents.md gemini.md cursor rules instruction files open"],
+  },
+  {
+    id: "plugins",
+    targetId: "plugins",
+    title: "Plugins",
+    to: "/settings/tools",
+    scope: "project-defaults",
+    searchTerms: ["plugin installed adds skills commands subagents"],
+  },
   {
     id: "inference-servers",
     title: "Inference servers",
@@ -404,6 +449,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "sidebar-row-layout",
+    title: "Sidebar thread rows",
+    to: "/settings/appearance",
+    searchTerms: [
+      "customize sidebar thread card row layout title project branch worktree tags terminals subagents pull request issues provider environment machine time status spacer line height drag hide",
+    ],
+  },
+  {
     id: "effort-display",
     title: "Effort display",
     to: "/settings/appearance",
@@ -503,10 +556,28 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["usage quota rate limit reset wake recover continue"],
   },
   {
+    id: "hold-unlimited-threads",
+    title: "Also hold threads that have not hit the limit",
+    to: "/settings/threads",
+    searchTerms: ["usage quota rate limit account provider window subagent delegate"],
+  },
+  {
+    id: "hold-new-subagents-under-load",
+    title: "Hold new sub-agents under load",
+    to: "/settings/threads",
+    searchTerms: ["memory pressure concurrent runs ceiling subagent delegate queue wait"],
+  },
+  {
     id: "auto-resume-limited-threads",
     title: "Resume after usage limits",
     to: "/settings/threads",
     searchTerms: ["usage quota rate limit reset recover continue"],
+  },
+  {
+    id: "hold-agent-messages-after-stop",
+    title: "Hold agent messages after Stop",
+    to: "/settings/threads",
+    searchTerms: ["stop resume automatic agent message scheduled task merge queue"],
   },
   {
     id: "linked-environments-beta",
@@ -583,6 +654,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["notification toast popup completion input approval failure"],
   },
   {
+    id: "waiting-notifications",
+    title: "Notify me when a thread waits for me",
+    to: "/settings/general",
+    searchTerms: ["waiting question approval blocked reminder system notice 30 minutes"],
+  },
+  {
     id: "language",
     title: "Language",
     to: "/settings/general",
@@ -642,6 +719,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "Rich text composer",
     to: "/settings/chat",
     searchTerms: ["composer rich text tiptap bold italic markdown styled wysiwyg"],
+  },
+  {
+    id: "comment-button-selection",
+    title: "Comment button on selection",
+    to: "/settings/chat",
+    searchTerms: ["selection comment cite citation quote floating button text"],
   },
   {
     id: "send-shortcut",
@@ -1369,6 +1452,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/tools": "project-defaults",
   "/settings/inference": "environment",
   "/settings/usage": null,
   "/settings/threads": null,

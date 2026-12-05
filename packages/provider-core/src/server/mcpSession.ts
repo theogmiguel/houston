@@ -1,4 +1,56 @@
-import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@houston-app/contracts";
+import type {
+  EnvironmentId,
+  ProviderInstanceId,
+  ResolvedMcpServer,
+  ThreadId,
+} from "@houston-app/contracts";
+import type * as Effect from "effect/Effect";
+
+/**
+ * Sent by MCP clients that cannot defer tools themselves. `"deferred"` lists a core set plus
+ * `tool_search` (for clients that reload on `notifications/tools/list_changed`); `"deferred-proxy"`
+ * keeps a fixed core set plus `tool_search` (with schemas) and `tool_call` (for clients that
+ * freeze their toolbox per turn).
+ */
+export const MCP_TOOL_EXPOSURE_HEADER = "houston-tool-exposure";
+
+export type McpToolExposureMode = "deferred" | "deferred-proxy";
+
+export function parseMcpToolExposureMode(
+  value: string | undefined,
+): McpToolExposureMode | undefined {
+  const trimmed = value?.trim();
+  return trimmed === "deferred" || trimmed === "deferred-proxy" ? trimmed : undefined;
+}
+
+/**
+ * The user's tools for one thread, resolved from settings and the thread's overrides when the
+ * session is prepared. Adapters add the servers next to `houston` and hide
+ * the skills where their provider can.
+ */
+export interface McpProviderSessionTools {
+  /** Enabled servers with secrets materialized, sorted by name. */
+  readonly servers: ReadonlyArray<ResolvedMcpServer>;
+  /** Skill names hidden from the agent, sorted. */
+  readonly disabledSkills: ReadonlyArray<string>;
+  /**
+   * Changes whenever `servers` or `disabledSkills` do, without exposing a
+   * secret. Adapters compare it to decide when a live process is stale.
+   */
+  readonly fingerprint: string;
+  /**
+   * Servers Houston signs in to itself and reaches through its upstream proxy.
+   * An adapter that sees one fail reports a Houston sign-in notice, not a
+   * provider-native one, so a single sign-in serves every agent.
+   */
+  readonly oauth?: ReadonlyArray<{ readonly server: string; readonly owner: string }>;
+}
+
+export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {
+  servers: [],
+  disabledSkills: [],
+  fingerprint: "",
+};
 
 export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
@@ -11,8 +63,12 @@ export interface McpProviderSessionConfig {
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
+  /** True while a delegated task this thread started will wake it with its result. */
+  readonly hasPendingWake?: Effect.Effect<boolean>;
   /** Present when the instance is linked to an enabled inference server: Houston's gateway for it. */
   readonly inferenceGateway?: InferenceGatewayCredential;
+  /** The user's servers and skill switches; absent means none. */
+  readonly tools?: McpProviderSessionTools;
 }
 
 /** A token for Houston's inference gateway only; MCP rejects it, and it never reaches argv or logs. */

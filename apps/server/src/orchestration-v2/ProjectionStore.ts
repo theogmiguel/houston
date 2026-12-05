@@ -270,6 +270,11 @@ export interface ProjectionCheckpointCaptureContext {
   readonly scope: OrchestrationV2CheckpointScope | undefined;
   readonly providerThread: OrchestrationV2ProviderThread | undefined;
   readonly readyCheckpointOrdinals: ReadonlyArray<number>;
+  /** The repository scopes of a task folder's root scope, with what they already hold. */
+  readonly childScopes: ReadonlyArray<{
+    readonly scope: OrchestrationV2CheckpointScope;
+    readonly readyCheckpointOrdinals: ReadonlyArray<number>;
+  }>;
   /** Side chats share their parent's worktree and never snapshot it. */
   readonly sideChat: boolean;
 }
@@ -294,6 +299,12 @@ export interface ProjectionCheckpointRollbackContext {
   readonly runsToRollback: ReadonlyArray<OrchestrationV2Run>;
   readonly rootNodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
   readonly staleCheckpoints: ReadonlyArray<OrchestrationV2Checkpoint>;
+  /** The repository scopes under this root scope with their checkpoints at the target ordinal. */
+  readonly childScopes: ReadonlyArray<{
+    readonly scope: OrchestrationV2CheckpointScope;
+    readonly checkpoint: OrchestrationV2Checkpoint | undefined;
+    readonly staleCheckpoints: ReadonlyArray<OrchestrationV2Checkpoint>;
+  }>;
 }
 
 export interface ProjectionProviderControlContext {
@@ -521,6 +532,8 @@ export interface ProjectionStoreV2Shape {
   >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
+  /** Runs starting, running, or waiting on something other than a pending user request. */
+  readonly countActiveRuns: () => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Every active thread, in shell order. */
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
@@ -1517,7 +1530,12 @@ function pendingRuntimeRequestSummary(
 function secretRequestAsPendingInput(
   item: OrchestrationV2TurnItem | null,
 ): OrchestrationV2PendingRuntimeRequestSummary | null {
-  if ((item?.type !== "secret_request" && item?.type !== "link_request") || item.nodeId === null)
+  if (
+    (item?.type !== "secret_request" &&
+      item?.type !== "link_request" &&
+      item?.type !== "project_request") ||
+    item.nodeId === null
+  )
     return null;
   return {
     id: RuntimeRequestId.make(item.id),
@@ -1538,7 +1556,9 @@ const waitsOnUser = (
   latestUserAuthoredMessageAt: DateTime.Utc | null,
 ) =>
   (item.type === "link_request" && linkCardStillAsks(item, latestUserAuthoredMessageAt)) ||
-  (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId));
+  ((item.type === "secret_request" || item.type === "project_request") &&
+    item.runId !== null &&
+    liveRunIds.has(item.runId));
 
 const linkCardStillAsks = (
   item: OrchestrationV2TurnItem,
@@ -4179,23 +4199,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const rows = yield* sql<{
           readonly reset_ms: number | null;
           readonly snooze_ms: number | null;
+          readonly held_ms: number | null;
         }>`
           SELECT
             MIN(CASE WHEN julianday(reset_at) > julianday(${nowIso})
               THEN (julianday(reset_at) - 2440587.5) * 86400000 END) AS reset_ms,
             MIN(CASE WHEN julianday(snoozed_until) > julianday(${nowIso})
-              THEN (julianday(snoozed_until) - 2440587.5) * 86400000 END) AS snooze_ms
+              THEN (julianday(snoozed_until) - 2440587.5) * 86400000 END) AS snooze_ms,
+            MIN(held_ms) AS held_ms
           FROM (
             SELECT json_extract(payload_json, '$.limitRecovery.resetAt') AS reset_at,
-              json_extract(payload_json, '$.snoozedUntil') AS snoozed_until
+              json_extract(payload_json, '$.snoozedUntil') AS snoozed_until,
+              NULL AS held_ms
             FROM orchestration_v2_projection_threads
             -- Houston: matches houston_threads_limit_auto_resume_idx (houston/projectionReadModels.ts).
             WHERE deleted_at IS NULL
               AND CASE WHEN json_valid(payload_json)
                 THEN json_extract(payload_json, '$.limitRecovery.autoResume') = 1 ELSE 0 END
+            UNION ALL
+            -- A held automatic run wakes the sweep when its limits hold is due to release.
+            SELECT NULL, NULL,
+              CASE WHEN julianday(json_extract(payload_json, '$.queueHeldReason.releaseAt')) > julianday(${nowIso})
+                THEN (julianday(json_extract(payload_json, '$.queueHeldReason.releaseAt')) - 2440587.5) * 86400000 END
+            FROM orchestration_v2_projection_runs
+            WHERE status = 'queued'
+              AND json_extract(payload_json, '$.queueHeld') IS 1
+              AND json_extract(payload_json, '$.queueHeldReason.kind') IS 'usage_limit'
           )
         `;
-        const wakes = [rows[0]?.reset_ms, rows[0]?.snooze_ms].filter(
+        const wakes = [rows[0]?.reset_ms, rows[0]?.snooze_ms, rows[0]?.held_ms].filter(
           (value): value is number => value != null,
         );
         return wakes.length === 0 ? null : Math.round(Math.min(...wakes));
@@ -5448,6 +5480,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             FROM orchestration_v2_projection_checkpoints
             WHERE thread_id = ${threadId} AND scope_id = ${target.scopeId} AND status = 'ready'`,
             ]);
+            const childScopeRows = yield* sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_checkpoint_scopes
+          WHERE thread_id = ${threadId} AND parent_scope_id = ${target.scopeId}
+          ORDER BY ordinal_within_parent ASC`;
+            const childScopeList = yield* decodeRows(
+              decodeCheckpointScopePayload,
+              threadId,
+            )(childScopeRows);
+            const childReadyRows =
+              childScopeList.length === 0
+                ? []
+                : yield* sql<{ readonly scope_id: string; readonly ordinal: number }>`
+          SELECT scope_id, ordinal_within_scope AS ordinal
+          FROM orchestration_v2_projection_checkpoints
+          WHERE thread_id = ${threadId} AND status = 'ready'
+            AND scope_id IN (${sql.in(
+              "scope_id",
+              childScopeList.map((scope) => scope.id),
+            )})`;
             return {
               run,
               rootNode:
@@ -5463,6 +5514,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ? undefined
                   : yield* decodeProviderThreadPayload(providerRows[0].payload_json),
               readyCheckpointOrdinals: readyRows.map(({ ordinal }) => ordinal),
+              childScopes: childScopeList.map((childScope) => ({
+                scope: childScope,
+                readyCheckpointOrdinals: childReadyRows
+                  .filter((row) => row.scope_id === childScope.id)
+                  .map((row) => row.ordinal),
+              })),
               sideChat: threadRows[0].side_chat === 1,
             };
           }),
@@ -5512,6 +5569,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               runsToRollback: [],
               rootNodes: [],
               staleCheckpoints: [],
+              childScopes: [],
             };
             if (
               providerThread === undefined ||
@@ -5570,6 +5628,38 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               OR run_attempt_id = ${targetAttempt?.id ?? null})
             ORDER BY provider_thread_id ASC, ordinal ASC`,
             ]);
+            const childScopeRows = yield* sql<PayloadRow>`
+          SELECT payload_json FROM orchestration_v2_projection_checkpoint_scopes
+          WHERE thread_id = ${threadId} AND parent_scope_id = ${scope.id}
+          ORDER BY ordinal_within_parent ASC`;
+            const childScopes = yield* Effect.forEach(
+              yield* decodeRows(decodeCheckpointScopePayload, threadId)(childScopeRows),
+              (childScope) =>
+                Effect.gen(function* () {
+                  const [childTargetRows, childStaleRows] = yield* Effect.all([
+                    sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_checkpoints
+              WHERE thread_id = ${threadId} AND scope_id = ${childScope.id}
+                AND status = 'ready' AND app_run_ordinal = ${targetOrdinal}
+              ORDER BY ordinal_within_scope DESC LIMIT 1`,
+                    sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_checkpoints
+              WHERE thread_id = ${threadId} AND scope_id = ${childScope.id} AND status = 'ready'
+                AND app_run_ordinal > ${targetOrdinal}
+              ORDER BY ordinal_within_scope ASC`,
+                  ]);
+                  const childTarget = yield* decodeRows(
+                    decodeCheckpointPayload,
+                    threadId,
+                  )(childTargetRows);
+                  return {
+                    scope: childScope,
+                    checkpoint: childTarget[0],
+                    staleCheckpoints: yield* decodeRows(
+                      decodeCheckpointPayload,
+                      threadId,
+                    )(childStaleRows),
+                  };
+                }),
+            );
             return {
               ...context,
               targetAttempt,
@@ -5582,6 +5672,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               rootNodes: yield* decodeRows(decodeNodePayload, threadId)(nodeRows),
               providerTurns: yield* decodeRows(decodeProviderTurnPayload, threadId)(turnRows),
               staleCheckpoints: yield* decodeRows(decodeCheckpointPayload, threadId)(staleRows),
+              childScopes,
             };
           }),
         )
@@ -6523,7 +6614,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'starting', 'running', 'waiting')
                   AND secret.thread_id = t.thread_id AND secret.run_id = r.run_id
-                  AND secret.type = 'secret_request' AND secret.status = 'waiting'
+                  AND secret.type IN ('secret_request', 'project_request')
+                  AND secret.status = 'waiting'
                 ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
                 LIMIT 1
               ) AS pending_secret_request_payload_json,
@@ -7348,6 +7440,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return rows[0]?.count ?? 0;
     }, Effect.mapError(shellSnapshotReadError));
 
+    const countActiveRuns = Effect.fn("ProjectionStore.countActiveRuns")(function* () {
+      const rows = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count
+        FROM orchestration_v2_projection_runs run
+        WHERE run.status IN ('preparing', 'starting', 'running')
+          OR (
+            run.status = 'waiting'
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+              WHERE request.thread_id = run.thread_id
+                AND request.status = 'pending'
+                AND request.kind IN ('permission', 'mcp-elicitation', 'user_input')
+            )
+          )
+      `;
+      return rows[0]?.count ?? 0;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
       const rows = yield* sql<{
         readonly thread_id: string;
@@ -7599,6 +7709,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
+      countActiveRuns: readOnReader(countActiveRuns),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listProviderThreadRefs: readOnReader(listProviderThreadRefs),
       readShellSnapshot: readOnReader(readShellSnapshot),

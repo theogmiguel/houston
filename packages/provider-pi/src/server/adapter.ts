@@ -466,6 +466,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
+      // Pi's MCP extension bridges Houston's own server only; it has no channel for arbitrary
+      // user servers, so Settings › Tools names Pi as unsupported.
+      const userServers = mcpSession?.tools?.servers ?? [];
+      if (userServers.length > 0) {
+        yield* Effect.logWarning(
+          "Pi cannot load the user's MCP servers; only Houston's server is injected.",
+          { servers: userServers.map((server) => server.name) },
+        );
+      }
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
         effect.pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),

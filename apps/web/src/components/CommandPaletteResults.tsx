@@ -19,6 +19,7 @@ import {
 } from "./CommandPalette.logic";
 import {
   CommandCollection,
+  CommandFixedRows,
   CommandGroup,
   CommandGroupLabel,
   CommandItem,
@@ -27,6 +28,7 @@ import {
   CommandListVirtualized,
   CommandShortcut,
 } from "./ui/command";
+import { CommandResultAction, CommandResultMachine } from "./ui/command-result-meta";
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
@@ -41,6 +43,8 @@ interface CommandPaletteResultsProps {
 }
 
 function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActionsOnly: boolean }) {
+  // An empty message means the state is already reported above the list.
+  if (props.emptyStateMessage === "") return null;
   return (
     <div className="py-10 text-center text-sm text-muted-foreground">
       {props.emptyStateMessage ??
@@ -221,6 +225,31 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
   );
 }
 
+/** Rows that stay under the list while it scrolls and filters. `startIndex` is the first row's
+ * place in the palette's item order, so the arrow keys reach them after the last list row. */
+export function CommandPaletteFixedRows(props: {
+  items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
+  startIndex: number;
+  highlightedItemValue: string | null;
+  keybindings: ResolvedKeybindingsConfig;
+  onExecuteItem: (item: CommandPaletteActionItem | CommandPaletteSubmenuItem) => void;
+}) {
+  return (
+    <CommandFixedRows>
+      {props.items.map((item, offset) => (
+        <CommandPaletteResultRow
+          key={item.value}
+          index={props.startIndex + offset}
+          item={item}
+          keybindings={props.keybindings}
+          isActive={props.highlightedItemValue === item.value}
+          onExecuteItem={props.onExecuteItem}
+        />
+      ))}
+    </CommandFixedRows>
+  );
+}
+
 export function CommandPaletteTitleIcon(props: { children: ReactNode }) {
   return <span className="flex h-5 shrink-0 items-center self-start pt-0.5">{props.children}</span>;
 }
@@ -289,6 +318,10 @@ function DisabledCommandPaletteResultRow(props: {
         </span>
       )}
       {props.item.titleTrailingContent}
+      {props.item.machineLabel ? <CommandResultMachine label={props.item.machineLabel} /> : null}
+      {props.item.linkedActionLabel ? (
+        <CommandResultAction>{props.item.linkedActionLabel}</CommandResultAction>
+      ) : null}
     </div>
   );
 }
@@ -354,6 +387,10 @@ function CommandPaletteResultRow(props: {
         </span>
       )}
       {props.item.titleTrailingContent}
+      {props.item.machineLabel ? <CommandResultMachine label={props.item.machineLabel} /> : null}
+      {props.item.linkedActionLabel ? (
+        <CommandResultAction>{props.item.linkedActionLabel}</CommandResultAction>
+      ) : null}
       {props.item.kind === "action" && props.item.pin ? (
         <ProjectPinButton
           name={props.item.pin.name}

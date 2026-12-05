@@ -81,6 +81,9 @@ import {
 } from "./TimelineWorkEntryRow.logic";
 import { TimelinePlanCard } from "./TimelinePlanCard";
 import { TimelineFileChangeCard } from "./TimelineFileChangeCard";
+import { McpServerSignInNotice } from "./McpServerSignInNotice";
+import { McpSignInNotice } from "./McpSignInNotice";
+import { McpStartupFailureNotice } from "./McpStartupFailureNotice";
 
 export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
   const rawThreadId = threadReadTargetId(entry);
@@ -227,6 +230,43 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? ctx.pendingApprovals.get(failureItem.requestId)
       : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
+  if (failureItem?.type === "system_notice" && failureItem.mcpSignIn !== undefined) {
+    const oauth = failureItem.mcpSignIn.oauth;
+    if (oauth !== undefined) {
+      return (
+        <McpServerSignInNotice
+          item={failureItem}
+          server={failureItem.mcpSignIn.server}
+          owner={oauth.owner}
+          environmentId={ctx.activeThreadEnvironmentId}
+          createdAt={workEntry.createdAt}
+          timestampFormat={timestampFormat}
+          signedInAt={ctx.mcpSignInTimes.get(failureItem.mcpSignIn.server)}
+          onSignedIn={ctx.onMcpSignedIn}
+        />
+      );
+    }
+    return (
+      <McpSignInNotice
+        item={failureItem}
+        server={failureItem.mcpSignIn.server}
+        environmentId={ctx.activeThreadEnvironmentId}
+        createdAt={workEntry.createdAt}
+        timestampFormat={timestampFormat}
+        signedInAt={ctx.mcpSignInTimes.get(failureItem.mcpSignIn.server)}
+        onSignedIn={ctx.onMcpSignedIn}
+      />
+    );
+  }
+  if (failureItem?.type === "system_notice" && failureItem.mcpFailure !== undefined) {
+    return (
+      <McpStartupFailureNotice
+        item={failureItem}
+        createdAt={workEntry.createdAt}
+        timestampFormat={timestampFormat}
+      />
+    );
+  }
   if (failureItem?.type === "todo_list") {
     const planRunIsLatest =
       failureItem.runId === null ||
@@ -257,14 +297,17 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         <TimelineFileChangeCard
           item={failureItem}
           workspaceRoot={workspaceRoot}
+          threadRef={ctx.threadRef ?? undefined}
           onOpenDiff={onOpenDiff}
         />
       </div>
     );
   }
   if (failureItem?.type === "error" && failureItem.status === "failed") {
-    // The composer-slot card carries this failure; the timeline repeats it only once dismissed.
-    if (cardShowsFailure) return null;
+    const verificationUrl = failureItem.failure.verificationUrl;
+    // The composer-slot card carries this failure; the timeline repeats it only once dismissed,
+    // unless the row carries the account verification link the card lacks.
+    if (cardShowsFailure && verificationUrl === undefined) return null;
     const warning = failureItem.failure.class === "usage_limit";
     const resetAt = failureItem.failure.resetAt;
     const resetTime = resetAt ? formatUpcomingTimestamp(resetAt, timestampFormat) : null;
@@ -310,6 +353,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <p className="whitespace-pre-wrap wrap-anywhere text-callout text-(--t2)">
               {failureItem.failure.message}
             </p>
+          ) : null}
+          {verificationUrl !== undefined ? (
+            <div className="pt-1">
+              <Button
+                size="xs"
+                variant="outline"
+                render={<a href={verificationUrl} target="_blank" rel="noopener noreferrer" />}
+              >
+                {t("Verify Google account")}
+                <ExternalLinkIcon aria-hidden />
+              </Button>
+            </div>
           ) : null}
         </div>
         {retryRunId !== null && onRetryWorkspacePreparation ? (

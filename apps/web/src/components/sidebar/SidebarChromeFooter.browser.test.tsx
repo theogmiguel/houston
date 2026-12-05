@@ -34,7 +34,7 @@ const renderFooter = (router = "/") =>
   );
 
 describe("SidebarChromeFooter", () => {
-  it("shows Settings then the theme button, with no page buttons", async () => {
+  it("shows Settings, Usage and the theme button, with no page buttons", async () => {
     useLayoutStore.getState().setLayoutFromServer(buildLayout([[[["a"]]]]));
     await using screen = await renderFooter();
     const box = (name: string | RegExp) =>
@@ -48,7 +48,7 @@ describe("SidebarChromeFooter", () => {
       .querySelector<HTMLElement>('[data-slot="sidebar-footer"]')!
       .getBoundingClientRect();
     expect(settings.left - footer.left).toBeLessThan(16);
-    for (const name of ["Pull requests", "Tasks", "Usage", "Back"]) {
+    for (const name of ["Pull requests", "Tasks", "Back"]) {
       expect(screen.getByRole("button", { name }).elements()).toHaveLength(0);
     }
   });

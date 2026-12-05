@@ -1,4 +1,4 @@
-import { ProviderInstanceId, ThreadId } from "@houston-app/contracts";
+import { ProviderInstanceId, type ProjectId, ThreadId } from "@houston-app/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -22,6 +22,10 @@ export interface McpCredentialRequest {
   readonly subagent?: boolean;
   /** Houston: the credential holds only `houston-task-submit`, for a task's planner or reviewer. */
   readonly houstonTaskSubmitOnly?: boolean;
+  /** The thread's project; the upstream proxy scopes project-owned servers to it. */
+  readonly projectId?: ProjectId;
+  /** Whether this session received the user's MCP servers; the proxy refuses credentials without them. */
+  readonly userMcpServers?: boolean;
 }
 
 export interface McpIssuedCredential {
@@ -110,9 +114,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           threadId: ThreadId.make(request.threadId),
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
+          ...(request.projectId === undefined ? {} : { projectId: request.projectId }),
           subagent: request.subagent === true,
         },
         client: undefined,
+        userMcpServers: request.userMcpServers === true,
         capabilities: new Set<McpInvocationContext.McpCapability>(
           request.houstonTaskSubmitOnly === true
             ? ["houston-task-submit"]

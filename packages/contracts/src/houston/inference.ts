@@ -189,6 +189,28 @@ export const InferenceApiProtocol = Schema.Literals([
 ]);
 export type InferenceApiProtocol = typeof InferenceApiProtocol.Type;
 
+/** Bounds of the wait for a reply's first token; the default suits a long prompt's prefill. */
+export const INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES = {
+  default: 5,
+  minimum: 1,
+  maximum: 60,
+} as const;
+
+/** The gateway stops a reply that loops, only reasons, or goes silent; on unless turned off. */
+export const InferenceWatchdogConfig = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  /** How long a request may wait for its first token, including a model load or long prefill. */
+  firstContentTimeoutMinutes: Schema.optional(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES.minimum,
+        maximum: INFERENCE_FIRST_CONTENT_TIMEOUT_MINUTES.maximum,
+      }),
+    ),
+  ),
+});
+export type InferenceWatchdogConfig = typeof InferenceWatchdogConfig.Type;
+
 /** What Settings stores for one server. The API key lives in the server's secret store, never here. */
 export const InferenceServerConfig = Schema.Struct({
   displayName: Schema.optional(TrimmedNonEmptyString),
@@ -201,8 +223,7 @@ export const InferenceServerConfig = Schema.Struct({
    * and protocol; never for overflow.
    */
   fallbackServerId: Schema.optional(InferenceServerId),
-  /** The gateway stops a reply that loops, only reasons, or goes silent; on unless turned off. */
-  watchdog: Schema.optional(Schema.Struct({ enabled: Schema.optional(Schema.Boolean) })),
+  watchdog: Schema.optional(InferenceWatchdogConfig),
 });
 export type InferenceServerConfig = typeof InferenceServerConfig.Type;
 
@@ -230,6 +251,8 @@ export const InferenceServerSnapshot = Schema.Struct({
   maxConcurrentRequests: Schema.optional(NonNegativeInt),
   /** The saved server that serves this one's requests while it is down. */
   fallbackServerId: Schema.optional(InferenceServerId),
+  /** The saved watchdog settings; absent means on, with the default limits. */
+  watchdog: Schema.optional(InferenceWatchdogConfig),
   apiProtocols: Schema.optional(Schema.Array(InferenceApiProtocol)),
   /** Whether a saved API key is stored for this server; the key itself never leaves the server. */
   hasApiKey: Schema.optionalKey(Schema.Boolean),
@@ -282,7 +305,7 @@ export const InferenceServerSaveInput = Schema.Struct({
   maxConcurrentRequests: Schema.optional(PositiveInt),
   /** Omitted keeps the saved fallback; null clears it. */
   fallbackServerId: Schema.optionalKey(Schema.NullOr(InferenceServerId)),
-  watchdog: Schema.optional(Schema.Struct({ enabled: Schema.optional(Schema.Boolean) })),
+  watchdog: Schema.optional(InferenceWatchdogConfig),
 });
 export type InferenceServerSaveInput = typeof InferenceServerSaveInput.Type;
 

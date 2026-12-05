@@ -275,6 +275,17 @@ describe("InferenceServerRegistry probes", () => {
     }),
   );
 
+  it.effect("reads the served context a router reports as its context window", () =>
+    Effect.gen(function* () {
+      const snapshot = yield* probe({
+        [`${HOST}/v1/models`]: {
+          data: [{ id: "routed", owned_by: "router", context_window: 131072 }],
+        },
+      });
+      expect(snapshot?.models).toEqual([{ id: "routed", servedContextWindow: 131072 }]);
+    }),
+  );
+
   it.effect("keeps a successful model list when every enrichment fails", () =>
     Effect.gen(function* () {
       const snapshot = yield* probe({
@@ -364,6 +375,23 @@ describe("InferenceServerRegistry probes", () => {
       expect(seen).toEqual([]);
     }),
   );
+
+  it("shows a server's saved settings before its first probe lands", () => {
+    const config = {
+      baseUrl: `${HOST}/v1/`,
+      enabled: true,
+      maxConcurrentRequests: 1,
+      watchdog: { enabled: false, firstContentTimeoutMinutes: 15 },
+    };
+    expect(InferenceServerRegistry.savedServerFields(rtx, config)).toEqual({
+      id: rtx,
+      displayName: "rtx.test",
+      baseUrl: `${HOST}/v1`,
+      enabled: true,
+      maxConcurrentRequests: 1,
+      watchdog: { enabled: false, firstContentTimeoutMinutes: 15 },
+    });
+  });
 
   it.effect("lists a turned-off server without probing it", () =>
     Effect.gen(function* () {
