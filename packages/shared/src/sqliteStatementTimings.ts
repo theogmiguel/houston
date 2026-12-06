@@ -44,13 +44,18 @@ const DEFINITION = new RegExp(
   "i",
 );
 const BEGIN = /^\s*BEGIN(?:\s+(IMMEDIATE|EXCLUSIVE|DEFERRED))?\b/i;
+// Leading `--` and `/* */` comments, and every single-quoted string literal (an unclosed one runs
+// to the end), so neither a comment nor a literal value can supply the kind or the table name.
+const LEADING_COMMENTS = /^(?:\s*(?:--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$)))+/;
+const STRING_LITERAL = /'(?:[^']|'')*'?/g;
 const KEYWORD =
   /^\s*(COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE|INSERT|REPLACE|UPDATE|DELETE|SELECT|WITH|PRAGMA|CREATE|DROP|ALTER|ANALYZE|VACUUM|REINDEX|ATTACH|DETACH)\b/i;
 
 // A statement's kind and the table or PRAGMA it names. Values are bound parameters, never SQL
 // text, and identifiers are cut to word characters, so a label carries no user data.
 export const statementLabel = (sql: string): string => {
-  const text = sql.length > LABEL_SQL_PREFIX_LENGTH ? sql.slice(0, LABEL_SQL_PREFIX_LENGTH) : sql;
+  const prefix = sql.length > LABEL_SQL_PREFIX_LENGTH ? sql.slice(0, LABEL_SQL_PREFIX_LENGTH) : sql;
+  const text = prefix.replace(LEADING_COMMENTS, "").replace(STRING_LITERAL, "''");
   const begin = BEGIN.exec(text);
   if (begin !== null) return begin[1] === undefined ? "BEGIN" : `BEGIN ${begin[1].toUpperCase()}`;
   const keyword = KEYWORD.exec(text)?.[1]?.toUpperCase();

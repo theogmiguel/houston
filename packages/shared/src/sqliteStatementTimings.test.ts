@@ -31,9 +31,14 @@ describe("statementLabel", () => {
     ["DROP TABLE legacy_cache", "DROP TABLE legacy_cache"],
     ["VACUUM", "VACUUM"],
     ["", "OTHER"],
-    ["  -- note\nSELECT 1", "OTHER"],
+    ["  -- note\nSELECT 1", "SELECT"],
   ])("labels %j as %j", (sql, label) => {
     assert.equal(statementLabel(sql), label);
+  });
+
+  it("reads the kind and table past leading comments", () => {
+    assert.equal(statementLabel("-- recent rows\nSELECT id FROM notes"), "SELECT notes");
+    assert.equal(statementLabel("/* projection */ /* x */\n  DELETE FROM notes"), "DELETE notes");
   });
 
   it("leaves out anything a statement might carry besides its kind and table", () => {
@@ -45,6 +50,8 @@ describe("statementLabel", () => {
       "PRAGMA user_version = 41",
       "SELECT 1 FROM \"secret table name with spaces\" WHERE x = 'token'",
       `SELECT * FROM ${"a".repeat(500)}`,
+      "SELECT instr(body, 'from hunter2') FROM notes",
+      "SELECT 1 FROM notes WHERE body = 'unclosed from token",
     ].map(statementLabel);
     assert.deepEqual(labels.slice(0, 5), [
       "SELECT notes",
@@ -53,6 +60,7 @@ describe("statementLabel", () => {
       "VACUUM",
       "PRAGMA user_version",
     ]);
+    assert.deepEqual(labels.slice(7), ["SELECT notes", "SELECT notes"]);
     for (const label of labels) {
       assert.notMatch(label, /hunter2|home|private|token|spaces|=|'/);
       assert.isAtMost(label.length, 80);
