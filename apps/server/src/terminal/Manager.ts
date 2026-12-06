@@ -57,6 +57,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -1650,6 +1651,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const terminalEventListeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
   const workerScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(workerScope, Exit.void));
+  // Wakes the subprocess poll when a session starts. The poll still decides whether a
+  // session is running from manager state, so this holds no second source of truth.
+  const subprocessPollWake = yield* Queue.sliding<void>(1);
 
   const publishEvent =
     /* Provider events include streaming deltas; avoid a span for each update. */
@@ -2549,6 +2553,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               return [undefined, state] as const;
             });
 
+            yield* Queue.offer(subprocessPollWake, undefined);
             yield* publishEvent({
               type: eventType,
               threadId: session.threadId,
@@ -2811,27 +2816,27 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   let subprocessSnapshotFailureCount = 0;
   yield* Effect.forever(
-    hasRunningSessions.pipe(
-      Effect.flatMap((active) =>
-        active
-          ? pollSubprocessActivity().pipe(
-              Effect.flatMap(({ snapshotSucceeded, queryElapsedMs }) => {
-                subprocessSnapshotFailureCount = snapshotSucceeded
-                  ? 0
-                  : Math.min(subprocessSnapshotFailureCount + 1, 30);
-                const delayMs = subprocessSnapshotPollDelayMs(
-                  subprocessPollIntervalMs,
-                  subprocessSnapshotFailureCount,
-                  queryElapsedMs,
-                );
-                return Effect.sleep(delayMs);
-              }),
-            )
-          : Effect.sync(() => {
-              subprocessSnapshotFailureCount = 0;
-            }).pipe(Effect.flatMap(() => Effect.sleep(subprocessPollIntervalMs))),
-      ),
-    ),
+    Effect.gen(function* () {
+      if (!(yield* hasRunningSessions)) {
+        subprocessSnapshotFailureCount = 0;
+        // No session: park until one starts (or the worker scope closes) instead of
+        // waking every interval just to find nothing to poll.
+        yield* Queue.take(subprocessPollWake);
+        return;
+      }
+
+      const { snapshotSucceeded, queryElapsedMs } = yield* pollSubprocessActivity();
+      subprocessSnapshotFailureCount = snapshotSucceeded
+        ? 0
+        : Math.min(subprocessSnapshotFailureCount + 1, 30);
+      yield* Effect.sleep(
+        subprocessSnapshotPollDelayMs(
+          subprocessPollIntervalMs,
+          subprocessSnapshotFailureCount,
+          queryElapsedMs,
+        ),
+      );
+    }),
   ).pipe(Effect.forkIn(workerScope));
 
   yield* Effect.addFinalizer(() =>
