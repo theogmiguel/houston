@@ -9532,6 +9532,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "failed",
       compact: true,
       status: "failed",
+      rateLimitType: "five_hour",
+      code: "compaction_failed",
+    },
+    {
+      name: "fails a /compact a per-model limit stopped without limiting the account",
+      limited: true,
+      compaction: "failed",
+      compact: true,
+      status: "failed",
+      rateLimitType: "seven_day_opus",
+      code: CLAUDE_MODEL_USAGE_LIMIT_CODE,
     },
     {
       name: "completes an unlimited failed /compact",
@@ -9539,6 +9550,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "failed",
       compact: true,
       status: "completed",
+      rateLimitType: "five_hour",
+      code: null,
     },
     {
       name: "completes a successful limited /compact",
@@ -9546,6 +9559,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "success",
       compact: true,
       status: "completed",
+      rateLimitType: "five_hour",
+      code: null,
     },
     {
       name: "completes a failed automatic compaction",
@@ -9553,8 +9568,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "failed",
       compact: false,
       status: "completed",
+      rateLimitType: "five_hour",
+      code: null,
     },
-  ] as const)("$name", ({ name, limited, compaction, compact, status }) =>
+  ] as const)("$name", ({ name, limited, compaction, compact, status, rateLimitType, code }) =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
       const now = yield* DateTime.now;
@@ -9583,7 +9600,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ? [
               claudeSdkFrame({
                 type: "rate_limit_event",
-                rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt },
+                rate_limit_info: { status: "rejected", rateLimitType, resetsAt },
                 uuid: "00000000-0000-4000-8000-000000000611",
                 session_id: WAKE_NATIVE_SESSION,
               }),
@@ -9675,6 +9692,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.class, "usage_limit");
+      assert.equal(terminal.failure.code, code);
       assert.equal(terminal.failure.message, compactError);
       assert.equal(
         terminal.failure.resetAt,

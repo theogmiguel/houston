@@ -10851,7 +10851,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               (message.subtype !== "success" || message.api_error_status == null) &&
               resultFailure?.message ===
                 makeProviderFailure({ message: context.authenticationFailureMessage }).message;
-            // A limit on one model must not mark the whole instance out of usage.
+            // A limit on one model must not mark the whole instance out of usage. This code wins
+            // over `compaction_failed`: readiness reads only the code, and a failed /compact is
+            // still shown by the failed status and the message.
             const limitWindows = [
               ...context.rejectedRateLimitTypes,
               ...(assistantLimit === null ? [] : [assistantLimit.type]),
