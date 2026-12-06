@@ -1419,6 +1419,21 @@ const make = Effect.gen(function* () {
         (effect) => withWorkspaceLease(worktreePath, effect),
         Effect.catch((error) =>
           Effect.gen(function* () {
+            // A directory removed while the checks ran is already cleaned, not a failure.
+            // Debug keeps a half-finished `git worktree remove` visible in the trace.
+            if (!(yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)))) {
+              entries.push({
+                ...entry,
+                outcome: "removed",
+                reason: "The worktree was already removed.",
+                bytes: null,
+              });
+              yield* Effect.logDebug("storage cleanup found the worktree already removed", {
+                threadId: thread.id,
+                error,
+              });
+              return;
+            }
             entries.push({
               ...entry,
               outcome: "failed",
