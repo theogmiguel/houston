@@ -18,7 +18,9 @@ import * as HostProcess from "@houston-app/shared/HostProcess";
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
 // Minute-by-minute sweeps need cached hits; clone, publish and PR discovery force refresh.
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(15);
-const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
+// A folder without a remote is re-checked every few minutes: a sweep over many local-only projects
+// otherwise spawns git for each of them every minute. Forced refreshes bypass this.
+const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(5);
 
 export interface RepositoryIdentityResolverOptions {
   readonly cacheCapacity?: number;
