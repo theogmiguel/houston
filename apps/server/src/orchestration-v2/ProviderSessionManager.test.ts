@@ -2623,7 +2623,7 @@ it.effect.each(["session metadata", "session status changes", "provider work"] a
 
 it.effect.each([
   "a resumable session at the 10-minute setting",
-  "a non-resumable session at the 30-minute default",
+  "a non-resumable session at 30 minutes when the resumable setting is short",
 ] as const)("ProviderSessionManagerV2 releases %s", (label) =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -2657,6 +2657,14 @@ it.effect.each([
           state,
           idleTimeoutMs: 30 * 60_000,
           ...(resumable ? { canResumeAfterRestart: true } : {}),
+          // A short resumable setting must not shorten a non-resumable session's wait.
+          ...(resumable
+            ? {}
+            : {
+                serverSettingsLayer: ServerSettings.layerTest({
+                  releaseIdleAgentSessionsAfter: Duration.minutes(1),
+                }),
+              }),
         }),
       ),
     );

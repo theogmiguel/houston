@@ -1465,6 +1465,12 @@ export function ThreadsSettingsPanel() {
   const releaseIdleMinutes = Math.round(
     Duration.toMillis(settings.releaseIdleAgentSessionsAfter) / 60_000,
   );
+  // A hand-edited value outside the presets still gets a matching item, so the Select shows it.
+  const releaseIdleMinuteOptions = RELEASE_IDLE_SESSION_MINUTES.some(
+    (minutes) => minutes === releaseIdleMinutes,
+  )
+    ? RELEASE_IDLE_SESSION_MINUTES
+    : [...RELEASE_IDLE_SESSION_MINUTES, releaseIdleMinutes].sort((left, right) => left - right);
 
   const textGenerationProviders = serverProviders.filter(
     (provider) => provider.supportsTextGeneration !== false,
@@ -1706,7 +1712,7 @@ export function ThreadsSettingsPanel() {
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup align="end" alignItemWithTrigger={false}>
-                {RELEASE_IDLE_SESSION_MINUTES.map((minutes) => (
+                {releaseIdleMinuteOptions.map((minutes) => (
                   <SelectItem hideIndicator key={minutes} value={String(minutes)}>
                     {minutes} minutes
                   </SelectItem>
