@@ -729,7 +729,9 @@ export const layerWithOptions = (
       const configuredResumableIdleTimeoutMs = Option.isNone(serverSettings)
         ? Effect.succeed(Duration.toMillis(DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER))
         : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => Duration.toMillis(settings.releaseIdleAgentSessionsAfter)),
+            Effect.map((settings) =>
+              Math.max(1, Duration.toMillis(settings.releaseIdleAgentSessionsAfter)),
+            ),
             Effect.orElseSucceed(() =>
               Duration.toMillis(DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER),
             ),
