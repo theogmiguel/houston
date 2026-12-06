@@ -302,7 +302,7 @@ it.effect("stops resolving a removed workspace root until it is invalidated", ()
       assert.equal(yield* Ref.get(repositoryCalls), 1);
 
       // Shell reads keep asking; a missing root must not be resolved again.
-      for (let pass = 0; pass < 10; pass += 1) {
+      for (let pass = 0; pass < 3; pass += 1) {
         yield* TestClock.adjust("30 seconds");
         yield* service.getAvailable("/removed-worktree");
         yield* settle;

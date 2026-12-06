@@ -23,7 +23,8 @@ const DEFAULT_SUCCESS_TTL = Duration.minutes(1);
 const DEFAULT_FAVICON_TTL = Duration.minutes(15);
 const DEFAULT_FAILURE_TTL = Duration.seconds(5);
 // A removed root stays removed until a real trigger (invalidate) or this long, so shell reads stop probing it.
-const DEFAULT_MISSING_ROOT_TTL = Duration.minutes(10);
+// Nothing signals a root that reappears (remounted drive, restored folder), so keep the wait short.
+const DEFAULT_MISSING_ROOT_TTL = Duration.minutes(2);
 
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;

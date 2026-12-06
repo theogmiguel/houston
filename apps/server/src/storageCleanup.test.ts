@@ -16,6 +16,7 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   DEFAULT_SERVER_SETTINGS,
+  GitCommandError,
   type WorktreeKeepWhen,
   type StorageCleanupSettings,
   type TerminalMetadataStreamEvent,
@@ -345,6 +346,7 @@ const cleanupFixture = (
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
     let editBeforeRemoval = false;
+    let vanishDuringRemoval = false;
     let openSessionCwd: string | null = null;
     let sessionLive = true;
     let sessionLiveChecks = 0;
@@ -373,6 +375,16 @@ const cleanupFixture = (
               (input.args.includes("remove") || input.args.includes("--porcelain"))
             )
               yield* fs.writeFileString(`${worktree}/tracked.txt`, "late edit\n");
+            // The directory goes, then git fails: a removal that half-finished.
+            if (vanishDuringRemoval && input.args.includes("remove")) {
+              yield* fs.remove(worktree, { recursive: true });
+              return yield* new GitCommandError({
+                operation: "test",
+                command: "git worktree remove",
+                cwd: input.cwd,
+                detail: "failed after deleting the directory",
+              });
+            }
             return yield* git.execute(input);
           }),
         statusDetailsLocal: (...args) => {
@@ -496,6 +508,9 @@ const cleanupFixture = (
         terminalListener?.({ type: "snapshot", terminals }) ?? Effect.void,
       editBeforeRemoval: () => {
         editBeforeRemoval = true;
+      },
+      vanishDuringRemoval: () => {
+        vanishDuringRemoval = true;
       },
       fs,
       worktree,
@@ -1690,6 +1705,29 @@ describe("deleted thread worktrees", () => {
         reason: "Settled moments ago",
       });
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  it.effect("records a worktree that vanished while git removed it as already removed", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const owner = parent(fixture.worktree);
+      fixture.setDeletedThreads([owner]);
+      fixture.setThreads([]);
+      fixture.vanishDuringRemoval();
+      const report = yield* fixture.service.runNow;
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      expect(report.counts.failed).toBe(0);
+      expect(report.entries[0]).toMatchObject({
+        threadId: owner.id,
+        outcome: "removed",
+        reason: "The worktree was already removed.",
+      });
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   );
 
