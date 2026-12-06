@@ -1419,6 +1419,8 @@ const make = Effect.gen(function* () {
         (effect) => withWorkspaceLease(worktreePath, effect),
         Effect.catch((error) =>
           Effect.gen(function* () {
+            // A directory removed while the checks ran is already cleaned, not a failure.
+            if (!(yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)))) return;
             entries.push({
               ...entry,
               outcome: "failed",

@@ -22,6 +22,8 @@ const DEFAULT_SUCCESS_TTL = Duration.minutes(1);
 // Frequent shell reads scan ~20 files per project; icons change rarely, so cache longer than identities.
 const DEFAULT_FAVICON_TTL = Duration.minutes(15);
 const DEFAULT_FAILURE_TTL = Duration.seconds(5);
+// A removed root stays removed until a real trigger (invalidate) or this long, so shell reads stop probing it.
+const DEFAULT_MISSING_ROOT_TTL = Duration.minutes(10);
 
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;
@@ -77,6 +79,12 @@ function isSuccessfullyResolved<A, E>(cached: Option.Option<Exit.Exit<A, E>>): b
   });
 }
 
+function isMissingRootExit(
+  result: Exit.Exit<unknown, ProjectFaviconResolver.ProjectFaviconResolutionError>,
+) {
+  return Option.exists(Exit.findErrorOption(result), ProjectFaviconResolver.isMissingWorkspaceRoot);
+}
+
 interface EnrichmentWorkLane {
   readonly pendingRoots: Ref.Ref<ReadonlySet<string>>;
   readonly queue: Queue.Queue<string>;
@@ -107,7 +115,12 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       capacity: cacheCapacity,
       timeToLive: Exit.match({
         onFailure: () => DEFAULT_FAILURE_TTL,
-        onSuccess: (result) => (Exit.isSuccess(result) ? DEFAULT_FAVICON_TTL : DEFAULT_FAILURE_TTL),
+        onSuccess: (result) =>
+          Exit.isSuccess(result)
+            ? DEFAULT_FAVICON_TTL
+            : isMissingRootExit(result)
+              ? DEFAULT_MISSING_ROOT_TTL
+              : DEFAULT_FAILURE_TTL,
       }),
     },
   );
@@ -249,6 +262,11 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       [Cache.has(repositoryIdentityCache, workspaceRoot), Cache.has(faviconCache, workspaceRoot)],
       { concurrency: "unbounded" },
     );
+    // The favicon lookup is the cheapest probe of the root; once it reports the root gone, skip both lanes.
+    const rootIsMissing =
+      hasFaviconPath &&
+      Option.exists(yield* Cache.getSuccess(faviconCache, workspaceRoot), isMissingRootExit);
+    if (rootIsMissing) return;
     yield* Effect.all(
       [
         hasRepositoryIdentity

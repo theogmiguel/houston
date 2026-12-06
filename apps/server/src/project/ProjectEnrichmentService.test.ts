@@ -5,8 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProjectEnrichment from "./ProjectEnrichmentService.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
@@ -255,5 +257,64 @@ it.effect("deduplicates requests, bounds pending work, and reloads invalidated r
         }),
       ),
     );
+  }),
+);
+
+it.effect("stops resolving a removed workspace root until it is invalidated", () =>
+  Effect.gen(function* () {
+    const repositoryCalls = yield* Ref.make(0);
+    const faviconCalls = yield* Ref.make(0);
+    const layerMetadata = Layer.merge(
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        resolve: () =>
+          Ref.update(repositoryCalls, (count) => count + 1).pipe(
+            Effect.andThen(Effect.die("not a repository")),
+          ),
+      }),
+      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+        invalidate: () => Effect.void,
+        resolvePath: (workspaceRoot) =>
+          Ref.update(faviconCalls, (count) => count + 1).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ProjectFaviconResolver.ProjectFaviconResolutionError({
+                  operation: "normalize-workspace",
+                  workspaceRoot,
+                  cause: new WorkspacePaths.WorkspaceRootNotExistsError({
+                    workspaceRoot,
+                    normalizedWorkspaceRoot: workspaceRoot,
+                  }),
+                }),
+              ),
+            ),
+          ),
+      }),
+    );
+    const settle = Effect.forEach(Array.from({ length: 50 }), () => Effect.yieldNow, {
+      discard: true,
+    });
+
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+      yield* service.request("/removed-worktree");
+      yield* settle;
+      assert.equal(yield* Ref.get(faviconCalls), 1);
+      assert.equal(yield* Ref.get(repositoryCalls), 1);
+
+      // Shell reads keep asking; a missing root must not be resolved again.
+      for (let pass = 0; pass < 10; pass += 1) {
+        yield* TestClock.adjust("30 seconds");
+        yield* service.getAvailable("/removed-worktree");
+        yield* settle;
+      }
+      assert.equal(yield* Ref.get(faviconCalls), 1);
+      assert.equal(yield* Ref.get(repositoryCalls), 1);
+
+      yield* service.invalidate(["/removed-worktree"]);
+      yield* service.request("/removed-worktree");
+      yield* settle;
+      assert.equal(yield* Ref.get(faviconCalls), 2);
+      assert.equal(yield* Ref.get(repositoryCalls), 2);
+    }).pipe(Effect.provide(layer(layerMetadata)));
   }),
 );

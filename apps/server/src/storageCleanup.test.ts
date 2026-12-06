@@ -1692,6 +1692,24 @@ describe("deleted thread worktrees", () => {
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   );
+
+  it.effect("treats a worktree removed outside Houston as already cleaned", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const owner = parent(fixture.worktree);
+      fixture.setDeletedThreads([owner]);
+      fixture.setThreads([]);
+      yield* fixture.fs.remove(fixture.worktree, { recursive: true });
+      const report = yield* fixture.service.runNow;
+      expect(report.counts.failed).toBe(0);
+      expect(report.entries.filter((entry) => entry.outcome === "failed")).toEqual([]);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
 });
 
 describe("orphan worktree reports", () => {
