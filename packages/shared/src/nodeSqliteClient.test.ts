@@ -18,6 +18,7 @@ import type * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
 import * as SqliteClient from "./nodeSqliteClient.ts";
+import { takeStatementTimings } from "./sqliteStatementTimings.ts";
 
 const startedWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
 const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }));
@@ -704,4 +705,36 @@ it.effect.each([{ masked: false }, { masked: true }])(
         }),
       ),
     ),
+);
+
+it.effect("notes the slowest main-connection statement with its kind, table and span", () =>
+  withProductionShapedClient((sql) =>
+    Effect.gen(function* () {
+      yield* sql`PRAGMA busy_timeout = 120`;
+      const other = new NodeSqlite.DatabaseSync(
+        (yield* sql<{
+          readonly file: string;
+        }>`SELECT file FROM pragma_database_list WHERE name = 'main'`)[0]!.file,
+      );
+      other.exec("BEGIN IMMEDIATE");
+      takeStatementTimings();
+      // The wait for the other connection's lock is one synchronous statement on the loop.
+      const error = yield* appendSnapshot(sql, 0, 0).pipe(
+        Effect.withSpan("test.blockedAppend"),
+        Effect.flip,
+      );
+      other.exec("ROLLBACK");
+      other.close();
+      const window = takeStatementTimings();
+
+      assert.equal(error.reason._tag, "LockTimeoutError");
+      assert.equal(window.slowest?.label, "BEGIN IMMEDIATE");
+      assert.isAtLeast(window.slowest?.durationMs ?? 0, 100);
+      assert.equal(window.slowest?.span, "test.blockedAppend");
+      assert.isAtLeast(window.statements, 1);
+      assert.isAtLeast(window.statementMs, 100);
+      // Reading a window starts the next one.
+      assert.equal(takeStatementTimings().statements, 0);
+    }),
+  ),
 );

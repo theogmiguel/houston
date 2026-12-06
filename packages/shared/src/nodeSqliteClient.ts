@@ -27,6 +27,8 @@ import type { Borrower, Connection } from "effect/sql/SqlConnection";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
+import { keepSlowest, noteStatement, type StatementOwner } from "./sqliteStatementTimings.ts";
+
 const ENDS_READ_TRANSACTION_PATTERN = /^\s*ROLLBACK\b|^\s*COMMIT\b/i;
 const BEGIN_STATEMENT = /^\s*BEGIN\b/i;
 
@@ -73,16 +75,37 @@ interface ConnectionOwner {
   readonly spanId?: string;
 }
 
+// The client's own spans: statements, the transaction, and its controls (named by operation alone
+// because Houston's layer sets no `db.namespace`).
+const SQLITE_CLIENT_SPANS: ReadonlySet<string> = new Set([
+  "sqlite",
+  "sql.transaction",
+  "BEGIN",
+  "COMMIT",
+  "ROLLBACK",
+  "SAVEPOINT",
+  "RELEASE SAVEPOINT",
+  "ROLLBACK TO SAVEPOINT",
+]);
+
 const connectionOwner = (fiber: Fiber.Fiber<unknown, unknown>): ConnectionOwner => {
   const current = Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
   if (current?._tag !== "Span") return { fiberId: fiber.id, name: "untraced" };
   let span: Tracer.Span = current;
-  while (span.name === "sqlite" || span.name === "sql.transaction") {
+  while (SQLITE_CLIENT_SPANS.has(span.name)) {
     const parent: Tracer.AnySpan | undefined = Option.getOrUndefined(span.parent);
     if (parent?._tag !== "Span") break;
     span = parent;
   }
   return { fiberId: fiber.id, name: span.name, traceId: span.traceId, spanId: span.spanId };
+};
+
+// The application span a statement ran under, if it ran under one.
+const statementOwner = (fiber: Fiber.Fiber<unknown, unknown>): StatementOwner | undefined => {
+  const { name, traceId, spanId } = connectionOwner(fiber);
+  return spanId === undefined || SQLITE_CLIENT_SPANS.has(name)
+    ? undefined
+    : { name, ...(traceId === undefined ? {} : { traceId }), spanId };
 };
 
 const annotateAcquired = (
@@ -1015,6 +1038,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
         const execute = () => {
           let arrays = false;
           let result: Exit.Exit<ReadonlyArray<unknown>, SqlError>;
+          const startedAt = performance.now();
           try {
             const value = withClassification(classification, () => {
               statement.setReadBigInts(Boolean(Context.get(fiber.context, Client.SafeIntegers)));
@@ -1041,6 +1065,10 @@ const make = Effect.fn("makeWithDatabase")(function* (
           } finally {
             // OR FAIL may have committed earlier rows even when execution throws.
             if (classification?.check) checkpoint?.check();
+          }
+          const durationMs = performance.now() - startedAt;
+          if (noteStatement(durationMs)) {
+            keepSlowest(statement.sourceSQL, durationMs, statementOwner(fiber));
           }
           if (arrays) {
             try {
