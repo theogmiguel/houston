@@ -48,6 +48,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as LimitWindowRegistry from "../houston/runStart/LimitWindowRegistry.ts";
+import { CLAUDE_MODEL_USAGE_LIMIT_CODE } from "../houston/providerReadiness.ts";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@houston-app/provider-core/server/driver";
 import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
@@ -230,45 +232,54 @@ function threadCreatedEvent(
 
 const layer = it.layer(layerTest);
 
+const makeUsageLimitInstance = Effect.fn("makeUsageLimitInstance")(function* (
+  refreshUsage: NonNullable<ProviderInstance["snapshot"]["refreshUsage"]>,
+) {
+  const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
+    Effect.provide(
+      Layer.mock(ProviderAdapter.ProviderAdapterV2)({
+        instanceId: ProviderInstanceId.make("cursor-work"),
+        driver: ProviderDriverKind.make("cursor"),
+      }),
+    ),
+  );
+  const instance: ProviderInstance = {
+    instanceId: ProviderInstanceId.make("cursor-work"),
+    driverKind: ProviderDriverKind.make("cursor"),
+    continuationIdentity: {
+      driverKind: ProviderDriverKind.make("cursor"),
+      continuationKey: "work",
+    },
+    enabled: true,
+    displayName: undefined,
+    orchestrationAdapter: adapter,
+    textGeneration: {
+      generateBranchName: () => Effect.die("unused"),
+      generateCommitMessage: () => Effect.die("unused"),
+      generatePrContent: () => Effect.die("unused"),
+      generateThreadTitle: () => Effect.die("unused"),
+      generateTranscriptionPostProcessing: () => Effect.die("unused"),
+      generateReviewGuide: () => Effect.die("unused"),
+    },
+    snapshot: {
+      refreshUsage,
+      getSnapshot: Effect.die("unused"),
+      refresh: Effect.die("unused"),
+      resolveMaintenance: () => Effect.die("unused"),
+      applyUsageLimits: () => Effect.die("unused"),
+      streamChanges: Stream.empty,
+    },
+  };
+  return instance;
+});
+
 it.effect("refreshes the failing instance snapshot after a committed usage_limit terminal", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const refreshed = yield* Deferred.make<void>();
-      const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
-        Effect.provide(
-          Layer.mock(ProviderAdapter.ProviderAdapterV2)({
-            instanceId: ProviderInstanceId.make("cursor-work"),
-            driver: ProviderDriverKind.make("cursor"),
-          }),
-        ),
+      const instance = yield* makeUsageLimitInstance(
+        Deferred.succeed(refreshed, undefined).pipe(Effect.asVoid),
       );
-      const instance: ProviderInstance = {
-        instanceId: ProviderInstanceId.make("cursor-work"),
-        driverKind: ProviderDriverKind.make("cursor"),
-        continuationIdentity: {
-          driverKind: ProviderDriverKind.make("cursor"),
-          continuationKey: "work",
-        },
-        enabled: true,
-        displayName: undefined,
-        orchestrationAdapter: adapter,
-        textGeneration: {
-          generateBranchName: () => Effect.die("unused"),
-          generateCommitMessage: () => Effect.die("unused"),
-          generatePrContent: () => Effect.die("unused"),
-          generateThreadTitle: () => Effect.die("unused"),
-          generateTranscriptionPostProcessing: () => Effect.die("unused"),
-          generateReviewGuide: () => Effect.die("unused"),
-        },
-        snapshot: {
-          refreshUsage: Deferred.succeed(refreshed, undefined).pipe(Effect.asVoid),
-          getSnapshot: Effect.die("unused"),
-          refresh: Effect.die("unused"),
-          resolveMaintenance: () => Effect.die("unused"),
-          applyUsageLimits: () => Effect.die("unused"),
-          streamChanges: Stream.empty,
-        },
-      };
       const lookups: ProviderInstanceId[] = [];
       const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getInstance: (id) =>
@@ -322,6 +333,81 @@ it.effect("refreshes the failing instance snapshot after a committed usage_limit
         assert.deepEqual(lookups, [instance.instanceId]);
         yield* Deferred.await(refreshed);
       }).pipe(Effect.provide(makeLayerTest(layerTestEventSink, instances)));
+    }),
+  ),
+);
+
+it.effect("holds the account for a usage limit but not for one on a single model", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const refreshed = yield* Deferred.make<void>();
+      const instance = yield* makeUsageLimitInstance(
+        Deferred.succeed(refreshed, undefined).pipe(Effect.asVoid),
+      );
+      const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+      });
+      const held: Array<string | null> = [];
+      const registry = Layer.mock(LimitWindowRegistry.LimitWindowRegistry)({
+        recordFailure: (input) =>
+          Effect.sync(() => {
+            held.push(input.resetAt);
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        yield* eventSink.write({ events: [threadEvent] });
+        const input = {
+          providerSessionId: yield* idAllocator.allocate.providerSession({
+            providerInstanceId: instance.instanceId,
+            threadId: threadEvent.threadId,
+          }),
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+        };
+        const cases = [
+          {
+            nativeTurnId: "model",
+            code: CLAUDE_MODEL_USAGE_LIMIT_CODE,
+            resetAt: "2099-01-01T00:00:00.000Z",
+          },
+          { nativeTurnId: "account", code: "api_error_429", resetAt: "2099-01-02T00:00:00.000Z" },
+        ];
+        for (const [index, { nativeTurnId, code, resetAt }] of cases.entries()) {
+          yield* ingestor.ingestNormalized({
+            ...input,
+            event: {
+              type: "turn.terminal",
+              driver: instance.driverKind,
+              providerThreadId: idAllocator.derive.providerThread({
+                driver: instance.driverKind,
+                nativeThreadId: "limited",
+              }),
+              providerTurnId: idAllocator.derive.providerTurn({
+                driver: instance.driverKind,
+                nativeTurnId,
+              }),
+              runOrdinal: index + 1,
+              failureItemOrdinal: 1,
+              status: "failed",
+              failure: makeProviderFailure({
+                class: "usage_limit",
+                code,
+                message: "Usage limit reached.",
+                resetAt,
+              }),
+              threadDisposition: "reusable",
+            },
+          });
+          yield* Deferred.await(refreshed);
+        }
+        // Only the account-wide failure holds every model; the other limit holds nothing here.
+        assert.deepEqual(held, ["2099-01-02T00:00:00.000Z"]);
+      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
     }),
   ),
 );
