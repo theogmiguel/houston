@@ -867,31 +867,36 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Every request waits for one of the shared slots, then honors the pause a 429 starts for the
-   * whole host. Each queued lookup would otherwise spend its own 429 and keep the quota exhausted.
-   * Background reads fail at once while paused; a write or an interactive read has a user waiting
-   * on it, so it still goes out.
+   * Every request waits for one of the shared slots and honors the pause a 429 starts for the
+   * host, so queued lookups do not each spend a 429. A background read fails while paused; a write
+   * or an interactive read has a user waiting, so it still goes out.
    */
-  const throttled = Effect.fn("BitbucketApi.throttled")(
-    function* <A, R>(method: string, effect: Effect.Effect<A, BitbucketApiError, R>) {
-      const interactive = yield* SourceControlRateLimit.Interactive;
-      const lease = yield* limits.check(
-        rateLimitKey,
-        interactive || method !== "GET" ? { allowPaused: true } : undefined,
-      );
-      return yield* effect.pipe(
-        Effect.tap(() => limits.recordSuccess({ ...rateLimitKey, lease })),
-        Effect.tapError((error) =>
-          (error._tag === "BitbucketResponseError" ||
-            error._tag === "BitbucketResponseBodyReadError") &&
-          error.status === 429
-            ? limits.recordRateLimit({ ...rateLimitKey, lease, retryAt: error.retryAt })
-            : Effect.void,
+  const throttled = Effect.fn("BitbucketApi.throttled")(function* <A, R>(
+    method: string,
+    effect: Effect.Effect<A, BitbucketApiError, R>,
+  ) {
+    const interactive = yield* SourceControlRateLimit.Interactive;
+    const options = interactive || method !== "GET" ? { allowPaused: true } : undefined;
+    // Before the wait, a paused host fails at once; again with the slot held, since a pause can
+    // start while a read queues.
+    yield* limits.check(rateLimitKey, options);
+    return yield* slots.withPermit(
+      limits.check(rateLimitKey, options).pipe(
+        Effect.flatMap((lease) =>
+          effect.pipe(
+            Effect.tap(() => limits.recordSuccess({ ...rateLimitKey, lease })),
+            Effect.tapError((error) =>
+              (error._tag === "BitbucketResponseError" ||
+                error._tag === "BitbucketResponseBodyReadError") &&
+              error.status === 429
+                ? limits.recordRateLimit({ ...rateLimitKey, lease, retryAt: error.retryAt })
+                : Effect.void,
+            ),
+          ),
         ),
-      );
-    },
-    (effect) => slots.withPermit(effect),
-  );
+      ),
+    );
+  });
 
   const decodeResponse = <S extends Schema.Top>(
     operation: BitbucketApiOperation,

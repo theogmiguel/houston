@@ -1719,3 +1719,75 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("fails a background read at once while paused, even when every slot is busy", () => {
+  let answered = 0;
+  const { layer } = makeLayer({
+    response: () => {
+      answered += 1;
+      return answered === 1
+        ? new Response("Rate limit exceeded", { status: 429, headers: { "retry-after": "60" } })
+        : Response.json({ id: 1 });
+    },
+    answer: (response) => (answered > 1 ? Effect.never : Effect.succeed(response)),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    yield* bitbucket
+      .request({ method: "GET", url: "/repositories/acme/web/pullrequests/1" })
+      .pipe(Effect.flip);
+    // A user waiting is not held back by the pause, so these fill every slot and never finish.
+    for (let index = 0; index < 4; index += 1) {
+      yield* bitbucket
+        .request({ method: "GET", url: `/repositories/acme/web/pullrequests/${index + 2}` })
+        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true), Effect.forkChild);
+    }
+    yield* Effect.yieldNow;
+    const background = yield* bitbucket
+      .request({ method: "GET", url: "/repositories/acme/web/pullrequests/9" })
+      .pipe(Effect.flip, Effect.forkChild);
+    for (let turn = 0; turn < 10; turn += 1) yield* Effect.yieldNow;
+    const exit = background.pollUnsafe();
+    assert.isDefined(exit);
+    assert.isTrue(exit !== undefined && Exit.isSuccess(exit));
+    if (exit !== undefined && Exit.isSuccess(exit)) {
+      assert.strictEqual(exit.value._tag, "SourceControlRateLimitPausedError");
+    }
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("does not send a queued background read after another request starts a pause", () => {
+  let answered = 0;
+  const { execute, layer } = makeLayer({
+    response: () => {
+      answered += 1;
+      return answered === 1
+        ? new Response("Rate limit exceeded", { status: 429, headers: { "retry-after": "60" } })
+        : Response.json({ id: 1 });
+    },
+    answer: (response) => (answered > 1 ? Effect.never : Effect.succeed(response)),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    // Four reads take every slot and the fifth queues; all passed the pause check while healthy.
+    const reads = [];
+    for (const id of [1, 2, 3, 4, 5]) {
+      reads.push(
+        yield* bitbucket
+          .request({ method: "GET", url: `/repositories/acme/web/pullrequests/${id}` })
+          .pipe(Effect.flip, Effect.forkChild),
+      );
+    }
+    yield* TestClock.adjust("100 millis");
+    for (let turn = 0; turn < 20; turn += 1) yield* Effect.yieldNow;
+    // The first answer was a 429 and freed its slot for the fifth read, which must not send.
+    assert.strictEqual(execute.mock.calls.length, 4);
+    const queued = reads[4]?.pollUnsafe();
+    assert.isTrue(queued !== undefined && Exit.isSuccess(queued));
+    if (queued !== undefined && Exit.isSuccess(queued)) {
+      assert.strictEqual(queued.value._tag, "SourceControlRateLimitPausedError");
+    }
+  }).pipe(Effect.provide(layer));
+});
