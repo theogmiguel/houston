@@ -8,6 +8,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -49,8 +50,12 @@ export class OrchestrationEffectExecutionError extends Schema.TaggedError<Orches
     effectId: Schema.String,
     effectType: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    /** The run could not be ended, so the effect stays pending instead of failing. */
+    runStillStarting: Schema.optional(Schema.Boolean),
   },
 ) {}
+
+const isOrchestrationEffectExecutionError = Schema.is(OrchestrationEffectExecutionError);
 
 /**
  * Do not apply this to `provider-turn.restart`: that compound effect also runs
@@ -120,6 +125,70 @@ export const layerExecutor: Layer.Layer<
       type: "failed" as const,
       message: userFacingDispatchErrorMessage(cause) ?? "The provider did not take the message.",
     });
+    // A start with no attempts left must not leave its run starting, which blocks the thread.
+    const endGivenUpRun =
+      (input: {
+        readonly effect: EffectOutbox.OrchestrationEffectV2;
+        readonly runId: RunId;
+        readonly willRetry: boolean;
+        readonly beforeEnd?: (startCause: unknown) => Effect.Effect<void, unknown>;
+      }) =>
+      (execution: Effect.Effect<void, OrchestrationEffectExecutionError>) =>
+        execution.pipe(
+          Effect.catchCauseIf(
+            (cause) => !input.willRetry && !Cause.hasInterruptsOnly(cause),
+            (cause) => {
+              const { effect, runId } = input;
+              const squashed = Cause.squash(cause);
+              const startCause = isOrchestrationEffectExecutionError(squashed)
+                ? squashed.cause
+                : squashed;
+              const end = providerTurnStart.failStartingRun({
+                threadId: effect.threadId,
+                runId,
+                attempts: effect.attemptCount,
+                cause: startCause,
+              });
+              // Cleanup reports its own failure and never replaces the start's, unless interrupted.
+              const attempted = <E>(
+                step: Effect.Effect<void, E>,
+                message: string,
+                onFailure: Effect.Effect<void, OrchestrationEffectExecutionError> = Effect.void,
+              ) =>
+                step.pipe(
+                  Effect.catchCause((stepCause) =>
+                    Cause.hasInterruptsOnly(stepCause)
+                      ? Effect.interrupt
+                      : Effect.logWarning(message, {
+                          effectId: effect.id,
+                          runId,
+                          cause: stepCause,
+                        }).pipe(Effect.andThen(onFailure)),
+                  ),
+                );
+              return attempted(
+                input.beforeEnd?.(startCause) ?? Effect.void,
+                "Failed to close the session of a given-up restart",
+              ).pipe(
+                Effect.andThen(
+                  attempted(
+                    end,
+                    "Failed to end the run of a given-up turn start",
+                    Effect.fail(
+                      new OrchestrationEffectExecutionError({
+                        effectId: effect.id,
+                        effectType: effect.request.type,
+                        cause: startCause,
+                        runStillStarting: true,
+                      }),
+                    ),
+                  ),
+                ),
+                Effect.andThen(Effect.failCause(cause)),
+              );
+            },
+          ),
+        );
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -195,6 +264,7 @@ export const layerExecutor: Layer.Layer<
                     cause,
                   }),
               ),
+              endGivenUpRun({ effect, runId, willRetry }),
             );
           }
           case "provider-turn.interrupt": {
@@ -477,6 +547,22 @@ export const layerExecutor: Layer.Layer<
                       cause,
                     }),
                 ),
+                endGivenUpRun({
+                  effect,
+                  runId: effect.request.runId,
+                  willRetry,
+                  // A failed run has no Stop, so a turn the restart could not stop would keep
+                  // running, and the provider would refuse every later one.
+                  beforeEnd: (startCause) =>
+                    effect.request.type === "provider-turn.restart" &&
+                    Predicate.isTagged(startCause, "ProviderTurnControlError")
+                      ? providerSessions.detach({
+                          providerSessionId: effect.request.providerSessionId,
+                          threadId: effect.threadId,
+                          detail: "The provider did not stop the turn a restart was replacing.",
+                        })
+                      : Effect.void,
+                }),
               );
           case "runtime-request.respond": {
             const requestId = effect.request.requestId;
@@ -1025,6 +1111,11 @@ export const layerWithOptions = (
             error,
           });
           const terminalize: Recover = (cause) => terminalizeClaim(effect, cause);
+          const runStillStarting = Option.exists(
+            Cause.findErrorOption(exit.cause),
+            (failure) =>
+              isOrchestrationEffectExecutionError(failure) && failure.runStillStarting === true,
+          );
           const updated = yield* settle(
             nonRetryable
               ? {
@@ -1032,7 +1123,7 @@ export const layerWithOptions = (
                   write: outbox.succeed({ effectId: effect.id, workerId }),
                   recover: terminalize,
                 }
-              : effect.attemptCount >= maxAttempts
+              : effect.attemptCount >= maxAttempts && !runStillStarting
                 ? {
                     effect,
                     write: outbox.fail({ effectId: effect.id, workerId, error }),
