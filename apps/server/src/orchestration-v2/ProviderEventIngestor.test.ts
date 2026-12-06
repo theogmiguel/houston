@@ -50,6 +50,8 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as LimitWindowRegistry from "../houston/runStart/LimitWindowRegistry.ts";
 import { CLAUDE_MODEL_USAGE_LIMIT_CODE } from "../houston/providerReadiness.ts";
+import { accountLimitHold } from "../houston/runStart/LimitsAdmission.ts";
+import { recordReportedWindows } from "../houston/runStart/AccountLimitHoldWorker.ts";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@houston-app/provider-core/server/driver";
 import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
@@ -104,6 +106,9 @@ const makeLayerTest = <E>(
     ),
   );
 const layerTest = makeLayerTest(layerTestEventSink);
+const layerLimitRegistry = LimitWindowRegistry.layer.pipe(
+  Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+);
 
 // EventSink reports a lock that outlasted busy_timeout at BEGIN IMMEDIATE this way.
 const lockTimeout = new EventSink.EventSinkWriteError({
@@ -410,6 +415,108 @@ it.effect("holds the account for a usage limit but not for one on a single model
       }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
     }),
   ),
+);
+
+it.effect(
+  "holds only the limited model after a model-scoped failure and the refresh that reports it",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registry = yield* LimitWindowRegistry.LimitWindowRegistry;
+        const resetAt = "2099-01-01T00:00:00.000Z";
+        const models = [
+          { slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+        ];
+        const refreshed = yield* Deferred.make<void>();
+        const instance = yield* makeUsageLimitInstance(
+          // The usage probe a failure triggers: it reports the Opus window at 100%.
+          Effect.gen(function* () {
+            yield* recordReportedWindows({
+              registry,
+              providers: [
+                {
+                  instanceId: ProviderInstanceId.make("cursor-work"),
+                  models,
+                  usageLimits: {
+                    checkedAt: DateTime.formatIso(yield* DateTime.now),
+                    windows: [
+                      {
+                        id: "seven_day_opus",
+                        kind: "weekly",
+                        label: "Weekly · Opus",
+                        usedPercent: 100,
+                        resetsAt: resetAt,
+                      },
+                    ],
+                  },
+                },
+              ] as never,
+              now: yield* DateTime.now,
+            });
+            yield* Deferred.succeed(refreshed, undefined);
+          }),
+        );
+        const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+        });
+        yield* Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const threadEvent = yield* threadCreatedEvent(now);
+          yield* eventSink.write({ events: [threadEvent] });
+          yield* ingestor.ingestNormalized({
+            providerSessionId: yield* idAllocator.allocate.providerSession({
+              providerInstanceId: instance.instanceId,
+              threadId: threadEvent.threadId,
+            }),
+            providerInstanceId: instance.instanceId,
+            threadId: threadEvent.threadId,
+            event: {
+              type: "turn.terminal",
+              driver: instance.driverKind,
+              providerThreadId: idAllocator.derive.providerThread({
+                driver: instance.driverKind,
+                nativeThreadId: "limited",
+              }),
+              providerTurnId: idAllocator.derive.providerTurn({
+                driver: instance.driverKind,
+                nativeTurnId: "opus-limited",
+              }),
+              runOrdinal: 1,
+              failureItemOrdinal: 1,
+              status: "failed",
+              failure: makeProviderFailure({
+                class: "usage_limit",
+                code: CLAUDE_MODEL_USAGE_LIMIT_CODE,
+                message: "Usage limit reached.",
+                resetAt,
+              }),
+              threadDisposition: "reusable",
+            },
+          });
+          yield* Deferred.await(refreshed);
+          const windows = yield* registry.read(instance.instanceId);
+          assert.deepEqual(
+            windows.map((record) => record.scope),
+            ["claude-opus-5-5"],
+          );
+          const hold = (model: string) =>
+            accountLimitHold({
+              origin: "automatic",
+              providerInstanceId: instance.instanceId,
+              model,
+              windows,
+              holdUnlimitedThreads: true,
+              nowMs: DateTime.toEpochMillis(now),
+            });
+          assert.isNotNull(hold("claude-opus-5-5"));
+          assert.isNull(hold("claude-sonnet-5-5"));
+        }).pipe(Effect.provide(makeLayerTest(layerTestEventSink, instances)));
+      }),
+    ).pipe(Effect.provide(layerLimitRegistry)),
 );
 
 layer("ProviderEventIngestorV2", (it) => {
