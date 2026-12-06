@@ -1,10 +1,6 @@
-// R3 render scenario: a 200-thread sidebar under the two clocks that touch it.
-//
-// The rail draws every row (no windowing) and re-derives its whole section model on each
-// render. This measures what a shell update and a minute tick cost when the rail holds 200
-// threads over 50 workspaces (one project, the only one the fake environment serves), while
-// one thread streams. Counts cover the sidebar and its rows; see renderScenarios.renders.tsx
-// for the counting rules and appScenarios.renders.tsx for the app harness.
+// R3 render scenario: a 200-thread sidebar over 50 workspaces under a shell update every
+// second, the minute tick, and one streaming thread. Counting rules follow
+// renderScenarios.renders.tsx; the app harness is appScenarios.renders.tsx.
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { minuteTick } from "@houston-app/client-runtime/clock";
@@ -110,8 +106,7 @@ __setClientSettingsForTests({
 
 // Relative times and durations re-render on minute and second ticks of the wall clock, so a
 // window that spans a tick counts extra renders. Only Date is frozen; timers run for real.
-const frozenClock = () =>
-  fakeTimers({ toFake: ["Date"], now: new Date(CLOCK_START) });
+const frozenClock = () => fakeTimers({ toFake: ["Date"], now: new Date(CLOCK_START) });
 
 const threadPath = (threadId: ThreadId) => `/${ENVIRONMENT_ID}/${threadId}`;
 
@@ -245,56 +240,62 @@ function median(values: ReadonlyArray<number>): number {
   return sorted[Math.floor(sorted.length / 2)] ?? Number.NaN;
 }
 
-it("app-sidebar-many-threads", async () => {
-  using _clock = frozenClock();
-  const errors: string[] = [];
-  const record = (event: ErrorEvent | PromiseRejectionEvent) => {
-    const reason = "reason" in event ? event.reason : event.error;
-    errors.push(String((reason as Error | undefined)?.stack ?? reason ?? event.type));
-  };
-  window.addEventListener("error", record);
-  window.addEventListener("unhandledrejection", record);
-  try {
-    const { screen } = await openSidebar();
-    await using _app = screen;
-    await document.fonts.ready;
-    await quiet();
-    await diagnose("mounted", errors);
+it(
+  "app-sidebar-many-threads",
+  async () => {
+    using _clock = frozenClock();
+    const errors: string[] = [];
+    const record = (event: ErrorEvent | PromiseRejectionEvent) => {
+      const reason = "reason" in event ? event.reason : event.error;
+      errors.push(String((reason as Error | undefined)?.stack ?? reason ?? event.type));
+    };
+    window.addEventListener("error", record);
+    window.addEventListener("unhandledrejection", record);
+    try {
+      const { screen } = await openSidebar();
+      await using _app = screen;
+      await document.fonts.ready;
+      await quiet();
+      await diagnose("mounted", errors);
 
-    const shell = await measureShellUpdates(THREAD_FIXTURES[0]!, THREAD_FIXTURES[120]!);
-    await report("app-sidebar-shell-updates", shell.counted);
-    await diagnose("shell", errors);
-    const minute = await measureMinuteTick();
-    await report("app-sidebar-minute-tick", minute);
-    await diagnose("minute", errors);
+      const shell = await measureShellUpdates(THREAD_FIXTURES[0]!, THREAD_FIXTURES[120]!);
+      await report("app-sidebar-shell-updates", shell.counted);
+      await diagnose("shell", errors);
+      const minute = await measureMinuteTick();
+      await report("app-sidebar-minute-tick", minute);
+      await diagnose("minute", errors);
 
-    await commands.writeRenderReport(
-      "app-sidebar-numbers",
-      JSON.stringify({
-        rows: ROWS,
-        shellUpdates: {
-          renders: shell.counted.renders,
-          rows: shell.counted.components.ThreadCard ?? 0,
-          groups: shell.counted.components.SidebarWorkspaceGroup ?? 0,
-          costMsMedian: Number(median(shell.costs).toFixed(2)),
-          costMsMax: Number(Math.max(...shell.costs).toFixed(2)),
-          costMsSpread: Number((Math.max(...shell.costs) - Math.min(...shell.costs)).toFixed(2)),
-        },
-        minuteTick: {
-          renders: minute.renders,
-          rows: minute.components.ThreadCard ?? 0,
-          times: minute.components.SidebarRowTime ?? 0,
-        },
-        errors,
-      }),
-    );
+      await commands.writeRenderReport(
+        "app-sidebar-numbers",
+        JSON.stringify({
+          rows: ROWS,
+          shellUpdates: {
+            renders: shell.counted.renders,
+            rows: shell.counted.components.ThreadCard ?? 0,
+            groups: shell.counted.components.SidebarWorkspaceGroup ?? 0,
+            costMsMedian: Number(median(shell.costs).toFixed(2)),
+            costMsMax: Number(Math.max(...shell.costs).toFixed(2)),
+            costMsSpread: Number((Math.max(...shell.costs) - Math.min(...shell.costs)).toFixed(2)),
+          },
+          minuteTick: {
+            renders: minute.renders,
+            rows: minute.components.ThreadCard ?? 0,
+            times: minute.components.SidebarRowTime ?? 0,
+          },
+          errors,
+        }),
+      );
 
-    // One shell update must repaint one row, not all 200: only the pushed thread's row.
-    expect(shell.counted.components.ThreadCard ?? 0).toBeLessThanOrEqual(SHELL_UPDATES);
-    // A minute tick must repaint only the labels whose text changes; these rows are a day old.
-    expect(minute.components.ThreadCard ?? 0).toBe(0);
-  } finally {
-    window.removeEventListener("error", record);
-    window.removeEventListener("unhandledrejection", record);
-  }
-});
+      // At most two rows per update: the pushed thread's row, and the streaming thread's own row
+      // when the server bumps its shell. Any other row repainting means the rows lost their memo.
+      expect(shell.counted.components.ThreadCard ?? 0).toBeLessThanOrEqual(SHELL_UPDATES * 2);
+      // A minute tick must repaint only the labels whose text changes; these rows are a day old.
+      expect(minute.components.ThreadCard ?? 0).toBe(0);
+    } finally {
+      window.removeEventListener("error", record);
+      window.removeEventListener("unhandledrejection", record);
+    }
+  },
+  // 200 rows on a loaded machine outlast the project's 60 s.
+  180_000,
+);

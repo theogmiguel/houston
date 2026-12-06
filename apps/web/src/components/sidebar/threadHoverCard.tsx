@@ -61,9 +61,11 @@ export function ThreadHoverCard({
   providerEntries: ReadonlyMap<string, Pick<ProviderInstanceEntry, "displayName" | "models">>;
   /** The branch the row shows: the thread's own, else its checkout's. */
   branchName: string | null;
-  nowMs: number;
+  /** The clock's now, for relative times; defaults to the moment the card opens. */
+  nowMs?: number;
 }) {
   const t = useT();
+  const now = nowMs ?? Date.now();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { environments } = useEnvironments();
   const terminalIds = useThreadRunningTerminalIds({
@@ -93,7 +95,7 @@ export function ThreadHoverCard({
             ?.label ?? null)
         : null,
     terminalCount: terminalIds.length,
-    nowMs,
+    nowMs: now,
   });
   const shownBranch = details.branch ?? branchName;
 
