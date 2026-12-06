@@ -6,6 +6,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -1557,3 +1558,236 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+const READ_OF_PRIVATE_PULL_REQUEST = {
+  method: "GET",
+  url: "/repositories/acme/private/pullrequests/7",
+} as const;
+
+it.effect("does not repeat a read Bitbucket answered 404 until its backoff passes", () => {
+  const { execute, layer } = makeLayer({
+    response: () => Response.json({ type: "error" }, { status: 404 }),
+    env: { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const read = bitbucket.request(READ_OF_PRIVATE_PULL_REQUEST).pipe(Effect.flip);
+
+    const first = yield* read;
+    assert.strictEqual(execute.mock.calls.length, 1);
+    for (let pass = 0; pass < 5; pass += 1) {
+      const repeated = yield* read;
+      // The same answer the host gave, so callers classify it as before.
+      assert.instanceOf(repeated, BitbucketApi.BitbucketResponseError);
+      assert.deepInclude(repeated, { status: 404, anonymous: true, operation: "request" });
+      assert.strictEqual(repeated.message, first.message);
+    }
+    assert.strictEqual(execute.mock.calls.length, 1);
+
+    // A different pull request is a different question.
+    yield* bitbucket
+      .request({ method: "GET", url: "/repositories/acme/private/pullrequests/8" })
+      .pipe(Effect.flip);
+    assert.strictEqual(execute.mock.calls.length, 2);
+
+    yield* TestClock.adjust("1 minute");
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 3);
+    // Asking again and being refused again doubles the wait.
+    yield* TestClock.adjust("1 minute");
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 3);
+    yield* TestClock.adjust("1 minute");
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 4);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("never waits longer than half an hour to ask about a 404 again", () => {
+  const { execute, layer } = makeLayer({
+    response: () => Response.json({ type: "error" }, { status: 404 }),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const read = bitbucket.request(READ_OF_PRIVATE_PULL_REQUEST).pipe(Effect.flip);
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      yield* read;
+      yield* TestClock.adjust("31 minutes");
+    }
+    const before = execute.mock.calls.length;
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, before + 1);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("asks about a 404 again as soon as the credentials change", () => {
+  const { execute, layer } = makeLayer({
+    response: () => Response.json({ type: "error" }, { status: 404 }),
+    env: { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+    const read = bitbucket.request(READ_OF_PRIVATE_PULL_REQUEST).pipe(Effect.flip);
+
+    yield* read;
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 1);
+
+    yield* settings.update({
+      sourceControlHosts: { bitbucket: { accessToken: "saved-access-token" } },
+    });
+    const authenticated = yield* read;
+    assert.strictEqual(execute.mock.calls.length, 2);
+    assert.instanceOf(authenticated, BitbucketApi.BitbucketResponseError);
+    assert.strictEqual(authenticated.anonymous, undefined);
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 2);
+
+    yield* settings.update({
+      sourceControlHosts: { bitbucket: { accessToken: "another-access-token" } },
+    });
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 3);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("lets a user waiting on a read, a success and a write end a 404 memory", () => {
+  let answer: Response | undefined;
+  const { execute, layer } = makeLayer({
+    response: () => answer?.clone() ?? Response.json({ type: "error" }, { status: 404 }),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const read = bitbucket.request(READ_OF_PRIVATE_PULL_REQUEST).pipe(Effect.flip);
+    yield* read;
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 1);
+
+    // A user waiting on an answer asks the host, and a good answer ends the memory.
+    answer = Response.json({ id: 7 });
+    yield* bitbucket
+      .request(READ_OF_PRIVATE_PULL_REQUEST)
+      .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true));
+    assert.strictEqual(execute.mock.calls.length, 2);
+    yield* bitbucket.request(READ_OF_PRIVATE_PULL_REQUEST);
+    yield* bitbucket.request(READ_OF_PRIVATE_PULL_REQUEST);
+    assert.strictEqual(execute.mock.calls.length, 4);
+
+    // A write, such as opening a pull request, can change what a read finds.
+    answer = undefined;
+    yield* read;
+    yield* read;
+    assert.strictEqual(execute.mock.calls.length, 5);
+    answer = Response.json({ id: 8 });
+    yield* bitbucket.request({ method: "POST", url: "/repositories/acme/private/pullrequests" });
+    yield* read.pipe(Effect.ignore);
+    assert.strictEqual(execute.mock.calls.length, 7);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect(
+  "sends one request per repository, not one per branch, when every lookup is a 404",
+  () => {
+    const { execute, layer } = makeLayer({
+      response: () => Response.json({ type: "error" }, { status: 404 }),
+      env: { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+    });
+
+    return Effect.gen(function* () {
+      const bitbucket = yield* BitbucketApi.BitbucketApi;
+      const sweep = () =>
+        lookUpTogether(
+          Array.from({ length: 20 }, (_, index) =>
+            bitbucket.listPullRequests({
+              cwd: "/repo",
+              context: bitbucketContext("acme/private"),
+              headSelector: `feature/${index}`,
+              state: "all",
+            }),
+          ),
+        );
+      for (let pass = 0; pass < 4; pass += 1) {
+        assert.isTrue((yield* sweep()).every(Result.isFailure));
+      }
+      // The first sweep is the host's one answer; the rest are read from memory.
+      assert.strictEqual(execute.mock.calls.length, 1);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("fails a background read at once while paused, even when every slot is busy", () => {
+  let answered = 0;
+  const { layer } = makeLayer({
+    response: () => {
+      answered += 1;
+      return answered === 1
+        ? new Response("Rate limit exceeded", { status: 429, headers: { "retry-after": "60" } })
+        : Response.json({ id: 1 });
+    },
+    answer: (response) => (answered > 1 ? Effect.never : Effect.succeed(response)),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    yield* bitbucket
+      .request({ method: "GET", url: "/repositories/acme/web/pullrequests/1" })
+      .pipe(Effect.flip);
+    // A user waiting is not held back by the pause, so these fill every slot and never finish.
+    for (let index = 0; index < 4; index += 1) {
+      yield* bitbucket
+        .request({ method: "GET", url: `/repositories/acme/web/pullrequests/${index + 2}` })
+        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true), Effect.forkChild);
+    }
+    yield* Effect.yieldNow;
+    const background = yield* bitbucket
+      .request({ method: "GET", url: "/repositories/acme/web/pullrequests/9" })
+      .pipe(Effect.flip, Effect.forkChild);
+    for (let turn = 0; turn < 10; turn += 1) yield* Effect.yieldNow;
+    const exit = background.pollUnsafe();
+    assert.isDefined(exit);
+    assert.isTrue(exit !== undefined && Exit.isSuccess(exit));
+    if (exit !== undefined && Exit.isSuccess(exit)) {
+      assert.strictEqual(exit.value._tag, "SourceControlRateLimitPausedError");
+    }
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("does not send a queued background read after another request starts a pause", () => {
+  let answered = 0;
+  const { execute, layer } = makeLayer({
+    response: () => {
+      answered += 1;
+      return answered === 1
+        ? new Response("Rate limit exceeded", { status: 429, headers: { "retry-after": "60" } })
+        : Response.json({ id: 1 });
+    },
+    answer: (response) => (answered > 1 ? Effect.never : Effect.succeed(response)),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    // Four reads take every slot and the fifth queues; all passed the pause check while healthy.
+    const reads = [];
+    for (const id of [1, 2, 3, 4, 5]) {
+      reads.push(
+        yield* bitbucket
+          .request({ method: "GET", url: `/repositories/acme/web/pullrequests/${id}` })
+          .pipe(Effect.flip, Effect.forkChild),
+      );
+    }
+    yield* TestClock.adjust("100 millis");
+    for (let turn = 0; turn < 20; turn += 1) yield* Effect.yieldNow;
+    // The first answer was a 429 and freed its slot for the fifth read, which must not send.
+    assert.strictEqual(execute.mock.calls.length, 4);
+    const queued = reads[4]?.pollUnsafe();
+    assert.isTrue(queued !== undefined && Exit.isSuccess(queued));
+    if (queued !== undefined && Exit.isSuccess(queued)) {
+      assert.strictEqual(queued.value._tag, "SourceControlRateLimitPausedError");
+    }
+  }).pipe(Effect.provide(layer));
+});
