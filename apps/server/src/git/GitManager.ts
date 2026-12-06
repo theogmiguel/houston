@@ -175,6 +175,17 @@ const SETTLED_PR_LOOKUP_RECHECK_INTERVAL = Duration.minutes(15);
 const PR_THREAD_CONTEXT_BYTES = 16_000;
 const PR_THREAD_COMMAND_OUTPUT_CHARS = 2_000;
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
+const isRateLimitPausedError = Schema.is(SourceControlRateLimit.SourceControlRateLimitPausedError);
+
+/** The pause that failed a lookup, found through the provider error that wraps it. */
+function rateLimitPauseBehind(error: unknown) {
+  for (let cause = error, depth = 0; cause !== undefined && depth < 8; depth += 1) {
+    if (isRateLimitPausedError(cause)) return cause;
+    cause =
+      typeof cause === "object" && cause !== null && "cause" in cause ? cause.cause : undefined;
+  }
+  return undefined;
+}
 
 /**
  * Throttled lookups fail fast, so a flat failure TTL would retry faster than a healthy
@@ -1342,6 +1353,17 @@ export const make = Effect.gen(function* () {
     readonly headRemoteUrlKey: string | null;
   }
   const lastKnownPrByBranchKey = new Map<string, LastKnownPr>();
+  // A pause fails every branch of its host the same way until it ends, so one warning says so.
+  const loggedPauses = new Set<string>();
+  const pausedLookupWarning = (error: unknown) => {
+    const pause = rateLimitPauseBehind(error);
+    if (pause === undefined) return true;
+    const key = `${pause.provider}\0${pause.host}\0${pause.retryAt}`;
+    if (loggedPauses.has(key)) return false;
+    if (loggedPauses.size >= 64) loggedPauses.clear();
+    loggedPauses.add(key);
+    return true;
+  };
   const rememberLastKnownPr = (branchKey: string, entry: LastKnownPr) => {
     if (
       !lastKnownPrByBranchKey.has(branchKey) &&
@@ -1435,7 +1457,9 @@ export const make = Effect.gen(function* () {
               ),
             )
           : Effect.succeed(null);
-        return Effect.logWarning("PR lookup failed.").pipe(
+        return (
+          pausedLookupWarning(error) ? Effect.logWarning("PR lookup failed.") : Effect.void
+        ).pipe(
           Effect.annotateLogs({
             operation: "lookupStatusPr",
             branch: details.branch,
