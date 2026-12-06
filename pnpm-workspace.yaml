@@ -191,6 +191,10 @@ minimumReleaseAgeExclude:
   - "@cursor/sdk-linux-x64@1.2.0"
   - "@cursor/sdk-win32-x64@1.2.0"
   - "@cursor/sdk@1.2.0"
+  - "@tanstack/react-router@1.171.0"
+  - "@tanstack/router-core@1.172.0"
+  - "@tanstack/router-generator@1.169.1"
+  - "@tanstack/router-plugin@1.170.1"
 
 overrides:
   # Pin every patched package, including transitive dependencies, so lockfile-free
@@ -325,6 +329,8 @@ peerDependencyRules:
 # pnpm 12 links agent skills that dependencies ship into .claude/skills once
 # approved. We curate our own skills, so deny these to keep installs quiet.
 permissions:
+  "@tanstack/react-router":
+    skills: false
   "@tanstack/router-plugin":
     skills: false
   drizzle-kit:

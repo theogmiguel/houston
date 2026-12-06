@@ -13,6 +13,12 @@ import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScop
 
 import { validateScheduledTasksSearch } from "./scheduledTasksSettings.logic";
 
+// Unit tests run in Node, where TanStack Router 1.171 treats the router as a
+// server router and `navigate` becomes a no-op. These tests exercise client
+// navigation, so declare a client router and give it the one window field it
+// reads (`window.origin`) at construction.
+(globalThis as { window?: { origin: string } }).window ??= { origin: "http://localhost" };
+
 const checkoutSearch = {
   project: "repository:houston",
   machine: "remote-server",
@@ -77,6 +83,7 @@ function createSettingsRouter(initialEntry = "/settings/general") {
       legacyProject,
     ]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
+    isServer: false,
   });
 }
 
@@ -220,8 +227,6 @@ describe("settings scope navigation", () => {
       to: "/projects/$projectKey",
       params: { projectKey: "legacy-project" },
     });
-    expect(router.state.redirect).not.toBeUndefined();
-    await router.navigate(router.state.redirect!.options);
     expect(router.state.location.pathname).toBe("/settings/projects");
     expect(router.state.location.search).toEqual({ project: "legacy-project" });
   });
@@ -229,8 +234,6 @@ describe("settings scope navigation", () => {
   it("keeps scope through the settings index redirect", async () => {
     const router = createSettingsRouter();
     await router.navigate({ to: "/settings", search: { machine: "remote-server" } });
-    expect(router.state.redirect).not.toBeUndefined();
-    await router.navigate(router.state.redirect!.options);
     expect(router.state.location.pathname).toBe("/settings/general");
     expect(router.state.location.search).toEqual({ machine: "remote-server" });
   });
