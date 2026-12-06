@@ -28,6 +28,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { vcsEnvironment } from "../../state/vcs";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { useNowMinuteMs } from "../../hooks/useNowMinute";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useT } from "~/i18n/useT";
@@ -65,7 +66,8 @@ export function ThreadHoverCard({
   nowMs?: number;
 }) {
   const t = useT();
-  const now = nowMs ?? Date.now();
+  const minuteNow = useNowMinuteMs();
+  const now = nowMs ?? minuteNow;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { environments } = useEnvironments();
   const terminalIds = useThreadRunningTerminalIds({

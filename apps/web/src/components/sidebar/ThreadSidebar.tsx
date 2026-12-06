@@ -17,7 +17,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { openThreadInLayout } from "../../threads/openThreadInLayout";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -236,6 +236,11 @@ function explain(title: string, description: string): void {
   toastManager.add(stackedThreadToast({ type: "error", title, description }));
 }
 
+/** The rail's stable key for a thread, environment-scoped. */
+function threadKeyOf(thread: { environmentId: string; id: string }): string {
+  return scopedThreadKey(scopeThreadRef(thread.environmentId as never, thread.id as never));
+}
+
 export function ThreadSidebar({
   isPage = false,
 }: {
@@ -428,15 +433,9 @@ export function ThreadSidebar({
     },
   );
 
-  const threadById = useMemo(
-    () =>
-      new Map<string, EnvironmentThreadShell>(
-        threads.map((thread) => [thread.id, thread] as const),
-      ),
-    [threads],
+  const threadById = new Map<string, EnvironmentThreadShell>(
+    threads.map((thread) => [thread.id, thread] as const),
   );
-  const threadKeyOf = (thread: { environmentId: string; id: string }) =>
-    scopedThreadKey(scopeThreadRef(thread.environmentId as never, thread.id as never));
 
   // The thread behind the focused tab: its chat, or the thread a surface tab belongs to.
   const focusedContent = selectFocusedTab(layout)?.content;
@@ -517,136 +516,75 @@ export function ThreadSidebar({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the filter and project list are read when the open project changes, not on every change of them
   }, [openProjectKey]);
 
-  // `projects` is rebuilt on every rail render. Its keys and titles change only when the
-  // filter or a project does, so keep them by value: an unchanged filter must not re-derive
-  // the section model or repaint every workspace.
-  const nextProjectKeys = new Set(
+  const projectKeys = new Set(
     projects.map((project) => projectKeyOf(project.environmentId, project.id)),
   );
-  const projectKeysRef = useRef<ReadonlySet<string>>(nextProjectKeys);
-  if (!sameStringSet(projectKeysRef.current, nextProjectKeys)) {
-    projectKeysRef.current = nextProjectKeys;
-  }
-  const projectKeys = projectKeysRef.current;
-  const nextProjectTitles = new Map(
-    projects.map((project) => [projectKeyOf(project.environmentId, project.id), project.title]),
+  // Titles come from every known project, not the filtered subset: a row only shows for a
+  // project the filter keeps, and allProjects keeps its identity between shell updates, so
+  // the row's title function stays stable and an unchanged workspace does not repaint.
+  const projectTitles = new Map(
+    allProjects.map((project) => [projectKeyOf(project.environmentId, project.id), project.title]),
   );
-  const projectTitlesRef = useRef<ReadonlyMap<string, string>>(nextProjectTitles);
-  if (!sameProjectTitles(projectTitlesRef.current, nextProjectTitles)) {
-    projectTitlesRef.current = nextProjectTitles;
-  }
-  const projectTitles = projectTitlesRef.current;
-  const projectTitleOf = useCallback(
-    (thread: Pick<EnvironmentThreadShell, "environmentId" | "projectId">) =>
-      projectTitles.get(projectKeyOf(thread.environmentId, thread.projectId)) ??
-      (thread.projectId.length === 0 ? "No project" : thread.projectId),
-    [projectTitles],
-  );
+  const projectTitleOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "projectId">) =>
+    projectTitles.get(projectKeyOf(thread.environmentId, thread.projectId)) ??
+    (thread.projectId.length === 0 ? "No project" : thread.projectId);
 
   const tabLabel = useLayoutTabLabel();
-  const resolveWorkspaceTitle = useCallback(
-    (workspace: LayoutWorkspace) => {
-      const lead = workspace.columns[0]?.panes[0]?.tabs[0];
-      return lead ? tabLabel(lead).title : null;
-    },
-    [tabLabel],
-  );
+  const resolveWorkspaceTitle = (workspace: LayoutWorkspace) => {
+    const lead = workspace.columns[0]?.panes[0]?.tabs[0];
+    return lead ? tabLabel(lead).title : null;
+  };
 
-  const needsYouEntries = useMemo(
-    () => (showNeedsYou ? buildNeedsYouEntries({ threads, nowIso, projectKeys }) : []),
-    [showNeedsYou, threads, nowIso, projectKeys],
-  );
-  const needsYouThreadIds = useMemo(
-    () => new Set(needsYouEntries.map((entry) => entry.thread.id)),
-    [needsYouEntries],
-  );
+  const needsYouEntries = showNeedsYou
+    ? buildNeedsYouEntries({ threads, nowIso, projectKeys })
+    : [];
+  const needsYouThreadIds = new Set(needsYouEntries.map((entry) => entry.thread.id));
 
   const query = search.trim();
   const searching = query.length > 0;
   // Everything the rail can reach, whatever it draws now: keyboard traversal, attention and
   // jump hints follow the rows, not the search or the Needs you lift.
-  const everything = useMemo(
-    () =>
-      buildSidebarWorkspaceSections({
-        layout,
-        memberships,
-        threads,
-        threadSort,
-        nowIso,
-        projectKeys,
-        resolveWorkspaceTitle,
-        rowOrder,
-        query: "",
-        excludedThreadIds: undefined,
-      }),
-    [
-      layout,
-      memberships,
-      threads,
-      threadSort,
-      nowIso,
-      projectKeys,
-      resolveWorkspaceTitle,
-      rowOrder,
-    ],
-  );
-  const { sections, hiddenSections } = useMemo(
-    () =>
-      buildSidebarWorkspaceSections({
-        layout,
-        memberships,
-        threads,
-        threadSort,
-        nowIso,
-        projectKeys,
-        resolveWorkspaceTitle,
-        rowOrder,
-        query,
-        excludedThreadIds: showNeedsYou ? needsYouThreadIds : undefined,
-      }),
-    [
-      layout,
-      memberships,
-      threads,
-      threadSort,
-      nowIso,
-      projectKeys,
-      resolveWorkspaceTitle,
-      rowOrder,
-      query,
-      showNeedsYou,
-      needsYouThreadIds,
-    ],
-  );
+  const everything = buildSidebarWorkspaceSections({
+    layout,
+    memberships,
+    threads,
+    threadSort,
+    nowIso,
+    projectKeys,
+    resolveWorkspaceTitle,
+    rowOrder,
+    query: "",
+    excludedThreadIds: undefined,
+  });
+  const { sections, hiddenSections } = buildSidebarWorkspaceSections({
+    layout,
+    memberships,
+    threads,
+    threadSort,
+    nowIso,
+    projectKeys,
+    resolveWorkspaceTitle,
+    rowOrder,
+    query,
+    excludedThreadIds: showNeedsYou ? needsYouThreadIds : undefined,
+  });
 
-  const workspaceNames = useMemo(
-    () =>
-      new Map(
-        [...everything.sections, ...everything.hiddenSections].map((section) => [
-          section.workspaceId,
-          section.name,
-        ]),
-      ),
-    [everything],
+  const workspaceNames = new Map(
+    [...everything.sections, ...everything.hiddenSections].map((section) => [
+      section.workspaceId,
+      section.name,
+    ]),
   );
-  const railTargets = useMemo(
-    () =>
-      everything.sections.flatMap((section) =>
-        section.threads.map((thread) => ({
-          workspaceId: section.workspaceId,
-          environmentId: thread.environmentId,
-          projectId: thread.projectId,
-          threadId: thread.id,
-        })),
-      ),
-    [everything],
+  const railTargets = everything.sections.flatMap((section) =>
+    section.threads.map((thread) => ({
+      workspaceId: section.workspaceId,
+      environmentId: thread.environmentId,
+      projectId: thread.projectId,
+      threadId: thread.id,
+    })),
   );
-  const orderedThreadKeys = useMemo(
-    () =>
-      railTargets.map((target) =>
-        scopedThreadKey(scopeThreadRef(target.environmentId, target.threadId as never)),
-      ),
-    [railTargets],
+  const orderedThreadKeys = railTargets.map((target) =>
+    scopedThreadKey(scopeThreadRef(target.environmentId, target.threadId as never)),
   );
   // The first nine rows carry their Mod+1..9 label while the modifier is held.
   const jumpHintsVisible = useHeldShortcutModifiers(
@@ -663,10 +601,9 @@ export function ThreadSidebar({
   };
 
   // Hidden workspaces still answer Ctrl .: their threads keep their place.
-  const allCards = useMemo(
-    () =>
-      attentionCardsForWorkspaces([...everything.sections, ...everything.hiddenSections], nowIso),
-    [everything, nowIso],
+  const allCards = attentionCardsForWorkspaces(
+    [...everything.sections, ...everything.hiddenSections],
+    nowIso,
   );
 
   const removeFromSelection = (threadsToRemove: ReadonlyArray<EnvironmentThreadShell>) => {
@@ -959,14 +896,8 @@ export function ThreadSidebar({
     };
   };
 
-  const shelves = useMemo(
-    () => partitionShelfThreads(threads, projectKeys, nowIso),
-    [threads, projectKeys, nowIso],
-  );
-  const runningSubagentsByThread = useMemo(
-    () => runningSubagentsByParentThread(threads, nowIso),
-    [threads, nowIso],
-  );
+  const shelves = partitionShelfThreads(threads, projectKeys, nowIso);
+  const runningSubagentsByThread = runningSubagentsByParentThread(threads, nowIso);
 
   const searchMatchThreads = sections.flatMap((section) => section.threads);
 
@@ -1739,7 +1670,7 @@ export function SidebarNeedsYouSection({
                 onOpen={
                   entry.group === "back"
                     ? () => onOpenThread(thread)
-                    : () => setOpenThreadKey(open ? null : key)
+                    : () => setOpenThreadKey((current) => (current === key ? null : key))
                 }
                 onOpenThread={() => onOpenThread(thread)}
                 onSelect={(input) => onSelectThread(thread, input)}
@@ -2288,23 +2219,6 @@ function sameSubagentCounts(
   if (previous.size !== next.size) return false;
   for (const [key, count] of next) if (previous.get(key) !== count) return false;
   return true;
-}
-
-function sameProjectTitles(
-  previous: ReadonlyMap<string, string>,
-  next: ReadonlyMap<string, string>,
-): boolean {
-  if (previous === next) return true;
-  if (previous.size !== next.size) return false;
-  for (const [key, title] of next) if (previous.get(key) !== title) return false;
-  return true;
-}
-
-function sameStringSet(previous: ReadonlySet<string>, next: ReadonlySet<string>): boolean {
-  return (
-    previous === next ||
-    (previous.size === next.size && [...next].every((key) => previous.has(key)))
-  );
 }
 
 /**
