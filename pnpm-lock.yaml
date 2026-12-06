@@ -234,8 +234,8 @@ catalogs:
       specifier: npm:@tsc-rs/typescript@0.8.0
       version: 0.8.0
     undici:
-      specifier: 8.12.4
-      version: 8.12.4
+      specifier: 8.14.1
+      version: 8.14.1
     unified:
       specifier: 11.0.5
       version: 11.0.5
@@ -309,7 +309,7 @@ overrides:
   lightningcss: 1.33.0
   tailwindcss: 4.3.3
   '@types/ws@^8': 8.18.2
-  undici@^8: 8.12.4
+  undici@^8: 8.14.1
   ws@^8: 8.23.1
   vite: npm:@voidzero-dev/vite-plus-core@1.4.0
   vite-plus: 1.4.0
@@ -558,7 +558,7 @@ importers:
         version: 0.4.1
       undici:
         specifier: 'catalog:'
-        version: 8.12.4
+        version: 8.14.1
       yaml:
         specifier: ^2.9.0
         version: 2.9.0
@@ -8598,8 +8598,8 @@ packages:
     resolution: {integrity: sha512-03KrMbjIFDWQR5RNPrSw3bd1r12JpyFQl9/yxjUbJtqkjmllqC5lFjZh6ujeuJCKr8EOQvRW872Oy/az+nLYxg==}
     engines: {node: '>=20.18.1'}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unicode-canonical-property-names-ecmascript@2.0.1:
@@ -9761,7 +9761,7 @@ snapshots:
       '@effect/platform-node-shared': 4.1.2(bufferutil@4.1.0)(effect@4.1.2)(utf-8-validate@6.0.6)
       effect: 4.1.2
       redis: 6.2.1
-      undici: 8.12.4
+      undici: 8.14.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -13769,7 +13769,7 @@ snapshots:
       parse5: 8.0.1
       saxes: 6.0.0
       tough-cookie: 6.0.2
-      undici: 8.12.4
+      undici: 8.14.1
       w3c-xmlserializer: 5.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
@@ -16227,7 +16227,7 @@ snapshots:
   undici@7.30.1:
     optional: true
 
-  undici@8.12.4: {}
+  undici@8.14.1: {}
 
   unicode-canonical-property-names-ecmascript@2.0.1:
     optional: true
