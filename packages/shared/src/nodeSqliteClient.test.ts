@@ -10,6 +10,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Stream from "effect/Stream";
@@ -515,4 +516,192 @@ it.effect.each([
         masked ? [[1], [2]] : [[2]],
       );
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
+);
+
+const withProductionShapedClient = <A, E>(
+  use: (sql: SqlClient.SqlClient) => Effect.Effect<A, E, SqlClient.SqlClient>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "houston-sqlite-writers-" });
+    const filename = path.join(directory, "state.sqlite");
+    return yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* sql`CREATE TABLE events(id INTEGER PRIMARY KEY, writer INTEGER NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL)`;
+      yield* sql`CREATE TABLE projection(writer INTEGER PRIMARY KEY, body TEXT NOT NULL, appended INTEGER NOT NULL)`;
+      return yield* use(sql);
+    }).pipe(
+      Effect.provide(SqliteClient.layer({ filename, readerWorker: true, checkpointWorker: true })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+// About what a provider snapshot costs: a large body written twice and a few small reads.
+const snapshotBody = "x".repeat(100_000);
+const appendSnapshot = (sql: SqlClient.SqlClient, writer: number, sequence: number) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`INSERT INTO events(writer, sequence, body) VALUES (${writer}, ${sequence}, ${snapshotBody})`;
+      yield* sql`INSERT INTO projection(writer, body, appended) VALUES (${writer}, ${snapshotBody}, 1)
+        ON CONFLICT(writer) DO UPDATE SET body = excluded.body, appended = appended + 1`;
+      for (let read = 0; read < 4; read++) {
+        yield* sql`SELECT appended FROM projection WHERE writer = ${writer}`;
+      }
+    }),
+  );
+
+it.effect("lets the event loop turn while writer fibers hand the lock to each other", () =>
+  withProductionShapedClient((sql) =>
+    Effect.gen(function* () {
+      // Counts commits between two turns of the loop: the number does not depend on the clock, and
+      // without the turn the scheduler let 174 transactions run in one go.
+      let committed = 0;
+      let committedAtLastTurn = 0;
+      let mostBetweenTurns = 0;
+      let turns = 0;
+      let measuring = true;
+      const turn = () => {
+        if (!measuring) return;
+        turns++;
+        mostBetweenTurns = Math.max(mostBetweenTurns, committed - committedAtLastTurn);
+        committedAtLastTurn = committed;
+        setImmediate(turn);
+      };
+      setImmediate(turn);
+
+      yield* Effect.forEach(
+        [0, 1, 2, 3],
+        (writer) =>
+          Effect.forEach(
+            Array.from({ length: 100 }, (_, sequence) => sequence),
+            (sequence) =>
+              appendSnapshot(sql, writer, sequence).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    committed++;
+                  }),
+                ),
+              ),
+            { discard: true },
+          ),
+        { concurrency: 4, discard: true },
+      );
+      measuring = false;
+      mostBetweenTurns = Math.max(mostBetweenTurns, committed - committedAtLastTurn);
+
+      assert.equal(committed, 400);
+      assert.isAbove(turns, 0);
+      assert.isAtMost(mostBetweenTurns, 40);
+    }),
+  ),
+);
+
+it.effect("commits queued write transactions in the order they asked", () =>
+  withProductionShapedClient((sql) =>
+    Effect.gen(function* () {
+      const fibers: Array<Fiber.Fiber<void, SqlError>> = [];
+      for (let sequence = 0; sequence < 40; sequence++) {
+        fibers.push(
+          yield* Effect.forkChild(appendSnapshot(sql, 0, sequence), { startImmediately: true }),
+        );
+      }
+      yield* Fiber.joinAll(fibers);
+
+      const rows = yield* sql<{
+        readonly sequence: number;
+      }>`SELECT sequence FROM events ORDER BY id`;
+      assert.deepEqual(
+        rows.map((row) => row.sequence),
+        Array.from({ length: 40 }, (_, sequence) => sequence),
+      );
+    }),
+  ),
+);
+
+// Parks the loop turn a contended writer takes before its transaction, so a test can act while the
+// writer holds the permit and has not begun. The callback is recognised by the name it updates.
+const holdWriterTurns = Effect.acquireRelease(
+  Effect.sync(() => {
+    const realSetImmediate: (callback: () => void, ...args: Array<unknown>) => NodeJS.Immediate =
+      globalThis.setImmediate;
+    const parked: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "setImmediate").mockImplementation(((
+      callback: () => void,
+      ...args: Array<unknown>
+    ) => {
+      if (!String(callback).includes("lastWriterTurnAt")) {
+        return realSetImmediate(callback, ...args);
+      }
+      parked.push(callback);
+      return realSetImmediate(() => {});
+    }) as typeof setImmediate);
+    return { parked, spy };
+  }),
+  ({ spy }) => Effect.sync(() => spy.mockRestore()),
+);
+
+it.effect.each([{ masked: false }, { masked: true }])(
+  "keeps the caller's interruption policy while a writer takes its loop turn (masked=$masked)",
+  ({ masked }) =>
+    withProductionShapedClient((sql) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { parked } = yield* holdWriterTurns;
+          const held = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const holder = yield* Effect.forkChild(
+            sql.withTransaction(
+              Effect.sync(() => {
+                // The turn is due once ten milliseconds have passed without one.
+                // oxlint-disable-next-line houston/no-wall-clock-in-tests -- the writer's turn is due by wall time, so the holder must spend it
+                const until = performance.now() + 15;
+                // oxlint-disable-next-line houston/no-wall-clock-in-tests -- same
+                while (performance.now() < until);
+              }).pipe(
+                Effect.andThen(Deferred.succeed(held, undefined)),
+                Effect.andThen(Deferred.await(release)),
+              ),
+            ),
+            { startImmediately: true },
+          );
+          yield* Deferred.await(held);
+          const bodiesRun: Array<number> = [];
+          const append = (writer: number) =>
+            sql
+              .withTransaction(
+                Effect.sync(() => {
+                  bodiesRun.push(writer);
+                }),
+              )
+              .pipe(Effect.as(writer));
+          const first = yield* Effect.forkChild(
+            masked ? Effect.uninterruptible(append(1)) : append(1),
+            {
+              startImmediately: true,
+            },
+          );
+          const second = yield* Effect.forkChild(append(2), { startImmediately: true });
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(holder);
+          for (let turn = 0; turn < 50 && parked.length === 0; turn++) yield* eventLoopTurn;
+          // The first waiter holds the permit and waits for its turn; the second is still queued.
+          assert.equal(parked.length, 1);
+          assert.deepEqual(bodiesRun, []);
+
+          const interrupted = yield* Effect.forkChild(Fiber.interrupt(first), {
+            startImmediately: true,
+          });
+          yield* eventLoopTurn;
+          assert.equal(interrupted.pollUnsafe() !== undefined, !masked);
+          // A cut writer never begins and hands the permit on; a masked one is still parked.
+          assert.deepEqual(bodiesRun, masked ? [] : [2]);
+          if (masked) parked[0]!();
+          yield* Fiber.join(interrupted);
+          assert.equal(yield* Fiber.join(second), 2);
+          assert.deepEqual(bodiesRun, masked ? [1, 2] : [2]);
+          yield* sql.withTransaction(sql`SELECT 1`);
+        }),
+      ),
+    ),
 );

@@ -1227,6 +1227,24 @@ const make = Effect.fn("makeWithDatabase")(function* (
             ),
       );
     });
+  // Fibers passing the writer permit along can run for about a second without a loop turn. A
+  // writer that finds others queued takes one at most every 10 ms, after taking the permit and
+  // before BEGIN, so commit order stays the queue's order.
+  const WRITER_TURN_INTERVAL_MS = 10;
+  let writerWaiters = 0;
+  let lastWriterTurnAt = performance.now();
+  const turnIfWriterContended = Effect.suspend(() => {
+    if (writerWaiters === 0 || performance.now() - lastWriterTurnAt < WRITER_TURN_INTERVAL_MS) {
+      return Effect.void;
+    }
+    return Effect.callback<void>((resume) => {
+      const immediate = setImmediate(() => {
+        lastWriterTurnAt = performance.now();
+        resume(Effect.void);
+      });
+      return Effect.sync(() => clearImmediate(immediate));
+    });
+  });
   const claimedUntilScopeCloses = (release: Effect.Effect<void>) =>
     Effect.withFiber((fiber) =>
       Scope.addFinalizer(Context.getUnsafe(fiber.context, Scope.Scope), release),
@@ -1241,7 +1259,20 @@ const make = Effect.fn("makeWithDatabase")(function* (
         const pending = fiber.getRef(TransactionAcquire);
         const ownerAtWaitStart = target.name === "writer" ? activeWriter : undefined;
         const owner = target.name === "writer" ? connectionOwner(fiber) : undefined;
-        const acquire = Effect.tap((pending?.restore ?? restore)(target.lock.take(1)), () => {
+        const callerRestore = pending?.restore ?? restore;
+        const take =
+          target.name === "writer"
+            ? Effect.suspend(() => {
+                writerWaiters++;
+                return Effect.ensuring(
+                  callerRestore(target.lock.take(1)),
+                  Effect.sync(() => {
+                    writerWaiters--;
+                  }),
+                );
+              })
+            : callerRestore(target.lock.take(1));
+        const acquire = Effect.tap(take, () => {
           if (target.name === "writer") activeWriter = owner;
           if (pending !== undefined) {
             pending.acquired = acquired(target, clock, start);
@@ -1254,9 +1285,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
             }).pipe(Effect.andThen(target.lock.release(1))),
           );
         });
+        // A scheduler yield after taking the permit must not precede its release finalizer.
+        const permitHeld = Effect.provideService(acquire, Scheduler.PreventSchedulerYield, true);
         return Effect.as(
-          // A scheduler yield after taking the permit must not precede its release finalizer.
-          Effect.provideService(acquire, Scheduler.PreventSchedulerYield, true),
+          target.name === "writer"
+            ? Effect.andThen(permitHeld, callerRestore(turnIfWriterContended))
+            : permitHeld,
           target.connection,
         );
       }),
