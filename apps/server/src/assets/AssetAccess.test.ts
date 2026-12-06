@@ -1461,6 +1461,25 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("answers a favicon request for a removed project root with the fallback", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parent = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "houston-asset-favicon-removed-",
+      });
+      const root = path.join(parent, "removed-worktree");
+      const result = yield* issueAssetUrl({ resource: { _tag: "project-favicon", cwd: root } });
+      expect(result.relativeUrl).toContain(PROJECT_FAVICON_FALLBACK_MARKER);
+      expect(result.sourcePath).toBeUndefined();
+      const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separatorIndex = suffix.indexOf("/");
+      expect(
+        yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
+      ).toBeNull();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("ignores a client favicon path hint", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

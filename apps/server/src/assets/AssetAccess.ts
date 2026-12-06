@@ -692,7 +692,13 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       break;
     }
     case "project-favicon": {
-      const workspaceRoot = yield* workspacePaths.normalizeWorkspaceRoot(input.resource.cwd).pipe(
+      const normalizedRoot = yield* workspacePaths.normalizeWorkspaceRoot(input.resource.cwd).pipe(
+        Effect.asSome,
+        // A removed project has no icon; the fallback marker is the answer, not a failed request.
+        Effect.catchIf(
+          Schema.is(WorkspacePaths.WorkspaceRootNotExistsError),
+          () => Effect.succeedNone,
+        ),
         Effect.mapError(
           (cause) =>
             new AssetWorkspaceRootNormalizationError({
@@ -701,6 +707,18 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             }),
         ),
       );
+      if (Option.isNone(normalizedRoot)) {
+        claims = {
+          version: 1,
+          kind: "project-favicon",
+          workspaceRoot: input.resource.cwd,
+          relativePath: null,
+          expiresAt,
+        };
+        fileName = PROJECT_FAVICON_FALLBACK_MARKER;
+        break;
+      }
+      const workspaceRoot = normalizedRoot.value;
       const faviconResolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
       // A lookup in a half-cloned checkout would cache a miss that outlives the clone.
       // Once it lands, a miss cached before (by enrichment) is stale too.
