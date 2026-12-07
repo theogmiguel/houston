@@ -78,7 +78,11 @@ function isNonRetryableProviderTurnControlFailure(effectType: string, errorText:
 export interface OrchestrationEffectExecutorV2Shape {
   readonly execute: (
     effect: EffectOutbox.OrchestrationEffectV2,
-    options?: { readonly willRetry: boolean },
+    options?: {
+      readonly willRetry: boolean;
+      /** Start attempts made, not counting retries that only re-save a given-up start. */
+      readonly startAttempts?: number;
+    },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
 }
 
@@ -131,6 +135,7 @@ export const layerExecutor: Layer.Layer<
         readonly effect: EffectOutbox.OrchestrationEffectV2;
         readonly runId: RunId;
         readonly willRetry: boolean;
+        readonly startAttempts: number;
         readonly beforeEnd?: (startCause: unknown) => Effect.Effect<void, unknown>;
       }) =>
       (execution: Effect.Effect<void, OrchestrationEffectExecutionError>) =>
@@ -146,7 +151,7 @@ export const layerExecutor: Layer.Layer<
               const end = providerTurnStart.failStartingRun({
                 threadId: effect.threadId,
                 runId,
-                attempts: effect.attemptCount,
+                attempts: input.startAttempts,
                 cause: startCause,
               });
               // Cleanup reports its own failure and never replaces the start's, unless interrupted.
@@ -192,6 +197,7 @@ export const layerExecutor: Layer.Layer<
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
+        const startAttempts = options?.startAttempts ?? effect.attemptCount;
         switch (effect.request.type) {
           case "provider-runtime.continue": {
             const sourceRunId = effect.request.sourceRunId;
@@ -264,7 +270,7 @@ export const layerExecutor: Layer.Layer<
                     cause,
                   }),
               ),
-              endGivenUpRun({ effect, runId, willRetry }),
+              endGivenUpRun({ effect, runId, willRetry, startAttempts }),
             );
           }
           case "provider-turn.interrupt": {
@@ -551,6 +557,7 @@ export const layerExecutor: Layer.Layer<
                   effect,
                   runId: effect.request.runId,
                   willRetry,
+                  startAttempts,
                   // A failed run has no Stop, so a turn the restart could not stop would keep
                   // running, and the provider would refuse every later one.
                   beforeEnd: (startCause) =>
@@ -1067,7 +1074,10 @@ export const layerWithOptions = (
           if (cancelledBeforeExecution) return true;
 
           const execution = executor
-            .execute(effect, { willRetry: effect.attemptCount < maxAttempts })
+            .execute(effect, {
+              willRetry: effect.attemptCount < maxAttempts,
+              startAttempts: Math.min(effect.attemptCount, maxAttempts),
+            })
             .pipe(
               boundExecution(effect),
               Effect.as("executed" as const),

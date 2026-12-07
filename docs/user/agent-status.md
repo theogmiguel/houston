@@ -65,7 +65,8 @@ already running is cancelled; send it again to compact.
 
 A turn Houston cannot start fails with the reason, and the thread takes your next message.
 Messages queued behind it wait, as after any failed turn. When you replace a running turn and
-the provider never stops it, Houston also closes the thread's provider session.
+the provider never stops it, Houston also closes the thread's provider session, unless that
+session also serves other threads.
 
 **Settings ▸ Threads** sets whether a hold and a resume follow usage limits: **Hold until
 limits reset** parks a limited thread, and **Resume after usage limits** continues it when
