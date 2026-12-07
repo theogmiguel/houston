@@ -73,9 +73,10 @@ servers, commands and subagents. It is read-only; install plugins with the agent
 
 ## Which agents get what
 
-Claude, Codex, Cursor, OpenCode, Grok, Kiro and Antigravity get command servers. URL servers
-reach every one of those except Antigravity, which does not announce URL server support and only
-takes command servers. Muse and Pi do not get MCP servers. The add dialog names the agents for the transport you choose.
+Claude, Codex, Cursor, OpenCode, Grok, Kiro and Antigravity get command servers. URL servers,
+including the ones Houston signs in to, reach all of them too, except Antigravity before 1.5.22,
+which gets only command servers; update Antigravity to get URL servers there. Muse and Pi do not
+get MCP servers. The add dialog names the agents for the transport you choose.
 
 ## From the composer
 
