@@ -15,9 +15,17 @@ import * as HoustonSecrets from "../secrets/HoustonSecrets.ts";
 import * as InferenceImageVerdicts from "./InferenceImageVerdicts.ts";
 import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
 
-// A string is a 200 text body, `{ statusCode }` an empty error, anything else a JSON body.
+// A string is a 200 text body, `{ statusCode }` an error with an empty, `text` or `json` body,
+// anything else a 200 JSON body.
 type Route = unknown;
 type Routes = Readonly<Record<string, Route>>;
+
+type ErrorRoute = { statusCode: number; text?: string; json?: unknown };
+
+const errorResponse = ({ statusCode, text, json }: ErrorRoute) =>
+  json === undefined
+    ? new Response(text ?? "", { status: statusCode })
+    : Response.json(json, { status: statusCode });
 
 const rtx = InferenceServerId.make("rtx");
 const HOST = "http://rtx.test:8888";
@@ -47,7 +55,7 @@ const layerFakeHttp = (routes: Routes, seen: Array<{ url: string; auth: string |
             : typeof route === "string"
               ? new Response(route, { status: 200 })
               : typeof route === "object" && route !== null && "statusCode" in route
-                ? new Response("", { status: (route as { statusCode: number }).statusCode })
+                ? errorResponse(route as ErrorRoute)
                 : Response.json(route);
         return Effect.succeed(HttpClientResponse.fromWeb(request, response));
       }),
@@ -283,6 +291,49 @@ describe("InferenceServerRegistry probes", () => {
         },
       });
       expect(snapshot?.models).toEqual([{ id: "routed", servedContextWindow: 131072 }]);
+    }),
+  );
+
+  it.effect("counts a llama-swap route that refuses a request naming no model as served", () =>
+    Effect.gen(function* () {
+      // llama-swap routes by the body's model id: a served route refuses an empty body with a
+      // 404 in its own error envelope, a missing one with the mux's plain-text 404.
+      const noModel = {
+        statusCode: 404,
+        json: {
+          src: "llama-swap",
+          error: {
+            message: "no model id could be identified",
+            type: "invalid_request_error",
+            param: null,
+            code: "not_found",
+          },
+        },
+      };
+      const snapshot = yield* probe({
+        [`${HOST}/v1/models`]: {
+          object: "list",
+          data: [{ id: "qwen4-35b-a3b", object: "model", owned_by: "llama-swap" }],
+        },
+        [`${HOST}/v1/chat/completions`]: noModel,
+        [`${HOST}/v1/completions`]: noModel,
+        [`${HOST}/v1/responses`]: noModel,
+        [`${HOST}/v1/messages`]: { statusCode: 404, text: "404 page not found\n" },
+      });
+      expect(snapshot?.apiProtocols).toEqual(["chat-completions", "completions", "responses"]);
+    }),
+  );
+
+  it.effect("does not count another server's JSON 404 as a served route", () =>
+    Effect.gen(function* () {
+      const snapshot = yield* probe({
+        [`${HOST}/v1/models`]: { data: [{ id: "m", owned_by: "llamacpp" }] },
+        [`${HOST}/v1/chat/completions`]: {
+          statusCode: 404,
+          json: { error: { code: 404, message: "File Not Found", type: "not_found_error" } },
+        },
+      });
+      expect(snapshot?.apiProtocols).toBeUndefined();
     }),
   );
 

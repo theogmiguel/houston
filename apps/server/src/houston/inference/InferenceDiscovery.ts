@@ -16,12 +16,17 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
 
 import { parseProcNetTcp } from "../../preview/PortScanner.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as InferenceServerRegistry from "./InferenceServerRegistry.ts";
-import { PROTOCOL_PATHS, parseBaseUrl, readModelList } from "./InferenceServerRegistry.ts";
+import {
+  PROTOCOL_PATHS,
+  parseBaseUrl,
+  readModelList,
+  routeServed,
+} from "./InferenceServerRegistry.ts";
 
 export class InferenceDiscovery extends Context.Service<
   InferenceDiscovery,
@@ -199,42 +204,47 @@ export const make = Effect.gen(function* () {
 
   // Untraced: one per candidate port; the discover span covers them. Reading stops at the cap,
   // so an unrelated service answering with a large body cannot fill memory.
+  const boundedBody = (response: HttpClientResponse.HttpClientResponse) => {
+    let read = 0;
+    return response.stream.pipe(
+      Stream.takeWhile((chunk) => {
+        read += chunk.length;
+        return read <= MAX_BODY_BYTES;
+      }),
+      Stream.decodeText(),
+      Stream.mkString,
+      Effect.map((body) => (read > MAX_BODY_BYTES ? undefined : body)),
+    );
+  };
+
   const get = Effect.fnUntraced(function* (url: string) {
     return yield* client.execute(HttpClientRequest.get(url)).pipe(
-      Effect.flatMap((response) => {
-        let read = 0;
-        return response.stream.pipe(
-          Stream.takeWhile((chunk) => {
-            read += chunk.length;
-            return read <= MAX_BODY_BYTES;
-          }),
-          Stream.decodeText(),
-          Stream.mkString,
+      Effect.flatMap((response) =>
+        boundedBody(response).pipe(
           Effect.map((body) => ({
             status: response.status,
             challenge: response.headers["www-authenticate"] !== undefined,
-            body: read > MAX_BODY_BYTES ? undefined : body,
+            body,
           })),
-        );
-      }),
+        ),
+      ),
       Effect.timeoutOption(PROBE_TIMEOUT),
       Effect.map(Option.getOrUndefined),
       Effect.orElseSucceed(() => undefined),
     );
   });
 
-  // An empty POST costs no generation: a served route rejects it as invalid.
+  // An empty POST costs no generation; `routeServed` reads the answer.
   const served = Effect.fnUntraced(function* (url: string) {
     return yield* client
       .execute(
         HttpClientRequest.post(url).pipe(HttpClientRequest.bodyText("{}", "application/json")),
       )
       .pipe(
-        Effect.map(
-          (response) =>
-            response.status === 400 ||
-            response.status === 422 ||
-            (response.status >= 200 && response.status < 300),
+        Effect.flatMap((response) =>
+          response.status === 404
+            ? boundedBody(response).pipe(Effect.map((body) => routeServed(404, body)))
+            : Effect.succeed(routeServed(response.status, undefined)),
         ),
         Effect.timeoutOption(PROBE_TIMEOUT),
         Effect.map((result) => Option.getOrElse(result, () => false)),

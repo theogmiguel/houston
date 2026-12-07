@@ -3507,7 +3507,7 @@
     {
       "origin": "npm",
       "name": "electron",
-      "version": "44.10.1",
+      "version": "44.12.1",
       "license": "MIT",
       "repository": "https://github.com/electron/electron",
       "textIds": [

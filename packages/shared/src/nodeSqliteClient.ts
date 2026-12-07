@@ -27,6 +27,8 @@ import type { Borrower, Connection } from "effect/sql/SqlConnection";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
+import { keepSlowest, noteStatement, type StatementOwner } from "./sqliteStatementTimings.ts";
+
 const ENDS_READ_TRANSACTION_PATTERN = /^\s*ROLLBACK\b|^\s*COMMIT\b/i;
 const BEGIN_STATEMENT = /^\s*BEGIN\b/i;
 
@@ -73,16 +75,37 @@ interface ConnectionOwner {
   readonly spanId?: string;
 }
 
+// The client's own spans: statements, the transaction, and its controls (named by operation alone
+// because Houston's layer sets no `db.namespace`).
+const SQLITE_CLIENT_SPANS: ReadonlySet<string> = new Set([
+  "sqlite",
+  "sql.transaction",
+  "BEGIN",
+  "COMMIT",
+  "ROLLBACK",
+  "SAVEPOINT",
+  "RELEASE SAVEPOINT",
+  "ROLLBACK TO SAVEPOINT",
+]);
+
 const connectionOwner = (fiber: Fiber.Fiber<unknown, unknown>): ConnectionOwner => {
   const current = Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
   if (current?._tag !== "Span") return { fiberId: fiber.id, name: "untraced" };
   let span: Tracer.Span = current;
-  while (span.name === "sqlite" || span.name === "sql.transaction") {
+  while (SQLITE_CLIENT_SPANS.has(span.name)) {
     const parent: Tracer.AnySpan | undefined = Option.getOrUndefined(span.parent);
     if (parent?._tag !== "Span") break;
     span = parent;
   }
   return { fiberId: fiber.id, name: span.name, traceId: span.traceId, spanId: span.spanId };
+};
+
+// The application span a statement ran under, if it ran under one.
+const statementOwner = (fiber: Fiber.Fiber<unknown, unknown>): StatementOwner | undefined => {
+  const { name, traceId, spanId } = connectionOwner(fiber);
+  return spanId === undefined || SQLITE_CLIENT_SPANS.has(name)
+    ? undefined
+    : { name, ...(traceId === undefined ? {} : { traceId }), spanId };
 };
 
 const annotateAcquired = (
@@ -1015,6 +1038,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
         const execute = () => {
           let arrays = false;
           let result: Exit.Exit<ReadonlyArray<unknown>, SqlError>;
+          const startedAt = performance.now();
           try {
             const value = withClassification(classification, () => {
               statement.setReadBigInts(Boolean(Context.get(fiber.context, Client.SafeIntegers)));
@@ -1041,6 +1065,10 @@ const make = Effect.fn("makeWithDatabase")(function* (
           } finally {
             // OR FAIL may have committed earlier rows even when execution throws.
             if (classification?.check) checkpoint?.check();
+          }
+          const durationMs = performance.now() - startedAt;
+          if (noteStatement(durationMs)) {
+            keepSlowest(statement.sourceSQL, durationMs, statementOwner(fiber));
           }
           if (arrays) {
             try {
@@ -1227,6 +1255,24 @@ const make = Effect.fn("makeWithDatabase")(function* (
             ),
       );
     });
+  // Fibers passing the writer permit along can run for about a second without a loop turn. A
+  // writer that finds others queued takes one at most every 10 ms, after taking the permit and
+  // before BEGIN, so commit order stays the queue's order.
+  const WRITER_TURN_INTERVAL_MS = 10;
+  let writerWaiters = 0;
+  let lastWriterTurnAt = performance.now();
+  const turnIfWriterContended = Effect.suspend(() => {
+    if (writerWaiters === 0 || performance.now() - lastWriterTurnAt < WRITER_TURN_INTERVAL_MS) {
+      return Effect.void;
+    }
+    return Effect.callback<void>((resume) => {
+      const immediate = setImmediate(() => {
+        lastWriterTurnAt = performance.now();
+        resume(Effect.void);
+      });
+      return Effect.sync(() => clearImmediate(immediate));
+    });
+  });
   const claimedUntilScopeCloses = (release: Effect.Effect<void>) =>
     Effect.withFiber((fiber) =>
       Scope.addFinalizer(Context.getUnsafe(fiber.context, Scope.Scope), release),
@@ -1241,7 +1287,20 @@ const make = Effect.fn("makeWithDatabase")(function* (
         const pending = fiber.getRef(TransactionAcquire);
         const ownerAtWaitStart = target.name === "writer" ? activeWriter : undefined;
         const owner = target.name === "writer" ? connectionOwner(fiber) : undefined;
-        const acquire = Effect.tap((pending?.restore ?? restore)(target.lock.take(1)), () => {
+        const callerRestore = pending?.restore ?? restore;
+        const take =
+          target.name === "writer"
+            ? Effect.suspend(() => {
+                writerWaiters++;
+                return Effect.ensuring(
+                  callerRestore(target.lock.take(1)),
+                  Effect.sync(() => {
+                    writerWaiters--;
+                  }),
+                );
+              })
+            : callerRestore(target.lock.take(1));
+        const acquire = Effect.tap(take, () => {
           if (target.name === "writer") activeWriter = owner;
           if (pending !== undefined) {
             pending.acquired = acquired(target, clock, start);
@@ -1254,9 +1313,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
             }).pipe(Effect.andThen(target.lock.release(1))),
           );
         });
+        // A scheduler yield after taking the permit must not precede its release finalizer.
+        const permitHeld = Effect.provideService(acquire, Scheduler.PreventSchedulerYield, true);
         return Effect.as(
-          // A scheduler yield after taking the permit must not precede its release finalizer.
-          Effect.provideService(acquire, Scheduler.PreventSchedulerYield, true),
+          target.name === "writer"
+            ? Effect.andThen(permitHeld, callerRestore(turnIfWriterContended))
+            : permitHeld,
           target.connection,
         );
       }),

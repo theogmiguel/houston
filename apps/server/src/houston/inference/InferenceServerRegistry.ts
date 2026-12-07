@@ -325,6 +325,22 @@ export function readPromptCache(
   };
 }
 
+/**
+ * Whether a route answered an empty POST the way a served one does: rejected as invalid (400/422)
+ * or accepted. llama-swap routes by the body's model id, so its served routes answer 404 in its own
+ * error envelope, while a missing route gets the mux's plain-text 404.
+ */
+export function routeServed(status: number, body: string | undefined): boolean {
+  if (status === 400 || status === 422 || (status >= 200 && status < 300)) return true;
+  if (status !== 404 || body === undefined) return false;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return isRecord(parsed) && parsed.src === "llama-swap" && isRecord(parsed.error);
+  } catch {
+    return false;
+  }
+}
+
 export const PROTOCOL_PATHS: ReadonlyArray<readonly [InferenceApiProtocol, string]> = [
   ["chat-completions", "chat/completions"],
   ["completions", "completions"],
@@ -387,10 +403,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /**
-   * An empty POST costs no generation: a served route rejects it as invalid (400/422), a missing
-   * one answers 404/405. Anything else proves nothing either way.
-   */
+  /** An empty POST costs no generation; `routeServed` reads the answer. */
   const protocolServed = Effect.fn("InferenceServerRegistry.protocolServed")(function* (
     url: string,
     apiKey: string,
@@ -400,11 +413,10 @@ export const make = Effect.gen(function* () {
       apiKey === "" ? (request) => request : HttpClientRequest.bearerToken(apiKey),
     );
     return yield* client.execute(request).pipe(
-      Effect.map(
-        (response) =>
-          response.status === 400 ||
-          response.status === 422 ||
-          (response.status >= 200 && response.status < 300),
+      Effect.flatMap((response) =>
+        response.status === 404
+          ? readBoundedBody(response).pipe(Effect.map((body) => routeServed(404, body)))
+          : Effect.succeed(routeServed(response.status, undefined)),
       ),
       Effect.timeoutOption(ENRICHMENT_TIMEOUT),
       Effect.map((result) => result._tag === "Some" && result.value),
