@@ -411,6 +411,10 @@
       "types": "./src/nodeSqliteClient.ts",
       "import": "./src/nodeSqliteClient.ts"
     },
+    "./sqliteStatementTimings": {
+      "types": "./src/sqliteStatementTimings.ts",
+      "import": "./src/sqliteStatementTimings.ts"
+    },
     "./orchestrationV2BoundedSnapshot": {
       "types": "./src/orchestrationV2BoundedSnapshot.ts",
       "import": "./src/orchestrationV2BoundedSnapshot.ts"
