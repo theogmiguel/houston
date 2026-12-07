@@ -1,5 +1,6 @@
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { RUNNING_INK_CLS } from "../ui/work-log-recipes";
+import { Text } from "../ui/text";
 import { AgentElapsed } from "./AgentElapsed";
 import {
   projectedSubagentsToRuntime,
@@ -534,9 +535,9 @@ function SubagentTimelineLink(props: {
       />
       <span className="min-w-0 flex-1 truncate text-headline text-foreground">{props.title}</span>
       {workflowAgents === null ? null : (
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+        <Text variant="caption" tone="muted" tabular className="shrink-0">
           {workflowAgents}
-        </span>
+        </Text>
       )}
       <SubagentModelLabel
         environmentId={props.parentRef.environmentId}
