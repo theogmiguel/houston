@@ -1,4 +1,5 @@
 import { HoustonLayoutWorkspaceRecord } from "@houston-app/contracts/houston/layoutWorkspaces";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -1559,6 +1560,11 @@ export const runHoustonMigrations = Effect.fn("runHoustonMigrations")(function* 
     .filter(([id]) => !recorded.has(id))
     .toSorted(([left], [right]) => left - right);
   for (const [id, name, migration] of pending) {
+    // An index build on a large database can take seconds at start, so say what is running.
+    yield* Effect.log("Running Houston migration").pipe(
+      Effect.annotateLogs({ migration: `${id}_${name}` }),
+    );
+    const startedAt = yield* Clock.currentTimeMillis;
     const applied = yield* sql.withTransaction(
       Effect.gen(function* () {
         // A second server that recorded this id first wins; this one skips it.
@@ -1581,7 +1587,13 @@ export const runHoustonMigrations = Effect.fn("runHoustonMigrations")(function* 
         return true;
       }),
     );
-    if (applied) executed.push([id, name] as const);
+    if (applied) {
+      executed.push([id, name] as const);
+      const durationMs = (yield* Clock.currentTimeMillis) - startedAt;
+      yield* Effect.log("Houston migration finished").pipe(
+        Effect.annotateLogs({ migration: `${id}_${name}`, durationMs }),
+      );
+    }
   }
   if (executed.length > 0) {
     yield* Effect.log("Houston migrations ran successfully").pipe(
