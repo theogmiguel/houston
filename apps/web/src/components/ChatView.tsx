@@ -3866,6 +3866,7 @@ export default function ChatView(props: ChatViewProps) {
               {parentStrip === null ? null : (
                 <SubagentParentHeader
                   title={parentStrip.title}
+                  kind={workflowOpeningParentId === null ? "subagent" : "workflow"}
                   environmentLabel={parentStrip.environmentLabel}
                   onOpen={parentStrip.open}
                 />

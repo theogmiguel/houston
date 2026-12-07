@@ -1,7 +1,10 @@
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { RUNNING_INK_CLS } from "../ui/work-log-recipes";
 import { AgentElapsed } from "./AgentElapsed";
-import { projectedSubagentsToRuntime } from "@houston-app/client-runtime/state/subagentRuntime";
+import {
+  projectedSubagentsToRuntime,
+  projectedWorkflowAgentsSummary,
+} from "@houston-app/client-runtime/state/subagentRuntime";
 import type { ReactNode } from "react";
 import { useThreadShell, useProject } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
@@ -457,6 +460,7 @@ function SubagentTimelineLink(props: {
   );
   const remote = props.remote ?? agent?.remoteChild;
   const remoteEnvironment = useEnvironment(remote?.environmentId ?? null);
+  const workflowAgents = agent === null ? null : projectedWorkflowAgentsSummary(agent);
   const openThread = useThreadOpen();
   const threadId = props.threadId;
   // A task in a linked environment opens there, if this client is connected to it.
@@ -508,7 +512,9 @@ function SubagentTimelineLink(props: {
             status: liveStatus,
             result: agent?.result ?? props.result,
             progress: agent?.progress ?? props.progress,
-          }) ?? statusLabel
+          }) ??
+          workflowAgents ??
+          statusLabel
         }
       />
       <AgentGroupRowTrailing elapsed={<SubagentElapsed agent={timing} />} opens={open !== null} />
@@ -527,6 +533,11 @@ function SubagentTimelineLink(props: {
         remote={remote}
       />
       <span className="min-w-0 flex-1 truncate text-headline text-foreground">{props.title}</span>
+      {workflowAgents === null ? null : (
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          {workflowAgents}
+        </span>
+      )}
       <SubagentModelLabel
         environmentId={props.parentRef.environmentId}
         providerInstanceId={props.providerInstanceId}
