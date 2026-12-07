@@ -86,6 +86,7 @@ import { SpawnExecutableResolution } from "@houston-app/shared/shell";
 
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { CHECK_TIMEOUT } from "../../houston/nonBlockingSpawner.ts";
+import { CLAUDE_MODEL_USAGE_LIMIT_CODE } from "../../houston/providerReadiness.ts";
 import * as TraceContext from "../../houston/observability/TraceContext.ts";
 import * as RecordingTracer from "../../observability/testing/RecordingTracer.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
@@ -8775,6 +8776,72 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   it.effect.each([
+    { name: "only a per-model window", events: ["seven_day_overage_included"], scoped: true },
+    { name: "the 7-day Opus window", events: ["seven_day_opus"], scoped: true },
+    { name: "the 5-hour account window", events: ["five_hour"], scoped: false },
+    {
+      name: "a per-model and an account window",
+      events: ["seven_day_overage_included", "five_hour"],
+      scoped: false,
+    },
+  ])("marks a usage limit model-scoped when it rejects $name", ({ events, scoped }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-model-scoped-limit"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      const resetsAt = 1791807600;
+      yield* Queue.offerAll(harness.sdkMessages, [
+        ...events.map((rateLimitType, index) =>
+          claudeSdkFrame({
+            type: "rate_limit_event",
+            rate_limit_info: { status: "rejected", rateLimitType, resetsAt },
+            uuid: `00000000-0000-4000-8000-00000000069${index}`,
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        ),
+        makeAssistantErrorFrame({
+          uuid: "00000000-0000-4000-8000-000000000697",
+          error: "rate_limit",
+          text: "You've hit your weekly limit for this model. Switch to another model to continue.",
+          apiErrorParams: {
+            rate_limit_info: { status: "rejected", rateLimitType: events[0], resetsAt },
+          },
+        }),
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000698",
+          result: "Usage limit reached.",
+          isError: true,
+          apiErrorStatus: 429,
+          terminalReason: "api_error",
+        }),
+      ]);
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.failure.class, "usage_limit");
+      assert.equal(terminal.failure.resetAt, "2026-10-12T12:20:00.000Z");
+      assert.equal(terminal.failure.code, scoped ? CLAUDE_MODEL_USAGE_LIMIT_CODE : "api_error_429");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
     {
       name: "an unflagged result with surrounding whitespace",
       isError: false,
@@ -9465,6 +9532,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "failed",
       compact: true,
       status: "failed",
+      rateLimitType: "five_hour",
+      code: "compaction_failed",
+    },
+    {
+      name: "fails a /compact a per-model limit stopped without limiting the account",
+      limited: true,
+      compaction: "failed",
+      compact: true,
+      status: "failed",
+      rateLimitType: "seven_day_opus",
+      code: CLAUDE_MODEL_USAGE_LIMIT_CODE,
     },
     {
       name: "completes an unlimited failed /compact",
@@ -9472,6 +9550,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "failed",
       compact: true,
       status: "completed",
+      rateLimitType: "five_hour",
+      code: null,
     },
     {
       name: "completes a successful limited /compact",
@@ -9479,6 +9559,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "success",
       compact: true,
       status: "completed",
+      rateLimitType: "five_hour",
+      code: null,
     },
     {
       name: "completes a failed automatic compaction",
@@ -9486,8 +9568,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       compaction: "failed",
       compact: false,
       status: "completed",
+      rateLimitType: "five_hour",
+      code: null,
     },
-  ] as const)("$name", ({ name, limited, compaction, compact, status }) =>
+  ] as const)("$name", ({ name, limited, compaction, compact, status, rateLimitType, code }) =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
       const now = yield* DateTime.now;
@@ -9516,7 +9600,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ? [
               claudeSdkFrame({
                 type: "rate_limit_event",
-                rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt },
+                rate_limit_info: { status: "rejected", rateLimitType, resetsAt },
                 uuid: "00000000-0000-4000-8000-000000000611",
                 session_id: WAKE_NATIVE_SESSION,
               }),
@@ -9608,6 +9692,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.class, "usage_limit");
+      assert.equal(terminal.failure.code, code);
       assert.equal(terminal.failure.message, compactError);
       assert.equal(
         terminal.failure.resetAt,

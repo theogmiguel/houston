@@ -16,6 +16,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
@@ -23,6 +24,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
+import * as SourceControlRateLimit from "@houston-app/source-control-core/server/SourceControlRateLimit";
 import { expect } from "vite-plus/test";
 import type {
   ChangeRequest,
@@ -2893,6 +2895,38 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       const second = yield* manager.status({ cwd: repoDir });
       expect(second.pr?.number).toBe(214);
     }),
+  );
+
+  it.effect(
+    "status logs one warning for a host paused for a rate limit, not one per branch",
+    () => {
+      const warnings: Array<string> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(String(message));
+      });
+      return Effect.gen(function* () {
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            failWith: "Failed to list change requests.",
+            failCause: new SourceControlRateLimit.SourceControlRateLimitPausedError({
+              provider: SourceControlProviderKind.make("github"),
+              host: "github.com",
+              retryAt: 60_000,
+            }),
+          },
+        });
+        for (const name of ["one", "two", "three"]) {
+          const repoDir = yield* makeTempDir("houston-git-manager-");
+          yield* initRepo(repoDir);
+          yield* runGit(repoDir, ["checkout", "-b", `feature/paused-${name}`]);
+          const remoteDir = yield* createBareRemote();
+          yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+          yield* runGit(repoDir, ["push", "-u", "origin", `feature/paused-${name}`]);
+          yield* manager.status({ cwd: repoDir });
+        }
+        expect(warnings.filter((message) => message.includes("PR lookup failed"))).toHaveLength(1);
+      }).pipe(Effect.provide(Logger.layer([logger])));
+    },
   );
 
   it.effect(
