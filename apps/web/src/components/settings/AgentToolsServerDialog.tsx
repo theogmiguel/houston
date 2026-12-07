@@ -103,7 +103,7 @@ function splitArgs(text: string): string[] {
 
 function coverageText(kind: "url" | "command"): string {
   return kind === "url"
-    ? "Claude, Codex, Cursor, OpenCode, Grok and Kiro get it. Antigravity takes command servers only, and Muse and Pi don't get MCP servers."
+    ? "Claude, Codex, Cursor, OpenCode, Grok, Kiro and Antigravity 1.5.22 or later get it. Muse and Pi don't get MCP servers."
     : "Claude, Codex, Cursor, OpenCode, Grok, Kiro and Antigravity get it. Muse and Pi don't get MCP servers.";
 }
 

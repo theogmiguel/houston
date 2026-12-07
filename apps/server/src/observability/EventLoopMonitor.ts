@@ -4,6 +4,10 @@ import * as NodePerfHooks from "node:perf_hooks";
 
 import type { ServerEventLoopStall } from "@houston-app/contracts";
 import { RotatingFileSink } from "@houston-app/shared/logging";
+import {
+  takeStatementTimings,
+  type StatementTimings,
+} from "@houston-app/shared/sqliteStatementTimings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -59,10 +63,12 @@ export interface EventLoopReadings {
   /** One-minute load average, undefined on Windows. */
   readonly loadAverage: number | undefined;
   readonly cpuCount: number;
+  /** What the main SQLite connection ran in the same window. */
+  readonly sqlite?: StatementTimings | undefined;
 }
 
 // Node skips the first gap after a reset, so a stall right at a sample boundary can be missed.
-const makeNodeSampler = Effect.gen(function* () {
+export const makeNodeSampler = Effect.gen(function* () {
   const histogram = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const histogram = NodePerfHooks.monitorEventLoopDelay({ resolution: RESOLUTION_MS });
@@ -99,6 +105,7 @@ const makeNodeSampler = Effect.gen(function* () {
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
+      sqlite: takeStatementTimings(),
     };
     histogram.reset();
     elu = nextElu;
@@ -130,6 +137,26 @@ const recordGauges = Effect.fnUntraced(function* (readings: EventLoopReadings) {
   }
 });
 
+// Local stall log only: the slowest statement of the window is what a SQLite stall looks like,
+// and a window with many fast statements shows a burst. Labels carry no values or paths.
+const sqliteFields = (window: StatementTimings | undefined) => {
+  if (window === undefined) return {};
+  const { statements, statementMs, slowest } = window;
+  return {
+    sqliteStatements: statements,
+    sqliteStatementMs: Math.round(statementMs),
+    ...(slowest === undefined
+      ? {}
+      : {
+          sqliteSlowestMs: Math.round(slowest.durationMs),
+          sqliteSlowestLabel: slowest.label,
+          ...(slowest.span === undefined ? {} : { sqliteSlowestSpan: slowest.span }),
+          ...(slowest.traceId === undefined ? {} : { sqliteSlowestTraceId: slowest.traceId }),
+          ...(slowest.spanId === undefined ? {} : { sqliteSlowestSpanId: slowest.spanId }),
+        }),
+  };
+};
+
 const encodeStallLine = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 export interface StallLogOptions {
@@ -137,7 +164,7 @@ export interface StallLogOptions {
   readonly maxBytes: number;
 }
 
-const layerWith = (
+export const layerWith = (
   makeSampler: Effect.Effect<Effect.Effect<EventLoopReadings>, never, Scope.Scope>,
   stallLog: StallLogOptions,
 ) =>
@@ -201,7 +228,11 @@ const layerWith = (
           Effect.withSpan("server.eventLoop.stall", { root: true, level: "Warn", attributes }),
         );
         if (stallSink !== undefined) {
-          yield* encodeStallLine({ time: detectedAt, ...attributes }).pipe(
+          yield* encodeStallLine({
+            time: detectedAt,
+            ...attributes,
+            ...sqliteFields(readings.sqlite),
+          }).pipe(
             Effect.flatMap((line) => Effect.try(() => stallSink.write(`${line}\n`))),
             Effect.catch(() =>
               Effect.logWarning("event loop stall log write failed", {

@@ -127,6 +127,82 @@ describe("new thread model fallback", () => {
       ),
     ).toBeDefined();
   });
+  describe("Claude per-model weekly windows", () => {
+    const claudeModels = [
+      { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: null },
+      { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", isCustom: false, capabilities: null },
+      { slug: "claude-fable-5-2", name: "Claude Fable 5.2", isCustom: false, capabilities: null },
+    ];
+    const claude = (windows: ReadonlyArray<{ id: string; label: string }>) =>
+      provider({
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        models: claudeModels,
+        usageLimits: {
+          checkedAt: limited.checkedAt,
+          windows: windows.map((entry) => ({
+            ...window,
+            ...entry,
+            kind: "weekly" as const,
+            usedPercent: 100,
+          })),
+        },
+      });
+    const opusFull = claude([{ id: "seven_day_opus", label: "Weekly · Opus" }]);
+
+    it.each([
+      ["claude-opus-5-5", true],
+      ["claude-sonnet-5-5", false],
+      ["claude-fable-5-2", false],
+    ])("a full Opus window exhausts only its own model: %s", (model, exhausted) => {
+      expect(exhaustedUsageWindow(opusFull, now, model) !== undefined).toBe(exhausted);
+    });
+    it("counts the overage-included model row for that model only", () => {
+      const fableFull = claude([{ id: "seven_day_fable_5_2", label: "Weekly · Fable 5.2" }]);
+      expect(exhaustedUsageWindow(fableFull, now, "claude-fable-5-2")).toBeDefined();
+      expect(exhaustedUsageWindow(fableFull, now, "claude-opus-5-5")).toBeUndefined();
+    });
+    it.each([
+      { id: "five_hour", label: "Session" },
+      { id: "seven_day", label: "Weekly" },
+    ])("an account window exhausts every model: $id", (entry) => {
+      const account = claude([entry]);
+      for (const { slug } of claudeModels) {
+        expect(exhaustedUsageWindow(account, now, slug)).toBeDefined();
+      }
+    });
+    it("an account window still counts next to a full Opus window", () => {
+      const both = claude([
+        { id: "seven_day_opus", label: "Weekly · Opus" },
+        { id: "five_hour", label: "Session" },
+      ]);
+      expect(exhaustedUsageWindow(both, now, "claude-sonnet-5-5")?.id).toBe("five_hour");
+    });
+    it("counts a model window for an unlisted model and for a window no model matches", () => {
+      expect(exhaustedUsageWindow(opusFull, now, "claude-custom")).toBeDefined();
+      const unmatched = claude([{ id: "seven_day_haiku", label: "Weekly · Haiku" }]);
+      expect(exhaustedUsageWindow(unmatched, now, "claude-sonnet-5-5")).toBeDefined();
+    });
+    it("without a model any exhausted window counts", () => {
+      expect(exhaustedUsageWindow(opusFull, now)).toBeDefined();
+    });
+    it("keeps a new thread on Sonnet while Opus is full, and moves it off Opus", () => {
+      const codex = provider({});
+      const base = {
+        fallbackSelection: { instanceId: codex.instanceId, model: "gpt-6.1-sol" },
+        providers: [opusFull, codex],
+        now,
+      };
+      const onSonnet = { instanceId: opusFull.instanceId, model: "claude-sonnet-5-5" };
+      const onOpus = { instanceId: opusFull.instanceId, model: "claude-opus-5-5" };
+      expect(
+        resolveNewThreadModelSelection({ ...base, defaultSelection: onSonnet }).selection,
+      ).toEqual(onSonnet);
+      expect(
+        resolveNewThreadModelSelection({ ...base, defaultSelection: onOpus }).selection,
+      ).toEqual(base.fallbackSelection);
+    });
+  });
   it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false],
     ["cursor", ["autoPercentUsed"], "composer-2.5", false],

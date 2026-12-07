@@ -10,6 +10,7 @@ import {
   type ServerProviderSlashCommand,
   isProviderAvailable,
   type ServerProvider,
+  type ServerProviderModel,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
   type UsageLimitSourceSnapshots,
@@ -22,6 +23,61 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const EXHAUSTED_USAGE_WINDOW_PATTERN = /^(auto|default|grok|composer)/;
+
+const NON_ALPHANUMERIC_RUN = /[^a-z0-9]+/g;
+
+function modelScopeSlug(name: string): string {
+  return name.toLowerCase().replace(NON_ALPHANUMERIC_RUN, "_");
+}
+
+/** A `seven_day_<model>` window limits one model; every other window limits the account. */
+function modelWindowSuffix(window: Pick<ServerProviderUsageWindow, "id">): string | undefined {
+  return window.id.startsWith("seven_day_") ? window.id.slice("seven_day_".length) : undefined;
+}
+
+type ModelWindowShape = Pick<ServerProviderUsageWindow, "id" | "label">;
+type ModelShape = Pick<ServerProviderModel, "slug" | "name">;
+
+/** Whether a model-scoped window is the named model's. */
+function modelWindowIsFor(window: ModelWindowShape, model: ModelShape): boolean {
+  const suffix = modelWindowSuffix(window);
+  if (suffix === undefined) return false;
+  const display = window.label.includes("·")
+    ? window.label.split("·").at(-1)?.trim().toLowerCase()
+    : undefined;
+  const name = model.name.toLowerCase();
+  const slug = modelScopeSlug(model.name);
+  return (
+    slug === suffix ||
+    slug.startsWith(`${suffix}_`) ||
+    model.slug === suffix ||
+    (display !== undefined && (name === display || name.includes(display)))
+  );
+}
+
+/** The model slug a window limits, or `*` for an account window or one no listed model matches. */
+export function usageWindowModelScope(
+  window: ModelWindowShape,
+  models: ReadonlyArray<ModelShape>,
+): string {
+  if (modelWindowSuffix(window) === undefined) return "*";
+  return models.find((model) => modelWindowIsFor(window, model))?.slug ?? "*";
+}
+
+/**
+ * True only when the window provably limits some other listed model. An unlisted model or an
+ * unmatched window stays exhausted, which is the conservative reading.
+ */
+function windowLimitsOtherModel(
+  window: ModelWindowShape,
+  models: ReadonlyArray<ModelShape>,
+  model: string,
+): boolean {
+  if (modelWindowSuffix(window) === undefined) return false;
+  const selected = models.find((entry) => entry.slug === model);
+  if (selected === undefined || modelWindowIsFor(window, selected)) return false;
+  return models.some((entry) => modelWindowIsFor(window, entry));
+}
 
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
@@ -47,7 +103,9 @@ export function exhaustedUsageWindow(
         (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
       );
     default:
-      return exhausted[0];
+      return exhausted.find(
+        (window) => !windowLimitsOtherModel(window, provider?.models ?? [], model),
+      );
   }
 }
 
