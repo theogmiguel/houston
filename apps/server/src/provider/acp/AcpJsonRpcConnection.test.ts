@@ -499,6 +499,46 @@ describe("AcpSessionRuntime", () => {
     );
   });
 
+  it.effect.each([
+    { accepts: false, expected: ["docs"] },
+    { accepts: true, expected: ["docs", "linear"] },
+  ])(
+    "an agent that advertises no HTTP MCP gets HTTP servers only when it accepts them: $accepts",
+    ({ accepts, expected }) => {
+      const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
+      return Effect.gen(function* () {
+        const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+        yield* runtime.start();
+
+        const created = requestEvents.find(
+          (event) => event.method === "session/new" && event.status === "started",
+        );
+        const payload = created?.payload as { mcpServers: Array<{ name: string }> } | undefined;
+        expect(payload?.mcpServers.map((server) => server.name)).toEqual(expected);
+      }).pipe(
+        Effect.provide(
+          AcpSessionRuntime.layer({
+            spawn: { command: mockAgentCommand, args: mockAgentArgs, extendEnv: true },
+            cwd: process.cwd(),
+            clientInfo: { name: "houston-test", version: "0.0.0" },
+            authMethodId: "test",
+            mcpServers: [
+              { type: "stdio", name: "docs", command: "/usr/bin/docs-mcp", args: [], env: [] },
+              { type: "http", name: "linear", url: "https://example.test/mcp", headers: [] },
+            ],
+            acceptsUnadvertisedHttpMcp: () => accepts,
+            requestLogger: (event) =>
+              Effect.sync(() => {
+                requestEvents.push(event);
+              }),
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+    },
+  );
+
   it.effect("supports v2 session deletion and secret-safe provider management", () => {
     const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
     return Effect.gen(function* () {
