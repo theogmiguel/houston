@@ -2,7 +2,6 @@ import {
   type OrchestrationV2DomainEvent,
   type ProviderInstanceId,
   type ServerProvider,
-  type ServerProviderModel,
   type ServerProviderUsageWindow,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
@@ -10,6 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+
+import { usageWindowModelScope } from "@houston-app/shared/usageLimits";
 
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
@@ -39,35 +40,6 @@ export function accountLimitSweepEnabled(preferences: {
 const activeWindows = (windows: ReadonlyArray<LimitWindowRecord>, nowMs: number) =>
   windows.filter((record) => limitWindowState(record, nowMs).active);
 
-const NON_ALPHANUMERIC_RUN = /[^a-z0-9]+/g;
-
-function modelScopeSlug(name: string): string {
-  return name.toLowerCase().replace(NON_ALPHANUMERIC_RUN, "_");
-}
-
-/** A model-only weekly window holds only that model; every other window is the account. */
-export function reportedWindowScope(
-  window: Pick<ServerProviderUsageWindow, "id" | "label">,
-  models: ReadonlyArray<Pick<ServerProviderModel, "slug" | "name">>,
-): string {
-  if (!window.id.startsWith("seven_day_") || window.id === "seven_day") return "*";
-  const suffix = window.id.slice("seven_day_".length);
-  const display = window.label.includes("·")
-    ? window.label.split("·").at(-1)?.trim().toLowerCase()
-    : undefined;
-  const match = models.find((model) => {
-    const name = model.name.toLowerCase();
-    const slug = modelScopeSlug(model.name);
-    return (
-      slug === suffix ||
-      slug.startsWith(`${suffix}_`) ||
-      model.slug === suffix ||
-      (display !== undefined && (name === display || name.includes(display)))
-    );
-  });
-  return match?.slug ?? "*";
-}
-
 /** Import the provider's own reported windows; one record per account or model scope. */
 export const recordReportedWindows = Effect.fn("AccountLimitHoldWorker.recordReportedWindows")(
   function* (input: {
@@ -81,7 +53,7 @@ export const recordReportedWindows = Effect.fn("AccountLimitHoldWorker.recordRep
     for (const provider of input.providers) {
       const groups = new Map<string, Array<ServerProviderUsageWindow>>();
       for (const window of provider.usageLimits?.windows ?? []) {
-        const scope = reportedWindowScope(window, provider.models ?? []);
+        const scope = usageWindowModelScope(window, provider.models ?? []);
         const list = groups.get(scope) ?? [];
         list.push(window);
         groups.set(scope, list);
