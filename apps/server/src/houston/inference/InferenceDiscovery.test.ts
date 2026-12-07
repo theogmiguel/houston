@@ -68,11 +68,13 @@ function discover(
           );
         }
         const response =
-          typeof route === "number"
-            ? new Response("", { status: route })
-            : route instanceof Refusal
-              ? new Response(route.body, { status: 401, headers: route.headers })
-              : Response.json(route, { status: 200 });
+          route instanceof Response
+            ? route
+            : typeof route === "number"
+              ? new Response("", { status: route })
+              : route instanceof Refusal
+                ? new Response(route.body, { status: 401, headers: route.headers })
+                : Response.json(route, { status: 200 });
         return Effect.succeed(HttpClientResponse.fromWeb(request, response));
       }),
     ),
@@ -125,6 +127,45 @@ describe("InferenceDiscovery", () => {
       expect(seen.some((request) => request.url === "http://localhost:5432/v1/models")).toBe(true);
       expect(seen.every((request) => request.auth === undefined)).toBe(true);
     }),
+  );
+
+  it.effect(
+    "counts the routes llama-swap serves, though it refuses a request naming no model",
+    () =>
+      Effect.gen(function* () {
+        const { result } = yield* discover(
+          {},
+          {
+            "http://localhost:8030/v1/models": {
+              object: "list",
+              data: [{ id: "qwen4-35b-a3b", owned_by: "llama-swap" }],
+            },
+            // One reply per route: each is requested once.
+            "http://localhost:8030/v1/chat/completions": Response.json(
+              {
+                src: "llama-swap",
+                error: {
+                  message: "no model id could be identified",
+                  type: "invalid_request_error",
+                },
+              },
+              { status: 404 },
+            ),
+            "http://localhost:8030/v1/responses": new Response("404 page not found\n", {
+              status: 404,
+            }),
+          },
+          {},
+        );
+        expect(result.servers).toEqual([
+          {
+            baseUrl: "http://localhost:8030/v1",
+            status: "ready",
+            models: [{ id: "qwen4-35b-a3b" }],
+            apiProtocols: ["chat-completions"],
+          },
+        ]);
+      }),
   );
 
   it.effect("reports a server that wants a key, and marks one already registered", () =>
