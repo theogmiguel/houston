@@ -94,7 +94,7 @@ function blindProviders(skill: AgentToolsSkill, settings: ServerSettings): strin
 }
 
 function serverCoverage(config: McpServerConfig): string | undefined {
-  return config.transport.type === "http" ? "Not available on Antigravity" : undefined;
+  return config.transport.type === "http" ? "Antigravity 1.5.22 or later" : undefined;
 }
 
 function compactPath(path: string): string {
