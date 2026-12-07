@@ -878,6 +878,11 @@ export function ThreadSidebar({
       }
     }
   });
+  // Every row's move menu lists `everything.sections`, so a workspace added, renamed or deleted
+  // elsewhere changes the menu of every group, not just the one that changed. The groups compare
+  // this signature to notice that without repainting on an unchanged list (see
+  // `sameWorkspaceGroupProps`).
+  const moveTargetsSignature = workspaceMoveTargetsSignature(everything.sections);
   const workspaceMoveFor = (
     thread: EnvironmentThreadShell,
   ): ThreadActionMenuWorkspaceInput | undefined => {
@@ -1006,6 +1011,7 @@ export function ThreadSidebar({
       previousWorkspaceId={sections[index - 1]?.workspaceId ?? null}
       nextWorkspaceId={sections[index + 1]?.workspaceId ?? null}
       hiddenWorkspaces={hiddenSections}
+      moveTargetsSignature={moveTargetsSignature}
       focusedThreadKey={focusedThreadKey}
       providerEntriesByEnvironment={providerEntriesByEnvironment}
       projectTitleOf={projectTitleOf}
@@ -1714,6 +1720,11 @@ interface SidebarWorkspaceGroupProps {
   previousWorkspaceId: string | null;
   nextWorkspaceId: string | null;
   hiddenWorkspaces: ReadonlyArray<SidebarWorkspaceSection>;
+  /**
+   * The visible workspaces, by id and name, as a value two renders can compare: the rows' move
+   * menus list them, so any of them changing must repaint this group.
+   */
+  moveTargetsSignature: string;
   focusedThreadKey: string | null;
   providerEntriesByEnvironment: ReadonlyMap<string, ReadonlyMap<string, SidebarProviderEntry>>;
   projectTitleOf: (thread: EnvironmentThreadShell) => string;
@@ -2222,6 +2233,15 @@ function sameSubagentCounts(
 }
 
 /**
+ * The workspaces a row's "Move to workspace" menu offers, as one comparable value: a workspace
+ * added, renamed or deleted elsewhere changes this string, while a store update that leaves
+ * them alone does not. Ids and names only, since those are all the menu draws.
+ */
+function workspaceMoveTargetsSignature(sections: ReadonlyArray<SidebarWorkspaceSection>): string {
+  return JSON.stringify(sections.map((section) => [section.workspaceId, section.name]));
+}
+
+/**
  * A group repaints only when its workspace, its rows or its state change. Handlers are left
  * out: they capture stable rail callbacks and the workspace, and every change that would make
  * them stale is one of the compared values.
@@ -2239,6 +2259,7 @@ function sameWorkspaceGroupProps(
     previous.previousWorkspaceId === next.previousWorkspaceId &&
     previous.nextWorkspaceId === next.nextWorkspaceId &&
     sameHiddenWorkspaces(previous.hiddenWorkspaces, next.hiddenWorkspaces) &&
+    previous.moveTargetsSignature === next.moveTargetsSignature &&
     previous.focusedThreadKey === next.focusedThreadKey &&
     previous.providerEntriesByEnvironment === next.providerEntriesByEnvironment &&
     previous.projectTitleOf === next.projectTitleOf &&
@@ -2252,3 +2273,6 @@ function sameWorkspaceGroupProps(
 }
 
 export const SidebarWorkspaceGroup = memo(SidebarWorkspaceGroupRow, sameWorkspaceGroupProps);
+// The render counter names components by this, and the group is still "SidebarWorkspaceGroup"
+// to the rail.
+(SidebarWorkspaceGroupRow as { displayName?: string }).displayName = "SidebarWorkspaceGroup";

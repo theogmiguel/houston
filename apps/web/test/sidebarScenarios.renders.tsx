@@ -1,5 +1,5 @@
-// R3 render scenario: a 200-thread sidebar over 50 workspaces under a shell update every
-// second, the minute tick, and one streaming thread. Counting rules follow
+// R3 render scenario: a 200-thread sidebar over 50 workspaces under ten shell updates emitted
+// back-to-back, the minute tick, and one streaming thread. Counting rules follow
 // renderScenarios.renders.tsx; the app harness is appScenarios.renders.tsx.
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
@@ -180,7 +180,10 @@ async function diagnose(stage: string, errors: ReadonlyArray<string>) {
   );
 }
 
-/** One window: ten shell updates for one thread and ten streaming deltas in another, one each second. */
+/**
+ * One window: ten shell updates for one thread and ten streaming deltas in another, emitted
+ * back-to-back (no spacing between them); the cost is the wall time around each shell update.
+ */
 async function measureShellUpdates(streamThread: FakeThread, shellTarget: FakeThread) {
   await quiet();
   const live = runningRun(streamThread.id, "rail-live-run", HISTORY_TURNS + 1, "rail-live-user");
