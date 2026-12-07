@@ -43,6 +43,15 @@ export type UnsequencedProjectEvent = ApplicationProjectEvent extends infer Even
     : never
   : never;
 
+/**
+ * An event store row plus the payload JSON that was written for it. The projection reuses that
+ * string instead of encoding the same payload a second time.
+ */
+export interface AppendedAgentEvent {
+  readonly stored: OrchestrationV2StoredEvent;
+  readonly payloadJson: string;
+}
+
 export class OrchestrationEventStore extends Context.Service<
   OrchestrationEventStore,
   {
@@ -53,7 +62,7 @@ export class OrchestrationEventStore extends Context.Service<
     readonly appendAgentEvents: (input: {
       readonly commandId?: CommandId;
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
-    }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, OrchestrationEventStoreError>;
+    }) => Effect.Effect<ReadonlyArray<AppendedAgentEvent>, OrchestrationEventStoreError>;
 
     /** Unknown event types fail unless skipUnknownEventTypes logs and drops them; only client replay may opt in. */
     readonly readAgentEvents: (input?: {
@@ -516,7 +525,14 @@ const makeEventStore = Effect.gen(function* () {
             }
           `;
           const row = rows[0];
-          if (promptKey !== undefined && row !== undefined) {
+          if (row === undefined) {
+            return yield* Effect.die(
+              new Error(
+                `OrchestrationEventStore.appendAgentEvents returned no sequence for ${event.id}.`,
+              ),
+            );
+          }
+          if (promptKey !== undefined) {
             promptHints.delete(promptKey);
             promptHints.set(
               promptKey,
@@ -527,11 +543,11 @@ const makeEventStore = Effect.gen(function* () {
               if (oldest !== undefined) promptHints.delete(oldest);
             }
           }
-          return yield* decodeV2StoredEvent({
-            sequence: rows[0]?.sequence,
-            commandId: input.commandId ?? null,
-            event,
-          });
+          // The row was just written from `event`; validating the event once at encode is enough.
+          return {
+            stored: { sequence: row.sequence, commandId: input.commandId ?? null, event },
+            payloadJson,
+          };
         }),
       { concurrency: 1 },
     ).pipe(

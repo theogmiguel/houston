@@ -513,6 +513,11 @@ export interface ProjectionStoreV2Shape {
   readonly apply: (
     event: OrchestrationV2DomainEvent,
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
+  /** Same as apply, reusing payload JSON the event store already encoded for its row. */
+  readonly applyWithEncodedPayload: (
+    event: OrchestrationV2DomainEvent,
+    encodedPayloadJson: string,
+  ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getPullRequestSnapshot: (options: {
     readonly threadId?: ThreadId;
     readonly unsettledOnly?: boolean;
@@ -2032,14 +2037,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       END
     `;
 
-    const apply: ProjectionStoreV2Shape["apply"] =
+    type ApplyProjectionEvent = (
+      event: OrchestrationV2DomainEvent,
+      encodedPayloadJson?: string,
+    ) => Effect.Effect<void, ProjectionStoreApplyEventError>;
+
+    const applyEvent: ApplyProjectionEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
-        function* (event) {
+        function* (event, encodedPayloadJson?: string) {
           switch (event.type) {
             case "thread.pull-request-link-updated": {
               const thread = yield* getThread(event.threadId);
-              yield* apply({
+              yield* applyEvent({
                 ...event,
                 type: "thread.pull-request-synced",
                 payload: applyThreadPullRequestLinkUpdate(thread, event.payload),
@@ -2582,7 +2592,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "message.updated": {
-              const payloadJson = yield* encodeMessagePayload(event.payload);
+              const payloadJson =
+                encodedPayloadJson ?? (yield* encodeMessagePayload(event.payload));
               const createdAt = yield* encodeMessageTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodeMessageTimestamp(event.payload.updatedAt);
               yield* sql`
@@ -2654,7 +2665,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "turn-item.updated": {
-              const payloadJson = yield* encodeTurnItemPayload(event.payload);
+              const payloadJson =
+                encodedPayloadJson ?? (yield* encodeTurnItemPayload(event.payload));
               const updatedAt = yield* encodeTurnItemUpdatedAt(event.payload.updatedAt);
               yield* sql`
               INSERT INTO orchestration_v2_projection_turn_items (
@@ -2909,6 +2921,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ),
           ),
       );
+
+    const apply: ProjectionStoreV2Shape["apply"] = (event) => applyEvent(event);
+    const applyWithEncodedPayload: ProjectionStoreV2Shape["applyWithEncodedPayload"] = (
+      event,
+      payloadJson,
+    ) => applyEvent(event, payloadJson);
 
     // Share selection so counting discarded ancestry preserves payload-read positions.
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
@@ -7705,6 +7723,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     return {
       apply,
+      applyWithEncodedPayload,
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),

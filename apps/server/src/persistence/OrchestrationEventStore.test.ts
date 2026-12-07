@@ -84,7 +84,7 @@ layer("OrchestrationEventStore", (it) => {
           assert.deepEqual(events, shellOnly(sequence));
           assert.isBelow(JSON.stringify(events).length, 1024);
         };
-        assertRetainsShellOnly(yield* pull, replayed!.sequence);
+        assertRetainsShellOnly(yield* pull, replayed!.stored.sequence);
         const [live] = yield* store.appendAgentEvents({
           events: [
             {
@@ -94,8 +94,8 @@ layer("OrchestrationEventStore", (it) => {
             },
           ],
         });
-        yield* store.publishCommitted([live!]);
-        assertRetainsShellOnly(yield* pull, live!.sequence);
+        yield* store.publishCommitted([live!.stored]);
+        assertRetainsShellOnly(yield* pull, live!.stored.sequence);
         const durable = yield* store
           .readAgentEvents({ threadId, afterSequence })
           .pipe(Stream.runCollect);
@@ -276,7 +276,7 @@ layer("OrchestrationEventStore", (it) => {
       const events = [event, { ...event, id: EventId.make("event:subagent-after-rollback") }];
       const appended = yield* store.appendAgentEvents({ events });
       assert.deepEqual(
-        appended.map((entry) => entry.event),
+        appended.map((entry) => entry.stored.event),
         events,
       );
       const stored = yield* sql<{
@@ -289,17 +289,23 @@ layer("OrchestrationEventStore", (it) => {
       `;
       assert.deepEqual(stored, [
         { prompt: event.payload.prompt, prompt_sequence: null },
-        { prompt: "", prompt_sequence: appended[0]!.sequence },
+        { prompt: "", prompt_sequence: appended[0]!.stored.sequence },
       ]);
       const replayed = yield* store.readAgentEvents({ threadId }).pipe(Stream.runCollect);
-      assert.deepEqual(replayed, appended);
+      assert.deepEqual(
+        replayed,
+        appended.map((entry) => entry.stored),
+      );
       const applicationEvents = yield* store
         .readApplicationEvents({
           afterSequence,
-          throughSequence: appended[1]!.sequence,
+          throughSequence: appended[1]!.stored.sequence,
         })
         .pipe(Stream.runCollect);
-      assert.deepEqual(applicationEvents, [...appended]);
+      assert.deepEqual(
+        applicationEvents,
+        appended.map((entry) => entry.stored),
+      );
     }),
   );
 
@@ -382,7 +388,7 @@ layer("OrchestrationEventStore", (it) => {
         );
       assert.deepEqual(
         applicationEvents.map((event) => event.sequence),
-        [projectEvent.sequence, threadEvent!.sequence],
+        [projectEvent.sequence, threadEvent!.stored.sequence],
       );
       assert.isTrue("aggregateKind" in applicationEvents[0]!);
       assert.isTrue("event" in applicationEvents[1]!);
@@ -390,7 +396,7 @@ layer("OrchestrationEventStore", (it) => {
       const finiteReplay = yield* eventStore
         .readApplicationEvents({
           afterSequence: baselineSequence,
-          throughSequence: threadEvent!.sequence,
+          throughSequence: threadEvent!.stored.sequence,
         })
         .pipe(
           Stream.runCollect,
@@ -398,7 +404,7 @@ layer("OrchestrationEventStore", (it) => {
         );
       assert.deepEqual(
         finiteReplay.map((event) => event.sequence),
-        [projectEvent.sequence, threadEvent!.sequence],
+        [projectEvent.sequence, threadEvent!.stored.sequence],
       );
     }),
   );
