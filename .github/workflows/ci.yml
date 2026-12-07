@@ -1,7 +1,7 @@
 name: CI
 
-# The single gate for pull requests and pushes to main. Heavy jobs run on
-# the runner variables documented in docs/internals/ci.md, so switching to a
+# The single gate for pull requests and pushes to main and v2. Heavy jobs read
+# their runner from repository variables (CI_RUNNER_*), so switching to a
 # faster provider is a repository-variable change rather than a workflow edit.
 on:
   pull_request:
@@ -97,6 +97,22 @@ jobs:
       # Whole tree, about 16 s: a file may not exceed its error count in scripts/lint-baseline.json.
       - name: Lint ratchet
         run: node scripts/ci/lint-ratchet.mjs
+      - name: Only a release changes versions
+        if: github.event_name == 'pull_request'
+        run: |
+          for manifest in apps/desktop/package.json apps/server/package.json apps/web/package.json; do
+            before="$(git show "HEAD^1:$manifest" | jq -r .version)"
+            after="$(jq -r .version "$manifest")"
+            if [ "$before" != "$after" ]; then
+              echo "static: $manifest version $before -> $after; expected unchanged. Only the Cut release workflow sets versions (scripts/set-version.sh)." >&2
+              exit 1
+            fi
+          done
+      - name: Ratchet baselines only fall
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node scripts/ci/baselines-only-fall.mjs HEAD^1
       - name: Validate workflow syntax and reusable workflow contracts
         run: |
           tool_dir="$RUNNER_TEMP/actionlint"
@@ -119,11 +135,14 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/release-pr.json"
-          python3 scripts/release-helper.py check-pr --pr-file "$RUNNER_TEMP/release-pr.json"
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed-files.txt"
+          python3 scripts/release-helper.py check-pr --pr-file "$RUNNER_TEMP/release-pr.json" --changed-files "$RUNNER_TEMP/changed-files.txt"
       - name: check-dev-channel.sh (dev.sh channel resolution)
         run: bash scripts/check-dev-channel.sh
       - name: check-kill-guard.sh (kill(2) broadcast guard)
         run: bash scripts/check-kill-guard.sh
+      - name: check-safety-rules.sh (no pattern kills, no keyring daemon)
+        run: bash scripts/check-safety-rules.sh && bash scripts/check-safety-rules.sh --self-test
       - name: check-case-collisions.sh (paths unique on case-insensitive filesystems)
         run: bash scripts/check-case-collisions.sh
       - name: check-comment-hygiene.sh (no dates/phases/diary/app names in code comments)
@@ -217,14 +236,8 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Workspace package tests (web, server and scripts excluded)
         run: pnpm -r --no-bail --no-sort --filter "!@houston-app/web" --filter "!@houston-app/cli" --filter "!@houston-app/scripts" test
-      - name: Script tests (licence generator, style guard, boot budget, desktop packaging, npm launcher, model manifest sync)
-        run: >-
-          node --test scripts/gen-third-party-licenses.test.mjs scripts/check-web-style.test.mjs
-          scripts/check-web-boot-budget.test.mjs
-          scripts/build-desktop-artifact.test.mjs scripts/refresh-updater-metadata.test.mjs
-          scripts/build-npm-launcher.test.mjs
-          scripts/ci/windows-known-failures.test.mjs
-          scripts/ci/sync-model-manifest.test.mjs
+      - name: Script tests (every scripts/**/*.test.mjs)
+        run: node --test "scripts/*.test.mjs" "scripts/ci/*.test.mjs"
       - name: Report job timing
         if: always()
         continue-on-error: true
