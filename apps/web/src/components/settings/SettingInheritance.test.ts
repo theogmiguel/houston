@@ -1,5 +1,6 @@
 import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId } from "@houston-app/contracts";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
+import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
 
 import { settingInheritanceLayers } from "./SettingInheritance";
@@ -60,6 +61,27 @@ describe("settingInheritanceLayers", () => {
     expect(layers.map((layer) => [layer.key, layer.value, layer.effective])).toEqual([
       ["environment", "Performance", true],
       ["built-in", "Balanced", false],
+    ]);
+  });
+
+  it("shows a duration setting's value in minutes", () => {
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      releaseIdleAgentSessionsAfter: Duration.minutes(5),
+    };
+    const layers = settingInheritanceLayers(
+      {
+        environmentId,
+        label: "Laptop",
+        projectId: null,
+        ...resolveProjectSettings(settings, projectId),
+      },
+      settings,
+      "releaseIdleAgentSessionsAfter",
+    );
+    expect(layers.map((layer) => [layer.key, layer.value, layer.effective])).toEqual([
+      ["environment", "5 minutes", true],
+      ["built-in", "10 minutes", false],
     ]);
   });
 
