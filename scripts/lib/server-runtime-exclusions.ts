@@ -3,7 +3,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-export type ServerRuntimePlatform = "linux" | "darwin" | "win";
+export type ServerRuntimePlatform = "linux" | "darwin";
 export type ServerRuntimeArch = "x64" | "arm64";
 
 export interface ServerRuntimeTarget {
@@ -14,10 +14,14 @@ export interface ServerRuntimeTarget {
 const NODE_PLATFORM: Record<ServerRuntimePlatform, string> = {
   linux: "linux",
   darwin: "darwin",
-  win: "win32",
 };
 
+// Every platform node-pty ships a prebuild for; the archive targets are a subset.
 const NODE_PLATFORMS = ["linux", "darwin", "win32"] as const;
+
+// Per-surface on purpose: not shared with the desktop's UNLOADED_FILE_GLOBS
+// (scripts/build-desktop-artifact.ts), which drops @cursor/sdk-<target>; the archive keeps it
+// because the SDK's sandbox locator needs it.
 
 // Files no runtime path loads on any platform: source maps and debug symbols serve
 // debugging, type declarations serve the compiler, and a package's test/example trees
@@ -48,7 +52,11 @@ export function resolveServerRuntimeExclusions(target: ServerRuntimeTarget): Rea
       (other) => `**/node_modules/node-pty/prebuilds/${other}-*/**`,
     ),
     `**/node_modules/node-pty/prebuilds/${platform}-${foreignArch}/**`,
-    ...(target.platform === "win" ? [] : ["**/node_modules/node-pty/third_party/conpty/**"]),
+    // ConPTY is the Windows console host.
+    "**/node_modules/node-pty/third_party/conpty/**",
+    // ffi-rs loads the musl binding only without glibc (ffi-rs/index.js isMusl), and
+    // Houston's Linux build requires glibc.
+    ...(target.platform === "linux" ? ["**/node_modules/@yuuang/ffi-rs-linux-*-musl/**"] : []),
   ];
 }
 
@@ -68,6 +76,8 @@ export function logicalStagedPath(relativePath: string): string {
 /**
  * Node's glob matcher treats a leading dot as hidden, so `**` never crosses `.pnpm`.
  * Directories must carry a trailing slash for a `dir/**` glob to match them.
+ * copyServerRuntime prunes excluded directories, so a dotfile inside one is staged as gone
+ * even though this predicate, matching its file path alone, returns false.
  */
 export function isExcludedServerRuntimePath(
   relativePath: string,

@@ -88,6 +88,9 @@ const DEFAULT_TARGETS: Record<BuildPlatform, string> = {
   win: "nsis",
 };
 
+// Deliberately per-surface, not shared with the server archive's UNLOADED_FILE_GLOBS
+// (scripts/lib/server-runtime-exclusions.ts): the archive keeps @cursor/sdk-<target>
+// because the SDK's sandbox locator needs it, while the desktop drops it. Keep both in step by hand.
 /** Files no runtime path loads, on every platform and in both Windows archives. */
 export const UNLOADED_FILE_GLOBS = [
   "**/*.map",
