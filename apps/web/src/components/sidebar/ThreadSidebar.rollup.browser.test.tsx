@@ -94,6 +94,7 @@ function group(
         previousWorkspaceId={null}
         nextWorkspaceId={null}
         hiddenWorkspaces={[]}
+        moveTargetsSignature=""
         focusedThreadKey={null}
         providerEntriesByEnvironment={new Map()}
         projectTitleOf={() => "Houston"}

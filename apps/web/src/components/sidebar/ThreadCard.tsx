@@ -4,7 +4,7 @@ import {
   scopeThreadRef,
 } from "@houston-app/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
-import { canSnooze } from "@houston-app/client-runtime/state/thread-settled";
+import { canSnooze, threadWokeAt } from "@houston-app/client-runtime/state/thread-settled";
 import { useLocation } from "@tanstack/react-router";
 import {
   AlarmClockOffIcon,
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  memo,
   useContext,
   useRef,
   useState,
@@ -31,7 +32,6 @@ import {
 } from "../../hooks/useThreadActionMenu";
 import type { NewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useClientSettings } from "../../hooks/useSettings";
-import { useNowMinute } from "../../hooks/useNowMinute";
 import { resolveThreadRowState } from "../../threads/sidebarModel";
 import { sweepActionProps } from "../../threads/rowActionSweep";
 import { useThreadMembershipStore } from "../../layout/threadMembership";
@@ -49,7 +49,6 @@ import { vcsEnvironment } from "../../state/vcs";
 import { resolveRowPullRequest } from "../../threads/rowPullRequest";
 import { isThreadRoutePathname } from "../../threadRoutes";
 import { cn } from "../../lib/utils";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { SidebarProviderStack, type SidebarProviderEntry } from "./SidebarProviderStack";
@@ -96,6 +95,7 @@ import { useSearchHighlight } from "./sidebarSearchResults";
 import { ThreadHoverCard } from "./threadHoverCard";
 import { JumpHintBadge, useThreadJumpHint } from "./threadJumpHints";
 import { ThreadRowPullRequestBadge } from "./ThreadRowPullRequestBadge";
+import { ThreadTimeText } from "./SidebarRowTime";
 import { threadHasStatus, ThreadStatusWord } from "./threadStatusMark";
 import { ThreadTitleInput } from "./threadTitleInput";
 import {
@@ -114,19 +114,9 @@ import {
   type SidebarRowVisibleLine,
 } from "../../threads/sidebarRowLayout";
 import { ThreadBulkMenuContext } from "./useBulkThreadMenu";
-import { useThreadProjectFilter } from "./ProjectFilterPicker";
+import { useProjectFilterLookup } from "./ProjectFilterPicker";
 import { useRowFileDrop } from "./useRowFileDrop";
 import { useT } from "~/i18n/useT";
-
-const AGO_SUFFIX_RE = / ago$/;
-
-function threadTimeLabel(thread: EnvironmentThreadShell, nowMinute: string): string {
-  const timestamp = thread.latestUserMessageAt ?? thread.updatedAt;
-  return formatRelativeTimeLabel(timestamp, Date.parse(`${nowMinute}:00.000Z`)).replace(
-    AGO_SUFFIX_RE,
-    "",
-  );
-}
 
 export function HighlightedText({ text, query }: { text: string; query: string }) {
   const needle = query.trim();
@@ -210,34 +200,7 @@ const ROW_ACTIONS_OUT_OF_FLOW =
  * project and the status at the right; the title on the full width; the branch and tags, then the
  * terminals, machine, subagents, pull request and provider at the right.
  */
-export function ThreadCard({
-  workspaceId,
-  thread,
-  query,
-  providerEntries,
-  nowIso,
-  focused,
-  selected,
-  dragging,
-  projectTitle,
-  timeLabel = null,
-  shelf = null,
-  runningSubagents = 0,
-  treeParent,
-  onOpen,
-  onOpenThread,
-  onSelect,
-  onClose,
-  onHold,
-  onPickHoldTime,
-  onRename,
-  onSetAutoClose,
-  onWake,
-  onReopen,
-  onDropOnThread,
-  workspaceMove,
-  handleNewThread,
-}: {
+interface ThreadCardProps {
   /** The workspace whose group draws the row; null for a row outside any (Needs you, a shelf). */
   workspaceId: string | null;
   thread: EnvironmentThreadShell;
@@ -270,14 +233,43 @@ export function ThreadCard({
   workspaceMove?: ThreadActionMenuWorkspaceInput | undefined;
   /** Supplies New thread on branch; absent hides that item. */
   handleNewThread?: NewThreadHandler | undefined;
-}) {
+}
+
+function ThreadCardRow({
+  workspaceId,
+  thread,
+  query,
+  providerEntries,
+  nowIso,
+  focused,
+  selected,
+  dragging,
+  projectTitle,
+  timeLabel = null,
+  shelf = null,
+  runningSubagents = 0,
+  treeParent,
+  onOpen,
+  onOpenThread,
+  onSelect,
+  onClose,
+  onHold,
+  onPickHoldTime,
+  onRename,
+  onSetAutoClose,
+  onWake,
+  onReopen,
+  onDropOnThread,
+  workspaceMove,
+  handleNewThread,
+}: ThreadCardProps) {
   const t = useT();
   const openThread = onOpenThread ?? onOpen;
   const [renaming, setRenaming] = useState(false);
   const [actionsHovered, setActionsHovered] = useState(false);
   const [holdMenuOpen, setHoldMenuOpen] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
-  const nowMinute = useNowMinute();
+  const [holdPresets, setHoldPresets] = useState<ReadonlyArray<SnoozePreset>>([]);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { name: branchName } = useThreadBranch(thread);
   const state = resolveThreadRowState(thread, nowIso);
@@ -289,11 +281,13 @@ export function ThreadCard({
   const active = focused || routeActive;
   const rowPullRequest = resolveRowPullRequest(thread);
   const providerEntry = providerEntries.get(thread.providerInstanceId);
-  const presets = resolveSnoozePresets(
-    new Date(`${nowMinute}:00.000Z`),
-    timestampFormat,
-    thread.environmentId,
-  );
+  // Read when the menu opens, not on every render: the presets carry the clock's now.
+  const openHoldMenu = (open: boolean) => {
+    setHoldMenuOpen(open);
+    if (open) {
+      setHoldPresets(resolveSnoozePresets(new Date(), timestampFormat, thread.environmentId));
+    }
+  };
   const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
   const searchHighlight = useSearchHighlight(threadKey);
   const fileDrop = useRowFileDrop(thread);
@@ -310,7 +304,7 @@ export function ThreadCard({
   const startRename = () => setRenaming(true);
   const timeNode = (
     <span data-thread-time="" className={cn(SIDEBAR_TABULAR_CLS, SIDEBAR_THREAD_META_TEXT_CLASS)}>
-      {timeLabel ?? threadTimeLabel(thread, nowMinute)}
+      {timeLabel ?? <ThreadTimeText timestamp={thread.latestUserMessageAt ?? thread.updatedAt} />}
     </span>
   );
   const openCardMenu = async (position: { x: number; y: number }) => {
@@ -332,14 +326,16 @@ export function ThreadCard({
     if (rect === undefined || rect === null) return;
     openRowMenu({ x: rect.left, y: rect.bottom + 4 });
   };
-  const projectFilter = useThreadProjectFilter({
-    environmentId: thread.environmentId,
-    projectId: thread.projectId,
-  });
+  const projectFilterLookup = useProjectFilterLookup();
   const { openMenu } = useThreadActionMenu({
     threadRef,
     thread,
-    projectFilter,
+    // Resolved when the menu opens, so this row does not depend on the filter's value.
+    projectFilter: () =>
+      projectFilterLookup?.({
+        environmentId: thread.environmentId,
+        projectId: thread.projectId,
+      }) ?? null,
     onStartRename: startRename,
     handleNewThread,
     workspace: workspaceMove,
@@ -549,7 +545,7 @@ export function ThreadCard({
           ) : (
             <>
               {canHold ? (
-                <Menu onOpenChange={setHoldMenuOpen}>
+                <Menu onOpenChange={openHoldMenu}>
                   <MenuTrigger
                     render={
                       <button
@@ -563,7 +559,7 @@ export function ThreadCard({
                   />
                   <MenuPopup side="bottom" align="end">
                     <HoldMenuItems
-                      presets={presets}
+                      presets={holdPresets}
                       onPick={applyPreset}
                       onPickTime={onPickHoldTime}
                     />
@@ -949,12 +945,69 @@ export function ThreadCard({
           workspaceTitle={projectTitle}
           providerEntries={providerEntries}
           branchName={branchName}
-          nowMs={Date.parse(`${nowMinute}:00.000Z`)}
         />
       </TooltipPopup>
     </Tooltip>
   );
 }
+
+/** The back word's instant: only a row that says "Back" reads the clock for it. */
+function backWordAt(row: ThreadCardProps): string | null {
+  return threadWokeAt(row.thread, { now: row.nowIso }) ?? row.thread.unsettledAt;
+}
+
+/** Whether the two move-to-workspace menus offer the same workspaces. */
+function sameWorkspaceMove(
+  previous: ThreadActionMenuWorkspaceInput | undefined,
+  next: ThreadActionMenuWorkspaceInput | undefined,
+): boolean {
+  if (previous === next) return true;
+  if (previous === undefined || next === undefined) return false;
+  if (previous.targets.length !== next.targets.length) return false;
+  return previous.targets.every(
+    (target, index) =>
+      target.workspaceId === next.targets[index]?.workspaceId &&
+      target.name === next.targets[index]?.name,
+  );
+}
+
+/**
+ * Rows re-render only when something they draw changes. Handlers are left out on purpose:
+ * they are rebuilt each render but capture only the row's thread, the workspace id and the
+ * rail's latest-stable callbacks, so a kept copy still dispatches with current state.
+ */
+function sameThreadCardProps(previous: ThreadCardProps, next: ThreadCardProps): boolean {
+  if (
+    previous.workspaceId !== next.workspaceId ||
+    previous.thread !== next.thread ||
+    previous.query !== next.query ||
+    previous.providerEntries !== next.providerEntries ||
+    previous.focused !== next.focused ||
+    previous.selected !== next.selected ||
+    previous.dragging !== next.dragging ||
+    previous.projectTitle !== next.projectTitle ||
+    previous.timeLabel !== next.timeLabel ||
+    previous.shelf !== next.shelf ||
+    previous.runningSubagents !== next.runningSubagents ||
+    previous.treeParent !== next.treeParent ||
+    !sameWorkspaceMove(previous.workspaceMove, next.workspaceMove)
+  ) {
+    return false;
+  }
+  if (previous.nowIso === next.nowIso) return true;
+  // The minute moved: keep the row unless one of its time-derived values did.
+  return (
+    resolveThreadRowState(previous.thread, previous.nowIso) ===
+      resolveThreadRowState(next.thread, next.nowIso) &&
+    canSnooze(previous.thread, { now: previous.nowIso }) ===
+      canSnooze(next.thread, { now: next.nowIso }) &&
+    backWordAt(previous) === backWordAt(next)
+  );
+}
+
+export const ThreadCard = memo(ThreadCardRow, sameThreadCardProps);
+// The render counter names components by this, and the row is still "ThreadCard" to the rail.
+(ThreadCardRow as { displayName?: string }).displayName = "ThreadCard";
 
 export function HoldMenuItems({
   presets,
