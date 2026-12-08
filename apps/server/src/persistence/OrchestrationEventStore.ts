@@ -543,11 +543,18 @@ const makeEventStore = Effect.gen(function* () {
               if (oldest !== undefined) promptHints.delete(oldest);
             }
           }
-          // The row was just written from `event`; validating the event once at encode is enough.
-          return {
-            stored: { sequence: row.sequence, commandId: input.commandId ?? null, event },
-            payloadJson,
-          };
+          // The projection reuses `payloadJson` for these types instead of re-encoding their event,
+          // and neither payload schema adds decoding defaults, so decoding here would be a dead pass.
+          const reusesEncodedPayload =
+            event.type === "message.updated" || event.type === "turn-item.updated";
+          const stored = reusesEncodedPayload
+            ? { sequence: row.sequence, commandId: input.commandId ?? null, event }
+            : yield* decodeV2StoredEvent({
+                sequence: row.sequence,
+                commandId: input.commandId ?? null,
+                event,
+              });
+          return { stored, payloadJson };
         }),
       { concurrency: 1 },
     ).pipe(

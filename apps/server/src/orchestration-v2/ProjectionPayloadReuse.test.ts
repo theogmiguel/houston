@@ -33,6 +33,10 @@ const encodeTurnItemPayload = Schema.encodeSync(Schema.fromJsonString(Orchestrat
 const encodeMessagePayload = Schema.encodeSync(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
 );
+const decodeTurnItemPayload = Schema.decodeSync(Schema.fromJsonString(OrchestrationV2TurnItemJson));
+const decodeMessagePayload = Schema.decodeSync(
+  Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
+);
 
 const driver = ProviderDriverKind.make("claudeAgent");
 const providerInstanceId = ProviderInstanceId.make("claudeAgent");
@@ -169,6 +173,9 @@ layer("Projection payload reuse", (it) => {
       };
       const [appendedMessage] = yield* store.append({ events: [messageEvent] });
       assert.equal(appendedMessage!.payloadJson, encodeMessagePayload(message));
+      // The store skips its stored-event decode for these types; decoding their payload adds nothing.
+      assert.deepEqual(decodeTurnItemPayload(encodeTurnItemPayload(turnItem)), turnItem);
+      assert.deepEqual(decodeMessagePayload(encodeMessagePayload(message)), message);
       yield* projections.apply(messageEvent);
       const messageRows = yield* sql<{ readonly payload_json: string }>`
         SELECT payload_json FROM orchestration_v2_projection_messages

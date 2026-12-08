@@ -236,6 +236,8 @@ function compactUndefined<T extends Record<string, unknown>>(record: T): T {
   return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined)) as T;
 }
 
+const decodeDomainEvent = Schema.decodeUnknownEffect(OrchestrationV2DomainEvent);
+
 export const layer: Layer.Layer<
   ProviderEventIngestorV2,
   never,
@@ -278,20 +280,20 @@ export const layer: Layer.Layer<
           providerSessionId: input.providerSessionId,
         });
         const occurredAt = payloadInput.occurredAt ?? (yield* DateTime.now);
-        // The store encodes this event once before writing it, and that encode validates it.
-        // Decoding the assembled event here would only repeat that pass.
-        return compactUndefined({
-          id: eventId,
-          type: payloadInput.type,
-          threadId,
-          runId: payloadInput.runId ?? input.runId,
-          nodeId: payloadInput.nodeId ?? input.nodeId,
-          driver: input.event.driver,
-          providerInstanceId: input.providerInstanceId,
-          rawEventId: input.rawEventId,
-          occurredAt,
-          payload: payloadInput.payload,
-        }) as OrchestrationV2DomainEvent;
+        return yield* decodeDomainEvent(
+          compactUndefined({
+            id: eventId,
+            type: payloadInput.type,
+            threadId,
+            runId: payloadInput.runId ?? input.runId,
+            nodeId: payloadInput.nodeId ?? input.nodeId,
+            driver: input.event.driver,
+            providerInstanceId: input.providerInstanceId,
+            rawEventId: input.rawEventId,
+            occurredAt,
+            payload: payloadInput.payload,
+          }),
+        );
       });
 
     const dismissNativeUserInputs = Effect.fn("ProviderEventIngestor.dismissNativeUserInputs")(
