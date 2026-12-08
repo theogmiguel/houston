@@ -23,6 +23,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -613,10 +614,16 @@ describe("EventSink group commit", () => {
       const events = yield* EventStore.EventStoreV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       let txCount = 0;
+      const transactionFiberIds: Array<number> = [];
       const countingWithTransaction: typeof sql.withTransaction = (effect) =>
-        Effect.sync(() => {
-          txCount += 1;
-        }).pipe(Effect.andThen(sql.withTransaction(effect)));
+        Effect.gen(function* () {
+          const fiberId = yield* Effect.fiberId;
+          yield* Effect.sync(() => {
+            txCount += 1;
+            transactionFiberIds.push(fiberId);
+          });
+          return yield* sql.withTransaction(effect);
+        });
       const countingSql = new Proxy(sql, {
         get: (target, key, receiver) =>
           key === "withTransaction" ? countingWithTransaction : Reflect.get(target, key, receiver),
@@ -668,6 +675,18 @@ describe("EventSink group commit", () => {
           [1, 2, 3].map((index) => EventId.make(`event:${threadId}:d:${index}`)),
           "fan-out must keep the leader ahead of its batched followers",
         );
+        // The property the inline path changes: without it the leader's transaction
+        // runs on the commit worker's fiber, as the followers' batch does.
+        assert.strictEqual(
+          transactionFiberIds[0],
+          leader.id,
+          "the leader's transaction must run on the leader's own fiber, not the worker's",
+        );
+        assert.notStrictEqual(
+          transactionFiberIds[1],
+          leader.id,
+          "the followers' batch transaction must run on the worker fiber, not the leader's",
+        );
       });
       yield* writers.pipe(Effect.provide(sinkLayer));
       assert.strictEqual(
@@ -676,5 +695,189 @@ describe("EventSink group commit", () => {
         "the leader commits alone; both followers share one batch transaction",
       );
     }).pipe(Effect.provide(layerStores)),
+  );
+
+  it.effect(
+    "a writer arriving as the inline slot frees cannot overtake the worker's taken batch",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const events = yield* EventStore.EventStoreV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        let txCount = 0;
+        const countingWithTransaction: typeof sql.withTransaction = (effect) =>
+          Effect.sync(() => {
+            txCount += 1;
+          }).pipe(Effect.andThen(sql.withTransaction(effect)));
+        const countingSql = new Proxy(sql, {
+          get: (target, key, receiver) =>
+            key === "withTransaction"
+              ? countingWithTransaction
+              : Reflect.get(target, key, receiver),
+        });
+        const entered = yield* Deferred.make<void>();
+        const latch = yield* Deferred.make<void>();
+        const sinkScope = yield* Scope.make();
+        // One-shot scheduler yield for the worker (highest fiber id seen at build;
+        // writers forked later use the default scheduler): at its second op after
+        // the slot await it yields before the claim sync, opening the window.
+        const scheduler = new Scheduler.MixedScheduler();
+        const delegateShouldYield = scheduler.shouldYield.bind(scheduler);
+        const seenFiberIds = new Set<number>();
+        let slotWindowArmed = false;
+        let slotWindowYieldSpent = false;
+        scheduler.shouldYield = (fiber) => {
+          seenFiberIds.add(fiber.id);
+          if (
+            slotWindowArmed &&
+            !slotWindowYieldSpent &&
+            fiber.id === Math.max(...seenFiberIds) &&
+            fiber.currentOpCount >= 2
+          ) {
+            slotWindowYieldSpent = true;
+            return true;
+          }
+          return delegateShouldYield(fiber);
+        };
+        const sinkContext = yield* Layer.buildWithScope(
+          sinkLayerWithSql(
+            blockingSql(countingSql as SqlClient.SqlClient, entered, latch),
+            events,
+            projections,
+          ),
+          sinkScope,
+        ).pipe(Effect.provideService(Scheduler.Scheduler, scheduler));
+        const sink = Context.get(sinkContext, EventSink.EventSinkV2);
+
+        const writers = Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("thread:inline-overtake");
+          const itemId = TurnItemId.make("turn-item:inline-overtake");
+          const subscriber = yield* sink
+            .stream({})
+            .pipe(Stream.take(3), Stream.runCollect, Effect.forkChild);
+          // Both writes run back to back on this fiber: the second claim is attempted
+          // while the woken worker is parked at its scheduler yield, through sync steps.
+          const leaderAndLateWriter = yield* Effect.gen(function* () {
+            yield* sink.write({ events: [delta(now, threadId, itemId, "d", 1)] });
+            yield* sink.write({ events: [delta(now, threadId, itemId, "d", 3)] });
+          }).pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          const taken = yield* sink
+            .write({ events: [delta(now, threadId, itemId, "d", 2)] })
+            .pipe(Effect.forkChild);
+          // Scheduler turns run the taken write to its offer and the worker to its
+          // slot wait; both then park on unlatchable-to-them deferreds.
+          yield* letForkedWritersRun;
+          assert(
+            taken.pollUnsafe() === undefined,
+            "the taken write must wait behind the latched leader, not commit around it",
+          );
+          slotWindowArmed = true;
+          yield* Deferred.succeed(latch, undefined);
+
+          assert(
+            Exit.isSuccess(yield* Fiber.await(leaderAndLateWriter)),
+            "the leader and the late writer must commit",
+          );
+          assert(Exit.isSuccess(yield* Fiber.await(taken)), "the taken write must commit");
+          const published = Array.from(yield* Fiber.join(subscriber));
+          assert.deepStrictEqual(
+            published.map((stored) => stored.event.id),
+            [1, 2, 3].map((index) => EventId.make(`event:${threadId}:d:${index}`)),
+            "fan-out must keep the taken write ahead of a writer arriving as the slot frees",
+          );
+        });
+        yield* writers.pipe(Effect.ensuring(Scope.close(sinkScope, Exit.void)));
+        assert.strictEqual(
+          txCount,
+          2,
+          "the taken write and the late writer must share the worker's batch transaction",
+        );
+      }).pipe(Effect.provide(layerStores)),
+  );
+
+  it.effect(
+    "a write stranded in pendingCommits when the commit worker dies fails typed instead of hanging",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const events = yield* EventStore.EventStoreV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const entered = yield* Deferred.make<void>();
+        const latch = yield* Deferred.make<void>();
+        let transactionCalls = 0;
+        // Call 1 is the latched leader; call 2 (the worker batch) throws synchronously,
+        // escaping Effect.exit, killing the worker and stranding its pending item.
+        const defectingWithTransaction: typeof sql.withTransaction = (effect) => {
+          transactionCalls += 1;
+          if (transactionCalls > 1) {
+            throw new Error("simulated defective SqlClient: withTransaction exploded");
+          }
+          return Effect.gen(function* () {
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(latch);
+            return yield* sql.withTransaction(effect);
+          });
+        };
+        const defectingSql = new Proxy(sql, {
+          get: (target, key, receiver) =>
+            key === "withTransaction"
+              ? defectingWithTransaction
+              : Reflect.get(target, key, receiver),
+        });
+        const sinkLayer = sinkLayerWithSql(
+          defectingSql as SqlClient.SqlClient,
+          events,
+          projections,
+        );
+
+        const writers = Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make("thread:stranded-write");
+          const itemId = TurnItemId.make("turn-item:stranded-write");
+          const leader = yield* sink
+            .write({ events: [delta(now, threadId, itemId, "d", 1)] })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          const stranded = yield* sink
+            .write({ events: [delta(now, threadId, itemId, "d", 2)] })
+            .pipe(Effect.forkChild);
+          // Scheduler turns run the stranded write to its registration and offer,
+          // and the worker to taking it and waiting out the leader's slot.
+          yield* letForkedWritersRun;
+          assert(
+            stranded.pollUnsafe() === undefined,
+            "the stranded write must wait behind the latched leader",
+          );
+          yield* Deferred.succeed(latch, undefined);
+          assert(Exit.isSuccess(yield* Fiber.await(leader)), "the leader must commit");
+
+          // Await the fiber itself, bounded so a hang fails instead of stalling:
+          // the timeout is the guard, not the wait.
+          const awaited = yield* TestClock.withLive(
+            Fiber.await(stranded).pipe(Effect.timeout("5 seconds"), Effect.exit),
+          );
+          assert(
+            Exit.isSuccess(awaited),
+            "a write stranded by the dying worker hangs instead of failing",
+          );
+          assert(
+            Exit.isFailure(awaited.value),
+            `the stranded write must fail, got ${String(awaited.value)}`,
+          );
+          const error = Cause.squash(awaited.value.cause);
+          assert(
+            isEventSinkWriteError(error),
+            `expected EventSinkWriteError, got ${String(error)}`,
+          );
+          assert(
+            String(error.cause).includes("shut down"),
+            `the error must name the shutdown cause, got ${String(error.cause)}`,
+          );
+        });
+        yield* writers.pipe(Effect.provide(sinkLayer));
+      }).pipe(Effect.provide(layerStores)),
   );
 });

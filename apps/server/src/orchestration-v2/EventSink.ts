@@ -378,7 +378,9 @@ const layerBase: Layer.Layer<
     let commitSlot: CommitSlot = "free";
     let commitSlotReleased: Deferred.Deferred<void> | undefined;
     let commitWorkerShutdown = false;
-    // Offers not yet taken by the worker; lets a release reserve the slot for queued writes.
+    // Offers not yet claimed by the worker, including the item it has taken but not yet
+    // claimed the slot for: lets a release reserve the slot for those writes instead of
+    // freeing it for a later inline writer to overtake the taken item.
     let queuedCommitCount = 0;
     const releaseCommitSlot = (released: Deferred.Deferred<void>) =>
       Effect.sync(() => {
@@ -567,10 +569,12 @@ const layerBase: Layer.Layer<
       Effect.gen(function* () {
         for (;;) {
           const first = yield* Queue.take(commitQueue);
-          queuedCommitCount -= 1;
           // Claim the slot (waiting out an inline leader), then snapshot whatever else is
-          // already queued; Queue.takeAll would wait for one more.
+          // already queued; Queue.takeAll would wait for one more. The taken item stays
+          // counted until the claim lands, so the leader's release reserves the slot for
+          // this batch instead of freeing it to an inline writer arriving in between.
           const released = yield* claimWorkerCommitSlot;
+          queuedCommitCount -= 1;
           const rest: Array<QueuedCommit> = [];
           let next = yield* Queue.poll(commitQueue);
           while (Option.isSome(next)) {
