@@ -529,6 +529,72 @@ NodeTest.test("the server's require of the Cursor SDK resolves to files the pack
   }
 });
 
+NodeTest.test(
+  "the desktop keeps the target's Cursor platform package the sandbox locator loads",
+  () => {
+    // The SDK walks up from the server entry to node_modules/@cursor/sdk-<platform>-<arch>.
+    // The host's own package is the real tree; the other target's file list is the same layout.
+    const platformPackageName = NodeFS.readdirSync(
+      NodePath.join(REPO_ROOT, "node_modules/@cursor"),
+    ).find((name) => /^sdk-[a-z0-9]+-[a-z0-9]+$/.test(name));
+    NodeAssert.ok(platformPackageName, "no Cursor platform package is installed");
+    const arch = platformPackageName.slice(platformPackageName.lastIndexOf("-") + 1);
+    const platformPackage = NodePath.join(REPO_ROOT, "node_modules/@cursor", platformPackageName);
+    const relative = (file) =>
+      NodePath.relative(platformPackage, file).split(NodePath.sep).join("/");
+    const payload = NodeFS.readdirSync(platformPackage, { recursive: true, encoding: "utf8" })
+      .map((file) => NodePath.join(platformPackage, file))
+      .filter((file) => NodeFS.statSync(file).isFile())
+      .map(relative)
+      // pnpm's .bin shims are not part of the package's own files.
+      .filter((file) => /^(bin|vendor)\//.test(file) || file === "package.json");
+    NodeAssert.ok(
+      payload.some((file) => /^bin\/cursorsandbox(\.exe)?$/.test(file)),
+      "the installed platform package holds no cursorsandbox",
+    );
+    // The locator accepts only an executable regular file on disk: no asar, exec bit kept.
+    // (The Windows helper is cursorsandbox.exe, so this path exists only on Linux and macOS.)
+    const helper = NodePath.join(platformPackage, "bin/cursorsandbox");
+    if (NodeFS.existsSync(helper)) {
+      NodeAssert.notEqual(
+        NodeFS.statSync(helper).mode & 0o111,
+        0,
+        "cursorsandbox is not executable",
+      );
+    }
+    for (const platform of ["linux", "mac"]) {
+      const config = buildConfig(platform, platform === "linux" ? "AppImage" : "dmg");
+      NodeAssert.equal(config.asar, false, `${platform}: the helper cannot run from an asar`);
+      const globs = excludedBy(config);
+      const nodePlatform = platform === "mac" ? "darwin" : "linux";
+      // Only the target's own platform package is installed, so other targets add no bytes.
+      const { supportedArchitectures } = createStageWorkspaceConfig({ platform, arch });
+      NodeAssert.deepEqual(
+        [supportedArchitectures.os, supportedArchitectures.cpu],
+        [[nodePlatform], [arch]],
+      );
+      for (const file of payload) {
+        const staged = `node_modules/@cursor/sdk-${nodePlatform}-${arch}/${file}`;
+        NodeAssert.equal(isExcludedPath(staged, globs), false, `${platform}: ${staged}`);
+      }
+    }
+  },
+);
+
+NodeTest.test("Windows drops the Cursor platform package its sandbox cannot use", () => {
+  const globs = [
+    ...excludedBy(buildConfig("win", "nsis")),
+    ...resolveWindowsServerExclusions({ arch: "x64", desktopOnlyPackages: [] }),
+  ];
+  for (const file of [
+    "node_modules/@cursor/sdk-win32-x64/bin/cursorsandbox.exe",
+    "node_modules/@cursor/sdk-win32-x64/bin/rg.exe",
+    "node_modules/@cursor/sdk-win32-x64/vendor/tree-sitter/index.js",
+  ]) {
+    NodeAssert.equal(isExcludedPath(file, globs), true, file);
+  }
+});
+
 NodeTest.test("a Windows app.asar leaves out the server and the packages only it reaches", () => {
   const globs = excludedBy(buildConfig("win", "nsis", "x64", ["node-pty", "@cursor/sdk"]));
   for (const file of [

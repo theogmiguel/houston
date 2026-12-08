@@ -89,8 +89,9 @@ const DEFAULT_TARGETS: Record<BuildPlatform, string> = {
 };
 
 // Deliberately per-surface, not shared with the server archive's UNLOADED_FILE_GLOBS
-// (scripts/lib/server-runtime-exclusions.ts): the archive keeps @cursor/sdk-<target>
-// because the SDK's sandbox locator needs it, while the desktop drops it. Keep both in step by hand.
+// (scripts/lib/server-runtime-exclusions.ts): both keep @cursor/sdk-<target>, which holds the
+// sandbox helper, rg and tree-sitter; the desktop drops it only on Windows, where the sandbox
+// is unsupported. Keep both in step by hand.
 /** Files no runtime path loads, on every platform and in both Windows archives. */
 export const UNLOADED_FILE_GLOBS = [
   "**/*.map",
@@ -98,7 +99,6 @@ export const UNLOADED_FILE_GLOBS = [
   "**/node_modules/.bin",
   "**/node_modules/.bin/**",
   "**/node_modules/**/{test,tests,__tests__,example,examples}/**",
-  "**/node_modules/@cursor/sdk-*/**/*",
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
   // The server loads the SDK with `require`, which resolves dist/cjs; esm and bundled serve
   // `import` and Bun only.
@@ -140,6 +140,9 @@ export function resolveMacFileExclusions(arch: BuildArch): ReadonlyArray<string>
 export function resolveWindowsAppExclusions(serverOnlyPackages: Iterable<string>): string[] {
   return [
     "!apps/server/dist/**/*",
+    // Both Windows archives drop every Cursor platform package: the SDK refuses filesystem
+    // sandboxing on Windows even with the helper, and rg and tree-sitter have fallbacks.
+    "!**/node_modules/@cursor/sdk-*/**",
     ...[...serverOnlyPackages].map((name) => `!node_modules/${name}/**/*`),
   ];
 }
@@ -153,6 +156,8 @@ export function resolveWindowsServerExclusions(input: {
   const unusedArch = input.arch === "arm64" ? "x64" : "arm64";
   return [
     ...UNLOADED_FILE_GLOBS,
+    // See resolveWindowsAppExclusions: no Cursor platform package can sandbox on Windows.
+    "**/node_modules/@cursor/sdk-*/**",
     "**/*.pdb",
     "**/node_modules/**/prebuilds/darwin-*/**",
     `**/node_modules/**/prebuilds/win32-${unusedArch}/**`,
