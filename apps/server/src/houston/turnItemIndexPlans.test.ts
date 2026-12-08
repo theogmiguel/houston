@@ -11,6 +11,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { replayedTurnEvents } from "./shellReads.testkit.ts";
 
 const TIMELINE_INDEX = "houston_turn_items_timeline_idx";
+const MESSAGE_ORDINAL_INDEX = "houston_turn_items_message_ordinal_idx";
 
 const layer = Layer.fresh(
   ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
@@ -110,6 +111,59 @@ describe("item reads filtered by status or type use their partial index", () => 
         "compaction",
         index,
         1,
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("the message-ordinal read seeks the message index in both query forms", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      // No message filter groups every message item of the thread; a role filter looks the
+      // loaded messages up by id. Both must reach the index rather than walk the thread.
+      for (const filter of [undefined, { messageRoles: ["user" as const] }]) {
+        const plans = yield* plansOf(
+          "MIN(ordinal)",
+          store.getThreadRecords(threadId, ["messages"], filter),
+        );
+        assertSearches(
+          plans,
+          "orchestration_v2_projection_turn_items",
+          new RegExp(` INDEX ${MESSAGE_ORDINAL_INDEX} `),
+          1,
+        );
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("message reads order by the first ordinal of their items", () => {
+  it.effect("a user-only read returns the user messages in the mixed read's order", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      // Move the first assistant item before every user item: with the item order reversed
+      // against createdAt, only the first ordinal can decide the message order.
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET ordinal = (SELECT MIN(ordinal) - 1 FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND type = 'user_message')
+        WHERE turn_item_id = (
+          SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND type = 'assistant_message'
+          ORDER BY ordinal LIMIT 1
+        )
+      `;
+      const mixed = (yield* store.getThreadRecords(threadId, ["messages"])).messages;
+      const user = (yield* store.getThreadRecords(threadId, ["messages"], {
+        messageRoles: ["user"],
+      })).messages;
+      assert.isAbove(user.length, 1);
+      assert.equal(mixed[0]?.role, "assistant");
+      assert.deepEqual(
+        user.map((message) => message.id),
+        mixed.filter((message) => message.role === "user").map((message) => message.id),
       );
     }).pipe(Effect.provide(layer)),
   );

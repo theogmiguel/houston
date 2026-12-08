@@ -50,6 +50,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [33, "ProjectRepositories"],
   [34, "TaskFolders"],
   [35, "LimitWindows"],
+  [37, "MessageOrdinalIndex"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -617,6 +618,50 @@ describe("the projection read indexes cover rows written before them", () => {
   );
 });
 
+describe("the message ordinal index covers rows written before it", () => {
+  const INDEX = "houston_turn_items_message_ordinal_idx";
+  const indexNames = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return (yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ${INDEX}
+    `).map((row) => row.name);
+  });
+
+  it.effect("a database without 37 applies it, and an open recreates a dropped index", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        // Composed fixture: the schema and rows a build before migration 37 leaves behind.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(yield* indexNames, [INDEX]);
+          yield* sql`DROP INDEX houston_turn_items_message_ordinal_idx`;
+          yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 37`;
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(yield* runHoustonMigrations(), [[37, "MessageOrdinalIndex"]]);
+          assert.deepEqual(yield* indexNames, [INDEX]);
+          // The index's JSON guard keeps a malformed payload writable.
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+            VALUES ('item:malformed', 'thread:malformed', 1, 'user_message', 'completed', 'now',
+              'not json')`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+
+        // An open recreates a dropped index even when the migration is already recorded.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DROP INDEX houston_turn_items_message_ordinal_idx`;
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+        yield* Effect.gen(function* () {
+          assert.deepEqual(yield* indexNames, [INDEX]);
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+      }),
+    ),
+  );
+});
+
 describe("the removal migration drops the night shift and harness review tables", () => {
   const removedTables = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -1149,7 +1194,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 35 and ends without the table",
+    "a file database at the main track's head applies 18 to 37 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1175,6 +1220,7 @@ describe("the grids removal migration", () => {
               [33, "ProjectRepositories"],
               [34, "TaskFolders"],
               [35, "LimitWindows"],
+              [37, "MessageOrdinalIndex"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);

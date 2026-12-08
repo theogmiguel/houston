@@ -88,11 +88,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type * as Statement from "effect/sql/Statement";
+import * as Statement from "effect/sql/Statement";
 
 import { MCP_APP_OUTPUT_KEY } from "@houston-app/shared/mcpApp";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
-import { pendingBackgroundTasksSql } from "../houston/projectionReadModels.ts";
+import {
+  messageOrdinalIndexWhereSql,
+  pendingBackgroundTasksSql,
+  turnItemMessageIdSql,
+} from "../houston/projectionReadModels.ts";
 import {
   forgetThreadNativeSessions,
   recordNativeSession,
@@ -3832,11 +3836,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? undefined
               : messages.map((message) => message.id);
           const rows = yield* sql<{ message_id: string; ordinal: number }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
+            SELECT ${Statement.literal(turnItemMessageIdSql)} AS message_id,
+              MIN(ordinal) AS ordinal
             FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
-              ${loadedMessageIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${encodeIdList(loadedMessageIds)}))`}
-            GROUP BY json_extract(payload_json, '$.messageId')
+            WHERE thread_id = ${threadId}
+              AND ${Statement.literal(messageOrdinalIndexWhereSql)}
+              ${loadedMessageIds === undefined ? sql`` : sql`AND ${Statement.literal(turnItemMessageIdSql)} IN (SELECT value FROM json_each(${encodeIdList(loadedMessageIds)}))`}
+            GROUP BY ${Statement.literal(turnItemMessageIdSql)}
           `;
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
         }
