@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
@@ -499,7 +500,13 @@ describe("HtmlRender", () => {
           expect(error.message).toBe(
             "Headless Chrome could not render the page: the browser could not be started.",
           );
-          expect(JSON.stringify(error.cause)).toContain("ENOTDIR");
+          assert(PlatformError.isPlatformError(error.cause), "Expected a PlatformError cause.");
+          expect(error.cause.reason).toMatchObject({
+            _tag: "BadResource",
+            module: "ChildProcess",
+            method: "spawn",
+            cause: { code: "ENOTDIR" },
+          });
         }).pipe(
           Effect.scoped,
           Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
