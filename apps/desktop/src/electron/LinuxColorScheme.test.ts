@@ -38,6 +38,9 @@ it("reports the portal's scheme and its later changes, then stops listening", as
   const seen: LinuxColorScheme[] = [];
   const watcher = watchLinuxColorScheme(
     (scheme) => seen.push(scheme),
+    (cause) => {
+      throw cause;
+    },
     () => bus as unknown as MessageBus,
   );
   await watcher.ready;
@@ -60,6 +63,9 @@ it("never opens the session bus when stopped before the D-Bus client loads", asy
     () => {
       throw new Error("a stopped watcher reported a scheme");
     },
+    (cause) => {
+      throw cause;
+    },
     () => {
       connected = true;
       return new FakeBus(new Variant("u", 1)) as unknown as MessageBus;
@@ -68,4 +74,20 @@ it("never opens the session bus when stopped before the D-Bus client loads", asy
   watcher.stop();
   await watcher.ready;
   expect(connected).toBe(false);
+});
+
+it("reports a D-Bus client that fails to load, naming the missing module", async () => {
+  const failures: string[] = [];
+  const watcher = watchLinuxColorScheme(
+    () => {
+      throw new Error("a watcher without a client reported a scheme");
+    },
+    (cause) => failures.push(String(cause)),
+    () => {
+      throw new Error("an unloaded client opened a bus");
+    },
+    () => Promise.reject(new Error("Cannot find module './dbus-next-abc123.cjs'")),
+  );
+  await watcher.ready;
+  expect(failures).toEqual(["Error: Cannot find module './dbus-next-abc123.cjs'"]);
 });

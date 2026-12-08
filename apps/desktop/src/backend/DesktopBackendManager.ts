@@ -884,6 +884,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               desiredRunning: false,
               ready: false,
             }));
+            // A permanent stop must settle the startup window, not leave it spinning.
+            yield* reportStartupFailure(`The server could not start (${reason}).`);
             return;
           }
           if (attempt === attemptLimit) {
@@ -902,6 +904,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 desiredRunning: false,
                 ready: false,
               }));
+              // No fallback will retry: settle the startup window onto the error view.
+              yield* reportStartupFailure(`The server could not start (${reason}).`);
             }
             return;
           }

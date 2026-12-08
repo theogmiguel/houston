@@ -88,6 +88,10 @@ const DEFAULT_TARGETS: Record<BuildPlatform, string> = {
   win: "nsis",
 };
 
+// Deliberately per-surface, not shared with the server archive's UNLOADED_FILE_GLOBS
+// (scripts/lib/server-runtime-exclusions.ts): both keep @cursor/sdk-<target>, which holds the
+// sandbox helper, rg and tree-sitter; the desktop drops it only on Windows, where the sandbox
+// is unsupported. Keep both in step by hand.
 /** Files no runtime path loads, on every platform and in both Windows archives. */
 export const UNLOADED_FILE_GLOBS = [
   "**/*.map",
@@ -95,7 +99,6 @@ export const UNLOADED_FILE_GLOBS = [
   "**/node_modules/.bin",
   "**/node_modules/.bin/**",
   "**/node_modules/**/{test,tests,__tests__,example,examples}/**",
-  "**/node_modules/@cursor/sdk-*/**/*",
   "**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
   // The server loads the SDK with `require`, which resolves dist/cjs; esm and bundled serve
   // `import` and Bun only.
@@ -137,6 +140,9 @@ export function resolveMacFileExclusions(arch: BuildArch): ReadonlyArray<string>
 export function resolveWindowsAppExclusions(serverOnlyPackages: Iterable<string>): string[] {
   return [
     "!apps/server/dist/**/*",
+    // Both Windows archives drop every Cursor platform package: the SDK refuses filesystem
+    // sandboxing on Windows even with the helper, and rg and tree-sitter have fallbacks.
+    "!**/node_modules/@cursor/sdk-*/**",
     ...[...serverOnlyPackages].map((name) => `!node_modules/${name}/**/*`),
   ];
 }
@@ -150,6 +156,8 @@ export function resolveWindowsServerExclusions(input: {
   const unusedArch = input.arch === "arm64" ? "x64" : "arm64";
   return [
     ...UNLOADED_FILE_GLOBS,
+    // See resolveWindowsAppExclusions: no Cursor platform package can sandbox on Windows.
+    "**/node_modules/@cursor/sdk-*/**",
     "**/*.pdb",
     "**/node_modules/**/prebuilds/darwin-*/**",
     `**/node_modules/**/prebuilds/win32-${unusedArch}/**`,
@@ -523,10 +531,24 @@ export function resolveExtraResources(
   return resources;
 }
 
+const DESKTOP_BUNDLE_DIR = "apps/desktop/dist-electron";
+
+/**
+ * App-relative paths of every script the desktop build emitted. The main process requires its
+ * split chunks by hashed name on first use, so the package must carry all of them.
+ */
+function listDesktopBundles(buildDir: string): string[] {
+  return NodeFS.readdirSync(buildDir, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".cjs"))
+    .map((file) => `${DESKTOP_BUNDLE_DIR}/${file.split(NodePath.sep).join("/")}`)
+    .sort();
+}
+
 /** Lists required resources missing from the staged app; optional helpers report separately. */
 export function missingPackagedResources(input: {
   readonly platform: BuildPlatform;
   readonly exists: (path: string, area: PackagedResourceRequirement["area"]) => boolean;
+  readonly desktopBundles?: readonly string[];
 }): { readonly missing: string[]; readonly skippedOptional: string[] } {
   const missing: string[] = [];
   const skippedOptional: string[] = [];
@@ -545,17 +567,21 @@ export function missingPackagedResources(input: {
       missing.push(requirement.lookup);
     }
   }
+  for (const bundle of input.desktopBundles ?? []) {
+    if (!missing.includes(bundle) && !input.exists(bundle, "app")) missing.push(bundle);
+  }
   return { missing, skippedOptional };
 }
 
 export function assertPackagedResources(input: {
   readonly platform: BuildPlatform;
   readonly exists: (path: string, area: PackagedResourceRequirement["area"]) => boolean;
+  readonly desktopBundles: readonly string[];
 }): void {
   const { missing, skippedOptional } = missingPackagedResources(input);
   if (missing.length > 0) {
     throw new Error(
-      `The desktop package is missing resources the host reads from process.resourcesPath: ${missing.join(", ")}.`,
+      `The desktop package is missing resources the host reads from process.resourcesPath or requires from its bundle: ${missing.join(", ")}.`,
     );
   }
   if (skippedOptional.length > 0) {
@@ -935,6 +961,7 @@ function verifyStagedResources(stageAppDir: string, platform: BuildPlatform): vo
   const prodResourcesDir = NodePath.join(stageAppDir, "apps/desktop/prod-resources");
   assertPackagedResources({
     platform,
+    desktopBundles: listDesktopBundles(NodePath.join(REPO_ROOT, DESKTOP_BUNDLE_DIR)),
     exists: (path) =>
       NodeFS.existsSync(NodePath.join(stageAppDir, path)) ||
       NodeFS.existsSync(NodePath.join(prodResourcesDir, path)),
@@ -994,7 +1021,10 @@ export function asarEntryPath(path: string, separator: string = NodePath.sep): s
   return path.split("/").join(separator);
 }
 
-function verifyPackagedOutput(options: BuildOptions): void {
+export function verifyPackagedOutput(
+  options: Pick<BuildOptions, "platform" | "arch" | "target" | "outputDir">,
+  buildDir: string = NodePath.join(REPO_ROOT, DESKTOP_BUNDLE_DIR),
+): void {
   const unpackedName =
     options.platform === "linux"
       ? options.arch === "x64"
@@ -1031,6 +1061,7 @@ function verifyPackagedOutput(options: BuildOptions): void {
 
   assertPackagedResources({
     platform: options.platform,
+    desktopBundles: listDesktopBundles(buildDir),
     exists: (path, area) =>
       area === "server"
         ? existsInArchive(NodePath.join(resourcesDir, WINDOWS_SERVER_ASAR), path)

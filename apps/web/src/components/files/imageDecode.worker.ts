@@ -1,3 +1,5 @@
+import { loadHeicTo } from "../../lib/heicTo";
+
 const MAX_PIXELS = 32_000_000;
 
 function validateTiffMetadata(bytes: ArrayBuffer) {
@@ -152,8 +154,22 @@ async function decode(bytes: ArrayBuffer, heif: boolean) {
   if (bytes.byteLength > 50 * 1024 * 1024) throw new Error("Preview limited to files under 50 MB.");
   if (heif) {
     validateHeif(bytes);
-    const { heicTo } = await import("heic-to/next");
-    return await heicTo({ blob: new Blob([bytes]), type: "image/png" });
+    // The CSP build is the one that can run without `unsafe-eval`; the window already
+    // loads it for attachments. Asking for a bitmap skips its canvas/toBlob path, which
+    // needs a document, and the worker converts the bitmap itself.
+    const heicTo = await loadHeicTo();
+    const bitmap = await heicTo({ blob: new Blob([bytes]), type: "bitmap" });
+    try {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Image decoding is unavailable.");
+      context.drawImage(bitmap, 0, 0);
+      // The canvas owns the pixels now; release the bitmap before encoding the PNG.
+      bitmap.close();
+      return await canvas.convertToBlob({ type: "image/png" });
+    } finally {
+      bitmap.close();
+    }
   }
   const { decode: decodeTiff } = await import("tiff");
   validateTiffMetadata(bytes);
