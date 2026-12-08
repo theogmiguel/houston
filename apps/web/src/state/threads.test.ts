@@ -14,7 +14,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createRunningThreadKeepAliveAtom } from "./threads";
+import { createRunningThreadKeepAliveAtom, createVisibleThreadStateAtom } from "./threads";
 
 const LOCAL = EnvironmentId.make("local");
 const REMOTE = EnvironmentId.make("remote");
@@ -165,5 +165,83 @@ describe("createRunningThreadKeepAliveAtom", () => {
     expect(h.openStreams()).toEqual(["remote:d"]);
     h.registry.set(h.environmentIds, [LOCAL]);
     expect(h.openStreams()).toEqual([]);
+  });
+});
+
+describe("createVisibleThreadStateAtom", () => {
+  const threadState = (sequence: number) =>
+    AsyncResult.success<EnvironmentThreadState>({ ...EMPTY_ENVIRONMENT_THREAD_STATE, sequence });
+
+  function makeHarness(initialVisible: boolean) {
+    const visibleAtom = Atom.writable(
+      () => initialVisible,
+      (ctx, value: boolean) => ctx.setSelf(value),
+    );
+    const upstream = Atom.make(threadState(0));
+    const visible = createVisibleThreadStateAtom({
+      visibleAtom,
+      stateAtom: () => upstream,
+    });
+    const atom = visible(LOCAL, ThreadId.make("a"));
+    const registry = AtomRegistry.make();
+    return { registry, visibleAtom, upstream, atom };
+  }
+
+  it("holds the last value while hidden and takes the latest on show", () => {
+    const h = makeHarness(true);
+    const seen: Array<AsyncResult.AsyncResult<EnvironmentThreadState>> = [];
+    const unmount = h.registry.mount(h.atom);
+    const unsubscribe = h.registry.subscribe(h.atom, (value) => seen.push(value));
+
+    const first = h.registry.get(h.atom);
+    const second = threadState(1);
+    h.registry.set(h.upstream, second);
+    expect(h.registry.get(h.atom)).toBe(second);
+    expect(seen).toEqual([second]);
+    expect(first).not.toBe(second);
+
+    // Hidden: upstream keeps moving (client-runtime state stays current), readers do not.
+    h.registry.set(h.visibleAtom, false);
+    let latest = second;
+    for (let sequence = 2; sequence <= 31; sequence++) {
+      latest = threadState(sequence);
+      h.registry.set(h.upstream, latest);
+    }
+    expect(h.registry.get(h.atom)).toBe(second);
+    expect(seen).toEqual([second]);
+
+    // Shown: one step to the latest state.
+    h.registry.set(h.visibleAtom, true);
+    expect(h.registry.get(h.atom)).toBe(latest);
+    expect(seen).toEqual([second, latest]);
+
+    unsubscribe();
+    unmount();
+    h.registry.dispose();
+  });
+
+  it("returns the current upstream on a first read while hidden, then holds it", () => {
+    const h = makeHarness(false);
+    const seen: Array<AsyncResult.AsyncResult<EnvironmentThreadState>> = [];
+    const seventh = threadState(7);
+    const eighth = threadState(8);
+    h.registry.set(h.upstream, seventh);
+
+    // A first read while hidden has nothing to hold, so it takes the current value...
+    expect(h.registry.get(h.atom)).toBe(seventh);
+    const unmount = h.registry.mount(h.atom);
+    const unsubscribe = h.registry.subscribe(h.atom, (value) => seen.push(value));
+    h.registry.set(h.upstream, eighth);
+    // ...and holds that value while upstream moves on.
+    expect(h.registry.get(h.atom)).toBe(seventh);
+    expect(seen).toHaveLength(0);
+
+    h.registry.set(h.visibleAtom, true);
+    expect(h.registry.get(h.atom)).toBe(eighth);
+    expect(seen).toEqual([eighth]);
+
+    unsubscribe();
+    unmount();
+    h.registry.dispose();
   });
 });

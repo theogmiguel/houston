@@ -1,7 +1,11 @@
 import { createChildThreadApprovalsAtom } from "@houston-app/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
 import { enabledEnvironmentIds } from "@houston-app/client-runtime/state/connections";
-import { arrayElementsEqual } from "@houston-app/client-runtime/state/entities";
+import {
+  arrayElementsEqual,
+  parseThreadKey,
+  threadKey,
+} from "@houston-app/client-runtime/state/entities";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -18,6 +22,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { getDocumentActivity, subscribeDocumentActivity } from "../lib/documentActivity";
 import { environmentShell } from "./shell";
 import { serverEnvironment } from "./server";
 
@@ -33,9 +38,55 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
 );
+/**
+ * Whether the document is on screen. The shared documentActivity subscription refreshes it;
+ * the value only flips when visibility actually changes.
+ */
+const documentVisibleAtom = Atom.writable(
+  (get) => {
+    // setSelf, not refreshSelf: rebuilding inside the activity listener would unsubscribe and
+    // resubscribe while documentActivity is still iterating its listeners.
+    get.addFinalizer(subscribeDocumentActivity(() => get.setSelf(getDocumentActivity().visible)));
+    return getDocumentActivity().visible;
+  },
+  (ctx, value: boolean) => ctx.setSelf(value),
+).pipe(Atom.withLabel("web-document-visible"));
+
+/**
+ * Thread detail state as readers may see it: live while visible, held at the last value while
+ * hidden (upstream keeps applying events, so nothing is dropped; show takes the latest in one
+ * pass). Shell state is not held: thread notifications observe it while hidden.
+ */
+export function createVisibleThreadStateAtom<E>(input: {
+  readonly visibleAtom: Atom.Atom<boolean>;
+  readonly stateAtom: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentThreadState, E>>;
+}): (
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentThreadState, E>> {
+  const family = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get) => {
+      if (!get(input.visibleAtom)) {
+        const previous = get.self<AsyncResult.AsyncResult<EnvironmentThreadState, E>>();
+        if (Option.isSome(previous)) return previous.value;
+      }
+      return get(input.stateAtom(ref.environmentId, ref.threadId));
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web-environment-thread-visible:${key}`));
+  });
+  return (environmentId, threadId) => family(threadKey({ environmentId, threadId }));
+}
+
 const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+const visibleEnvironmentThreadState = createVisibleThreadStateAtom({
+  visibleAtom: documentVisibleAtom,
+  stateAtom: environmentThreads.stateAtom,
+});
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
-  environmentThreads.stateAtom,
+  visibleEnvironmentThreadState,
 );
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -57,7 +108,7 @@ export function useEnvironmentThread(
 ): EnvironmentThreadState {
   const result = useAtomValue(
     environmentId !== null && threadId !== null
-      ? environmentThreads.stateAtom(environmentId, threadId)
+      ? visibleEnvironmentThreadState(environmentId, threadId)
       : EMPTY_THREAD_STATE_ATOM,
   );
   const state = AsyncResult.getOrElse(result, () => EMPTY_ENVIRONMENT_THREAD_STATE);
@@ -129,5 +180,5 @@ export const runningThreadKeepAliveAtom = createRunningThreadKeepAliveAtom({
     ...enabledEnvironmentIds(catalog),
   ]),
   threadsAtom: environmentThreadShells.environmentThreadsAtom,
-  stateAtom: environmentThreads.stateAtom,
+  stateAtom: visibleEnvironmentThreadState,
 });
