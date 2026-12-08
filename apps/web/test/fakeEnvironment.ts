@@ -614,6 +614,9 @@ let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null 
 let threads: ReadonlyArray<FakeThread> = [];
 let deletedThreadIds: ReadonlySet<string> = new Set();
 let sequence = 1;
+// Threads served a snapshot since the last install: only these can resume. Fixtures reuse
+// thread ids across tests, and a client cursor from an earlier install must get a snapshot.
+const servedThreadIds = new Set<string>();
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 let vcsStatusFixture: {
   readonly local: VcsStatusLocalResult;
@@ -724,13 +727,17 @@ const handlers: Record<string, (input: never) => unknown> = {
     // A resume at the current sequence (a resubscribe, such as the app issues when the window
     // becomes visible) has nothing to replay: answer like the real server's empty-gap case,
     // not with a fresh snapshot that would reset the client's history for no reason.
-    const first: ReadonlyArray<OrchestrationV2ThreadStreamItem> =
-      input.afterSequence !== undefined && input.afterSequence >= sequence
-        ? [{ kind: "synchronized" }]
-        : [
-            { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
-            { kind: "synchronized" },
-          ];
+    const resumes =
+      servedThreadIds.has(thread.id) &&
+      input.afterSequence !== undefined &&
+      input.afterSequence >= sequence;
+    servedThreadIds.add(thread.id);
+    const first: ReadonlyArray<OrchestrationV2ThreadStreamItem> = resumes
+      ? [{ kind: "synchronized" }]
+      : [
+          { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+          { kind: "synchronized" },
+        ];
     return subscribe<OrchestrationV2ThreadStreamItem>(first, (queue) => {
       threadSubscribers.set(thread.id, queue);
 
@@ -986,6 +993,7 @@ export function installFakeEnvironment(
   } = {},
 ): Disposable {
   threads = fixtures;
+  servedThreadIds.clear();
   publishedShells.clear();
   dispatchedCommands.length = 0;
   gitActionRequests.length = 0;
@@ -1045,6 +1053,7 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
+      servedThreadIds.clear();
       publishedShells.clear();
       shellSubscribers.clear();
       deletedThreadIds = new Set();
