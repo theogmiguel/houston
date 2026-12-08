@@ -20,8 +20,8 @@ const NODE_PLATFORM: Record<ServerRuntimePlatform, string> = {
 const NODE_PLATFORMS = ["linux", "darwin", "win32"] as const;
 
 // Per-surface on purpose: not shared with the desktop's UNLOADED_FILE_GLOBS
-// (scripts/build-desktop-artifact.ts), which drops @cursor/sdk-<target>; the archive keeps it
-// because the SDK's sandbox locator needs it.
+// (scripts/build-desktop-artifact.ts); both now keep @cursor/sdk-<target> because the SDK's
+// sandbox locator needs it. The desktop drops it only on Windows, where the sandbox is unsupported.
 
 // Files no runtime path loads on any platform: source maps and debug symbols serve
 // debugging, type declarations serve the compiler, and a package's test/example trees
