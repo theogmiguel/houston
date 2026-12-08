@@ -111,6 +111,48 @@ layer("OrchestrationEventStore", (it) => {
     ),
   );
 
+  // The one validation left after the provider ingestor stopped decoding: append must reject a malformed event before its row exists.
+  it.effect("rejects an event that fails its schema before writing the row", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:invalid-append");
+      const event = {
+        id: EventId.make("event:invalid-append"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("turn-item:invalid-append"),
+          type: "reasoning",
+          threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "not-a-status",
+          title: null,
+          text: "delta",
+          streaming: true,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        },
+      } as unknown as OrchestrationV2DomainEvent;
+
+      const error = yield* store.appendAgentEvents({ events: [event] }).pipe(Effect.flip);
+      assert.isTrue(isPersistenceDecodeError(error));
+      const rows = yield* sql`
+        SELECT sequence FROM orchestration_events WHERE stream_id = ${threadId}
+      `;
+      assert.deepEqual(rows, []);
+    }),
+  );
+
   it.effect("stores an unchanged subagent prompt once and replays it on every update", () =>
     Effect.gen(function* () {
       const store = yield* OrchestrationEventStore.OrchestrationEventStore;
