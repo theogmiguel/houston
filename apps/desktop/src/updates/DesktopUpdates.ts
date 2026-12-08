@@ -417,6 +417,7 @@ export const make = Effect.gen(function* () {
   // After a failed attach (electron-updater did not load), the next update action runs it again,
   // so no action reaches an updater that lacks Houston's settings and listeners.
   const attachFailedRef = yield* Ref.make(false);
+  const updaterListenersAttachedRef = yield* Ref.make(false);
   const retryAttachRef = yield* Ref.make<Effect.Effect<void>>(Effect.void);
   const attachMutex = yield* Semaphore.make(1);
   const awaitUpdaterAttached = Deferred.await(updaterAttached).pipe(
@@ -1263,6 +1264,8 @@ export const make = Effect.gen(function* () {
           );
         }
 
+        // A retried attach re-runs the settings above but registers listeners and pollers once.
+        if (yield* Ref.getAndSet(updaterListenersAttachedRef, true)) return;
         yield* electronUpdater.on("checking-for-update", () => {
           runEffect(
             logUpdaterInfo("looking for updates").pipe(
