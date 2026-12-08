@@ -129,9 +129,13 @@ describe("item reads filtered by status or type use their partial index", () => 
         assertSearches(
           plans,
           "orchestration_v2_projection_turn_items",
-          new RegExp(` INDEX ${MESSAGE_ORDINAL_INDEX} `),
+          new RegExp(
+            ` INDEX ${MESSAGE_ORDINAL_INDEX} \\(thread_id=\\?${filter === undefined ? "" : " AND <expr>=\\?"}\\)`,
+          ),
           1,
         );
+        // The index is ordered by message id, so grouping needs no temporary sort.
+        for (const plan of plans) assert.notInclude(plan.join(" | "), "TEMP B-TREE");
       }
     }).pipe(Effect.provide(layer)),
   );
