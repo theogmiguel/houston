@@ -1104,6 +1104,8 @@ const encodeTimelineSources = Schema.encodeEffect(
   ),
 );
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+// A join on retained ids returns one row per occurrence, so a repeated id must not repeat a row.
+const encodeRetainedIds = (ids: ReadonlyArray<string>) => encodeIdList([...new Set(ids)]);
 
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
 const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>
@@ -3255,7 +3257,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 : yield* sql<PayloadRow>`
                 -- Retained node IDs outermost, so each item comes from the node index, not a thread scan.
                 SELECT item.payload_json
-                FROM json_each(${encodeIdList(filter.turnItemNodeIds)}) AS retained
+                FROM json_each(${encodeRetainedIds(filter.turnItemNodeIds)}) AS retained
                 CROSS JOIN orchestration_v2_projection_turn_items AS item
                   ON item.node_id = retained.value
                 WHERE item.thread_id = ${threadId}
@@ -3503,7 +3505,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           `
                 : sql<PayloadRow>`
             SELECT run.payload_json
-            FROM json_each(${encodeIdList(filter.runIds)}) AS retained
+            FROM json_each(${encodeRetainedIds(filter.runIds)}) AS retained
             CROSS JOIN orchestration_v2_projection_runs AS run
               ON run.run_id = retained.value
             WHERE run.thread_id = ${threadId}
@@ -3542,7 +3544,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           `
                 : sql<PayloadRow>`
             SELECT attempt.payload_json
-            FROM json_each(${encodeIdList(filter.attemptIds)}) AS retained
+            FROM json_each(${encodeRetainedIds(filter.attemptIds)}) AS retained
             CROSS JOIN orchestration_v2_projection_run_attempts AS attempt
               ON attempt.attempt_id = retained.value
             WHERE attempt.thread_id = ${threadId}
@@ -3570,7 +3572,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 : sql<PayloadRow>`
             -- Retained IDs outermost, as in the window read below, so each node is a primary-key lookup.
             SELECT node.payload_json
-            FROM json_each(${encodeIdList(filter.nodeIds)}) AS retained
+            FROM json_each(${encodeRetainedIds(filter.nodeIds)}) AS retained
             CROSS JOIN orchestration_v2_projection_nodes AS node
               ON node.node_id = retained.value
             WHERE node.thread_id = ${threadId}
@@ -3607,7 +3609,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           `
                 : sql<PayloadRow>`
             SELECT subagent.payload_json
-            FROM json_each(${encodeIdList(filter.subagentIds)}) AS retained
+            FROM json_each(${encodeRetainedIds(filter.subagentIds)}) AS retained
             CROSS JOIN orchestration_v2_projection_subagents AS subagent
               ON subagent.subagent_id = retained.value
             WHERE subagent.thread_id = ${threadId}
@@ -3699,7 +3701,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           `
                 : sql<PayloadRow>`
             SELECT turn.payload_json
-            FROM json_each(${encodeIdList(filter.providerTurnIds)}) AS retained
+            FROM json_each(${encodeRetainedIds(filter.providerTurnIds)}) AS retained
             CROSS JOIN orchestration_v2_projection_provider_turns AS turn
               ON turn.provider_turn_id = retained.value
             WHERE turn.thread_id = ${threadId}
@@ -3757,7 +3759,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               `
                 : sql<PayloadRow>`
                 SELECT message.payload_json
-                FROM json_each(${encodeIdList(filter.messageIds)}) AS retained
+                FROM json_each(${encodeRetainedIds(filter.messageIds)}) AS retained
                 CROSS JOIN orchestration_v2_projection_messages AS message
                   ON message.message_id = retained.value
                 WHERE message.thread_id = ${threadId}
