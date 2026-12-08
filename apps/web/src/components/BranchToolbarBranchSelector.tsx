@@ -40,6 +40,9 @@ import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { vcsEnvironment } from "../state/vcs";
+import { useLayoutPane } from "~/layout/layoutPaneContext";
+import { useRetainedValue } from "./Sidebar.logic";
+import { useVcsStatusRefreshOnPaneVisible } from "~/hooks/useVcsStatusRefreshOnPaneVisible";
 import { useWorktreeRepositories } from "../state/worktreeRepositories";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
@@ -238,15 +241,28 @@ export function BranchToolbarBranchSelector({
 
   const [isBranchMenuOpen, setIsBranchMenuOpen] = useState(false);
   const [branchQuery, setBranchQuery] = useState("");
+  const { visible: paneVisible } = useLayoutPane();
 
-  const branchStatusQuery = useEnvironmentQuery(
+  const liveBranchStatusQuery = useEnvironmentQuery(
     branchCwd === null
       ? null
       : vcsEnvironment.status({
           environmentId,
-          input: { cwd: branchCwd },
+          // The PR badge needs the remote read, but only while this pane is on screen: a kept
+          // chat off screen would otherwise keep its checkout's remote poller running.
+          input: { cwd: branchCwd, includeRemote: paneVisible },
         }),
   );
+  const branchStatusQuery = {
+    ...liveBranchStatusQuery,
+    data: useRetainedValue(
+      branchCwd === null ? null : `${environmentId}:${branchCwd}`,
+      liveBranchStatusQuery.data,
+    ),
+  };
+  // Resubscribing remote is served the cached remote part; re-read it on show so the
+  // PR badge is never stale.
+  useVcsStatusRefreshOnPaneVisible(paneVisible, environmentId, branchCwd);
   const trimmedBranchQuery = branchQuery.trim();
   const branchRefState = usePaginatedBranches({
     environmentId,
