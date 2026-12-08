@@ -220,6 +220,78 @@ describe("createVisibleThreadStateAtom", () => {
     h.registry.dispose();
   });
 
+  it("keeps the upstream thread stream mounted while hidden", () => {
+    const tasks: Array<() => void> = [];
+    const registry = AtomRegistry.make({
+      scheduleTask: (task) => {
+        tasks.push(task);
+        return () => {};
+      },
+    });
+    const settle = () => {
+      for (let task = tasks.shift(); task !== undefined; task = tasks.shift()) task();
+    };
+    const visibleAtom = Atom.writable(
+      () => true,
+      (ctx, value: boolean) => ctx.setSelf(value),
+    );
+    const source = Atom.make(threadState(0));
+    let liveSubscriptions = 0;
+    let builds = 0;
+    const upstream = Atom.make((get) => {
+      builds += 1;
+      liveSubscriptions += 1;
+      get.addFinalizer(() => {
+        liveSubscriptions -= 1;
+      });
+      return get(source);
+    }).pipe(Atom.setIdleTTL(0));
+    const visible = createVisibleThreadStateAtom({
+      visibleAtom,
+      stateAtom: () => upstream,
+    });
+    const atom = visible(LOCAL, ThreadId.make("a"));
+    const seen: Array<AsyncResult.AsyncResult<EnvironmentThreadState>> = [];
+    const unmount = registry.mount(atom);
+    const unsubscribe = registry.subscribe(atom, (value) => seen.push(value));
+
+    const first = threadState(1);
+    registry.set(source, first);
+    expect(registry.get(atom)).toBe(first);
+    settle();
+    expect(liveSubscriptions).toBe(1);
+    const buildsWhenShown = builds;
+
+    // Hidden: the published value holds, but the upstream stream must stay
+    // subscribed and keep applying source updates.
+    registry.set(visibleAtom, false);
+    settle();
+    expect(liveSubscriptions).toBe(1);
+    let latest = first;
+    for (let sequence = 2; sequence <= 5; sequence++) {
+      latest = threadState(sequence);
+      registry.set(source, latest);
+    }
+    settle();
+    expect(liveSubscriptions).toBe(1);
+    expect(builds).toBeGreaterThan(buildsWhenShown);
+    expect(registry.get(atom)).toBe(first);
+    expect(seen).toEqual([first]);
+
+    // Shown: one synchronous step to the latest value, no upstream rebuild.
+    const buildsWhileHidden = builds;
+    registry.set(visibleAtom, true);
+    expect(registry.get(atom)).toBe(latest);
+    expect(seen).toEqual([first, latest]);
+    settle();
+    expect(liveSubscriptions).toBe(1);
+    expect(builds).toBe(buildsWhileHidden);
+
+    unsubscribe();
+    unmount();
+    registry.dispose();
+  });
+
   it("returns the current upstream on a first read while hidden, then holds it", () => {
     const h = makeHarness(false);
     const seen: Array<AsyncResult.AsyncResult<EnvironmentThreadState>> = [];

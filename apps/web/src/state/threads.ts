@@ -53,9 +53,9 @@ const documentVisibleAtom = Atom.writable(
 ).pipe(Atom.withLabel("web-document-visible"));
 
 /**
- * Thread detail state as readers may see it: live while visible, held at the last value while
- * hidden (upstream keeps applying events, so nothing is dropped; show takes the latest in one
- * pass). Shell state is not held: thread notifications observe it while hidden.
+ * Published detail state held while hidden; upstream stays mounted, so events keep
+ * applying and show catches up in one pass. Shell state is not held (notifications).
+ * Do not drive hidden side effects from detail atoms; use shell or live detail atoms.
  */
 export function createVisibleThreadStateAtom<E>(input: {
   readonly visibleAtom: Atom.Atom<boolean>;
@@ -72,7 +72,13 @@ export function createVisibleThreadStateAtom<E>(input: {
     return Atom.make((get) => {
       if (!get(input.visibleAtom)) {
         const previous = get.self<AsyncResult.AsyncResult<EnvironmentThreadState, E>>();
-        if (Option.isSome(previous)) return previous.value;
+        if (Option.isSome(previous)) {
+          // Reading upstream here would publish its updates; dropping the read alone would
+          // let the registry remove the upstream node and close its stream. Mounting it
+          // keeps the stream applying events while this atom keeps returning the held value.
+          get.mount(input.stateAtom(ref.environmentId, ref.threadId));
+          return previous.value;
+        }
       }
       return get(input.stateAtom(ref.environmentId, ref.threadId));
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web-environment-thread-visible:${key}`));
@@ -87,6 +93,14 @@ const visibleEnvironmentThreadState = createVisibleThreadStateAtom({
 });
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   visibleEnvironmentThreadState,
+);
+/**
+ * Unheld detail atoms over the same upstream state. Imperative waits that must resolve while
+ * the window is hidden (for example waiting for a rollback to land) subscribe here instead of
+ * the held presentation atoms above, so they do not stall until the window is shown again.
+ */
+export const liveEnvironmentThreadDetails = createEnvironmentThreadDetailAtoms(
+  environmentThreads.stateAtom,
 );
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -130,7 +144,11 @@ function isDetailDone<E>(result: AsyncResult.AsyncResult<EnvironmentThreadState,
   );
 }
 
-/** Keeps stopped threads mounted until their independent detail stream is live and also reports stopped. */
+/**
+ * Keeps stopped threads mounted until their stream is live and also reports stopped.
+ * Release is deferred while hidden (the held atom reports "done" only on show), bounded
+ * by the kept threads; the stream stays current throughout.
+ */
 export function createRunningThreadKeepAliveAtom<E>(input: {
   readonly environmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly threadsAtom: (
