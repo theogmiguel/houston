@@ -14,6 +14,7 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
@@ -140,6 +141,7 @@ export const listen: Effect.Effect<
   | ElectronShell.ElectronShell
   | ElectronTheme.ElectronTheme
   | ElectronWindow.ElectronWindow
+  | DesktopWindow.DesktopWindow
   | FileSystem.FileSystem
   | Scope.Scope
 > = Effect.gen(function* () {
@@ -150,6 +152,7 @@ export const listen: Effect.Effect<
   const electronShell = yield* ElectronShell.ElectronShell;
   const electronTheme = yield* ElectronTheme.ElectronTheme;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const fileSystem = yield* FileSystem.FileSystem;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
 
@@ -235,11 +238,13 @@ export const listen: Effect.Effect<
       if (yield* Ref.get(quitting)) return;
       // A backend that crashes after the app opened is reported by the app itself.
       // Before the first ready the early main window is still hidden, so the
-      // recovery window must show even though it exists.
-      if (yield* Ref.get(everReadyRef)) return;
+      // recovery window must show even though it exists. Without a live main
+      // window (macOS destroys it on close), recovery is the only way back.
+      if ((yield* Ref.get(everReadyRef)) && Option.isSome(yield* electronWindow.main)) return;
       const existing = yield* Ref.get(windowRef);
       if (Option.isSome(existing) && !existing.value.isDestroyed()) {
         yield* electronWindow.reveal(existing.value);
+        yield* desktopWindow.startupRecoveryOpened;
         return;
       }
       const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
@@ -269,11 +274,19 @@ export const listen: Effect.Effect<
         if (action !== undefined) runFork(runAction(action));
       });
       window.once("ready-to-show", () => {
-        if (!window.isDestroyed()) window.show();
+        if (window.isDestroyed()) return;
+        window.show();
+        // Recovery is now the visible launch surface: replace the splash without
+        // releasing the first reveal.
+        runFork(desktopWindow.startupRecoveryOpened);
       });
       window.once("closed", () => {
         runFork(
-          Ref.set(windowRef, Option.none()).pipe(Effect.andThen(Ref.set(renderedHtmlRef, ""))),
+          Ref.set(windowRef, Option.none()).pipe(
+            Effect.andThen(Ref.set(renderedHtmlRef, "")),
+            // The app window may now take over; a no-op if it was already revealed.
+            Effect.andThen(desktopWindow.startupRecoveryClosed),
+          ),
         );
       });
       yield* Ref.set(windowRef, Option.some(window));

@@ -109,8 +109,12 @@ export class DesktopWindow extends Context.Service<
     readonly showConnectingSplash: (input: { readonly wsl: boolean }) => Effect.Effect<void>;
     readonly handleBackendReady: (httpBaseUrl: URL) => Effect.Effect<void, DesktopWindowError>;
     readonly handleBackendNotReady: Effect.Effect<void>;
-    /** Opens the connecting window on the error view when the backend cannot start. */
+    /** Records the backend failure; the startup recovery window owns the visible error. */
     readonly handleBackendStartFailure: Effect.Effect<void>;
+    /** The startup recovery window is visible: take the splash down without revealing main. */
+    readonly startupRecoveryOpened: Effect.Effect<void>;
+    /** The startup recovery window closed: release the first reveal. */
+    readonly startupRecoveryClosed: Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
     readonly prepareCaptureReveal: Effect.Effect<void>;
     readonly dispatchMenuAction: (
@@ -305,8 +309,11 @@ export const make = Effect.gen(function* () {
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const backendReadyRef = yield* Ref.make(false);
   const splashWindowRef = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
-  // Completes when the connecting splash closes, whether it was dismissed or closed by the user.
+  // Completes when the covering window closes, whether it was the splash or the startup
+  // recovery window, so the launch gate never reveals under a visible error window.
   const splashClosed = yield* Deferred.make<void>();
+  // Recovery took over the launch: the splash comes down without releasing the reveal.
+  const startupRecoveryShowing = yield* Ref.make(false);
   const launchReveal = yield* LaunchRevealGate.makeLaunchRevealGate;
   const context = yield* Effect.context<DesktopWindowRuntimeServices>();
   const runFork = Effect.runForkWith(context);
@@ -318,6 +325,17 @@ export const make = Effect.gen(function* () {
     if (Option.isSome(splash) && !splash.value.isDestroyed()) {
       splash.value.close();
     }
+  });
+
+  // The startup recovery window is the visible error surface for a launch that never
+  // became ready: it replaces the splash, and closing it hands the window to the app.
+  const startupRecoveryOpened = Effect.gen(function* () {
+    yield* Ref.set(startupRecoveryShowing, true);
+    yield* dismissConnectingSplash;
+  });
+  const startupRecoveryClosed = Effect.gen(function* () {
+    const wasShowing = yield* Ref.getAndSet(startupRecoveryShowing, false);
+    if (wasShowing) yield* Deferred.succeed(splashClosed, undefined);
   });
 
   // Electron's first-window fallback can select the unregistered connecting splash; exclude it so main creation retries.
@@ -845,18 +863,21 @@ export const make = Effect.gen(function* () {
         ),
       );
     };
-    // The connecting splash covers this window until the server has settled; revealing
-    // earlier would trade the splash for a blank frame. A failed start settles too.
+    // The connecting splash covers this window until the launch may show the app;
+    // revealing earlier would trade the splash for a blank frame. A failed start keeps
+    // the window hidden under the startup recovery window until that one closes.
     bindFirstRevealTrigger(revealSubscribers, () => {
       runFork(
         launchReveal.windowPainted.pipe(
           Effect.andThen(
-            LaunchRevealGate.revealAfterBackendSettles({
+            LaunchRevealGate.revealWhenLaunchSettles({
               gate: launchReveal,
-              splashExists: Ref.get(splashWindowRef).pipe(
-                Effect.map((splash) => Option.isSome(splash) && !splash.value.isDestroyed()),
-              ),
-              splashClosed: Deferred.await(splashClosed),
+              coveringExists: Effect.gen(function* () {
+                if (yield* Ref.get(startupRecoveryShowing)) return true;
+                const splash = yield* Ref.get(splashWindowRef);
+                return Option.isSome(splash) && !splash.value.isDestroyed();
+              }),
+              coveringClosed: Deferred.await(splashClosed),
               quitting: Ref.get(desktopState.quitting),
               reveal: Effect.sync(revealMainWindow),
             }),
@@ -941,9 +962,13 @@ export const make = Effect.gen(function* () {
   const revealConnectingSplashIfCovering = Effect.gen(function* () {
     if (yield* Deferred.isDone(desktopState.mainWindowRevealed)) return false;
     const splash = yield* Ref.get(splashWindowRef);
-    if (Option.isNone(splash) || splash.value.isDestroyed()) return false;
-    yield* electronWindow.reveal(splash.value);
-    return true;
+    if (Option.isSome(splash) && !splash.value.isDestroyed()) {
+      yield* electronWindow.reveal(splash.value);
+      return true;
+    }
+    // The first reveal is still pending: with the splash gone (dismissed, or replaced by
+    // startup recovery) focus nothing and let the launch gate reveal the painted window.
+    return Option.isSome(yield* currentMainWindow);
   });
 
   const showConnectingSplash = Effect.fn("desktop.window.showConnectingSplash")(
@@ -984,7 +1009,14 @@ export const make = Effect.gen(function* () {
       splash.once("closed", () => {
         void runPromise(
           Ref.set(splashWindowRef, Option.none()).pipe(
-            Effect.andThen(Deferred.succeed(splashClosed, undefined)),
+            Effect.andThen(
+              Ref.get(startupRecoveryShowing).pipe(
+                Effect.flatMap((showing) =>
+                  // Recovery owns the reveal while it is up; it releases it on close.
+                  showing ? Effect.void : Deferred.succeed(splashClosed, undefined),
+                ),
+              ),
+            ),
           ),
         );
       });
@@ -1087,6 +1119,12 @@ export const make = Effect.gen(function* () {
     ),
     handleBackendStartFailure: launchReveal.backendFailed.pipe(
       Effect.withSpan("desktop.window.handleBackendStartFailure"),
+    ),
+    startupRecoveryOpened: startupRecoveryOpened.pipe(
+      Effect.withSpan("desktop.window.startupRecoveryOpened"),
+    ),
+    startupRecoveryClosed: startupRecoveryClosed.pipe(
+      Effect.withSpan("desktop.window.startupRecoveryClosed"),
     ),
     flushMainWindowBounds: Effect.suspend(() => flushMainWindowBounds).pipe(
       Effect.withSpan("desktop.window.flushMainWindowBounds"),

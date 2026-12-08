@@ -128,7 +128,9 @@ export const make = Effect.gen(function* () {
             const mainWindow = yield* electronWindow.currentMainOrFirst;
             if (Option.isNone(mainWindow)) return;
             yield* Effect.promise(() => mainWindow.value.loadURL(destination));
-            yield* electronWindow.reveal(mainWindow.value);
+            // Goes through the window's activation policy: during boot it focuses the
+            // connecting splash instead of revealing an unpainted main window.
+            yield* desktopWindow.activate;
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not return to provider setup", cause),

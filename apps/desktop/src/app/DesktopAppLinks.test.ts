@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -16,9 +17,12 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
-const mainWindow = { id: 1 } as unknown as Electron.BrowserWindow;
+const mainWindow = {
+  id: 1,
+  loadURL: () => Promise.resolve(),
+} as unknown as Electron.BrowserWindow;
 
-const makeHarness = () => {
+const makeHarness = (activated: Deferred.Deferred<void>) => {
   const listeners = new Map<string, Array<(...args: readonly unknown[]) => void>>();
   const reveals: Electron.BrowserWindow[] = [];
   const activations: string[] = [];
@@ -62,6 +66,7 @@ const makeHarness = () => {
   const layerDesktopWindow = Layer.succeed(DesktopWindow.DesktopWindow, {
     activate: Effect.sync(() => {
       activations.push("activate");
+      Deferred.doneUnsafe(activated, Effect.void);
     }),
   } as unknown as DesktopWindow.DesktopWindow["Service"]);
 
@@ -105,13 +110,6 @@ const makeHarness = () => {
   };
 };
 
-const waitFor = (predicate: () => boolean) =>
-  Effect.gen(function* () {
-    for (let i = 0; i < 100 && !predicate(); i += 1) {
-      yield* Effect.yieldNow;
-    }
-  });
-
 describe("second instance handling", () => {
   it("does nothing while the app quits for an update, so the relaunch is not fought", () => {
     assert.isFalse(DesktopAppLinks.shouldHandleSecondInstance(true));
@@ -121,16 +119,35 @@ describe("second instance handling", () => {
     assert.isTrue(DesktopAppLinks.shouldHandleSecondInstance(false));
   });
 
-  it.effect("during boot activates the window policy instead of revealing the unpainted main", () => {
-    const harness = makeHarness();
+  it.effect(
+    "during boot activates the window policy instead of revealing the unpainted main",
+    () => {
+      const activated = Deferred.makeUnsafe<void>();
+      const harness = makeHarness(activated);
+      return Effect.gen(function* () {
+        const links = yield* DesktopAppLinks.DesktopAppLinks;
+        yield* links.configure;
+
+        harness.emit("second-instance", {}, [], "/");
+        yield* Deferred.await(activated);
+
+        // The launch gate decides whether the splash or the main window is focused.
+        assert.deepStrictEqual(harness.activations, ["activate"]);
+        assert.lengthOf(harness.reveals, 0);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    },
+  );
+
+  it.effect("a provider-auth return during boot activates the window policy too", () => {
+    const activated = Deferred.makeUnsafe<void>();
+    const harness = makeHarness(activated);
     return Effect.gen(function* () {
       const links = yield* DesktopAppLinks.DesktopAppLinks;
       yield* links.configure;
 
-      harness.emit("second-instance", {}, [], "/");
-      yield* waitFor(() => harness.activations.length > 0 || harness.reveals.length > 0);
+      harness.emit("open-url", { preventDefault: () => undefined }, "houston://app/settings");
+      yield* Deferred.await(activated);
 
-      // The launch gate decides whether the splash or the main window is focused.
       assert.deepStrictEqual(harness.activations, ["activate"]);
       assert.lengthOf(harness.reveals, 0);
     }).pipe(Effect.provide(harness.layer), Effect.scoped);

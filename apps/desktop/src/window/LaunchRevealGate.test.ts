@@ -3,20 +3,21 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
-import { makeLaunchRevealGate, revealAfterBackendSettles } from "./LaunchRevealGate.ts";
+import { makeLaunchRevealGate, revealWhenLaunchSettles } from "./LaunchRevealGate.ts";
 
 const coverWithSplash = Effect.succeed(true);
 const splashStaysOpen = Effect.never;
 
 describe("launch reveal gate", () => {
-  it.effect("a failed start settles the splash-covered window onto the error view", () =>
+  it.effect("a failed start keeps the splash-covered window hidden until the covering closes", () =>
     Effect.gen(function* () {
       const gate = yield* makeLaunchRevealGate;
       const revealed = yield* Deferred.make<void>();
-      const reveal = yield* revealAfterBackendSettles({
+      const coveringClosed = yield* Deferred.make<void>();
+      const reveal = yield* revealWhenLaunchSettles({
         gate,
-        splashExists: coverWithSplash,
-        splashClosed: splashStaysOpen,
+        coveringExists: coverWithSplash,
+        coveringClosed: Deferred.await(coveringClosed),
         quitting: Effect.succeed(false),
         reveal: Deferred.succeed(revealed, undefined).pipe(Effect.asVoid),
       }).pipe(Effect.forkChild);
@@ -26,7 +27,13 @@ describe("launch reveal gate", () => {
       // Still behind the splash: the renderer painted, but the server has not settled.
       assert.isFalse(yield* Deferred.isDone(revealed));
 
+      // The failure is recorded, not revealed: startup recovery owns that path.
       yield* gate.backendFailed;
+      yield* Effect.yieldNow;
+      assert.isFalse(yield* Deferred.isDone(revealed));
+
+      // The startup recovery window closed: the covering surface is gone.
+      yield* Deferred.succeed(coveringClosed, undefined);
       yield* Fiber.join(reveal);
       assert.isTrue(yield* Deferred.isDone(revealed));
     }),
@@ -36,10 +43,10 @@ describe("launch reveal gate", () => {
     Effect.gen(function* () {
       const gate = yield* makeLaunchRevealGate;
       const revealed = yield* Deferred.make<void>();
-      const reveal = yield* revealAfterBackendSettles({
+      const reveal = yield* revealWhenLaunchSettles({
         gate,
-        splashExists: coverWithSplash,
-        splashClosed: splashStaysOpen,
+        coveringExists: coverWithSplash,
+        coveringClosed: splashStaysOpen,
         quitting: Effect.succeed(false),
         reveal: Deferred.succeed(revealed, undefined).pipe(Effect.asVoid),
       }).pipe(Effect.forkChild);
@@ -55,10 +62,10 @@ describe("launch reveal gate", () => {
     Effect.gen(function* () {
       const gate = yield* makeLaunchRevealGate;
       const revealed = yield* Deferred.make<void>();
-      const reveal = yield* revealAfterBackendSettles({
+      const reveal = yield* revealWhenLaunchSettles({
         gate,
-        splashExists: Effect.succeed(false),
-        splashClosed: splashStaysOpen,
+        coveringExists: Effect.succeed(false),
+        coveringClosed: splashStaysOpen,
         quitting: Effect.succeed(false),
         reveal: Deferred.succeed(revealed, undefined).pipe(Effect.asVoid),
       }).pipe(Effect.forkChild);
@@ -73,11 +80,11 @@ describe("launch reveal gate", () => {
     Effect.gen(function* () {
       const gate = yield* makeLaunchRevealGate;
       const revealed = yield* Deferred.make<void>();
-      const splashClosed = yield* Deferred.make<void>();
-      const reveal = yield* revealAfterBackendSettles({
+      const coveringClosed = yield* Deferred.make<void>();
+      const reveal = yield* revealWhenLaunchSettles({
         gate,
-        splashExists: coverWithSplash,
-        splashClosed: Deferred.await(splashClosed),
+        coveringExists: coverWithSplash,
+        coveringClosed: Deferred.await(coveringClosed),
         quitting: Effect.succeed(false),
         reveal: Deferred.succeed(revealed, undefined).pipe(Effect.asVoid),
       }).pipe(Effect.forkChild);
@@ -88,7 +95,7 @@ describe("launch reveal gate", () => {
       assert.isFalse(yield* Deferred.isDone(revealed));
 
       // The user closed the only visible window; the painted app takes over.
-      yield* Deferred.succeed(splashClosed, undefined);
+      yield* Deferred.succeed(coveringClosed, undefined);
       yield* Fiber.join(reveal);
       assert.isTrue(yield* Deferred.isDone(revealed));
     }),
@@ -98,10 +105,10 @@ describe("launch reveal gate", () => {
     Effect.gen(function* () {
       const gate = yield* makeLaunchRevealGate;
       const revealed = yield* Deferred.make<void>();
-      const reveal = yield* revealAfterBackendSettles({
+      const reveal = yield* revealWhenLaunchSettles({
         gate,
-        splashExists: coverWithSplash,
-        splashClosed: splashStaysOpen,
+        coveringExists: coverWithSplash,
+        coveringClosed: splashStaysOpen,
         quitting: Effect.succeed(true),
         reveal: Deferred.succeed(revealed, undefined).pipe(Effect.asVoid),
       }).pipe(Effect.forkChild);
