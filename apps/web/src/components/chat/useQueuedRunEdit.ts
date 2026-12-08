@@ -46,8 +46,8 @@ import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../../state/server";
 import {
-  environmentThreadDetails,
   environmentThreadShells,
+  liveEnvironmentThreadDetails,
   threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -250,10 +250,11 @@ export function useQueuedRunEdit(input: {
         runs: makeQueuedRunsAtom({
           threadId: activeThreadId,
           snapshot: threadEnvironment.snapshotAtom(environmentId),
-          detailStatus: environmentThreadDetails.statusAtom(threadRef),
+          // Live atoms: the queued run can leave the queue while the window is hidden.
+          detailStatus: liveEnvironmentThreadDetails.statusAtom(threadRef),
           runs: Atom.make(
             (get) =>
-              get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
+              get(liveEnvironmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
           ),
         }),
         // The run started or was cancelled from another client. A changed

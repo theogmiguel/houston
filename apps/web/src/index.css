@@ -735,7 +735,105 @@ body {
     var(--app-scrollbar-width) 100%;
 }
 
-@keyframes live-tool-shine {
+/* The live tool row's highlight sweeps a bright copy of its label under the compositor: the
+   moving band is a mask on a wrapper that translates while its text counter-translates, so no
+   glyph is repainted. The clipped-gradient sweep it replaces (`live-tool-shine-paint`) repainted
+   the label on every step, about 27 times a second for a single row. */
+@keyframes live-tool-shine-sweep {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    /* The old background-position ran from a band left of the label to one band past it. */
+    transform: translateX(calc(100% - var(--live-tool-shine-width)));
+  }
+}
+
+@keyframes live-tool-shine-counter {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    /* Exact opposite of the sweep, so the bright copy holds the base label's box. */
+    transform: translateX(calc(-100% + var(--live-tool-shine-width)));
+  }
+}
+
+@utility live-tool-shine {
+  --live-tool-shine-width: 4.5rem;
+
+  position: relative;
+
+  @variant motion-safe {
+    @media (forced-colors: none) {
+      /* The band is the foreground colour revealed over this secondary-label base. */
+      color: var(--contrast-secondary-label);
+    }
+  }
+}
+
+@utility live-tool-shine-sweep {
+  /* Band-width overhang on each side, so the band enters and leaves beyond the label. */
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+  user-select: none;
+  left: calc(-1 * var(--live-tool-shine-width));
+  width: calc(100% + var(--live-tool-shine-width) * 2);
+  -webkit-mask-image: linear-gradient(to right, transparent, black, transparent);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: var(--live-tool-shine-width) 100%;
+  mask-image: linear-gradient(to right, transparent, black, transparent);
+  mask-repeat: no-repeat;
+  mask-size: var(--live-tool-shine-width) 100%;
+  animation: live-tool-shine-sweep 2.2s steps(30) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+  will-change: var(--visible-animation-will-change, auto);
+
+  @variant motion-reduce {
+    animation: none;
+    opacity: 0;
+    will-change: auto;
+  }
+
+  @media (forced-colors: active) {
+    animation: none;
+    opacity: 0;
+    will-change: auto;
+  }
+}
+
+@utility live-tool-shine-counter {
+  display: block;
+  width: 100%;
+  animation: live-tool-shine-counter 2.2s steps(30) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+  will-change: var(--visible-animation-will-change, auto);
+
+  @variant motion-reduce {
+    animation: none;
+    will-change: auto;
+  }
+
+  @media (forced-colors: active) {
+    animation: none;
+    will-change: auto;
+  }
+}
+
+/* The copy holds the same box as the base label, one band in from the sweep's left edge. */
+@utility live-tool-shine-copy {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-inline: var(--live-tool-shine-width);
+  color: var(--contrast-foreground);
+}
+
+/* The clipped-gradient sweep, kept for labels that are not plain text: a band of their content
+   cannot be copied without copying the links and markdown inside them. */
+@keyframes live-tool-shine-paint {
   from {
     background-position:
       -4.5rem 0,
@@ -748,7 +846,7 @@ body {
   }
 }
 
-@utility live-tool-shine {
+@utility live-tool-shine-paint {
   @variant motion-safe {
     @media (forced-colors: none) {
       color: transparent;
@@ -760,7 +858,7 @@ body {
         100% 100%;
       background-repeat: no-repeat;
       background-clip: text;
-      animation: live-tool-shine 2.2s steps(30) infinite;
+      animation: live-tool-shine-paint 2.2s steps(30) infinite;
       animation-play-state: var(--visible-animation-state, paused);
     }
   }

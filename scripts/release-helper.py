@@ -147,6 +147,26 @@ def pr_notes(pr):
     return items, False
 
 
+PR_TITLE = re.compile(r"(?:feat|fix|perf|refactor|docs|chore|ci|build|test|style|revert)(?:\([^)]*\))?!?: \S.*")
+
+
+TEST_PATH = re.compile(r"(\.test\.|_test\.|(^|/)tests?/|(^|/)test-[^/]+\.py$)")
+NO_TEST = re.compile(r"^Regression test: none\b.*\S", re.MULTILINE)
+
+
+def check_pr(pr, changed=None):
+    """A new PR, unlike a legacy one, must carry a conventional title and a Release notes section."""
+    if not PR_TITLE.fullmatch(pr.get("title") or ""):
+        raise Refused(f"PR #{pr['number']}: title {pr.get('title')!r}; expected a conventional title such as 'fix(threads): <user-visible behaviour>'")
+    body = re.sub(r"<!--.*?-->", "", (pr.get("body") or "").replace("\r\n", "\n"), flags=re.DOTALL)
+    if not re.search(r"^## Release notes\s*$", body, re.MULTILINE | re.IGNORECASE):
+        raise Refused(f"PR #{pr['number']}: body has no '## Release notes' section; expected one, with items or 'None'")
+    if changed is not None and re.match(r"fix[(!:]", pr["title"]) and not any(TEST_PATH.search(p) for p in changed):
+        if not NO_TEST.search(body):
+            raise Refused(f"PR #{pr['number']}: a fix changes {len(changed)} file(s), none a test; expected a regression test, or a 'Regression test: none, <reason>' line")
+    pr_notes(pr)
+
+
 def notes(client, source, tag):
     previous_tag, previous = baseline(client, source)
     prs = merged_prs(client, source, previous)
@@ -228,10 +248,12 @@ def main(argv=None):
             command.add_argument("--required-job", action="append", help="override required job names; repeat for every job")
     check = commands.add_parser("check-pr", help="validate the current PR API response without git or API calls")
     check.add_argument("--pr-file", required=True, type=Path)
+    check.add_argument("--changed-files", type=Path, help="newline-separated paths the PR changes")
     args = parser.parse_args(argv)
     try:
         if args.command == "check-pr":
-            pr_notes(json.loads(args.pr_file.read_text(encoding="utf-8")))
+            changed = args.changed_files.read_text(encoding="utf-8").split() if args.changed_files else None
+            check_pr(json.loads(args.pr_file.read_text(encoding="utf-8")), changed)
             return 0
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
             raise Refused(f"Invalid repository {args.repo!r}; expected OWNER/REPO")

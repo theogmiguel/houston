@@ -14,6 +14,7 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronDownIcon, ChevronRightIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
+import { LiveToolShineCopy, liveToolShineClassName } from "../ui/live-tool-shine";
 import {
   NESTED_WORK_TYPE_CLASS,
   RESTART_NOTE_WORKING_CLS,
@@ -497,7 +498,7 @@ function LiveActivityRow({
   );
 }
 
-function LiveActivityContent({
+export function LiveActivityContent({
   label,
   iconName,
   toolIcon,
@@ -517,6 +518,7 @@ function LiveActivityContent({
   const t = useT();
   const showTrailingFailureMark =
     failed && iconName !== undefined && !toolIconAcceptsTint(toolIcon);
+  const shineText = active && typeof label === "string" ? label : null;
 
   return (
     <WorkLogRow
@@ -548,10 +550,11 @@ function LiveActivityContent({
           className={cn(
             "block truncate",
             highlighted && "text-foreground",
-            active && "live-tool-shine",
+            active && liveToolShineClassName(shineText),
           )}
         >
           {label}
+          {shineText === null ? null : <LiveToolShineCopy text={shineText} />}
         </span>
       }
       trailing={

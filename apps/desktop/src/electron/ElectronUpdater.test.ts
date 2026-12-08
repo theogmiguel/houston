@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   appImageCloseInheritedFdsCommand,
   APPIMAGE_FILENAME_UPDATED_LOG,
+  loadUntilSuccess,
   logAppImageFilenameUpdated,
 } from "./ElectronUpdater.ts";
 
@@ -44,5 +45,28 @@ describe("AppImage filename change", () => {
     );
     assert.deepStrictEqual(logged, [APPIMAGE_FILENAME_UPDATED_LOG]);
     assert.notInclude(APPIMAGE_FILENAME_UPDATED_LOG, "/home/");
+  });
+});
+
+describe("lazy updater load", () => {
+  it("shares one load, retries after a rejected one and keeps the first success", async () => {
+    let loads = 0;
+    const load = loadUntilSuccess(() => {
+      loads += 1;
+      return loads === 1
+        ? Promise.reject(new Error("Cannot find module './main-abc123.cjs'"))
+        : Promise.resolve(`module from load ${loads}`);
+    });
+
+    const first = await Promise.allSettled([load(), load()]);
+    assert.deepStrictEqual(
+      first.map((result) => result.status),
+      ["rejected", "rejected"],
+    );
+    assert.strictEqual(loads, 1);
+
+    assert.strictEqual(await load(), "module from load 2");
+    assert.strictEqual(await load(), "module from load 2");
+    assert.strictEqual(loads, 2);
   });
 });

@@ -154,9 +154,17 @@ function payloadsEqual(left: DesktopTrayPayload, right: DesktopTrayPayload): boo
   });
 }
 
-async function linuxTrayAvailability(): Promise<{ available: boolean; reason: string | null }> {
-  // Loaded here so that Windows and macOS never evaluate the D-Bus client.
-  const { sessionBus, Message } = await import("dbus-next");
+type LoadDbus = () => Promise<typeof import("dbus-next")>;
+
+interface TrayProbe {
+  readonly available: boolean;
+  readonly reason: string | null;
+  /** Log attributes of a probe that threw, such as a D-Bus client that did not load. */
+  readonly failure?: { readonly module: "dbus-next"; readonly cause: string };
+}
+
+async function linuxTrayAvailability(loadDbus: LoadDbus): Promise<TrayProbe> {
+  const { sessionBus, Message } = await loadDbus();
   const bus = sessionBus();
   try {
     const reply = await bus.call(
@@ -187,8 +195,7 @@ async function linuxTrayAvailability(): Promise<{ available: boolean; reason: st
   }
 }
 
-/** @public */
-export const make = Effect.gen(function* () {
+export const makeWith = Effect.fn("desktop.tray.make")(function* (loadDbus: LoadDbus) {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const settingsPath = environment.path.join(environment.stateDir, "tray.json");
@@ -267,15 +274,16 @@ export const make = Effect.gen(function* () {
 
     if (environment.platform === "linux") {
       const probe = yield* Effect.tryPromise({
-        try: linuxTrayAvailability,
-        catch: () => ({
+        try: () => linuxTrayAvailability(loadDbus),
+        catch: (cause): TrayProbe => ({
           available: false,
           reason: "No tray on this desktop: the session bus probe failed",
+          failure: { module: "dbus-next", cause: String(cause) },
         }),
-      });
+      }).pipe(Effect.catch((failed) => Effect.succeed(failed)));
       if (!probe.available) {
         refuse(probe.reason ?? "No tray on this desktop");
-        yield* logTrayWarning(reason ?? "tray unavailable");
+        yield* logTrayWarning(reason ?? "tray unavailable", probe.failure);
         return;
       }
     }
@@ -375,5 +383,9 @@ export const make = Effect.gen(function* () {
     },
   });
 });
+
+// The D-Bus client loads inside the probe, so Windows and macOS never evaluate it.
+/** @public */
+export const make = makeWith(() => import("dbus-next"));
 
 export const layer = Layer.effect(TrayHost, make);

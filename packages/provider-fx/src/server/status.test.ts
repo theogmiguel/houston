@@ -23,6 +23,10 @@ function processHandle(stdout: string, code: number, answered: Effect.Effect<voi
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(900_000_101),
     exitCode: Effect.as(answered, ChildProcessSpawner.ExitCode(code)),
+    exitStatus: Effect.map(Effect.as(answered, ChildProcessSpawner.ExitCode(code)), (code) => ({
+      _tag: "Exited" as const,
+      code,
+    })),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),

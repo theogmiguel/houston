@@ -8,6 +8,7 @@ import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
+import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import { watchLinuxColorScheme, type LinuxColorScheme } from "./LinuxColorScheme.ts";
 
 export class ElectronThemeSetSourceError extends Schema.TaggedError<ElectronThemeSetSourceError>()(
@@ -31,9 +32,14 @@ export class ElectronTheme extends Context.Service<
   }
 >()("@houston-app/desktop/electron/ElectronTheme") {}
 
-type WatchSystemColorScheme = (onChange: (scheme: LinuxColorScheme) => void) => {
+type WatchSystemColorScheme = (
+  onChange: (scheme: LinuxColorScheme) => void,
+  onLoadError: (cause: unknown) => void,
+) => {
   readonly stop: () => void;
 };
+
+const { logWarning } = makeComponentLogger("desktop-theme");
 
 export const makeWith = Effect.fn("ElectronTheme.make")(function* (
   watchSystemColorScheme: WatchSystemColorScheme | undefined,
@@ -47,13 +53,23 @@ export const makeWith = Effect.fn("ElectronTheme.make")(function* (
   };
 
   if (watchSystemColorScheme) {
+    const runFork = Effect.runForkWith(yield* Effect.context<never>());
+    // The span is what carries a warning into the local trace file.
+    const reportLoadError = (cause: unknown) => {
+      runFork(
+        logWarning("not following the desktop color scheme: the D-Bus client did not load", {
+          module: "dbus-next",
+          cause: String(cause),
+        }).pipe(Effect.withSpan("desktop.theme.loadDbus")),
+      );
+    };
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         try {
           return watchSystemColorScheme((scheme) => {
             systemScheme = scheme;
             apply();
-          });
+          }, reportLoadError);
         } catch {
           return undefined;
         }

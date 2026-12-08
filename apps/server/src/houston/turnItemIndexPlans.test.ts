@@ -11,6 +11,8 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { replayedTurnEvents } from "./shellReads.testkit.ts";
 
 const TIMELINE_INDEX = "houston_turn_items_timeline_idx";
+const CONVERSATION_INDEX = "houston_turn_items_conversation_idx";
+const KEPT_NODES_INDEX = "houston_nodes_kept_idx";
 const MESSAGE_ORDINAL_INDEX = "houston_turn_items_message_ordinal_idx";
 
 const layer = Layer.fresh(
@@ -111,6 +113,37 @@ describe("item reads filtered by status or type use their partial index", () => 
         "compaction",
         index,
         1,
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("the command read seeks the conversation items and the kept nodes", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const command: ProjectionStore.ProjectionRecordFilter = {
+        turnItemTypes: ["user_message", "error"],
+        messageRoles: ["user"],
+        omitSettledLeafNodes: true,
+        omitSettledSubagents: true,
+      };
+      const itemPlans = yield* plansOf(
+        "FROM orchestration_v2_projection_turn_items",
+        store.getThreadRecords(threadId, ["turnItems"], command),
+      );
+      const itemDetails = itemPlans.flat();
+      assert.isTrue(
+        itemDetails.some((detail) => detail.includes(CONVERSATION_INDEX)),
+        itemDetails.join(" | "),
+      );
+      const nodePlans = yield* plansOf(
+        "FROM orchestration_v2_projection_nodes AS node",
+        store.getThreadRecords(threadId, ["nodes"], command),
+      );
+      const nodeDetails = nodePlans.flat();
+      assert.isTrue(
+        nodeDetails.some((detail) => detail.includes(`${KEPT_NODES_INDEX} (thread_id=?)`)),
+        nodeDetails.join(" | "),
       );
     }).pipe(Effect.provide(layer)),
   );

@@ -655,7 +655,8 @@ export const BranchToolbar = memo(function BranchToolbar({
   const checkoutStatus = useEnvironmentQuery(
     checkoutCwd === null
       ? null
-      : vcsEnvironment.status({ environmentId, input: { cwd: checkoutCwd } }),
+      : // The chip shows the branch name only, which is a local read.
+        vcsEnvironment.status({ environmentId, input: { cwd: checkoutCwd, includeRemote: false } }),
   );
   const currentGitBranch = checkoutStatus.data?.refName ?? null;
   const [attachStrip, labelsCompact, labelsNarrow] = useLabelsOverflow();
