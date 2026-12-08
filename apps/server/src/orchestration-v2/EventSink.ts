@@ -14,17 +14,26 @@ import {
 } from "@houston-app/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
-import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
+import type {
+  AppendedAgentEvent,
+  UnsequencedProjectEvent,
+} from "../persistence/OrchestrationEventStore.ts";
 import { projectDomainEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
@@ -293,9 +302,16 @@ const layerBase: Layer.Layer<
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
-    const commitThenPublish = <A, E, R>(
+    // restoreTransaction re-applies an enclosing mask's restore to the transaction body:
+    // commitThenPublish runs under its own mask, so the body's restore below would
+    // otherwise restore to that mask's uninterruptible region and cancellation could
+    // never interrupt a writer paused inside its transaction.
+    type RestoreEffect = <B, E2, R2>(effect: Effect.Effect<B, E2, R2>) => Effect.Effect<B, E2, R2>;
+    const identityRestore: RestoreEffect = (effect) => effect;
+    const commitThenPublishDirect = <A, E, R>(
       transaction: Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
+      restoreTransaction: RestoreEffect = identityRestore,
     ) =>
       Effect.uninterruptibleMask((restore) => {
         let holdsLane = false;
@@ -311,14 +327,360 @@ const layerBase: Layer.Layer<
         // every subscriber must hear about it before this writer can exit.
         // Otherwise a failed child run can leave its parent's task running.
         return sql
-          .withTransaction(Effect.tap(restore(transaction), () => takeLane))
+          .withTransaction(Effect.tap(restore(restoreTransaction(transaction)), () => takeLane))
           .pipe(
             Effect.tap(publish),
             Effect.ensuring(
               Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
             ),
+            // A rolled-back transaction may have cached an ordinal for a position row that
+            // never committed; drop the cache before any retry re-allocates.
+            Effect.onError(() => turnItemPositions.invalidate()),
           );
       });
+
+    // Group commit: writes arriving while a batch commits share its transaction; nothing
+    // waits on a timer and fan-out follows commit, so a crash loses nothing fanned out.
+    // A lone writer claims the slot and commits inline on its own fiber; writers arriving
+    // while the slot is held queue, and the worker waits out an inline leader to batch them.
+    interface QueuedCommit {
+      // Bodies run with every service captured by closure; the context is supplied by the
+      // worker (merged with the caller's), so no requirements are declared here.
+      readonly transaction: Effect.Effect<unknown, unknown, never>;
+      readonly publish: (committed: never) => Effect.Effect<void, unknown, never>;
+      readonly deferred: Deferred.Deferred<unknown, unknown>;
+      // The caller's fiber context (minus the transaction connection, its scope and the
+      // parent span, which the worker's transaction supplies itself), so caller-provided
+      // services still apply when the worker runs this write.
+      readonly services: Context.Context<unknown>;
+      readonly cancelledSignal: Deferred.Deferred<void>;
+      cancelled: boolean;
+    }
+    const commitQueue = yield* Queue.unbounded<QueuedCommit>();
+    // Writes offered but not yet completed. Registered before the offer so the worker's
+    // exit path can fail every stranded deferred instead of leaving its caller hanging;
+    // removed when the worker completes the write. Callers wrap this cause in
+    // EventSinkWriteError, so a late write fails typed and names the shutdown.
+    const pendingCommits = new Set<QueuedCommit>();
+    const commitWorkerShutdownCause = new Error(
+      "Event sink is shut down: the commit worker exited before this write committed.",
+    );
+    const completeCommit = (item: QueuedCommit, exit: Exit.Exit<unknown, unknown>) =>
+      Effect.sync(() => {
+        pendingCommits.delete(item);
+      }).pipe(Effect.andThen(Deferred.done(item.deferred, exit)));
+
+    // The commit slot serializes the inline leader against worker batches. It is only ever
+    // read or written inside single synchronous steps, so claims need no lock: a claim is the
+    // check and the assignment in one Effect.sync. "workerPending" means the slot is reserved
+    // for queued writes (the worker claims it next); later writers queue behind them.
+    type CommitSlot = "free" | "inline" | "workerPending" | "worker";
+    let commitSlot: CommitSlot = "free";
+    let commitSlotReleased: Deferred.Deferred<void> | undefined;
+    let commitWorkerShutdown = false;
+    // Offers not yet claimed by the worker, including the item it has taken but not yet
+    // claimed the slot for: lets a release reserve the slot for those writes instead of
+    // freeing it for a later inline writer to overtake the taken item.
+    let queuedCommitCount = 0;
+    const releaseCommitSlot = (released: Deferred.Deferred<void>) =>
+      Effect.sync(() => {
+        if (commitSlotReleased === released) {
+          commitSlotReleased = undefined;
+          commitSlot = queuedCommitCount > 0 ? "workerPending" : "free";
+        }
+        Deferred.doneUnsafe(released, Effect.void);
+      });
+    type InlineClaim =
+      | { readonly kind: "claimed"; readonly released: Deferred.Deferred<void> }
+      | { readonly kind: "busy" }
+      | { readonly kind: "shutdown" };
+    const tryClaimInlineCommitSlot = (): InlineClaim => {
+      if (commitWorkerShutdown) return { kind: "shutdown" };
+      if (commitSlot !== "free") return { kind: "busy" };
+      const released = Deferred.makeUnsafe<void>();
+      commitSlot = "inline";
+      commitSlotReleased = released;
+      return { kind: "claimed", released };
+    };
+    // The worker claims the slot for its batch, waiting out an inline leader first. The wait
+    // is uninterruptible, like the batch that follows: on scope close the worker still drains
+    // writes queued behind the leader before it exits and shuts the queue down.
+    const claimWorkerCommitSlot: Effect.Effect<Deferred.Deferred<void>> = Effect.gen(function* () {
+      for (;;) {
+        const step = yield* Effect.sync(
+          ():
+            | { readonly claimed: Deferred.Deferred<void> }
+            | { readonly waiting: Deferred.Deferred<void> | undefined } => {
+            if (commitSlot === "inline") return { waiting: commitSlotReleased };
+            const released = Deferred.makeUnsafe<void>();
+            commitSlot = "worker";
+            commitSlotReleased = released;
+            return { claimed: released };
+          },
+        );
+        if ("claimed" in step) return step.claimed;
+        if (step.waiting === undefined) {
+          yield* Effect.yieldNow;
+        } else {
+          yield* Effect.uninterruptible(Deferred.await(step.waiting));
+        }
+      }
+    });
+
+    // The caller's services win over the worker's current context, except the keys stripped
+    // at capture (transaction connection, scope, parent span, reactivity deferral,
+    // TurnItemPositionStore.InCommitWorker), which only the worker's context supplies.
+    const withItemServices = <A, E, R>(item: QueuedCommit, effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.updateContext(
+          (ctx: Context.Context<R>) => Context.merge(ctx, item.services) as Context.Context<R>,
+        ),
+      );
+
+    // Interrupting the caller interrupts its body (rolling the transaction back) even
+    // though the worker fiber runs it.
+    const runTransaction = (item: QueuedCommit) =>
+      withItemServices(
+        item,
+        Effect.raceFirst(
+          item.transaction,
+          Deferred.await(item.cancelledSignal).pipe(Effect.andThen(Effect.interrupt)),
+        ),
+      );
+
+    const publishAndComplete =
+      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+      Effect.fnUntraced(function* (item: QueuedCommit, committed: unknown) {
+        const published = yield* Effect.exit(
+          withItemServices(item, item.publish(committed as never)),
+        );
+        yield* completeCommit(
+          item,
+          Exit.isSuccess(published)
+            ? Exit.succeed(committed)
+            : (published as Exit.Exit<unknown, unknown>),
+        );
+      });
+
+    const runIndividualCommit =
+      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+      Effect.fnUntraced(function* (item: QueuedCommit) {
+        let holdsLane = false;
+        const takeLane = publishLane.take(1).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              holdsLane = true;
+            }),
+          ),
+          Effect.uninterruptible,
+        );
+        const committed = yield* Effect.exit(
+          withItemServices(
+            item,
+            sql.withTransaction(Effect.tap(runTransaction(item), () => takeLane)),
+          ),
+        );
+        if (Exit.isFailure(committed)) {
+          yield* turnItemPositions.invalidate();
+          if (holdsLane) yield* publishLane.release(1);
+          yield* completeCommit(item, committed);
+          return;
+        }
+        const published = yield* Effect.ensuring(
+          Effect.exit(withItemServices(item, item.publish(committed.value as never))),
+          Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
+        );
+        yield* completeCommit(
+          item,
+          Exit.isSuccess(published)
+            ? Exit.succeed(committed.value)
+            : (published as Exit.Exit<unknown, unknown>),
+        );
+      });
+
+    const runCommitBatch =
+      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+      Effect.fnUntraced(function* (batch: ReadonlyArray<QueuedCommit>) {
+        const runnable = batch.filter((item) => !item.cancelled);
+        for (const item of batch) {
+          if (item.cancelled) yield* completeCommit(item, Exit.interrupt());
+        }
+        if (runnable.length === 0) return;
+        let holdsLane = false;
+        const takeLane = publishLane.take(1).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              holdsLane = true;
+            }),
+          ),
+          Effect.uninterruptible,
+        );
+        const grouped = Effect.gen(function* () {
+          const results: Array<unknown> = [];
+          for (const item of runnable) results.push(yield* runTransaction(item));
+          return results;
+        });
+        // The transaction's own spans (BEGIN/COMMIT) take the first writer's context;
+        // each body still runs under its own caller's services.
+        const committed = yield* Effect.exit(
+          withItemServices(runnable[0]!, sql.withTransaction(Effect.tap(grouped, () => takeLane))),
+        );
+        if (Exit.isFailure(committed)) {
+          // One bad write must not fail or lose the rest of its batch: roll the group back
+          // and retry each write in its own transaction, preserving per-write outcomes.
+          yield* turnItemPositions.invalidate();
+          if (holdsLane) yield* publishLane.release(1);
+          for (const item of runnable) {
+            if (item.cancelled) {
+              yield* completeCommit(item, Exit.interrupt());
+            } else {
+              yield* runIndividualCommit(item);
+            }
+          }
+          return;
+        }
+        yield* Effect.ensuring(
+          Effect.forEach(
+            runnable,
+            (item, index) => publishAndComplete(item, committed.value[index]!),
+            {
+              concurrency: 1,
+              discard: true,
+            },
+          ),
+          Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
+        );
+      });
+
+    // Shuts the queue down and fails every write still pending with the shutdown cause.
+    const shutdownCommitQueue = Effect.gen(function* () {
+      // Set synchronously first: a writer arriving after this point must not claim the inline
+      // slot (the direct path would succeed on a sink whose worker is gone).
+      commitWorkerShutdown = true;
+      yield* Queue.shutdown(commitQueue);
+      const stranded = [...pendingCommits];
+      pendingCommits.clear();
+      for (const item of stranded) {
+        yield* completeCommit(item, Exit.fail(commitWorkerShutdownCause));
+      }
+    });
+
+    const commitWorker = Effect.provideService(
+      Effect.gen(function* () {
+        for (;;) {
+          const first = yield* Queue.take(commitQueue);
+          // Claim the slot (waiting out an inline leader), then snapshot whatever else is
+          // already queued; Queue.takeAll would wait for one more. The taken item stays
+          // counted until the claim lands, so the leader's release reserves the slot for
+          // this batch instead of freeing it to an inline writer arriving in between.
+          const released = yield* claimWorkerCommitSlot;
+          queuedCommitCount -= 1;
+          const rest: Array<QueuedCommit> = [];
+          let next = yield* Queue.poll(commitQueue);
+          while (Option.isSome(next)) {
+            rest.push(next.value);
+            queuedCommitCount -= 1;
+            next = yield* Queue.poll(commitQueue);
+          }
+          yield* Effect.uninterruptible(runCommitBatch([first, ...rest])).pipe(
+            Effect.ensuring(releaseCommitSlot(released)),
+          );
+        }
+      }),
+      TurnItemPositionStore.InCommitWorker,
+      true,
+    ).pipe(
+      // Any worker exit (scope close, interruption, defect) shuts the queue down: no later
+      // offer is accepted, and pending writes fail with the shutdown cause instead of awaiting
+      // a completion nobody will produce. Offers register in pendingCommits before enqueueing,
+      // so no accepted write slips between shutdown and the pending snapshot.
+      Effect.ensuring(shutdownCommitQueue),
+    );
+    const layerScope = yield* Effect.scope;
+    // Registered before the worker's fork finalizer so it runs after it on scope close
+    // (the worker drains its queue, exits, and shuts the queue down itself). It also
+    // covers a scope that closes before the worker fiber ever starts, where the
+    // worker's own ensuring never evaluates.
+    yield* Scope.addFinalizer(layerScope, shutdownCommitQueue);
+    yield* Effect.forkIn(commitWorker, layerScope);
+
+    const commitThenPublish = <A, E, R>(
+      transaction: Effect.Effect<A, E, R>,
+      publish: (committed: A) => Effect.Effect<void>,
+    ) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          // A caller already inside this client's transaction (e.g. the legacy importer
+          // wrapping a write) must stay on its own fiber: the direct path joins that
+          // transaction as a savepoint, while the worker would wait for the very lock
+          // the caller's transaction holds.
+          if (
+            (yield* TurnItemPositionStore.InCommitWorker) ||
+            Option.isSome(yield* Effect.serviceOption(sql.transactionService))
+          ) {
+            return yield* commitThenPublishDirect(transaction, publish, restore);
+          }
+          // No commit in flight: stay on this fiber instead of handing off to the worker.
+          // Marked InCommitWorker because the sink owns this transaction (and invalidates the
+          // position cache if it rolls back), exactly as on the worker fiber; a caller's own
+          // transaction above stays unmarked, so its allocations bypass the cache.
+          const inlineClaim = yield* Effect.sync(tryClaimInlineCommitSlot);
+          if (inlineClaim.kind === "shutdown") {
+            return yield* Effect.fail(commitWorkerShutdownCause);
+          }
+          if (inlineClaim.kind === "claimed") {
+            return yield* Effect.provideService(
+              commitThenPublishDirect(transaction, publish, restore),
+              TurnItemPositionStore.InCommitWorker,
+              true,
+            ).pipe(Effect.ensuring(releaseCommitSlot(inlineClaim.released)));
+          }
+          const deferred = yield* Deferred.make<A, E>();
+          const cancelledSignal = yield* Deferred.make<void>();
+          const services = yield* Effect.withFiber((fiber) =>
+            Effect.succeed(
+              Context.omit(
+                sql.transactionService,
+                Scope.Scope,
+                Tracer.ParentSpan,
+                Reactivity.Reactivity,
+                TurnItemPositionStore.InCommitWorker,
+              )(fiber.context) as Context.Context<unknown>,
+            ),
+          );
+          const item: QueuedCommit = {
+            // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off - bodies capture every service by closure; the worker supplies the context.
+            transaction: transaction as QueuedCommit["transaction"],
+            publish: publish as QueuedCommit["publish"],
+            deferred: deferred as QueuedCommit["deferred"],
+            services,
+            cancelledSignal,
+            cancelled: false,
+          };
+          yield* Effect.sync(() => {
+            pendingCommits.add(item);
+            queuedCommitCount += 1;
+          });
+          const offered = yield* Queue.offer(commitQueue, item);
+          if (!offered) {
+            // The queue is shut down because the commit worker exited; fail fast with
+            // the shutdown cause rather than awaiting a deferred nobody completes.
+            pendingCommits.delete(item);
+            queuedCommitCount -= 1;
+            return yield* Effect.fail(commitWorkerShutdownCause);
+          }
+          // onExit marks the item cancelled and fires its interrupt signal; onInterrupt
+          // does not run for an interrupt delivered inside the restored await.
+          return yield* restore(Deferred.await(deferred)).pipe(
+            Effect.onExit(() =>
+              Effect.gen(function* () {
+                item.cancelled = true;
+                yield* Deferred.succeed(cancelledSignal, undefined);
+              }),
+            ),
+          );
+        }),
+      );
 
     // A user can answer after terminal normalization reads the pending request.
     // Recheck inside the write transaction so stale cleanup cannot erase answers.
@@ -389,12 +751,20 @@ const layerBase: Layer.Layer<
       );
     };
 
+    const toStoredEvents = (appended: ReadonlyArray<AppendedAgentEvent>) =>
+      appended.map((entry) => entry.stored);
+
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-      Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
-        yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
-          concurrency: 1,
-        });
+      Effect.fnUntraced(function* (appended: ReadonlyArray<AppendedAgentEvent>) {
+        const storedEvents = appended.map((entry) => entry.stored);
+        yield* Effect.forEach(
+          appended,
+          (entry) => projectionStore.applyWithEncodedPayload(entry.stored.event, entry.payloadJson),
+          {
+            concurrency: 1,
+          },
+        );
         const sequence = storedEvents.at(-1)?.sequence;
         if (sequence !== undefined) {
           const now = DateTime.formatIso(yield* DateTime.now);
@@ -492,10 +862,10 @@ const layerBase: Layer.Layer<
             if (input.effects.length > 0) {
               yield* effectOutbox.notifyAvailable(input.effects.length);
             }
-            yield* publishStoredEvents(committed, outcomes);
+            yield* publishStoredEvents(toStoredEvents(committed), outcomes);
           }),
       );
-      return committed;
+      return toStoredEvents(committed);
     });
 
     const writeIfRunCurrentEffect = Effect.fn("orchestrationV2.EventSink.writeIfRunCurrent")(
@@ -544,7 +914,11 @@ const layerBase: Layer.Layer<
             });
             const outcomes = yield* applyStoredEvents(storedEvents);
             yield* effectOutbox.enqueue(input.effects ?? []);
-            return { committed: true as const, storedEvents, outcomes };
+            return {
+              committed: true as const,
+              storedEvents: toStoredEvents(storedEvents),
+              outcomes,
+            };
           }),
           (result) =>
             Effect.gen(function* () {
@@ -608,7 +982,7 @@ const layerBase: Layer.Layer<
             events: normalized,
           });
           const outcomes = yield* applyStoredEvents(storedEvents);
-          return { committed: true as const, storedEvents, outcomes };
+          return { committed: true as const, storedEvents: toStoredEvents(storedEvents), outcomes };
         }),
         (result) =>
           result.committed
@@ -644,7 +1018,7 @@ const layerBase: Layer.Layer<
           const normalized = yield* normalizeEvents(input.events);
           const storedEvents = yield* eventStore.append({ events: normalized });
           const outcomes = yield* applyStoredEvents(storedEvents);
-          return { committed: true as const, storedEvents, outcomes };
+          return { committed: true as const, storedEvents: toStoredEvents(storedEvents), outcomes };
         }),
         (result) =>
           result.committed
@@ -700,7 +1074,7 @@ const layerBase: Layer.Layer<
           });
           // A Stop that changes nothing can still queue the stop of its delegated tasks.
           const sequence =
-            storedEvents.at(-1)?.sequence ??
+            storedEvents.at(-1)?.stored.sequence ??
             (input.effects.length === 0
               ? undefined
               : yield* eventStore.latestSequence({ threadId: input.threadId }));
@@ -728,7 +1102,13 @@ const layerBase: Layer.Layer<
                   threadId: input.threadId,
                   ...input.cancelUnsettledEffects,
                 });
-          return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
+          return {
+            receipt,
+            storedEvents: toStoredEvents(storedEvents),
+            outcomes,
+            committed: true as const,
+            cancelledEffectIds,
+          };
         }),
         (result) =>
           Effect.gen(function* () {

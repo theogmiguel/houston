@@ -210,6 +210,10 @@ function mockHandle(result: { stdout: string; stderr: string; code: number }) {
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.code)),
+    exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(result.code)), (code) => ({
+      _tag: "Exited" as const,
+      code,
+    })),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -582,6 +586,10 @@ it.layer(
             return ChildProcessSpawner.makeHandle({
               ...mockHandle({ stdout: "", stderr: "", code: 0 }),
               exitCode: Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+              exitStatus: Effect.map(
+                Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+                (code) => ({ _tag: "Exited" as const, code }),
+              ),
             });
           }),
         );

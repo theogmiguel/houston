@@ -75,7 +75,13 @@ export function useThreadSurfaceOpeners(threadRef: ScopedThreadRef): ThreadSurfa
   const gitStatus = useAtomValue(
     gitCwd === null
       ? NO_CHAT_GIT_STATUS_ATOM
-      : chatGitStatusAtom(vcsEnvironment.status({ environmentId, input: { cwd: gitCwd } })),
+      : chatGitStatusAtom(
+          vcsEnvironment.status({
+            environmentId,
+            // Opening a surface only needs to know whether the checkout is a repository.
+            input: { cwd: gitCwd, includeRemote: false },
+          }),
+        ),
   );
   const isGitRepo = gitStatus?.isRepo ?? recallCheckoutIsRepo(environmentId, gitCwd) ?? true;
 

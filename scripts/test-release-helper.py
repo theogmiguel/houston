@@ -111,6 +111,23 @@ class ReleaseTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(helper.main(["check-pr", "--pr-file", str(path)]), 1)
 
+    def test_pr_check_rejects_a_missing_section_and_a_free_form_title(self):
+        cases = [pr(body="Fixes the thing."), pr(title="Fix the thing", body="## Release notes\nNone")]
+        for case in cases:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "pr.json"
+                path.write_text(json.dumps(case))
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(helper.main(["check-pr", "--pr-file", str(path)]), 1)
+
+    def test_pr_check_requires_a_test_in_a_fix_or_a_stated_reason(self):
+        body = "## Release notes\n### Fixes\n- a thing works"
+        fix = pr(title="fix(threads): a thing works", body=body)
+        self.assertRaises(helper.Refused, helper.check_pr, fix, ["apps/server/src/a.ts"])
+        helper.check_pr(fix, ["apps/server/src/a.ts", "apps/server/src/a.test.ts"])
+        helper.check_pr(pr(title=fix["title"], body=body + "\n\n## Testing\nRegression test: none, copy only"), ["a.ts"])
+        helper.check_pr(pr(body="## Release notes\nNone"), ["apps/server/src/a.ts"])
+
     def test_published_baseline_ignores_abandoned_tag_draft_and_rc(self):
         self.fake.baseline([release("v0.17.0"), release("v0.18.1", draft=True),
                             release("v0.18.0-rc.1", prerelease=True)])

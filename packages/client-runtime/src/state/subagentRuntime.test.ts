@@ -12,6 +12,7 @@ import {
   deriveWorkflowGroups,
   isWorkflowScriptMessage,
   projectedSubagentsToRuntime,
+  projectedWorkflowAgentsSummary,
   resolveWorkflowOpening,
   workflowMemberModelSelection,
 } from "./subagentRuntime.ts";
@@ -229,6 +230,33 @@ describe("deriveWorkflowGroups over a dynamic workflow", () => {
     expect(groups[0]?.unphasedMembers.map((agent) => agent.title)).toEqual(["alpha:one"]);
     expect(groups[1]?.phases).toEqual([]);
     expect(groups[1]?.unphasedMembers).toEqual([]);
+  });
+});
+
+describe("projectedWorkflowAgentsSummary", () => {
+  it("counts a workflow's members by how they stand", () => {
+    expect(
+      projectedWorkflowAgentsSummary(
+        subagent({
+          workflow: {
+            phases: [{ index: 1, title: "Alpha" }],
+            agents: [
+              member({ state: "completed" }),
+              member({ index: 2, label: "alpha:two", state: "completed" }),
+              member({ index: 3, label: "alpha:three", state: "failed" }),
+              member({ index: 4, label: "alpha:four" }),
+            ],
+          },
+        }),
+      ),
+    ).toBe("4 agents · 1 working · 2 done · 1 failed");
+  });
+
+  it("is null for a plain sub-agent and for a workflow with no members yet", () => {
+    expect(projectedWorkflowAgentsSummary(subagent())).toBeNull();
+    expect(
+      projectedWorkflowAgentsSummary(subagent({ workflow: { phases: [], agents: [] } })),
+    ).toBeNull();
   });
 });
 

@@ -251,6 +251,9 @@ export const layer = Layer.effect(
             Effect.andThen(
               SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
             ),
+            // The window opened before the server: record the failure for the launch
+            // gate without revealing main; the startup recovery window owns the error.
+            Effect.andThen(desktopWindow.handleBackendStartFailure),
           ),
       onShutdown: () => desktopWindow.handleBackendNotReady,
       onPreflightFailed: handlePrimaryPreflightFailure,

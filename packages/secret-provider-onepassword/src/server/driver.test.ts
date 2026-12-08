@@ -42,6 +42,12 @@ function fakeOp(answer: (args: ReadonlyArray<string>) => OpResult) {
             exitCode: result.hang
               ? Effect.never
               : Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
+            exitStatus: Effect.map(
+              result.hang
+                ? Effect.never
+                : Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
+              (code) => ({ _tag: "Exited" as const, code }),
+            ),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),

@@ -21,6 +21,8 @@ import {
   LINUX_DEB_DEPENDS,
   asarEntryPath,
   missingPackagedResources,
+  PACKAGED_RESOURCE_REQUIREMENTS,
+  verifyPackagedOutput,
   stageWindowsServerSidecar,
   resolveDesktopTargets,
   resolveExtraResources,
@@ -447,6 +449,87 @@ NodeTest.test("the Windows resources check the server in server.asar, not app.as
   NodeAssert.equal(linux.missing.includes("server.asar/apps/server/dist/bin.mjs"), false);
 });
 
+const BUILT_BUNDLES = [
+  "main.cjs",
+  "Schema-B1OZltS-.cjs",
+  "main-AbC123xyz.cjs",
+  "snapShot/RegionSnapShotWorker.cjs",
+];
+
+function writeFiles(root, paths) {
+  for (const path of paths) {
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, path)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, path), "");
+  }
+}
+
+/** A packaged output tree as electron-builder lays it out, carrying `bundles`. */
+async function writePackagedOutput(root, platform, bundles) {
+  const unpacked = {
+    linux: "linux-unpacked/resources",
+    win: "win-unpacked/resources",
+    mac: "mac/Houston.app/Contents/Resources",
+  }[platform];
+  const resources = NodePath.join(root, "out", unpacked);
+  const requirements = PACKAGED_RESOURCE_REQUIREMENTS.filter(
+    (entry) => entry.platforms === undefined || entry.platforms.includes(platform),
+  );
+  const sources = (area) =>
+    requirements
+      .filter((entry) => entry.area === area)
+      .map((entry) =>
+        platform === "win" && entry.executable ? `${entry.source}.exe` : entry.source,
+      );
+  writeFiles(resources, [...sources("resources"), "app-update.yml"]);
+
+  const app = platform === "win" ? NodePath.join(root, "app") : NodePath.join(resources, "app");
+  writeFiles(app, [
+    ...sources("app").filter((path) => !path.endsWith("main.cjs")),
+    ...bundles.map((bundle) => `apps/desktop/dist-electron/${bundle}`),
+  ]);
+  if (platform === "win") {
+    const asar = NodeModule.createRequire(import.meta.url)("@electron/asar");
+    const server = NodePath.join(root, "server");
+    writeFiles(server, sources("server"));
+    await asar.createPackage(app, NodePath.join(resources, "app.asar"));
+    await asar.createPackage(server, NodePath.join(resources, "server.asar"));
+  }
+}
+
+NodeTest.test("a package that drops a split main-process chunk fails verification", async () => {
+  for (const platform of ["linux", "win", "mac"]) {
+    for (const dropped of [undefined, ...BUILT_BUNDLES.slice(1)]) {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-packaged-"));
+      try {
+        const buildDir = NodePath.join(root, "dist-electron");
+        writeFiles(buildDir, [...BUILT_BUNDLES, "main.cjs.map"]);
+        await writePackagedOutput(
+          root,
+          platform,
+          BUILT_BUNDLES.filter((bundle) => bundle !== dropped),
+        );
+        const options = {
+          platform,
+          arch: "x64",
+          target: platform === "linux" ? "AppImage" : "nsis",
+          outputDir: NodePath.join(root, "out"),
+        };
+        if (dropped === undefined) {
+          verifyPackagedOutput(options, buildDir);
+        } else {
+          NodeAssert.throws(
+            () => verifyPackagedOutput(options, buildDir),
+            (error) => error.message.endsWith(`: apps/desktop/dist-electron/${dropped}.`),
+            `${platform}: ${dropped}`,
+          );
+        }
+      } finally {
+        NodeFS.rmSync(root, { recursive: true });
+      }
+    }
+  }
+});
+
 NodeTest.test("a macOS build drops node-pty's Windows and Linux binaries", () => {
   const globs = resolveMacFileExclusions("arm64").map((glob) => glob.slice(1));
   for (const file of [
@@ -487,6 +570,8 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/LICENSE.txt",
       "node_modules/undici/index.js",
       "apps/desktop/dist-electron/main.cjs",
+      "apps/desktop/dist-electron/main-AbC123xyz.cjs",
+      "apps/desktop/dist-electron/Schema-B1OZltS-.cjs",
     ]) {
       NodeAssert.equal(isExcludedPath(file, globs), false, `${platform}: ${file}`);
     }
@@ -526,6 +611,72 @@ NodeTest.test("the server's require of the Cursor SDK resolves to files the pack
   NodeAssert.ok(scripts.length > 1);
   for (const file of scripts) {
     NodeAssert.equal(isExcludedPath(staged(NodePath.join(cjs, file)), globs), false, file);
+  }
+});
+
+NodeTest.test(
+  "the desktop keeps the target's Cursor platform package the sandbox locator loads",
+  () => {
+    // The SDK walks up from the server entry to node_modules/@cursor/sdk-<platform>-<arch>.
+    // The host's own package is the real tree; the other target's file list is the same layout.
+    const platformPackageName = NodeFS.readdirSync(
+      NodePath.join(REPO_ROOT, "node_modules/@cursor"),
+    ).find((name) => /^sdk-[a-z0-9]+-[a-z0-9]+$/.test(name));
+    NodeAssert.ok(platformPackageName, "no Cursor platform package is installed");
+    const arch = platformPackageName.slice(platformPackageName.lastIndexOf("-") + 1);
+    const platformPackage = NodePath.join(REPO_ROOT, "node_modules/@cursor", platformPackageName);
+    const relative = (file) =>
+      NodePath.relative(platformPackage, file).split(NodePath.sep).join("/");
+    const payload = NodeFS.readdirSync(platformPackage, { recursive: true, encoding: "utf8" })
+      .map((file) => NodePath.join(platformPackage, file))
+      .filter((file) => NodeFS.statSync(file).isFile())
+      .map(relative)
+      // pnpm's .bin shims are not part of the package's own files.
+      .filter((file) => /^(bin|vendor)\//.test(file) || file === "package.json");
+    NodeAssert.ok(
+      payload.some((file) => /^bin\/cursorsandbox(\.exe)?$/.test(file)),
+      "the installed platform package holds no cursorsandbox",
+    );
+    // The locator accepts only an executable regular file on disk: no asar, exec bit kept.
+    // (The Windows helper is cursorsandbox.exe, so this path exists only on Linux and macOS.)
+    const helper = NodePath.join(platformPackage, "bin/cursorsandbox");
+    if (NodeFS.existsSync(helper)) {
+      NodeAssert.notEqual(
+        NodeFS.statSync(helper).mode & 0o111,
+        0,
+        "cursorsandbox is not executable",
+      );
+    }
+    for (const platform of ["linux", "mac"]) {
+      const config = buildConfig(platform, platform === "linux" ? "AppImage" : "dmg");
+      NodeAssert.equal(config.asar, false, `${platform}: the helper cannot run from an asar`);
+      const globs = excludedBy(config);
+      const nodePlatform = platform === "mac" ? "darwin" : "linux";
+      // Only the target's own platform package is installed, so other targets add no bytes.
+      const { supportedArchitectures } = createStageWorkspaceConfig({ platform, arch });
+      NodeAssert.deepEqual(
+        [supportedArchitectures.os, supportedArchitectures.cpu],
+        [[nodePlatform], [arch]],
+      );
+      for (const file of payload) {
+        const staged = `node_modules/@cursor/sdk-${nodePlatform}-${arch}/${file}`;
+        NodeAssert.equal(isExcludedPath(staged, globs), false, `${platform}: ${staged}`);
+      }
+    }
+  },
+);
+
+NodeTest.test("Windows drops the Cursor platform package its sandbox cannot use", () => {
+  const globs = [
+    ...excludedBy(buildConfig("win", "nsis")),
+    ...resolveWindowsServerExclusions({ arch: "x64", desktopOnlyPackages: [] }),
+  ];
+  for (const file of [
+    "node_modules/@cursor/sdk-win32-x64/bin/cursorsandbox.exe",
+    "node_modules/@cursor/sdk-win32-x64/bin/rg.exe",
+    "node_modules/@cursor/sdk-win32-x64/vendor/tree-sitter/index.js",
+  ]) {
+    NodeAssert.equal(isExcludedPath(file, globs), true, file);
   }
 });
 

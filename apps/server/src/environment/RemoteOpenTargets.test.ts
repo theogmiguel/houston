@@ -39,6 +39,10 @@ const layerSpawner = (input: { readonly status: CommandResult; readonly prefs: C
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(result.exitCode)),
+          exitStatus: Effect.map(
+            Effect.succeed(ChildProcessSpawner.ExitCode(result.exitCode)),
+            (code) => ({ _tag: "Exited" as const, code }),
+          ),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
