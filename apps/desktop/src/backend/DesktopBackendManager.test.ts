@@ -321,6 +321,40 @@ describe("makeBackendInstance when the server refuses the launch", () => {
   );
 });
 
+describe("makeBackendInstance when preflight keeps failing", () => {
+  it.effect("reports the failure instead of stopping silently", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Ref.make(0);
+      const instance = yield* makeBackendInstance({
+        id: PRIMARY_INSTANCE_ID,
+        label: Effect.succeed("WSL"),
+        configResolve: Effect.succeed({
+          ...startConfig(3774),
+          preflightFailure: Option.some({
+            reason: "WSL distro is not running",
+            fatal: false,
+            retryLimit: 1,
+          }),
+        }),
+        onPreflightFailed: () => Effect.succeed(false),
+      }).pipe(Effect.provide(hostServices(spawned)));
+
+      yield* instance.start;
+
+      // Before the fix the instance stopped with no failure, so the launch splash
+      // spun forever with no error text.
+      const failure = yield* instance.lastStartupFailure;
+      assert.isTrue(Option.isSome(failure));
+      if (Option.isSome(failure)) {
+        assert.include(failure.value.reason, "WSL distro is not running");
+      }
+      const snapshot = yield* instance.snapshot;
+      assert.isFalse(snapshot.desiredRunning);
+      assert.isFalse(snapshot.ready);
+    }).pipe(Effect.scoped),
+  );
+});
+
 describe("makeBackendInstance when a WSL server already owns the state directory", () => {
   it.effect("stops instead of restarting and reports the distro and PID", () =>
     Effect.gen(function* () {
