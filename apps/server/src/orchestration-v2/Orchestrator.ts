@@ -201,6 +201,7 @@ import {
   makeSubagentChildThread,
   subagentResultForRun,
   delegatedTaskProgress,
+  runInterruptedByNativeSubagent,
   subagentThreadTitle,
 } from "@houston-app/provider-core/server/subagentProjection";
 import {
@@ -14692,7 +14693,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : undefined
           : taskRuns.toSorted((a, b) => b.ordinal - a.ordinal)[0];
       if (childRun === undefined) return;
-      const outcome = runOutcome(childRun);
+      // A native subagent interrupted by a Stop ends the run by interruption even
+      // though its provider turn completed: the cancel intent is already recorded
+      // on the child, so it wins over the completed outcome whenever this runs.
+      const outcome = runInterruptedByNativeSubagent(childRun, childControls.subagents)
+        ? "interrupted"
+        : runOutcome(childRun);
       const terminalStatus = delegatedTaskTerminalStatus(outcome);
       if (terminalStatus === null) {
         if (childRun.delegatedTaskId === undefined || childRun.id !== options.syncRunId) return;

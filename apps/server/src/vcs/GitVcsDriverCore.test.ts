@@ -61,6 +61,10 @@ const makeNonRepositoryHandle = () =>
   ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+    exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(128)), (code) => ({
+      _tag: "Exited" as const,
+      code,
+    })),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -76,6 +80,10 @@ const makeSuccessfulHandle = (stdout: string) =>
   ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(0)), (code) => ({
+      _tag: "Exited" as const,
+      code,
+    })),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -91,6 +99,10 @@ const makeFailedHandle = (stderr: string) =>
   ChildProcessSpawner.makeHandle({
     ...makeNonRepositoryHandle(),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+    exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(1)), (code) => ({
+      _tag: "Exited" as const,
+      code,
+    })),
     stderr: Stream.encodeText(Stream.make(stderr)),
   });
 
@@ -108,18 +120,20 @@ const makeDriverReleasingLock = (
         const handle = yield* delegate.spawn(command);
         if (!ChildProcess.isStandardCommand(command) || !matches(command.args.map(String)))
           return handle;
+        const exitCode = handle.exitCode.pipe(
+          Effect.tap((code) =>
+            code === 0
+              ? Effect.void
+              : Ref.update(failures, (count) => count + 1).pipe(
+                  Effect.andThen(fileSystem.remove(lockPath, { force: true })),
+                  Effect.orDie,
+                ),
+          ),
+        );
         return ChildProcessSpawner.makeHandle({
           ...handle,
-          exitCode: handle.exitCode.pipe(
-            Effect.tap((exitCode) =>
-              exitCode === 0
-                ? Effect.void
-                : Ref.update(failures, (count) => count + 1).pipe(
-                    Effect.andThen(fileSystem.remove(lockPath, { force: true })),
-                    Effect.orDie,
-                  ),
-            ),
-          ),
+          exitCode,
+          exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
         });
       }),
     );
@@ -143,6 +157,10 @@ it.effect("runs background Git in its own lane so user commands never queue behi
         return ChildProcessSpawner.makeHandle({
           ...makeSuccessfulHandle("ok"),
           exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+          exitStatus: Effect.map(
+            Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+            (code) => ({ _tag: "Exited" as const, code }),
+          ),
         });
       }),
     );
@@ -1184,21 +1202,23 @@ describe("pullCurrentBranch", () => {
               return handle;
             }
             pulls += 1;
-            return ChildProcessSpawner.makeHandle({
-              ...handle,
-              exitCode: handle.exitCode.pipe(
-                Effect.tap(() =>
-                  git(
-                    cwd,
-                    moved === "branch"
-                      ? ["checkout", "-b", "moved"]
-                      : ["commit", "--allow-empty", "-m", "concurrent commit"],
-                  ).pipe(
-                    Effect.provideService(GitVcsDriver.GitVcsDriver, fixtureDriver),
-                    Effect.orDie,
-                  ),
+            const exitCode = handle.exitCode.pipe(
+              Effect.tap(() =>
+                git(
+                  cwd,
+                  moved === "branch"
+                    ? ["checkout", "-b", "moved"]
+                    : ["commit", "--allow-empty", "-m", "concurrent commit"],
+                ).pipe(
+                  Effect.provideService(GitVcsDriver.GitVcsDriver, fixtureDriver),
+                  Effect.orDie,
                 ),
               ),
+            );
+            return ChildProcessSpawner.makeHandle({
+              ...handle,
+              exitCode,
+              exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
             });
           }),
         );
@@ -1293,12 +1313,14 @@ it.effect("retries an in-flight ref snapshot invalidated by a mutation", () =>
             command.args.includes("refs/remotes");
           if (!isRefScan) return handle;
           const scan = yield* Ref.updateAndGet(refScans, (count) => count + 1);
+          const exitCode = handle.exitCode.pipe(
+            Effect.tap(() => Deferred.succeed(firstRefScanCompleted, undefined)),
+          );
           return scan === 1
             ? ChildProcessSpawner.makeHandle({
                 ...handle,
-                exitCode: handle.exitCode.pipe(
-                  Effect.tap(() => Deferred.succeed(firstRefScanCompleted, undefined)),
-                ),
+                exitCode,
+                exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
               })
             : handle;
         }),
@@ -1466,6 +1488,10 @@ it.effect("reads worktrees from git that rejects worktree list -z", () =>
             return ChildProcessSpawner.makeHandle({
               pid: ChildProcessSpawner.ProcessId(1),
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(129)),
+              exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(129)), (code) => ({
+                _tag: "Exited" as const,
+                code,
+              })),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               unref: Effect.succeed(Effect.void),
@@ -1625,6 +1651,10 @@ it.effect.each([
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+          exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(128)), (code) => ({
+            _tag: "Exited" as const,
+            code,
+          })),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -1673,6 +1703,10 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
         return ChildProcessSpawner.makeHandle({
           ...makeNonRepositoryHandle(),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(1)), (code) => ({
+            _tag: "Exited" as const,
+            code,
+          })),
           stderr: Stream.encodeText(
             Stream.make(
               "error: fetching ref refs/remotes/origin/main failed: incorrect old value provided",
@@ -1710,6 +1744,10 @@ it.effect("lets a worktree checkout that is still working run past five minutes"
           ...makeSuccessfulHandle(""),
           exitCode: Deferred.await(checkoutFinished).pipe(
             Effect.as(ChildProcessSpawner.ExitCode(0)),
+          ),
+          exitStatus: Effect.map(
+            Deferred.await(checkoutFinished).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+            (code) => ({ _tag: "Exited" as const, code }),
           ),
           stderr: Stream.encodeText(
             Stream.concat(
@@ -1773,6 +1811,10 @@ it.effect("cancels a slow submodule checkout without reporting best-effort succe
               ...makeSuccessfulHandle(""),
               exitCode: Deferred.succeed(updateStarted, undefined).pipe(
                 Effect.andThen(Effect.never),
+              ),
+              exitStatus: Effect.map(
+                Deferred.succeed(updateStarted, undefined).pipe(Effect.andThen(Effect.never)),
+                (code) => ({ _tag: "Exited" as const, code }),
               ),
             }),
           ),
@@ -4985,11 +5027,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             configWriters += 1;
             peakConfigWriters = Math.max(peakConfigWriters, configWriters);
             const handle = yield* delegate.spawn(command);
+            const exitCode = handle.exitCode.pipe(
+              Effect.ensuring(Effect.sync(() => (configWriters -= 1))),
+            );
             return ChildProcessSpawner.makeHandle({
               ...handle,
-              exitCode: handle.exitCode.pipe(
-                Effect.ensuring(Effect.sync(() => (configWriters -= 1))),
-              ),
+              exitCode,
+              exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
             });
           }),
         );

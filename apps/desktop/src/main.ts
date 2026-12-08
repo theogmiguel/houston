@@ -142,7 +142,6 @@ const layerElectron = Layer.mergeAll(
   ElectronProtocol.layer,
   ElectronSafeStorage.layer,
   ElectronShell.layer,
-  ElectronTheme.layer,
   ElectronUpdater.layer,
   ElectronWindow.layer,
   DesktopIpc.layer(Electron.ipcMain),
@@ -159,6 +158,8 @@ const layerDesktopFoundation = Layer.mergeAll(
   DesktopConnectionCatalogStore.layer,
   DesktopAssets.layer,
   DesktopObservability.layer,
+  // Built above the observability layer so a D-Bus load failure reaches the log files.
+  ElectronTheme.layer.pipe(Layer.provide(DesktopObservability.layer)),
   DesktopRendererHistory.layer,
 ).pipe(Layer.provideMerge(layerDesktopEnvironment));
 
@@ -271,7 +272,7 @@ const layerDesktopRuntime = Layer.merge(
   layerDesktopApplication,
   DesktopPreReadyPlatform.layer,
 ).pipe(
-  Layer.provideMerge(NodeHttpClient.layerUndici),
+  Layer.provideMerge(NodeHttpClient.layerFetch),
   Layer.provideMerge(NetService.layer),
   Layer.provideMerge(layerElectron),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

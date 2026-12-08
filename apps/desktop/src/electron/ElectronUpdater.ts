@@ -71,10 +71,19 @@ const patchAppImageSpawnLog = (
   prototype[APPIMAGE_SPAWN_PATCHED] = true;
 };
 
+/** Callers share one load; a rejected load is forgotten, so the next use tries again. */
+export const loadUntilSuccess = <A>(load: () => Promise<A>): (() => Promise<A>) => {
+  let pending: Promise<A> | undefined;
+  return () =>
+    (pending ??= load().catch((error: unknown) => {
+      pending = undefined;
+      throw error;
+    }));
+};
+
 // electron-updater and its dependencies are evaluated on first use, not at launch.
-let autoUpdaterPromise: Promise<AutoUpdater> | undefined;
-const loadAutoUpdater = () =>
-  (autoUpdaterPromise ??= import("electron-updater").then((module) => {
+const loadAutoUpdater = loadUntilSuccess(() =>
+  import("electron-updater").then((module) => {
     const autoUpdater = module.autoUpdater;
     patchAppImageSpawnLog(module, autoUpdater);
     // The path is local state, so it stays out of logs and telemetry.
@@ -83,7 +92,8 @@ const loadAutoUpdater = () =>
       logAppImageFilenameUpdated((message) => autoUpdater.logger?.info(message)),
     );
     return autoUpdater;
-  }));
+  }),
+);
 const withAutoUpdater = <A, E = never, R = never>(
   f: (updater: AutoUpdater) => Effect.Effect<A, E, R>,
 ) => Effect.promise(loadAutoUpdater).pipe(Effect.flatMap(f));

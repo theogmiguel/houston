@@ -5,6 +5,8 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
@@ -35,6 +37,38 @@ const layerTest = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 const layer = it.layer(layerTest);
+
+// A provider-thread payload built without its decoding-default fields, as server code may build it.
+const providerThreadEvent = (
+  threadId: ThreadId,
+  now: DateTime.Utc,
+  suffix: string,
+): OrchestrationV2DomainEvent =>
+  ({
+    id: EventId.make(`event:provider-thread:${suffix}`),
+    type: "provider-thread.updated",
+    threadId,
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    occurredAt: now,
+    payload: {
+      id: ProviderThreadId.make(`provider-thread:${suffix}`),
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerSessionId: ProviderSessionId.make("provider-session:defaults"),
+      appThreadId: threadId,
+      ownerNodeId: null,
+      nativeThreadRef: null,
+      nativeConversationHeadRef: null,
+      status: "idle",
+      firstRunOrdinal: null,
+      lastRunOrdinal: null,
+      handoffIds: [],
+      forkedFrom: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  }) as unknown as OrchestrationV2DomainEvent;
 
 layer("OrchestrationEventStore", (it) => {
   it.effect("retains only shell metadata from oversized replay and live application events", () =>
@@ -84,7 +118,7 @@ layer("OrchestrationEventStore", (it) => {
           assert.deepEqual(events, shellOnly(sequence));
           assert.isBelow(JSON.stringify(events).length, 1024);
         };
-        assertRetainsShellOnly(yield* pull, replayed!.sequence);
+        assertRetainsShellOnly(yield* pull, replayed!.stored.sequence);
         const [live] = yield* store.appendAgentEvents({
           events: [
             {
@@ -94,8 +128,8 @@ layer("OrchestrationEventStore", (it) => {
             },
           ],
         });
-        yield* store.publishCommitted([live!]);
-        assertRetainsShellOnly(yield* pull, live!.sequence);
+        yield* store.publishCommitted([live!.stored]);
+        assertRetainsShellOnly(yield* pull, live!.stored.sequence);
         const durable = yield* store
           .readAgentEvents({ threadId, afterSequence })
           .pipe(Stream.runCollect);
@@ -109,6 +143,104 @@ layer("OrchestrationEventStore", (it) => {
         }
       }),
     ),
+  );
+
+  // Append's encode is the last check before a row exists; it must reject a malformed event, not write it.
+  it.effect("rejects an event that fails its schema before writing the row", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:invalid-append");
+      const event = {
+        id: EventId.make("event:invalid-append"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("turn-item:invalid-append"),
+          type: "reasoning",
+          threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "not-a-status",
+          title: null,
+          text: "delta",
+          streaming: true,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        },
+      } as unknown as OrchestrationV2DomainEvent;
+
+      const error = yield* store.appendAgentEvents({ events: [event] }).pipe(Effect.flip);
+      assert.isTrue(isPersistenceDecodeError(error));
+      const rows = yield* sql`
+        SELECT sequence FROM orchestration_events WHERE stream_id = ${threadId}
+      `;
+      assert.deepEqual(rows, []);
+    }),
+  );
+
+  // The projection re-encodes the payload it is handed, so a returned event must carry the
+  // decoding defaults a later read would produce; otherwise its bytes drift from the projection.
+  it.effect("applies decoding defaults to a server-built event before returning it", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:server-built-defaults");
+      const [entry] = yield* store.appendAgentEvents({
+        events: [providerThreadEvent(threadId, now, "defaults")],
+      });
+      const event = entry!.stored.event;
+      assert.equal(event.type, "provider-thread.updated");
+      if (event.type !== "provider-thread.updated") return;
+      assert.deepEqual(event.payload.pendingBackgroundTasks, []);
+      assert.isNull(event.payload.contextUsage);
+      assert.isNull(event.payload.nativeMetadata);
+      assert.isNull(event.payload.goal);
+    }),
+  );
+
+  // The hot stream path: the projection reuses the encoded payload, so append does not decode the event.
+  it.effect("returns a turn-item delta as appended, without a stored-event decode", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:stream-delta-once");
+      const event: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:stream-delta-once"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("turn-item:stream-delta-once"),
+          type: "reasoning",
+          threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "running",
+          title: null,
+          text: "delta",
+          streaming: true,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        },
+      };
+      const [entry] = yield* store.appendAgentEvents({ events: [event] });
+      assert.strictEqual(entry!.stored.event, event);
+    }),
   );
 
   it.effect("stores an unchanged subagent prompt once and replays it on every update", () =>
@@ -276,7 +408,7 @@ layer("OrchestrationEventStore", (it) => {
       const events = [event, { ...event, id: EventId.make("event:subagent-after-rollback") }];
       const appended = yield* store.appendAgentEvents({ events });
       assert.deepEqual(
-        appended.map((entry) => entry.event),
+        appended.map((entry) => entry.stored.event),
         events,
       );
       const stored = yield* sql<{
@@ -289,17 +421,23 @@ layer("OrchestrationEventStore", (it) => {
       `;
       assert.deepEqual(stored, [
         { prompt: event.payload.prompt, prompt_sequence: null },
-        { prompt: "", prompt_sequence: appended[0]!.sequence },
+        { prompt: "", prompt_sequence: appended[0]!.stored.sequence },
       ]);
       const replayed = yield* store.readAgentEvents({ threadId }).pipe(Stream.runCollect);
-      assert.deepEqual(replayed, appended);
+      assert.deepEqual(
+        replayed,
+        appended.map((entry) => entry.stored),
+      );
       const applicationEvents = yield* store
         .readApplicationEvents({
           afterSequence,
-          throughSequence: appended[1]!.sequence,
+          throughSequence: appended[1]!.stored.sequence,
         })
         .pipe(Stream.runCollect);
-      assert.deepEqual(applicationEvents, [...appended]);
+      assert.deepEqual(
+        applicationEvents,
+        appended.map((entry) => entry.stored),
+      );
     }),
   );
 
@@ -382,7 +520,7 @@ layer("OrchestrationEventStore", (it) => {
         );
       assert.deepEqual(
         applicationEvents.map((event) => event.sequence),
-        [projectEvent.sequence, threadEvent!.sequence],
+        [projectEvent.sequence, threadEvent!.stored.sequence],
       );
       assert.isTrue("aggregateKind" in applicationEvents[0]!);
       assert.isTrue("event" in applicationEvents[1]!);
@@ -390,7 +528,7 @@ layer("OrchestrationEventStore", (it) => {
       const finiteReplay = yield* eventStore
         .readApplicationEvents({
           afterSequence: baselineSequence,
-          throughSequence: threadEvent!.sequence,
+          throughSequence: threadEvent!.stored.sequence,
         })
         .pipe(
           Stream.runCollect,
@@ -398,7 +536,7 @@ layer("OrchestrationEventStore", (it) => {
         );
       assert.deepEqual(
         finiteReplay.map((event) => event.sequence),
-        [projectEvent.sequence, threadEvent!.sequence],
+        [projectEvent.sequence, threadEvent!.stored.sequence],
       );
     }),
   );

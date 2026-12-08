@@ -88,11 +88,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type * as Statement from "effect/sql/Statement";
+import * as Statement from "effect/sql/Statement";
 
 import { MCP_APP_OUTPUT_KEY } from "@houston-app/shared/mcpApp";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
-import { pendingBackgroundTasksSql } from "../houston/projectionReadModels.ts";
+import {
+  conversationIndexExcludedTypes,
+  pendingBackgroundTasksSql,
+  settledLeafNodeSql,
+} from "../houston/projectionReadModels.ts";
 import {
   forgetThreadNativeSessions,
   recordNativeSession,
@@ -515,6 +519,11 @@ export interface ProjectionStoreV2Shape {
 
   readonly apply: (
     event: OrchestrationV2DomainEvent,
+  ) => Effect.Effect<void, ProjectionStoreV2Error>;
+  /** Same as apply, reusing payload JSON the event store already encoded for its row. */
+  readonly applyWithEncodedPayload: (
+    event: OrchestrationV2DomainEvent,
+    encodedPayloadJson: string,
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getPullRequestSnapshot: (options: {
     readonly threadId?: ThreadId;
@@ -1110,6 +1119,15 @@ const encodeRetainedIds = (ids: ReadonlyArray<string>) => encodeIdList([...new S
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
 const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>
   filters.some((values) => values?.length === 0);
+
+// A typed item read that names no tool type fits the conversation index. A run or node filter is
+// left alone: it already reads through a narrower index.
+const readsConversationItemsOnly = (filter: ProjectionRecordFilter | undefined) =>
+  filter?.turnItemTypes !== undefined &&
+  filter.turnItemRunId === undefined &&
+  filter.turnItemRunIds === undefined &&
+  filter.turnItemNodeIds === undefined &&
+  filter.turnItemTypes.every((type) => DEFERRED_WORK_ITEM_TYPES.every((tool) => tool !== type));
 
 const encodeThreadPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
@@ -2037,14 +2055,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       END
     `;
 
-    const apply: ProjectionStoreV2Shape["apply"] =
+    type ApplyProjectionEvent = (
+      event: OrchestrationV2DomainEvent,
+      encodedPayloadJson?: string,
+    ) => Effect.Effect<void, ProjectionStoreApplyEventError>;
+
+    const applyEvent: ApplyProjectionEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
-        function* (event) {
+        function* (event, encodedPayloadJson?: string) {
           switch (event.type) {
             case "thread.pull-request-link-updated": {
               const thread = yield* getThread(event.threadId);
-              yield* apply({
+              yield* applyEvent({
                 ...event,
                 type: "thread.pull-request-synced",
                 payload: applyThreadPullRequestLinkUpdate(thread, event.payload),
@@ -2587,7 +2610,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "message.updated": {
-              const payloadJson = yield* encodeMessagePayload(event.payload);
+              const payloadJson =
+                encodedPayloadJson ?? (yield* encodeMessagePayload(event.payload));
               const createdAt = yield* encodeMessageTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodeMessageTimestamp(event.payload.updatedAt);
               yield* sql`
@@ -2659,7 +2683,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "turn-item.updated": {
-              const payloadJson = yield* encodeTurnItemPayload(event.payload);
+              const payloadJson =
+                encodedPayloadJson ?? (yield* encodeTurnItemPayload(event.payload));
               const updatedAt = yield* encodeTurnItemUpdatedAt(event.payload.updatedAt);
               yield* sql`
               INSERT INTO orchestration_v2_projection_turn_items (
@@ -2914,6 +2939,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ),
           ),
       );
+
+    const apply: ProjectionStoreV2Shape["apply"] = (event) => applyEvent(event);
+    const applyWithEncodedPayload: ProjectionStoreV2Shape["applyWithEncodedPayload"] = (
+      event,
+      payloadJson,
+    ) => applyEvent(event, payloadJson);
 
     // Share selection so counting discarded ancestry preserves payload-read positions.
     const retainedWindowRows = Effect.fn("ProjectionStore.retainedWindowRows")(function* (
@@ -3246,7 +3277,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ? yield* sql<PayloadRow>`
                 SELECT payload_json
                 FROM orchestration_v2_projection_turn_items
+                ${
+                  // A type list of conversation items reads them from the conversation index.
+                  // Any other plan fetches every tool call of the thread to check its type.
+                  readsConversationItemsOnly(filter)
+                    ? sql`INDEXED BY houston_turn_items_conversation_idx
                 WHERE thread_id = ${threadId}
+                  AND type NOT IN ${Statement.literal(conversationIndexExcludedTypes)}`
+                    : sql`WHERE thread_id = ${threadId}`
+                }
                   ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
                   ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
                   ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
@@ -3565,8 +3604,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_nodes AS node
-            WHERE node.thread_id = ${threadId}
-              ${omitSettledLeafNodeSql}
+            WHERE ${
+              filter?.omitSettledLeafNodes === true
+                ? // Seeks the kept nodes: one filter over the thread reads every settled leaf to
+                  // drop it. The first predicate repeats the kept-node index's WHERE term, and a
+                  // node's run is always a run of its own thread, so the second branch seeks the
+                  // settled leaves of active runs by thread.
+                  sql`node.rowid IN (
+                    SELECT rowid FROM orchestration_v2_projection_nodes
+                    WHERE thread_id = ${threadId}
+                      AND ${Statement.literal(settledLeafNodeSql())} = 0
+                    UNION ALL
+                    SELECT rowid FROM orchestration_v2_projection_nodes
+                    WHERE thread_id = ${threadId}
+                      AND run_id IN (
+                        SELECT run_id FROM orchestration_v2_projection_runs
+                        WHERE thread_id = ${threadId}
+                          AND status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+                      )
+                      AND ${Statement.literal(settledLeafNodeSql())}
+                  )`
+                : sql`node.thread_id = ${threadId}`
+            }
             ORDER BY COALESCE(node.started_at, ''), node.node_id ASC
               `
                 : sql<PayloadRow>`
@@ -4849,7 +4908,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             return yield* new ProjectionStoreThreadNotFoundError({ threadId });
           }
           const thread = yield* decodeThreadPayload(threadRows[0].payload_json);
-          // One worker round trip and one SQLite snapshot; decisions still read after the prior commit.
+          // One worker round trip and one SQLite snapshot, as of this read. Recovery
+          // pre-reads a chunk of these snapshots, then reconciles it sequentially;
+          // reads inside reconciliation still see the prior thread's commit.
           const queries = {
             runs: sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_runs AS run
@@ -7800,6 +7861,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
     return {
       apply,
+      applyWithEncodedPayload,
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),

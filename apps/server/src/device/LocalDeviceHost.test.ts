@@ -82,6 +82,7 @@ const agentFixture = Effect.fn("agentFixture")(function* (
                 stderr: Stream.empty,
                 all: Stream.empty,
                 exitCode: Effect.never,
+                exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
                 isRunning: Effect.sync(() => hub.running),
                 kill: () => Effect.void,
                 stdin: Sink.drain,

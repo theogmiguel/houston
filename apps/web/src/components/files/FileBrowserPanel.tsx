@@ -133,7 +133,10 @@ export default function FileBrowserPanel({
   const renameEntry = useAtomCommand(projectEnvironment.renameEntry, { reportFailure: false });
   const deleteEntry = useAtomCommand(projectEnvironment.deleteEntry, { reportFailure: false });
   const gitStatus = useEnvironmentQuery(
-    hostFolder ? null : vcsEnvironment.status({ environmentId, input: { cwd } }),
+    hostFolder
+      ? null
+      : // The tree marks changed files from the working tree only, a local read.
+        vcsEnvironment.status({ environmentId, input: { cwd, includeRemote: false } }),
   );
   const gitFiles = gitStatus.data?.workingTree.files ?? [];
   const pathSearch = useProjectPathSearch(
