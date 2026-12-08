@@ -14,6 +14,7 @@ import {
   TurnItemId,
   type OrchestrationV2ThreadProjection,
 } from "@houston-app/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -1607,5 +1608,151 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
         : [],
     );
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("reads recovery projections concurrently but commits in thread order", () => {
+  const threadIds = [
+    ThreadId.make("thread_recovery_parallel_1"),
+    ThreadId.make("thread_recovery_parallel_2"),
+    ThreadId.make("thread_recovery_parallel_3"),
+  ];
+  const projections = new Map(
+    threadIds.map((threadId) => [
+      threadId,
+      {
+        thread: { id: threadId },
+        runtimeRequests: [
+          {
+            id: RuntimeRequestId.make(`request_${threadId}`),
+            nodeId: NodeId.make(`node_${threadId}`),
+            status: "pending",
+            responseCapability: { type: "not_resumable", reason: "old process" },
+          },
+        ],
+        providerSessions: [],
+        providerThreads: [],
+        runs: [],
+        nodes: [],
+        turnItems: [],
+      } as unknown as OrchestrationV2ThreadProjection,
+    ]),
+  );
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const committedThreadIds: Array<ThreadId> = [];
+  return Effect.gen(function* () {
+    // The first thread's read waits until the second thread's read starts, so the
+    // reads can only both be in flight when they run concurrently.
+    const secondReadStarted = yield* Deferred.make<void>();
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed(threadIds),
+            getRuntimeRecoveryProjection: (threadId) =>
+              Effect.gen(function* () {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                if (threadId === threadIds[1]) {
+                  yield* Deferred.succeed(secondReadStarted, undefined);
+                }
+                if (threadId === threadIds[0]) {
+                  yield* Deferred.await(secondReadStarted);
+                }
+                inFlight -= 1;
+                return projections.get(threadId)!;
+              }),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedThreadIds.push(input.threadId);
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+    const summary = yield* Effect.gen(function* () {
+      return yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+    }).pipe(Effect.provide(layer));
+    assert.equal(summary.closedRequests, 3);
+    assert.isAbove(maxInFlight, 1);
+    assert.deepEqual(committedThreadIds, threadIds);
+  });
+});
+
+it.effect("stops a shared provider session on its first recovered thread only", () => {
+  const firstThreadId = ThreadId.make("thread_recovery_shared_session_1");
+  const secondThreadId = ThreadId.make("thread_recovery_shared_session_2");
+  const providerSessionId = ProviderSessionId.make("provider_session_recovery_shared");
+  const sharedSession = {
+    id: providerSessionId,
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    status: "ready",
+    extensionStatuses: [{ key: "watch", text: "Watching" }],
+  };
+  const projectionFor = (threadId: ThreadId) =>
+    ({
+      thread: { id: threadId },
+      runtimeRequests: [],
+      providerSessions: [sharedSession],
+      providerThreads: [],
+      runs: [],
+      nodes: [],
+      turnItems: [],
+      attempts: [],
+      providerTurns: [],
+      messages: [],
+      subagents: [],
+    }) as unknown as OrchestrationV2ThreadProjection;
+  const projections = new Map([
+    [firstThreadId, projectionFor(firstThreadId)],
+    [secondThreadId, projectionFor(secondThreadId)],
+  ]);
+  const committedInputs: Array<Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0]> =
+    [];
+  const layer = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getRecoveryThreadIds: () => Effect.succeed([firstThreadId, secondThreadId]),
+          getRuntimeRecoveryProjection: (threadId) => Effect.succeed(projections.get(threadId)!),
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          commitCommand: (input) => {
+            committedInputs.push(input);
+            return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+          },
+        }),
+        IdAllocator.layer,
+        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+          runRecoveryOnce: Effect.succeed(false),
+        }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({
+          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          cancelUnsettled: () => Effect.succeed([]),
+          signalCancellations: () => Effect.void,
+        }),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const summary = yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+    const sessionEvents = committedInputs.flatMap((input) =>
+      input.events.filter((event) => event.type === "provider-session.updated"),
+    );
+    assert.equal(sessionEvents.length, 1);
+    assert.equal(summary.stoppedSessions, 1);
   }).pipe(Effect.provide(layer));
 });

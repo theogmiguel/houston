@@ -4772,7 +4772,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             return yield* new ProjectionStoreThreadNotFoundError({ threadId });
           }
           const thread = yield* decodeThreadPayload(threadRows[0].payload_json);
-          // One worker round trip and one SQLite snapshot; decisions still read after the prior commit.
+          // One worker round trip and one SQLite snapshot, as of this read. Recovery
+          // pre-reads a chunk of these snapshots, then reconciles it sequentially;
+          // reads inside reconciliation still see the prior thread's commit.
           const queries = {
             runs: sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_runs AS run
