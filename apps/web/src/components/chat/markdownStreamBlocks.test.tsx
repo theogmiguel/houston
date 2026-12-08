@@ -10,8 +10,10 @@ import { CODING_ANSWERS } from "./markdownStreamBlocks.fixture";
 import {
   displayedBlockLength,
   headingIdsMayCollide,
+  nextStreamedMarkdownDisplay,
   splitMarkdownBlocks,
   streamedMarkdownDisplay,
+  type StreamedMarkdownState,
 } from "./markdownStreamBlocks";
 
 // Whitespace between top-level blocks collapses in the rendered message.
@@ -194,6 +196,48 @@ describe("streamedMarkdownDisplay", () => {
     const later = streamedMarkdownDisplay(`${text}${"c".repeat(200)}`, true);
     expect(later.text.includes("😀")).toBe(true);
     expect(/[\uD800-\uDBFF]$/.test(later.text)).toBe(false);
+  });
+});
+
+describe("nextStreamedMarkdownDisplay", () => {
+  // The text on screen only grows while the source is extended, as a reply streams. A split that
+  // flips from null to non-null (HTML inside an unpaired code span) used to truncate it.
+  const replay = (text: string, step: number) => {
+    let state: StreamedMarkdownState | null = null;
+    let shown = "";
+    for (let end = step; end <= text.length; end += step) {
+      const source = text.slice(0, end);
+      const next = nextStreamedMarkdownDisplay(
+        state,
+        source,
+        true,
+        streamedMarkdownDisplay(source, true),
+      );
+      state = next.state;
+      const display = next.display!;
+      expect(display.text.length).toBeGreaterThanOrEqual(shown.length);
+      expect(source.startsWith(display.text)).toBe(true);
+      if (display.blocks !== null) expect(display.blocks.join("")).toBe(display.text);
+      shown = display.text;
+    }
+    // The stream's end drops the clamp and renders the exact text.
+    const finished = nextStreamedMarkdownDisplay(
+      state,
+      text,
+      false,
+      streamedMarkdownDisplay(text, false),
+    );
+    expect(finished.display!.text).toBe(text);
+    expect(finished.state).toBeNull();
+  };
+
+  it.each([
+    ["HTML in a code span with a delayed closer", `\`<b> ${"word ".repeat(600)}\``],
+    ["a repeated short span", "Use `<b>bold</b>` code here. ".repeat(40)],
+    // The emoji completes exactly at the 768-char commit point, where a raw slice backs off.
+    ["emoji at a chunk boundary", `${"a".repeat(767)}😀 🇺🇸 👨‍👩‍👧 👍🏽 é `.repeat(3)],
+  ])("never retracts %s", (_name, text) => {
+    replay(text, 1);
   });
 });
 

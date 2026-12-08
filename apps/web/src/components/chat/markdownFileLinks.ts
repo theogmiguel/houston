@@ -14,7 +14,6 @@ import {
   type MarkdownFileLinkMeta,
 } from "../../markdown-links";
 import { FinishedTextCache } from "./finishedTextCache";
-import { splitMarkdownBlocks } from "./markdownStreamBlocks";
 
 const FILE_SCHEME = /^file:/i;
 const WINDOWS_DRIVE_PATH_REGEX = /^[A-Za-z]:[\\/]/;
@@ -95,15 +94,15 @@ function finishedFileLinkSources(
 
 // A split message's links are found per block, so finished blocks keep their scans. A streaming
 // message's growing last block is scanned without entering the finished cache: its prefixes would
-// only evict finished messages. The caller skips this call while the displayed text is unchanged.
+// only evict finished messages. The caller skips this call while the displayed text is unchanged,
+// and passes the split of `text` it already has; null scans the whole text, as the base code did.
 export function fileLinkSourcesKey(
   text: string,
   isStreaming: boolean,
-  rawHtml: boolean,
   cwd: string | undefined,
   imageBaseDir: string | undefined,
+  blocks: readonly string[] | null,
 ): string {
-  const blocks = splitMarkdownBlocks(text, rawHtml);
   const parts =
     blocks === null
       ? [

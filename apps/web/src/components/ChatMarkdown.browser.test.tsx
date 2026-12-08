@@ -529,6 +529,27 @@ describe("ChatMarkdown streaming", () => {
     expect(parsedSources.length).toBeGreaterThan(0);
   });
 
+  it("never parses a shorter source for an appending stream", async () => {
+    setup();
+    // The code span stays unpaired until the end, so the split flips from null to non-null and
+    // used to truncate the display below what was already parsed.
+    const text = `\`<b> ${"word ".repeat(600)}\``;
+    const message = (source: string) => (
+      <ChatMarkdown cwd="/tmp/project" text={source} isStreaming />
+    );
+    await using screen = await render(message(text.slice(0, 40)));
+    let longest = 0;
+    for (let end = 40; end <= text.length; end += 40) {
+      parsedSources.length = 0;
+      await screen.rerender(message(text.slice(0, end)));
+      for (const source of parsedSources) {
+        expect(source.length).toBeGreaterThanOrEqual(longest);
+        longest = Math.max(longest, source.length);
+      }
+    }
+    expect(longest).toBeGreaterThan(0);
+  });
+
   it("runs only a complete single-line shell block after a click", async () => {
     setup();
     const onRunShellCommand = vi.fn();

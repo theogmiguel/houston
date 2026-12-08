@@ -227,3 +227,42 @@ export function headingIdsMayCollide(text: string): boolean {
   }
   return false;
 }
+
+/** The last display a streaming message showed, kept to stop it retracting. */
+export interface StreamedMarkdownState {
+  readonly source: string;
+  readonly text: string;
+  readonly blocks: string[] | null;
+}
+
+export interface StreamedMarkdownStep {
+  readonly display: StreamedMarkdownDisplay | null;
+  readonly state: StreamedMarkdownState | null;
+}
+
+// An append-extending source can make the display shorter: an HTML-in-code-span scan that flips
+// from unpaired to paired switches the last block from whole to truncated, and a chunk boundary
+// can back off a surrogate pair. Keep what was already shown while the source only grows; a
+// rewrite or the stream's end drops it, so the final render is the exact one-shot parse.
+export function nextStreamedMarkdownDisplay(
+  previous: StreamedMarkdownState | null,
+  source: string,
+  isStreaming: boolean,
+  displayed: StreamedMarkdownDisplay | null,
+): StreamedMarkdownStep {
+  if (!isStreaming) return { display: displayed, state: null };
+  if (displayed === null) return { display: null, state: null };
+  if (previous !== null && source.startsWith(previous.source) && source.startsWith(previous.text)) {
+    if (displayed.text.length < previous.text.length) {
+      return { display: { text: previous.text, blocks: previous.blocks }, state: previous };
+    }
+    // Keep the blocks' identity while the shown text is unchanged, so the link key stays memoized.
+    if (displayed.text === previous.text) {
+      return {
+        display: { text: previous.text, blocks: previous.blocks },
+        state: { source, text: previous.text, blocks: previous.blocks },
+      };
+    }
+  }
+  return { display: displayed, state: { source, text: displayed.text, blocks: displayed.blocks } };
+}

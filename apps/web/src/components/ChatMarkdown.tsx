@@ -192,7 +192,12 @@ import { resolveLinkTarget } from "../browser/browserLinkTarget";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
-import { headingIdsMayCollide, streamedMarkdownDisplay } from "./chat/markdownStreamBlocks";
+import {
+  headingIdsMayCollide,
+  nextStreamedMarkdownDisplay,
+  streamedMarkdownDisplay,
+  type StreamedMarkdownState,
+} from "./chat/markdownStreamBlocks";
 import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
@@ -458,8 +463,11 @@ function useChatMarkdownState({
   headingLevelOffset = 0,
   sourceControlMedia = false,
   sourceControlMediaRepository,
-  rawHtml = true,
-}: ChatMarkdownProps & { readonly rawHtml?: boolean }) {
+  displayedBlocks = null,
+}: ChatMarkdownProps & {
+  /** The split of `text` when the caller already has it; null scans the whole text. */
+  readonly displayedBlocks?: readonly string[] | null;
+}) {
   const resolvedTheme = useRenderedAppearance();
   const markdownRef = useRef<HTMLElement>(null);
   const mediaRequestId = useRef(0);
@@ -638,7 +646,7 @@ function useChatMarkdownState({
   // renderer context, and every block reading it, unchanged. A delta inside a long committed block
   // leaves the displayed text alone, so it also reuses this key and the maps resolved from it.
   // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
-  const fileLinksKey = `${fileLinkSourcesKey(text, isStreaming, rawHtml, cwd, imageBaseDir)}`;
+  const fileLinksKey = `${fileLinkSourcesKey(text, isStreaming, cwd, imageBaseDir, displayedBlocks)}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
     resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir);
   const resolveThreadPullRequest = (
@@ -1735,19 +1743,28 @@ function ChatMarkdown({
   // Streamed and finished text render as the same blocks, so an update or the turn's end
   // re-renders only the last one. Offsets for task edits need the whole text. A long last block
   // advances in committed chunks, so the stream does not parse it again on every delta.
-  const displayed =
+  const isStreaming = props.isStreaming === true;
+  const streamedDisplay =
     !inline &&
     extraRemarkPlugins.length === 0 &&
     !props.onTaskListChange &&
-    (props.isStreaming === true || !headingIdsMayCollide(text))
-      ? streamedMarkdownDisplay(text, props.isStreaming === true, parseRawHtml)
+    (isStreaming || !headingIdsMayCollide(text))
+      ? streamedMarkdownDisplay(text, isStreaming, parseRawHtml)
       : null;
+  // A source that only appends never retracts text already shown; a rewrite or the end resets.
+  const streamedShown = useRef<StreamedMarkdownState | null>(null);
+  // oxlint-disable-next-line react/refs -- the shown text is a render input; a longer value from a discarded render is dropped by the extension check
+  const previousShown = streamedShown.current;
+  const streamStep = nextStreamedMarkdownDisplay(previousShown, text, isStreaming, streamedDisplay);
+  // oxlint-disable-next-line react/refs -- keeps the last shown display for the next render
+  streamedShown.current = streamStep.state;
+  const displayed = streamStep.display;
   const displayedText = displayed?.text ?? text;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState({
       text: displayedText,
+      displayedBlocks: displayed?.blocks ?? null,
       inline,
-      rawHtml: parseRawHtml,
       ...props,
     });
   const incrementalParsing =
