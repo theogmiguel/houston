@@ -2173,6 +2173,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         driver: MUSE_PROVIDER,
         providerSessionId: input.providerSessionId,
         providerSession: session,
+        // session/resume restores the conversation after the host exits.
+        canResumeAfterRestart: true,
         events: Stream.fromQueue(events),
         backgroundTasksEndWithProcess: true,
         // A running workflow or a held Muse turn keeps the host: idle release must wait.
