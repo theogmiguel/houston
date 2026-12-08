@@ -7,7 +7,12 @@ import ReactMarkdown from "react-markdown";
 import { describe, expect, it } from "vite-plus/test";
 
 import { CODING_ANSWERS } from "./markdownStreamBlocks.fixture";
-import { headingIdsMayCollide, splitMarkdownBlocks } from "./markdownStreamBlocks";
+import {
+  displayedBlockLength,
+  headingIdsMayCollide,
+  splitMarkdownBlocks,
+  streamedMarkdownDisplay,
+} from "./markdownStreamBlocks";
 
 // Whitespace between top-level blocks collapses in the rendered message.
 const html = (source: string) =>
@@ -104,6 +109,78 @@ describe("splitMarkdownBlocks on coding answers", () => {
     const blocks = splitMarkdownBlocks(text) ?? [text];
     expect(blocks.join("")).toBe(text);
     expect(blocks.map(html).join("")).toBe(html(text));
+  });
+});
+
+describe("streamedMarkdownDisplay", () => {
+  const CASES = {
+    "A many paragraphs": Array.from(
+      { length: 24 },
+      (_, index) =>
+        `Step ${index} edits [file ${index}](src/file${index}.ts), then **checks** the result.`,
+    ).join("\n\n"),
+    "B one long paragraph": Array.from(
+      { length: 160 },
+      (_, index) => `Word ${index} links to [file ${index % 7}](src/file${index % 7}.ts) here.`,
+    ).join(" "),
+    "C long table": [
+      "| File | Status | Notes |",
+      "| --- | --- | --- |",
+      ...Array.from(
+        { length: 60 },
+        (_, index) => `| [file ${index}](src/file${index}.ts) | ready | row ${index} |`,
+      ),
+    ].join("\n"),
+  };
+
+  it.each(Object.entries(CASES))("ends %s on the same full parse as one shot", (_name, text) => {
+    let shown = "";
+    for (let end = 40; end < text.length; end += 40) {
+      const display = streamedMarkdownDisplay(text.slice(0, end), true);
+      expect(text.startsWith(display.text)).toBe(true);
+      // Each commit extends the text already on screen.
+      expect(display.text.startsWith(shown)).toBe(true);
+      shown = display.text;
+      expect(display.blocks?.join("")).toBe(display.text);
+    }
+    const finished = streamedMarkdownDisplay(text, false);
+    expect(finished.text).toBe(text);
+    expect(finished.blocks).toEqual(splitMarkdownBlocks(text));
+    expect(finished.blocks!.map(html).join("")).toBe(html(text));
+  });
+
+  it("renders each committed chunk as the whole chunk renders it", () => {
+    const text = CASES["C long table"];
+    for (const end of [600, 1500, 2600, 5000]) {
+      const display = streamedMarkdownDisplay(text.slice(0, end), true);
+      expect(display.blocks!.map(html).join("")).toBe(html(display.text));
+    }
+  });
+
+  it("advances a long growing block in chunks, and keeps short blocks immediate", () => {
+    expect(displayedBlockLength(0)).toBe(0);
+    expect(displayedBlockLength(300)).toBe(300);
+    expect(displayedBlockLength(512)).toBe(512);
+    expect(displayedBlockLength(600)).toBe(512);
+    expect(displayedBlockLength(768)).toBe(768);
+    expect(displayedBlockLength(2048)).toBe(2048);
+    expect(displayedBlockLength(2049)).toBe(2048);
+    expect(displayedBlockLength(6000)).toBe(5120);
+    let previous = 0;
+    for (let length = 0; length <= 20_000; length++) {
+      const shown = displayedBlockLength(length);
+      expect(shown).toBeGreaterThanOrEqual(previous);
+      expect(shown).toBeLessThanOrEqual(length);
+      previous = shown;
+    }
+    const long = "word ".repeat(1200);
+    expect(streamedMarkdownDisplay(long, true).text.length).toBe(5120);
+    expect(streamedMarkdownDisplay("short", true).text).toBe("short");
+  });
+
+  it("keeps unsafe text whole", () => {
+    const text = "[ref]\n\n[ref]: src/file.ts";
+    expect(streamedMarkdownDisplay(text, true)).toEqual({ text, blocks: null });
   });
 });
 

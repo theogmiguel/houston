@@ -417,6 +417,49 @@ describe("ChatMarkdown finished blocks", () => {
     await using whole = await renderText(text, { extraRemarkPlugins: ONE_TREE });
     expect(splitHtml).toBe(html(whole.container));
   });
+
+  // The displayed text lags a long last block by up to one chunk while streaming, so only the end
+  // of the stream proves the final tree matches a one-shot render of the same text.
+  const STREAM_END_CASES = {
+    "many paragraphs": Array.from(
+      { length: 24 },
+      (_, index) =>
+        `Step ${index} edits [file ${index}](src/file${index}.ts), then **checks** the result.`,
+    ).join("\n\n"),
+    "one long paragraph": Array.from(
+      { length: 160 },
+      (_, index) => `Word ${index} links to [file ${index % 7}](src/file${index % 7}.ts) here.`,
+    ).join(" "),
+    "long table": [
+      "| File | Status | Notes |",
+      "| --- | --- | --- |",
+      ...Array.from(
+        { length: 60 },
+        (_, index) => `| [file ${index}](src/file${index}.ts) | ready | row ${index} |`,
+      ),
+    ].join("\n"),
+  };
+
+  it.each(Object.entries(STREAM_END_CASES))(
+    "ends a streamed message of %s on the one-shot render",
+    async (_name, text) => {
+      setup();
+      const message = (value: string, isStreaming = true) => (
+        <ChatMarkdown cwd="/tmp/project" text={value} isStreaming={isStreaming} />
+      );
+      let streamedHtml = "";
+      {
+        await using screen = await render(message(text.slice(0, 400)));
+        for (let end = 800; end < text.length; end += 400) {
+          await screen.rerender(message(text.slice(0, end)));
+        }
+        await screen.rerender(message(text, false));
+        streamedHtml = html(screen.container);
+      }
+      await using oneShot = await render(message(text, false));
+      expect(streamedHtml).toBe(html(oneShot.container));
+    },
+  );
 });
 
 describe("ChatMarkdown favicon privacy", () => {
@@ -467,6 +510,23 @@ describe("ChatMarkdown streaming", () => {
       await screen.rerender(message(`${tail} [last](src/last.ts)`, isStreaming));
       expect(screen.container.querySelectorAll(".chat-markdown-file-link")).toHaveLength(41);
     }
+  });
+
+  it("holds a long last block until its next chunk, then scans and parses it once", async () => {
+    setup();
+    const base = "word ".repeat(200);
+    const message = (text: string) => <ChatMarkdown cwd="/tmp/project" text={text} isStreaming />;
+    await using screen = await render(message(base));
+    linkScans.length = 0;
+    parsedSources.length = 0;
+    // The displayed prefix stays at 768 characters while the source grows to 1010.
+    await screen.rerender(message(`${base} ten chars`));
+    expect(linkScans).toHaveLength(0);
+    expect(parsedSources).toHaveLength(0);
+    // Crossing the next commit point displays and parses the block once more.
+    await screen.rerender(message(`${base}${" more words".repeat(40)}`));
+    expect(linkScans.length).toBeGreaterThan(0);
+    expect(parsedSources.length).toBeGreaterThan(0);
   });
 
   it("runs only a complete single-line shell block after a click", async () => {

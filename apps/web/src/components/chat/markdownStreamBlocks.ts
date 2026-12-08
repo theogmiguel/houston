@@ -137,6 +137,48 @@ export function splitMarkdownBlocks(text: string, rawHtml = true): string[] | nu
   return blocks;
 }
 
+// A growing block is parsed whole on each commit, so its cost grows with the text already shown.
+// Short blocks keep up with every delta; a longer one advances in steps, near 1 KB at the end,
+// which bounds the parse work without letting the display lag behind the stream by much.
+const STREAM_BLOCK_SMOOTH_LENGTH = 512;
+const STREAM_BLOCK_FINE_STEP = 256;
+const STREAM_BLOCK_COARSE_STEP = 1024;
+const STREAM_BLOCK_COARSE_FROM = 2048;
+
+export function displayedBlockLength(length: number): number {
+  if (length <= STREAM_BLOCK_SMOOTH_LENGTH) return length;
+  if (length <= STREAM_BLOCK_COARSE_FROM) {
+    return length - ((length - STREAM_BLOCK_SMOOTH_LENGTH) % STREAM_BLOCK_FINE_STEP);
+  }
+  return length - ((length - STREAM_BLOCK_COARSE_FROM) % STREAM_BLOCK_COARSE_STEP);
+}
+
+export interface StreamedMarkdownDisplay {
+  /** The prefix of the source to render; the source itself once the stream ends. */
+  readonly text: string;
+  /** The split of `text`, or null when the text must render whole, as the caller decided. */
+  readonly blocks: string[] | null;
+}
+
+// While a reply streams, its last block is parsed again on every commit. The displayed text stops
+// at the last block boundary and, inside a long last block, at the next chunk; the rest arrives on
+// the following commit, and the end of the stream always renders the exact text.
+export function streamedMarkdownDisplay(
+  text: string,
+  isStreaming: boolean,
+  rawHtml = true,
+): StreamedMarkdownDisplay {
+  const blocks = splitMarkdownBlocks(text, rawHtml);
+  if (!isStreaming || blocks === null) return { text, blocks };
+  const last = blocks[blocks.length - 1]!;
+  const shownLength = displayedBlockLength(last.length);
+  if (shownLength === last.length) return { text, blocks };
+  const shownText = text.slice(0, text.length - last.length + shownLength);
+  const shownBlocks = blocks.slice(0, -1);
+  shownBlocks.push(last.slice(0, shownLength));
+  return { text: shownText, blocks: shownBlocks };
+}
+
 const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const ATX_HEADING = /^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*#{1,6}(?:[ \t]+(.*))?$/;
 // Heading text whose rendered words can differ from its source: links, entities, escapes, HTML, math.
