@@ -271,7 +271,7 @@ const layerDesktopRuntime = Layer.merge(
   layerDesktopApplication,
   DesktopPreReadyPlatform.layer,
 ).pipe(
-  Layer.provideMerge(NodeHttpClient.layerUndici),
+  Layer.provideMerge(NodeHttpClient.layerFetch),
   Layer.provideMerge(NetService.layer),
   Layer.provideMerge(layerElectron),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
