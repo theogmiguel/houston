@@ -172,6 +172,10 @@ export interface AcpSessionRuntimeOptions {
   ) => Effect.Effect<void, never>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+  /** Whether an agent that advertises no HTTP MCP support still accepts HTTP servers. */
+  readonly acceptsUnadvertisedHttpMcp?: (
+    initializeResult: EffectAcpSchema.InitializeResponse,
+  ) => boolean;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
   readonly protocolLogging?: {
     readonly logIncoming?: boolean;
@@ -2413,7 +2417,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
     // Stdio is the only transport every agent must accept; an agent that
     // does not advertise http rejects the whole session over one entry.
-    const supported = acpMcpServersForCapabilities(selected, mcpCapabilities?.http === true);
+    const supported = acpMcpServersForCapabilities(
+      selected,
+      mcpCapabilities?.http === true ||
+        options.acceptsUnadvertisedHttpMcp?.(initializeResult) === true,
+    );
     const agent = initializeResult.agentInfo?.name ?? "the ACP agent";
     for (const server of supported.dropped) {
       yield* Effect.logWarning(

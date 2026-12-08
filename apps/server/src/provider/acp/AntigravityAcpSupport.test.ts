@@ -15,6 +15,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
   applyAntigravityAcpModelSelection,
+  antigravityAcceptsHttpMcp,
   antigravityPermissionDisposition,
   antigravityServesHouston,
   antigravitySessionMeta,
@@ -70,6 +71,24 @@ describe("antigravityServesHouston", () => {
     ["custom", true],
   ] as const)("%s → %s", (version, serves) => {
     expect(antigravityServesHouston(version)).toBe(serves);
+  });
+});
+
+describe("antigravityAcceptsHttpMcp", () => {
+  it.each([
+    ["1.5.21", false],
+    ["agy_acp_server_1.5.21", false],
+    ["1.5.22", true],
+    ["v1.6.0", true],
+    ["custom", false],
+  ] as const)("%s → %s", (version, accepts) => {
+    expect(
+      antigravityAcceptsHttpMcp({ protocolVersion: 1, agentInfo: { name: "agy", version } }),
+    ).toBe(accepts);
+  });
+
+  it("refuses a runtime that reports no version", () => {
+    expect(antigravityAcceptsHttpMcp({ protocolVersion: 1 })).toBe(false);
   });
 });
 

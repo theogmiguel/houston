@@ -62,10 +62,10 @@ catalog:
   tailwindcss: 4.3.3
   tldts: 7.4.2
   typescript: npm:@tsc-rs/typescript@0.8.0
-  undici: 8.12.4
+  undici: 8.14.1
   vite: npm:@voidzero-dev/vite-plus-core@1.4.0
   vite-plus: 1.4.0
-  ws: 8.22.0
+  ws: 8.23.1
   yaml: ^2.9.0
   # Markdown pipeline: the server counts find matches with the same parser the
   # web renders with, so both must resolve to one version.
@@ -128,7 +128,7 @@ minimumReleaseAgeExclude:
   - expo-sharing@58.0.19
   - expo-sqlite@58.0.13
   - expo-symbols@58.0.4
-  - electron@44.10.1
+  - electron@44.12.1
   - "@anthropic-ai/claude-agent-sdk@0.3.276"
   - "@shadcn/lint@0.1.5"
   - cn@0.3.2
@@ -191,11 +191,16 @@ minimumReleaseAgeExclude:
   - "@cursor/sdk-linux-x64@1.2.0"
   - "@cursor/sdk-win32-x64@1.2.0"
   - "@cursor/sdk@1.2.0"
+  - "@tanstack/react-router@1.171.0"
+  - "@tanstack/router-core@1.172.0"
+  - "@tanstack/router-generator@1.169.1"
+  - "@tanstack/router-plugin@1.170.1"
 
 overrides:
   # Pin every patched package, including transitive dependencies, so lockfile-free
   # release installs cannot drift past the patch. Update these with patchedDependencies.
   react-native-image-viewing: 0.2.2
+  mdast-util-from-markdown: 2.1.0
   mdast-util-math: 3.0.0
   micromark-extension-llm-math: 3.1.0
   micromark: 4.0.2
@@ -325,6 +330,8 @@ peerDependencyRules:
 # pnpm 12 links agent skills that dependencies ship into .claude/skills once
 # approved. We curate our own skills, so deny these to keep installs quiet.
 permissions:
+  "@tanstack/react-router":
+    skills: false
   "@tanstack/router-plugin":
     skills: false
   drizzle-kit:

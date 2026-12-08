@@ -902,7 +902,9 @@ it.layer(
       yield* TestClock.adjust("1 second");
       yield* Deferred.await(started);
       yield* TestClock.adjust("5 seconds");
-      yield* TestClock.adjust(Duration.millis(19_999));
+      // The first poll runs at session start (0), so the 20 s backoff after the
+      // 5 s query ends at 25 s; stop one millisecond short of it.
+      yield* TestClock.adjust(Duration.millis(18_999));
 
       expect(queries).toHaveLength(1);
       yield* TestClock.adjust("1 millis");
@@ -931,6 +933,83 @@ it.layer(
       expect(hung!.end! - hung!.start).toBe(15_000);
       expect(next!.start - hung!.end!).toBe(60_000);
       yield* manager.close({ threadId: "thread-1" });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("waits for a session instead of polling while the terminal is idle", () =>
+    Effect.gen(function* () {
+      const pollSleeps = yield* Ref.make(0);
+      // Counts the poll loop's own wake-ups (its sleeps), not the whole clock.
+      const clock = yield* TestClock.testClockWith((testClock) =>
+        Effect.succeed({
+          ...testClock,
+          sleep: (duration: Duration.Duration) =>
+            Duration.toMillis(duration) >= 1_000
+              ? Ref.updateAndGet(pollSleeps, (count) => count + 1).pipe(
+                  Effect.andThen(testClock.sleep(duration)),
+                )
+              : testClock.sleep(duration),
+        }),
+      );
+      const queries = yield* Ref.make(0);
+      const processTable = Ref.updateAndGet(queries, (count) => count + 1).pipe(
+        Effect.as([
+          { pid: 9000, ppid: 1, name: "zsh" },
+          { pid: 100, ppid: 9000, name: "node" },
+        ]),
+      );
+      const idleWindow = Effect.forEach(
+        Array.from({ length: 60 }, () => "1 second" as const),
+        (step) => TestClock.adjust(step),
+        { discard: true },
+      );
+
+      const program = Effect.gen(function* () {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { manager } = yield* createManager(5, {
+              subprocessPollIntervalMs: 1_000,
+              processKillGraceMs: 0,
+              processTable,
+            });
+
+            // Let the poll worker reach its first wait before the idle window.
+            yield* TestClock.adjust("1 second");
+            const idleSleeps = yield* Ref.get(pollSleeps);
+            yield* idleWindow;
+            // No session: the worker waits, so it does not wake once per second (was 60).
+            expect((yield* Ref.get(pollSleeps)) - idleSleeps).toBe(0);
+            expect(yield* Ref.get(queries)).toBe(0);
+
+            yield* manager.open(openInput());
+            yield* TestClock.adjust("1 second");
+            expect(yield* Ref.get(queries)).toBeGreaterThan(0);
+
+            // While a session runs, the 1 s poll is kept.
+            const runningQueries = yield* Ref.get(queries);
+            yield* TestClock.adjust("1 second");
+            yield* TestClock.adjust("1 second");
+            yield* TestClock.adjust("1 second");
+            expect((yield* Ref.get(queries)) - runningQueries).toBeGreaterThanOrEqual(3);
+
+            yield* manager.close({ threadId: "thread-1" });
+            // One tick lets the worker observe the last session ending.
+            yield* TestClock.adjust("1 second");
+            const closedSleeps = yield* Ref.get(pollSleeps);
+            const closedQueries = yield* Ref.get(queries);
+            yield* idleWindow;
+            expect((yield* Ref.get(pollSleeps)) - closedSleeps).toBe(0);
+            expect(yield* Ref.get(queries)).toBe(closedQueries);
+          }),
+        );
+
+        // Closing the manager's scope interrupts the worker: no wake-up, no leaked fiber.
+        const closedScopeSleeps = yield* Ref.get(pollSleeps);
+        yield* idleWindow;
+        expect((yield* Ref.get(pollSleeps)) - closedScopeSleeps).toBe(0);
+      });
+
+      yield* Effect.provideService(program, Clock.Clock, clock);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
