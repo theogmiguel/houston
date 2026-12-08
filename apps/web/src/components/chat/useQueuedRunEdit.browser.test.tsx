@@ -48,19 +48,21 @@ const runsKey = (ref: ScopedThreadRef) => `${ref.environmentId}:${ref.threadId}`
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   const key = (ref: ScopedThreadRef) => `${ref.environmentId}:${ref.threadId}`;
+  const details = {
+    statusAtom: () => Atom.make("ready"),
+    quietThreadAtom: (ref: ScopedThreadRef) =>
+      Atom.make((get) => {
+        const runs = get(mocks.threadRuns(key(ref)));
+        return runs === null ? null : { projection: { runs } };
+      }),
+  };
   return {
     threadEnvironment: {
       snapshotAtom: () => Atom.make(null),
       editQueuedRun: {},
     },
-    environmentThreadDetails: {
-      statusAtom: () => Atom.make("ready"),
-      quietThreadAtom: (ref: ScopedThreadRef) =>
-        Atom.make((get) => {
-          const runs = get(mocks.threadRuns(key(ref)));
-          return runs === null ? null : { projection: { runs } };
-        }),
-    },
+    environmentThreadDetails: details,
+    liveEnvironmentThreadDetails: details,
     environmentThreadShells: {
       threadShellAtom: () => Atom.make(null),
     },

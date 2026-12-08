@@ -16,6 +16,8 @@ import {
   RuntimeRequestId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadBoundedSnapshot,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -595,6 +597,13 @@ const FAKE_DIFF_PREVIEW = [
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+// The primary environment fetches these on connect. The shell endpoint decodes with the
+// JSON codec (manual decode path); the bounded endpoint decodes with the bare schema
+// (HttpApiClient's own path) — match each so the socket fallback is never needed.
+const encodeShellSnapshot = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellSnapshot));
+const encodeThreadBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
+const THREAD_BOUNDED_SNAPSHOT_PATH = /^\/api\/orchestration\/threads\/([^/]+)\/bounded$/;
+
 // Keyed by thread id: a live thread subscription's queue, for pushing events to it.
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
 // Live shell subscriptions, and the last shell published per thread: the server bumps a
@@ -605,6 +614,9 @@ let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null 
 let threads: ReadonlyArray<FakeThread> = [];
 let deletedThreadIds: ReadonlySet<string> = new Set();
 let sequence = 1;
+// Threads served a snapshot since the last install: only these can resume. Fixtures reuse
+// thread ids across tests, and a client cursor from an earlier install must get a snapshot.
+const servedThreadIds = new Set<string>();
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 let vcsStatusFixture: {
   readonly local: VcsStatusLocalResult;
@@ -694,7 +706,10 @@ const handlers: Record<string, (input: never) => unknown> = {
         };
       },
     ),
-  [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly threadId: ThreadId }) => {
+  [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: {
+    readonly threadId: ThreadId;
+    readonly afterSequence?: number;
+  }) => {
     const thread = threads.find((candidate) => candidate.id === input.threadId);
     if (!thread && deletedThreadIds.has(input.threadId)) {
       // A thread the shell never lists whose detail reports it deleted.
@@ -709,20 +724,28 @@ const handlers: Record<string, (input: never) => unknown> = {
       ]);
     }
     if (!thread) return Stream.never;
-    return subscribe<OrchestrationV2ThreadStreamItem>(
-      [
-        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
-        { kind: "synchronized" },
-      ],
-      (queue) => {
-        threadSubscribers.set(thread.id, queue);
+    // A resume at the current sequence (a resubscribe, such as the app issues when the window
+    // becomes visible) has nothing to replay: answer like the real server's empty-gap case,
+    // not with a fresh snapshot that would reset the client's history for no reason.
+    const resumes =
+      servedThreadIds.has(thread.id) &&
+      input.afterSequence !== undefined &&
+      input.afterSequence >= sequence;
+    servedThreadIds.add(thread.id);
+    const first: ReadonlyArray<OrchestrationV2ThreadStreamItem> = resumes
+      ? [{ kind: "synchronized" }]
+      : [
+          { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+          { kind: "synchronized" },
+        ];
+    return subscribe<OrchestrationV2ThreadStreamItem>(first, (queue) => {
+      threadSubscribers.set(thread.id, queue);
 
-        // A replaced subscription closes after its successor registers.
-        return () => {
-          if (threadSubscribers.get(thread.id) === queue) threadSubscribers.delete(thread.id);
-        };
-      },
-    );
+      // A replaced subscription closes after its successor registers.
+      return () => {
+        if (threadSubscribers.get(thread.id) === queue) threadSubscribers.delete(thread.id);
+      };
+    });
   },
   [WS_METHODS.subscribeVcsStatus]: () =>
     subscribe<VcsStatusStreamEvent>(
@@ -970,6 +993,7 @@ export function installFakeEnvironment(
   } = {},
 ): Disposable {
   threads = fixtures;
+  servedThreadIds.clear();
   publishedShells.clear();
   dispatchedCommands.length = 0;
   gitActionRequests.length = 0;
@@ -995,7 +1019,33 @@ export function installFakeEnvironment(
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
     }
-    // Snapshot endpoints fall back to the socket, which serves the same fixtures.
+    if (url.pathname === "/api/orchestration/shell") {
+      return json(
+        encodeShellSnapshot({
+          schemaVersion: 1,
+          snapshotSequence: sequence,
+          projects: [{ ...project, title: projectTitle }],
+          threads: threads.map(currentShellOf),
+          archivedThreads: [],
+        }),
+      );
+    }
+    const boundedMatch = THREAD_BOUNDED_SNAPSHOT_PATH.exec(url.pathname);
+    if (boundedMatch) {
+      const threadId = ThreadId.make(decodeURIComponent(boundedMatch[1]!));
+      const thread = threads.find((candidate) => candidate.id === threadId);
+      if (!thread) return json({}, 404);
+      return json(
+        encodeThreadBoundedSnapshot({
+          snapshotSequence: sequence,
+          projection: projectionOf(thread),
+          historyCursor: null,
+          hasMoreHistory: false,
+          latestLocalTurnOrdinal: thread.items.at(-1)?.ordinal ?? null,
+        }),
+      );
+    }
+    // Other endpoints fall back to the socket, which serves the same fixtures.
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);
     return realFetch(input, init);
   };
@@ -1003,6 +1053,7 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
+      servedThreadIds.clear();
       publishedShells.clear();
       shellSubscribers.clear();
       deletedThreadIds = new Set();
@@ -1030,6 +1081,24 @@ export function isThreadSubscribed(threadId: ThreadId): boolean {
   return threadSubscribers.has(threadId);
 }
 
+/** Folds a run or turn-item event into the fixture's thread, so a resubscribe's snapshot
+ * (sent on every subscribeThread call, including a window-visible resubscribe) carries it too. */
+function applyThreadEvent(threadId: ThreadId, event: Pick<ThreadEvent, "type" | "payload">): void {
+  const thread = threads.find((candidate) => candidate.id === threadId);
+  if (!thread) return;
+  const upsert = <T extends { readonly id: string }>(list: ReadonlyArray<T>, entry: T) =>
+    list.some((existing) => existing.id === entry.id)
+      ? list.map((existing) => (existing.id === entry.id ? entry : existing))
+      : [...list, entry];
+  let next: FakeThread | undefined;
+  if (event.type === "run.created") {
+    next = { ...thread, runs: upsert(thread.runs, event.payload as OrchestrationV2Run) };
+  } else if (event.type === "turn-item.updated") {
+    next = { ...thread, items: upsert(thread.items, event.payload as OrchestrationV2TurnItem) };
+  }
+  if (next) threads = threads.map((candidate) => (candidate === thread ? next : candidate));
+}
+
 /** Delivers one domain event, such as a run or turn-item update, to the thread's subscription. */
 export async function emitThreadEvent(
   threadId: ThreadId,
@@ -1037,6 +1106,7 @@ export async function emitThreadEvent(
 ): Promise<void> {
   const queue = threadSubscribers.get(threadId);
   if (!queue) throw new Error(`No live subscription for ${threadId}`);
+  applyThreadEvent(threadId, event);
   sequence += 1;
   await Effect.runPromise(
     Queue.offer(queue, {
