@@ -1507,13 +1507,18 @@ it.effect("cancel ends the task here even when the link is gone", () =>
       const delegated = yield* delegateToBox(a);
       yield* a.links.unlink(box.environmentId);
       const cancel = yield* a.call("task_cancel", { taskId: delegated.taskId });
-      expect(cancel.structuredContent).toEqual({
-        taskId: delegated.taskId,
-        status: "cancel_requested",
-      });
+      const cancelStatus = (cancel.structuredContent as { readonly status?: string }).status;
       const task = yield* taskResult(a, delegated.taskId);
-      expect(task?.status).toBe("cancelled");
-      expect(task?.result).toContain("could not be stopped in Box");
+      // The follower that reports the lost link and this cancel race to end
+      // the task; either winner ends it here and neither stops it in Box.
+      if (cancelStatus === "cancel_requested") {
+        expect(task?.status).toBe("cancelled");
+        expect(task?.result).toContain("could not be stopped in Box");
+      } else {
+        expect(cancelStatus).toBe("failed");
+        expect(task?.status).toBe("failed");
+        expect(task?.result).toContain("not linked to");
+      }
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

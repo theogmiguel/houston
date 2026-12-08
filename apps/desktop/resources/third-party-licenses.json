@@ -2057,7 +2057,7 @@
     {
       "origin": "npm",
       "name": "@effect/atom-react",
-      "version": "4.1.2",
+      "version": "4.2.0",
       "license": "MIT",
       "repository": "https://github.com/Effect-TS/effect",
       "textIds": [
@@ -2067,7 +2067,7 @@
     {
       "origin": "npm",
       "name": "@effect/platform-node",
-      "version": "4.1.2",
+      "version": "4.2.0",
       "license": "MIT",
       "repository": "https://github.com/Effect-TS/effect",
       "textIds": [
@@ -2077,7 +2077,7 @@
     {
       "origin": "npm",
       "name": "@effect/platform-node-shared",
-      "version": "4.1.2",
+      "version": "4.2.0",
       "license": "MIT",
       "repository": "https://github.com/Effect-TS/effect",
       "textIds": [
@@ -3497,7 +3497,7 @@
     {
       "origin": "npm",
       "name": "effect",
-      "version": "4.1.2",
+      "version": "4.2.0",
       "license": "MIT",
       "repository": "https://github.com/Effect-TS/effect",
       "textIds": [
