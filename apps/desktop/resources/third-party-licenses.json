@@ -2536,7 +2536,7 @@
     {
       "origin": "npm",
       "name": "@tanstack/history",
-      "version": "1.162.0",
+      "version": "1.162.5",
       "license": "MIT",
       "repository": "https://github.com/TanStack/router",
       "textIds": [
@@ -2566,7 +2566,7 @@
     {
       "origin": "npm",
       "name": "@tanstack/react-router",
-      "version": "1.170.10",
+      "version": "1.171.0",
       "license": "MIT",
       "repository": "https://github.com/TanStack/router",
       "textIds": [
@@ -2576,7 +2576,7 @@
     {
       "origin": "npm",
       "name": "@tanstack/react-store",
-      "version": "0.8.1",
+      "version": "0.11.4",
       "license": "MIT",
       "repository": "https://github.com/TanStack/store",
       "textIds": [
@@ -2586,7 +2586,7 @@
     {
       "origin": "npm",
       "name": "@tanstack/react-store",
-      "version": "0.9.3",
+      "version": "0.8.1",
       "license": "MIT",
       "repository": "https://github.com/TanStack/store",
       "textIds": [
@@ -2596,7 +2596,7 @@
     {
       "origin": "npm",
       "name": "@tanstack/router-core",
-      "version": "1.171.8",
+      "version": "1.172.0",
       "license": "MIT",
       "repository": "https://github.com/TanStack/router",
       "textIds": [
@@ -2606,7 +2606,7 @@
     {
       "origin": "npm",
       "name": "@tanstack/store",
-      "version": "0.8.1",
+      "version": "0.11.3",
       "license": "MIT",
       "repository": "https://github.com/TanStack/store",
       "textIds": [
@@ -2616,7 +2616,7 @@
     {
       "origin": "npm",
       "name": "@tanstack/store",
-      "version": "0.9.3",
+      "version": "0.8.1",
       "license": "MIT",
       "repository": "https://github.com/TanStack/store",
       "textIds": [
@@ -4332,7 +4332,7 @@
     {
       "origin": "npm",
       "name": "mdast-util-from-markdown",
-      "version": "2.0.3",
+      "version": "2.1.0",
       "license": "MIT",
       "repository": "syntax-tree/mdast-util-from-markdown",
       "textIds": [
@@ -5639,7 +5639,7 @@
     {
       "origin": "npm",
       "name": "seroval-plugins",
-      "version": "1.5.4",
+      "version": "1.8.1",
       "license": "MIT",
       "repository": "https://github.com/lxsmnsyc/seroval",
       "textIds": [
@@ -6028,7 +6028,7 @@
     {
       "origin": "npm",
       "name": "undici",
-      "version": "8.12.4",
+      "version": "8.14.1",
       "license": "MIT",
       "repository": "https://github.com/nodejs/undici",
       "textIds": [
@@ -6208,7 +6208,7 @@
     {
       "origin": "npm",
       "name": "ws",
-      "version": "8.22.0",
+      "version": "8.23.1",
       "license": "MIT",
       "repository": "https://github.com/websockets/ws",
       "textIds": [
