@@ -898,7 +898,7 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
             if (
               typeof query === "string" &&
               // Houston: shell rows read user messages from their read model (houston/projectionReadModels.ts).
-              /SELECT[\s\S]*FROM (?:orchestration_v2_projection_messages|houston_user_messages)/i.test(
+              /SELECT[\s\S]*(?:FROM|JOIN) (?:orchestration_v2_projection_messages|houston_user_messages)/i.test(
                 query,
               )
             ) {
@@ -917,7 +917,13 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Delivery validation still reads messages; choosing the observer does not need another read.
       expect(messageReads).toHaveLength(2);
-      expect(messageReads.filter((query) => !/\bmessage_id\s+IN\b/i.test(query))).toHaveLength(1);
+      expect(
+        messageReads.filter(
+          (query) =>
+            !/\bmessage_id\s+IN\b/i.test(query) &&
+            !/message\.message_id = retained\.value/.test(query),
+        ),
+      ).toHaveLength(1);
       const acknowledged = yield* a.projections.getThreadRecords(parentThreadId, ["subagents"], {
         subagentIds: [delegated.taskId],
       });

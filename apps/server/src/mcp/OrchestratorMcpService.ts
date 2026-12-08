@@ -2466,7 +2466,12 @@ const make = Effect.gen(function* () {
           ? awaitTask(scope, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      yield* requireCapability(callerScope);
+      const scope = yield* requireThreadScope(callerScope, "delegate_task");
+      // Starting a task needs only the thread row and its active runs.
+      const parent = yield* loadThreadRecords(scope.thread.threadId, ["runs"], {
+        runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+      });
       const otherProject =
         input.target?.projectId === undefined || input.target.projectId === parent.thread.projectId
           ? undefined

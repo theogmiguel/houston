@@ -23,6 +23,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -44,6 +46,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import { layerNoReadOnlyThreads } from "../houston/sideThreads.ts";
@@ -1759,10 +1762,16 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         yield* orchestrator.recoverDelegatedTasks.pipe(Effect.withTracer(tracer));
         assert.isFalse(statements.some((query) => query.includes("MIN(ordinal)")));
         const messageReads = statements.filter((query) =>
-          query.includes("FROM orchestration_v2_projection_messages"),
+          query.includes("orchestration_v2_projection_messages"),
         );
         assert.isNotEmpty(messageReads);
-        assert.isTrue(messageReads.every((query) => query.includes("message_id IN")));
+        assert.isTrue(
+          messageReads.every(
+            (query) =>
+              query.includes("message_id IN") ||
+              query.includes("message.message_id = retained.value"),
+          ),
+        );
         const wake = yield* requests.take;
         assert.equal(wake.delegatedCompletion?.parentRunId, runId);
       }),
@@ -3807,5 +3816,390 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         assert.equal(finished?.status, "completed");
         assert.notEqual(finished?.completionDelivery?.state, "disposed");
       }),
+  );
+});
+
+/** Runs `operation`, then replays its SELECT statements and counts the rows they return. */
+const countedRows = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    const record: Statement.Transformer = (statement) => {
+      statements.push(statement.compile());
+      return Effect.succeed(statement);
+    };
+    const result = yield* operation.pipe(
+      Effect.provideService(Statement.CurrentTransformer, record),
+    );
+    let rows = 0;
+    for (const [query, params] of statements) {
+      const head = query.trimStart().toUpperCase();
+      if (!head.startsWith("SELECT") && !head.startsWith("WITH")) continue;
+      const replayed = yield* sql.unsafe<Record<string, unknown>>(query, params);
+      rows += replayed.length;
+    }
+    return { result, rows };
+  });
+
+const seedDelegatedParent = (input: {
+  readonly name: string;
+  readonly historyNodes: number;
+  readonly childRunStatus?: "completed" | "cancelled";
+  readonly now: DateTime.Utc;
+}) =>
+  Effect.gen(function* () {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const { now } = input;
+    const threadId = ThreadId.make(`thread:${input.name}-parent`);
+    const projectId = ProjectId.make(`project:${input.name}`);
+    const runId = RunId.make(`run:${input.name}-parent`);
+    const rootNodeId = NodeId.make(`node:${input.name}-root`);
+    const providerThreadId = ProviderThreadId.make(`provider:${input.name}-parent`);
+    yield* projects.create({
+      commandId: CommandId.make(`command:seed-project:${input.name}`),
+      projectId,
+      title: "Delegated reads by id",
+      workspaceRoot: `/workspace/${input.name}`,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`command:seed-create:${input.name}`),
+      threadId,
+      projectId,
+      title: "Delegated reads by id",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const apply = (event: Parameters<ProjectionStore.ProjectionStoreV2["Service"]["apply"]>[0]) =>
+      store.apply(event);
+    yield* apply({
+      id: EventId.make(`event:${input.name}:provider-thread`),
+      type: "provider-thread.updated",
+      threadId,
+      driver,
+      providerInstanceId: modelSelection.instanceId,
+      occurredAt: now,
+      payload: {
+        id: providerThreadId,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        providerSessionId: null,
+        appThreadId: threadId,
+        ownerNodeId: rootNodeId,
+        nativeThreadRef: { driver, nativeId: `native:${input.name}`, strength: "strong" },
+        nativeConversationHeadRef: null,
+        status: "active",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    const parentRun = runEvent({
+      threadId,
+      runId,
+      ordinal: 1,
+      status: "running",
+      now,
+      providerThreadId,
+    });
+    yield* apply({ ...parentRun, payload: { ...parentRun.payload, rootNodeId } });
+    const nodePayload = (
+      id: NodeId,
+      kind: "root_turn" | "tool_call",
+      status: "running" | "completed",
+    ) => ({
+      id,
+      threadId,
+      runId,
+      parentNodeId: kind === "root_turn" ? null : rootNodeId,
+      rootNodeId,
+      kind,
+      status,
+      countsForRun: kind === "root_turn",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: now,
+      completedAt: now,
+    });
+    yield* apply({
+      id: EventId.make(`event:${input.name}:root-node`),
+      type: "node.updated",
+      threadId,
+      runId,
+      nodeId: rootNodeId,
+      providerInstanceId: modelSelection.instanceId,
+      occurredAt: now,
+      payload: nodePayload(rootNodeId, "root_turn", "running"),
+    });
+    for (let index = 0; index < input.historyNodes; index++) {
+      const id = NodeId.make(`node:${input.name}-history-${index}`);
+      yield* apply({
+        id: EventId.make(`event:${input.name}:history-${index}`),
+        type: "node.updated",
+        threadId,
+        runId,
+        nodeId: id,
+        providerInstanceId: modelSelection.instanceId,
+        occurredAt: now,
+        payload: nodePayload(id, "tool_call", "completed"),
+      });
+    }
+    const taskId = NodeId.make(`node:${input.name}-task`);
+    const childThreadId = ThreadId.make(`thread:${input.name}-child`);
+    const childRunId = RunId.make(`run:${input.name}-child`);
+    yield* apply({
+      id: EventId.make(`event:${input.name}:child-thread`),
+      type: "thread.created",
+      threadId: childThreadId,
+      occurredAt: now,
+      payload: {
+        createdBy: "agent",
+        creationSource: "server",
+        id: childThreadId,
+        projectId,
+        title: input.name,
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: {
+          parentThreadId: threadId,
+          relationshipToParent: "subagent",
+          rootThreadId: threadId,
+        },
+        forkedFrom: { type: "node", nodeId: taskId },
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    });
+    yield* apply({
+      id: EventId.make(`event:${input.name}:task`),
+      type: "subagent.updated",
+      threadId,
+      runId,
+      nodeId: taskId,
+      driver,
+      providerInstanceId: modelSelection.instanceId,
+      occurredAt: now,
+      payload: {
+        id: taskId,
+        threadId,
+        runId,
+        parentNodeId: rootNodeId,
+        origin: "app_owned",
+        createdBy: "agent",
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        providerThreadId: null,
+        childThreadId,
+        nativeTaskRef: null,
+        prompt: "Inspect it.",
+        title: null,
+        model: null,
+        completionWake: "always",
+        status: "running",
+        result: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    });
+    yield* apply({
+      id: EventId.make(`event:${input.name}:task-node`),
+      type: "node.updated",
+      threadId,
+      runId,
+      nodeId: taskId,
+      providerInstanceId: modelSelection.instanceId,
+      occurredAt: now,
+      payload: { ...nodePayload(taskId, "tool_call", "running"), kind: "subagent" },
+    });
+    yield* apply({
+      id: EventId.make(`event:${input.name}:task-item`),
+      type: "turn-item.updated",
+      threadId,
+      runId,
+      nodeId: taskId,
+      providerInstanceId: modelSelection.instanceId,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make(`item:${input.name}-task`),
+        threadId,
+        runId,
+        nodeId: taskId,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "subagent",
+        subagentId: taskId,
+        origin: "app_owned",
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        childThreadId,
+        prompt: "Inspect it.",
+        result: null,
+      },
+    });
+    const childRun = runEvent({
+      threadId: childThreadId,
+      runId: childRunId,
+      ordinal: 1,
+      status: input.childRunStatus ?? "completed",
+      now,
+    });
+    yield* apply({
+      ...childRun,
+      payload: { ...childRun.payload, delegatedTaskId: taskId },
+    });
+    const childMessageId = MessageId.make(`message:${input.name}-child-result`);
+    yield* apply({
+      id: EventId.make(`event:${input.name}:child-message`),
+      type: "message.updated",
+      threadId: childThreadId,
+      runId: childRunId,
+      occurredAt: now,
+      payload: {
+        id: childMessageId,
+        threadId: childThreadId,
+        runId: childRunId,
+        nodeId: null,
+        role: "assistant",
+        text: "child result",
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "server",
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    return { threadId, runId, rootNodeId, taskId, childThreadId, childRunId };
+  });
+
+const layerDelegatedReadsById = Layer.merge(
+  layerTest,
+  ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+);
+
+it.layer(layerDelegatedReadsById)("delegated reads by id", (it) => {
+  it.effect("delegated start reads a flat number of rows as parent history grows", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const now = yield* DateTime.now;
+      const start = (seed: typeof seeded) =>
+        orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make(`command:start:${seed.threadId}`),
+          parentThreadId: seed.threadId,
+          parentRunId: seed.runId,
+          parentNodeId: seed.rootNodeId,
+          task: "Do the work",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+        });
+      const seeded = yield* seedDelegatedParent({ name: "start-flat-a", historyNodes: 0, now });
+      const baseline = yield* countedRows(start(seeded));
+      const withHistory = yield* seedDelegatedParent({
+        name: "start-flat-b",
+        historyNodes: 300,
+        now,
+      });
+      const grown = yield* countedRows(start(withHistory));
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(withHistory.threadId)).subagents.length,
+        2,
+      );
+      assert.equal(grown.rows, baseline.rows);
+    }),
+  );
+
+  it.effect(
+    "delegated finish reads a flat number of rows and lands the same result as without history",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const seeded = yield* seedDelegatedParent({ name: "finish-flat-a", historyNodes: 0, now });
+        const baseline = yield* countedRows(
+          orchestrator.recoverDelegatedTask(seeded.childThreadId, seeded.childRunId),
+        );
+        const withHistory = yield* seedDelegatedParent({
+          name: "finish-flat-b",
+          historyNodes: 300,
+          now,
+        });
+        const grown = yield* countedRows(
+          orchestrator.recoverDelegatedTask(withHistory.childThreadId, withHistory.childRunId),
+        );
+        const summary = (threadId: typeof seeded.threadId, taskId: typeof seeded.taskId) =>
+          orchestrator.getThreadProjection(threadId).pipe(
+            Effect.map((projection) => {
+              const task = projection.subagents.find((candidate) => candidate.id === taskId)!;
+              return {
+                status: task.status,
+                result: task.result,
+                delivery: task.completionDelivery?.state ?? null,
+                transfers: projection.contextTransfers.filter(
+                  (transfer) => transfer.type === "subagent_result",
+                ).length,
+              };
+            }),
+          );
+        assert.deepEqual(
+          yield* summary(withHistory.threadId, withHistory.taskId),
+          yield* summary(seeded.threadId, seeded.taskId),
+        );
+        assert.equal(grown.rows, baseline.rows);
+      }),
+  );
+
+  it.effect("a cancelled child finishes with the same task result in a long-history parent", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const now = yield* DateTime.now;
+      const seeded = yield* seedDelegatedParent({
+        name: "cancelled-child",
+        historyNodes: 300,
+        childRunStatus: "cancelled",
+        now,
+      });
+      yield* orchestrator.recoverDelegatedTask(seeded.childThreadId, seeded.childRunId);
+      const task = (yield* orchestrator.getThreadProjection(seeded.threadId)).subagents.find(
+        (candidate) => candidate.id === seeded.taskId,
+      );
+      assert.equal(task?.status, "cancelled");
+    }),
   );
 });
