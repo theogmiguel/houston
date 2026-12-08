@@ -67,6 +67,7 @@ focused pane. All are rebindable and appear in the command palette under **Layou
 | `Ctrl+Alt+Shift+Arrow`                  | Move the focused tab to that side                                  |
 | `Ctrl+Alt+Home` / `Ctrl+Alt+End`        | Focus the first / last column                                      |
 | `Ctrl+Alt+R`                            | Cycle the column's width                                           |
+| `Ctrl+Alt+E`                            | Arrange panes evenly (equal column widths and pane heights)        |
 | `Ctrl+Alt+C`                            | Center the column                                                  |
 | `Ctrl+Alt+[` / `Ctrl+Alt+]`             | Pull the pane into the left column / push it out to its own column |
 | `Ctrl+Alt+O`                            | Workspaces overview                                                |

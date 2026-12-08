@@ -383,6 +383,7 @@ const LAYOUT_COMMAND_LABELS: Readonly<Record<LayoutKeybindingCommand, string>> =
   "layout.focusFirstColumn": "Layout: Focus First Column",
   "layout.focusLastColumn": "Layout: Focus Last Column",
   "layout.cycleColumnWidth": "Layout: Cycle Column Width",
+  "layout.arrangeEvenly": "Layout: Arrange Panes Evenly",
   "layout.centerColumn": "Layout: Center Column",
   "layout.pullLeft": "Layout: Pull Pane Into the Left Column",
   "layout.pullRight": "Layout: Push Pane Out to Its Own Column",

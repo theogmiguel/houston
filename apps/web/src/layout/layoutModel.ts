@@ -2130,6 +2130,42 @@ export function evenLayoutPaneEdge(state: LayoutState, paneId: string): LayoutSt
   return resizeLayoutPane(state, paneId, (found.pane.size + neighbor.size) / 2);
 }
 
+/** Give every column of the focused workspace the same width and every pane of a column the same
+ * height, keeping the strip's and each column's total. Like the pair helpers, the equal share
+ * stands even below the minimums when the shared room cannot cover them for all at once. */
+export function evenLayoutWorkspace(state: LayoutState): LayoutState {
+  const workspace = selectFocusedWorkspace(state);
+  if (workspace.columns.length === 0) return state;
+  const totalWidth = workspace.columns.reduce((sum, column) => sum + column.width, 0);
+  if (!Number.isFinite(totalWidth) || totalWidth <= 0) return state;
+  const columnWidth = totalWidth / workspace.columns.length;
+  const columns = workspace.columns.map((column) => {
+    const paneTotal = column.panes.reduce((sum, pane) => sum + pane.size, 0);
+    const paneSize =
+      column.panes.length > 0 && Number.isFinite(paneTotal) && paneTotal > 0
+        ? paneTotal / column.panes.length
+        : null;
+    const panes =
+      paneSize === null
+        ? column.panes
+        : column.panes.map((pane) =>
+            Math.abs(pane.size - paneSize) < 1e-6 ? pane : { ...pane, size: paneSize },
+          );
+    const widthChanged = Math.abs(column.width - columnWidth) >= 1e-6;
+    const panesChanged = panes.some((pane, index) => pane !== column.panes[index]);
+    if (!widthChanged && !panesChanged) return column;
+    return {
+      ...column,
+      ...(widthChanged ? { width: columnWidth } : {}),
+      panes,
+    };
+  });
+  if (columns.every((column, index) => column === workspace.columns[index])) return state;
+  return mapWorkspaces(state, (candidate) =>
+    candidate.id === workspace.id ? { ...candidate, columns } : candidate,
+  );
+}
+
 /** Step to the next width preset, wrapping from 2/3 back to 1/3. A lone column keeps filling the window. */
 export function cycleLayoutColumnWidth(state: LayoutState, columnId: string): LayoutState {
   const workspace = state.workspaces.find((candidate) =>
