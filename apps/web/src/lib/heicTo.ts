@@ -9,6 +9,12 @@ type HeicTo = typeof import("heic-to/csp").heicTo;
 let load: Promise<HeicTo> | null = null;
 
 export function loadHeicTo(): Promise<HeicTo> {
-  load ??= import(/* @vite-ignore */ heicToUrl).then((module: { heicTo: HeicTo }) => module.heicTo);
+  load ??= import(/* @vite-ignore */ heicToUrl)
+    .then((module: { heicTo: HeicTo }) => module.heicTo)
+    .catch((error: unknown) => {
+      // A transient fetch failure must not poison every later HEIC decode.
+      load = null;
+      throw error;
+    });
   return load;
 }

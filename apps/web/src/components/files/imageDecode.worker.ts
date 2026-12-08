@@ -164,6 +164,8 @@ async function decode(bytes: ArrayBuffer, heif: boolean) {
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Image decoding is unavailable.");
       context.drawImage(bitmap, 0, 0);
+      // The canvas owns the pixels now; release the bitmap before encoding the PNG.
+      bitmap.close();
       return await canvas.convertToBlob({ type: "image/png" });
     } finally {
       bitmap.close();
