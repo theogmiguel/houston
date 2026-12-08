@@ -1752,12 +1752,13 @@ function ChatMarkdown({
       ? streamedMarkdownDisplay(text, isStreaming, parseRawHtml)
       : null;
   // A source that only appends never retracts text already shown; a rewrite or the end resets.
-  const streamedShown = useRef<StreamedMarkdownState | null>(null);
-  // oxlint-disable-next-line react/refs -- the shown text is a render input; a longer value from a discarded render is dropped by the extension check
-  const previousShown = streamedShown.current;
-  const streamStep = nextStreamedMarkdownDisplay(previousShown, text, isStreaming, streamedDisplay);
-  // oxlint-disable-next-line react/refs -- keeps the last shown display for the next render
-  streamedShown.current = streamStep.state;
+  // The shown text is state from the previous render, stored only when it changes, so a delta
+  // that leaves it alone adds no render.
+  const [streamedShown, setStreamedShown] = useState<StreamedMarkdownState | null>(null);
+  const streamStep = nextStreamedMarkdownDisplay(streamedShown, text, isStreaming, streamedDisplay);
+  if (streamStep.state?.text !== streamedShown?.text) {
+    setStreamedShown(streamStep.state);
+  }
   const displayed = streamStep.display;
   const displayedText = displayed?.text ?? text;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
