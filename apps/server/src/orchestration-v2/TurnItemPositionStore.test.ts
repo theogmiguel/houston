@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { RunId, ThreadId, TurnItemId } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -54,5 +55,40 @@ it.effect("reuses an item's position without attempting another allocation inser
       yield* positions.allocate({ ...input, threadId: ThreadId.make("thread:other") }),
       1,
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("serves repeat allocations from cache until invalidated", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const input = {
+      threadId: ThreadId.make("thread:position-cache"),
+      turnItemId: TurnItemId.make("item:cached"),
+      runId: null,
+    };
+    assert.equal(yield* positions.allocate(input), 1);
+
+    // With the row gone, a cached allocate still answers without touching the table;
+    // an uncached one would attempt the insert the trigger below rejects.
+    yield* sql`
+      DELETE FROM orchestration_v2_turn_item_positions
+      WHERE thread_id = ${input.threadId} AND turn_item_id = ${input.turnItemId}
+    `;
+    yield* sql`
+      CREATE TEMP TRIGGER reject_position_insert
+      BEFORE INSERT ON orchestration_v2_turn_item_positions
+      BEGIN
+        SELECT RAISE(ABORT, 'Cached allocations must not insert');
+      END
+    `;
+    assert.equal(yield* positions.allocate(input), 1);
+
+    yield* positions.invalidate();
+    const failed = yield* Effect.exit(positions.allocate(input));
+    assert(Exit.isFailure(failed));
+
+    yield* sql`DROP TRIGGER reject_position_insert`;
+    assert.equal(yield* positions.allocate(input), 1);
   }).pipe(Effect.provide(layerTest)),
 );
