@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -317,6 +318,73 @@ describe("makeBackendInstance when the server refuses the launch", () => {
       const snapshot = yield* instance.snapshot;
       assert.isFalse(snapshot.desiredRunning);
       assert.isFalse(snapshot.restartScheduled);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("makeBackendInstance when preflight keeps failing", () => {
+  it.effect("reports the failure instead of stopping silently", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Ref.make(0);
+      const instance = yield* makeBackendInstance({
+        id: PRIMARY_INSTANCE_ID,
+        label: Effect.succeed("WSL"),
+        configResolve: Effect.succeed({
+          ...startConfig(3774),
+          preflightFailure: Option.some({
+            reason: "WSL distro is not running",
+            fatal: false,
+            retryLimit: 1,
+          }),
+        }),
+        onPreflightFailed: () => Effect.succeed(false),
+      }).pipe(Effect.provide(hostServices(spawned)));
+
+      yield* instance.start;
+
+      // Before the fix the instance stopped with no failure, so the launch splash
+      // spun forever with no error text.
+      const failure = yield* instance.lastStartupFailure;
+      assert.isTrue(Option.isSome(failure));
+      if (Option.isSome(failure)) {
+        assert.include(failure.value.reason, "WSL distro is not running");
+      }
+      const snapshot = yield* instance.snapshot;
+      assert.isFalse(snapshot.desiredRunning);
+      assert.isFalse(snapshot.ready);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("reports when a restart past the retry limit stops the instance", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Ref.make(0);
+      const failed = yield* Deferred.make<BackendStartupFailure>();
+      const instance = yield* makeBackendInstance({
+        id: PRIMARY_INSTANCE_ID,
+        label: Effect.succeed("WSL"),
+        configResolve: Effect.succeed({
+          ...startConfig(3774),
+          preflightFailure: Option.some({
+            reason: "WSL distro is not running",
+            fatal: false,
+            retryLimit: 1,
+          }),
+        }),
+        // The pool always falls back at the limit, so the next attempt exceeds it.
+        onPreflightFailed: () => Effect.succeed(true),
+        onStartupFailure: (failure) => Deferred.succeed(failed, failure).pipe(Effect.asVoid),
+      }).pipe(Effect.provide(hostServices(spawned)));
+
+      yield* instance.start;
+      // The instance retries after a restart delay, then exceeds the limit.
+      yield* TestClock.adjust(Duration.seconds(1));
+      const failure = yield* Deferred.await(failed);
+
+      assert.include(failure.reason, "WSL distro is not running");
+      assert.equal(yield* Ref.get(spawned), 0);
+      const snapshot = yield* instance.snapshot;
+      assert.isFalse(snapshot.desiredRunning);
+      assert.isFalse(snapshot.ready);
     }).pipe(Effect.scoped),
   );
 });
