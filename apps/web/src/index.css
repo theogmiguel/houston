@@ -738,7 +738,7 @@ body {
 /* The live tool row's highlight sweeps a bright copy of its label under the compositor: the
    moving band is a mask on a wrapper that translates while its text counter-translates, so no
    glyph is repainted. The clipped-gradient sweep it replaces (`live-tool-shine-paint`) repainted
-   the label on every step, about 28 times a second per visible row. */
+   the label on every step, about 27 times a second for a single row. */
 @keyframes live-tool-shine-sweep {
   from {
     transform: translateX(0);
@@ -820,8 +820,7 @@ body {
 
 /* The copy holds the same box as the base label, one band in from the sweep's left edge. */
 @utility live-tool-shine-copy {
-  width: calc(100% - var(--live-tool-shine-width) * 2);
-  margin-left: var(--live-tool-shine-width);
+  margin-inline: var(--live-tool-shine-width);
   color: var(--contrast-foreground);
 }
 
