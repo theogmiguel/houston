@@ -2,6 +2,7 @@ import { OrchestrationV2TurnItem, RunId, ThreadId, TurnItemId } from "@houston-a
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -36,14 +37,22 @@ export class TurnItemPositionStoreV2 extends Context.Service<
   TurnItemPositionStoreV2Shape
 >()("@houston-app/cli/orchestration-v2/TurnItemPositionStore/TurnItemPositionStoreV2") {}
 
+// True only on the event sink's group-commit worker fiber, whose transaction the sink
+// observes (and invalidates this cache on rollback). A caller's own transaction sets
+// neither this nor any rollback hook here, so allocations inside one must bypass the cache.
+export const InCommitWorker = Context.Reference<boolean>(
+  "@houston-app/cli/orchestration-v2/EventSink/InCommitWorker",
+  { defaultValue: () => false },
+);
+
 export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlClient> = Layer.effect(
   TurnItemPositionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     // An item's ordinal never changes once allocated, so repeat deltas skip the lookup.
     // Bounded (oldest-first eviction) so a long-lived server does not grow it without limit.
-    // A cached ordinal is only as durable as the allocation that produced it: callers that
-    // allocate inside a transaction must call `invalidate` when that transaction rolls back.
+    // A cached ordinal is only as durable as its allocation: allocations inside a caller's
+    // own transaction bypass (see `allocate`); the sink invalidates on worker rollback.
     const MAX_CACHED_POSITIONS = 8192;
     const cachedOrdinals = new Map<string, number>();
     const remember = (key: string, ordinal: number) => {
@@ -59,7 +68,17 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
       Effect.fnUntraced(
         function* ({ threadId, turnItemId, runId, runOrdinal: suppliedRunOrdinal }) {
           const cacheKey = `${threadId}\u0000${turnItemId}`;
-          const cached = cachedOrdinals.get(cacheKey);
+          // Inside a caller's transaction the cache cannot observe that transaction's
+          // rollback, so an ordinal allocated (or merely served) there may outlive its
+          // row. Bypass both reads and writes; the worker's own transaction is exempt
+          // because the sink invalidates this cache when that transaction rolls back.
+          const bypassCache =
+            Option.isSome(yield* Effect.serviceOption(sql.transactionService)) &&
+            !(yield* InCommitWorker);
+          const rememberUnlessBypassed = (ordinal: number) => {
+            if (!bypassCache) remember(cacheKey, ordinal);
+          };
+          const cached = bypassCache ? undefined : cachedOrdinals.get(cacheKey);
           if (cached !== undefined) return cached;
           const existing = yield* sql<{ readonly ordinal: number }>`
           SELECT ordinal
@@ -68,7 +87,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           LIMIT 1
         `;
           if (existing[0] !== undefined) {
-            remember(cacheKey, existing[0].ordinal);
+            rememberUnlessBypassed(existing[0].ordinal);
             return existing[0].ordinal;
           }
 
@@ -110,7 +129,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
               cause: "Position allocation returned no row.",
             });
           }
-          remember(cacheKey, ordinal);
+          rememberUnlessBypassed(ordinal);
           return ordinal;
         },
         (effect, { threadId, turnItemId }) =>

@@ -209,13 +209,6 @@ export class EventSinkV2 extends Context.Service<EventSinkV2, EventSinkV2Shape>(
   "@houston-app/cli/orchestration-v2/EventSink/EventSinkV2",
 ) {}
 
-// True only on the group-commit worker fiber: a transaction body that (transitively)
-// writes must go direct instead of enqueueing onto its own batch and deadlocking.
-const InCommitWorker = Context.Reference<boolean>(
-  "@houston-app/cli/orchestration-v2/EventSink/InCommitWorker",
-  { defaultValue: () => false },
-);
-
 // Houston: every follower of a thread shares one wire copy of a live event, so the budget sizes it once.
 const wireCopies = new WeakMap<OrchestrationV2StoredEvent, OrchestrationV2StoredEvent>();
 const projectStoredEventForWire = (stored: OrchestrationV2StoredEvent) => {
@@ -353,10 +346,22 @@ const layerBase: Layer.Layer<
       cancelled: boolean;
     }
     const commitQueue = yield* Queue.unbounded<QueuedCommit>();
+    // Writes offered but not yet completed. Registered before the offer so the worker's
+    // exit path can fail every stranded deferred instead of leaving its caller hanging;
+    // removed when the worker completes the write. Callers wrap this cause in
+    // EventSinkWriteError, so a late write fails typed and names the shutdown.
+    const pendingCommits = new Set<QueuedCommit>();
+    const commitWorkerShutdownCause = new Error(
+      "Event sink is shut down: the commit worker exited before this write committed.",
+    );
+    const completeCommit = (item: QueuedCommit, exit: Exit.Exit<unknown, unknown>) =>
+      Effect.sync(() => {
+        pendingCommits.delete(item);
+      }).pipe(Effect.andThen(Deferred.done(item.deferred, exit)));
 
     // The caller's services win over the worker's current context, except the keys stripped
     // at capture (transaction connection, scope, parent span, reactivity deferral,
-    // InCommitWorker), which only the worker's context supplies.
+    // TurnItemPositionStore.InCommitWorker), which only the worker's context supplies.
     const withItemServices = <A, E, R>(item: QueuedCommit, effect: Effect.Effect<A, E, R>) =>
       effect.pipe(
         Effect.updateContext(
@@ -381,8 +386,8 @@ const layerBase: Layer.Layer<
         const published = yield* Effect.exit(
           withItemServices(item, item.publish(committed as never)),
         );
-        yield* Deferred.done(
-          item.deferred,
+        yield* completeCommit(
+          item,
           Exit.isSuccess(published)
             ? Exit.succeed(committed)
             : (published as Exit.Exit<unknown, unknown>),
@@ -410,15 +415,15 @@ const layerBase: Layer.Layer<
         if (Exit.isFailure(committed)) {
           yield* turnItemPositions.invalidate();
           if (holdsLane) yield* publishLane.release(1);
-          yield* Deferred.done(item.deferred, committed);
+          yield* completeCommit(item, committed);
           return;
         }
         const published = yield* Effect.ensuring(
           Effect.exit(withItemServices(item, item.publish(committed.value as never))),
           Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
         );
-        yield* Deferred.done(
-          item.deferred,
+        yield* completeCommit(
+          item,
           Exit.isSuccess(published)
             ? Exit.succeed(committed.value)
             : (published as Exit.Exit<unknown, unknown>),
@@ -430,7 +435,7 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (batch: ReadonlyArray<QueuedCommit>) {
         const runnable = batch.filter((item) => !item.cancelled);
         for (const item of batch) {
-          if (item.cancelled) yield* Deferred.done(item.deferred, Exit.interrupt());
+          if (item.cancelled) yield* completeCommit(item, Exit.interrupt());
         }
         if (runnable.length === 0) return;
         let holdsLane = false;
@@ -459,7 +464,7 @@ const layerBase: Layer.Layer<
           if (holdsLane) yield* publishLane.release(1);
           for (const item of runnable) {
             if (item.cancelled) {
-              yield* Deferred.done(item.deferred, Exit.interrupt());
+              yield* completeCommit(item, Exit.interrupt());
             } else {
               yield* runIndividualCommit(item);
             }
@@ -479,6 +484,16 @@ const layerBase: Layer.Layer<
         );
       });
 
+    // Shuts the queue down and fails every write still pending with the shutdown cause.
+    const shutdownCommitQueue = Effect.gen(function* () {
+      yield* Queue.shutdown(commitQueue);
+      const stranded = [...pendingCommits];
+      pendingCommits.clear();
+      for (const item of stranded) {
+        yield* completeCommit(item, Exit.fail(commitWorkerShutdownCause));
+      }
+    });
+
     const commitWorker = Effect.provideService(
       Effect.gen(function* () {
         for (;;) {
@@ -493,10 +508,21 @@ const layerBase: Layer.Layer<
           yield* Effect.uninterruptible(runCommitBatch([first, ...rest]));
         }
       }),
-      InCommitWorker,
+      TurnItemPositionStore.InCommitWorker,
       true,
+    ).pipe(
+      // Any worker exit (scope close, interruption, defect) shuts the queue down: no later
+      // offer is accepted, and pending writes fail with the shutdown cause instead of awaiting
+      // a completion nobody will produce. Offers register in pendingCommits before enqueueing,
+      // so no accepted write slips between shutdown and the pending snapshot.
+      Effect.ensuring(shutdownCommitQueue),
     );
     const layerScope = yield* Effect.scope;
+    // Registered before the worker's fork finalizer so it runs after it on scope close
+    // (the worker drains its queue, exits, and shuts the queue down itself). It also
+    // covers a scope that closes before the worker fiber ever starts, where the
+    // worker's own ensuring never evaluates.
+    yield* Scope.addFinalizer(layerScope, shutdownCommitQueue);
     yield* Effect.forkIn(commitWorker, layerScope);
 
     const commitThenPublish = <A, E, R>(
@@ -510,7 +536,7 @@ const layerBase: Layer.Layer<
           // transaction as a savepoint, while the worker would wait for the very lock
           // the caller's transaction holds.
           if (
-            (yield* InCommitWorker) ||
+            (yield* TurnItemPositionStore.InCommitWorker) ||
             Option.isSome(yield* Effect.serviceOption(sql.transactionService))
           ) {
             return yield* commitThenPublishDirect(transaction, publish);
@@ -524,7 +550,7 @@ const layerBase: Layer.Layer<
                 Scope.Scope,
                 Tracer.ParentSpan,
                 Reactivity.Reactivity,
-                InCommitWorker,
+                TurnItemPositionStore.InCommitWorker,
               )(fiber.context) as Context.Context<unknown>,
             ),
           );
@@ -537,7 +563,16 @@ const layerBase: Layer.Layer<
             cancelledSignal,
             cancelled: false,
           };
-          yield* Queue.offer(commitQueue, item);
+          yield* Effect.sync(() => {
+            pendingCommits.add(item);
+          });
+          const offered = yield* Queue.offer(commitQueue, item);
+          if (!offered) {
+            // The queue is shut down because the commit worker exited; fail fast with
+            // the shutdown cause rather than awaiting a deferred nobody completes.
+            pendingCommits.delete(item);
+            return yield* Effect.fail(commitWorkerShutdownCause);
+          }
           // onExit marks the item cancelled and fires its interrupt signal; onInterrupt
           // does not run for an interrupt delivered inside the restored await.
           return yield* restore(Deferred.await(deferred)).pipe(
