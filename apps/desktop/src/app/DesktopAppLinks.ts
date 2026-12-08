@@ -21,6 +21,7 @@ import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import * as DesktopState from "./DesktopState.ts";
 import { isDeepLink, resolveLaunchTargets } from "./DesktopLaunchTargets.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
 
 export class DesktopAppLinks extends Context.Service<
   DesktopAppLinks,
@@ -31,6 +32,7 @@ export class DesktopAppLinks extends Context.Service<
       | ElectronWindow.ElectronWindow
       | DesktopWebLinks.DesktopWebLinks
       | DesktopAppActivation.DesktopAppActivation
+      | DesktopWindow.DesktopWindow
       | Scope.Scope
     >;
   }
@@ -73,8 +75,11 @@ export const make = Effect.gen(function* () {
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
       const activation = yield* DesktopAppActivation.DesktopAppActivation;
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
       const context = yield* Effect.context<
-        ElectronWindow.ElectronWindow | DesktopAppActivation.DesktopAppActivation
+        | ElectronWindow.ElectronWindow
+        | DesktopAppActivation.DesktopAppActivation
+        | DesktopWindow.DesktopWindow
       >();
       const runPromise = Effect.runPromiseWith(context);
       const schemes = [
@@ -156,12 +161,9 @@ export const make = Effect.gen(function* () {
       handleSecondInstance = (argv, cwd) => {
         if (!shouldHandleSecondInstance(Ref.getUnsafe(desktopState.quitting))) return;
         openLaunchTargets(argv, cwd);
-        void runPromise(
-          Effect.gen(function* () {
-            const mainWindow = yield* electronWindow.currentMainOrFirst;
-            if (Option.isSome(mainWindow)) yield* electronWindow.reveal(mainWindow.value);
-          }),
-        );
+        // Goes through the window's activation policy: during boot it focuses the
+        // connecting splash instead of revealing an unpainted main window.
+        void runPromise(desktopWindow.activate);
       };
       for (const pending of pendingSecondInstances.splice(0)) {
         handleSecondInstance(pending.argv, pending.cwd);

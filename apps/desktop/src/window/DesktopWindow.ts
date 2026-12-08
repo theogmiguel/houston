@@ -305,6 +305,8 @@ export const make = Effect.gen(function* () {
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const backendReadyRef = yield* Ref.make(false);
   const splashWindowRef = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+  // Completes when the connecting splash closes, whether it was dismissed or closed by the user.
+  const splashClosed = yield* Deferred.make<void>();
   const launchReveal = yield* LaunchRevealGate.makeLaunchRevealGate;
   const context = yield* Effect.context<DesktopWindowRuntimeServices>();
   const runFork = Effect.runForkWith(context);
@@ -854,6 +856,7 @@ export const make = Effect.gen(function* () {
               splashExists: Ref.get(splashWindowRef).pipe(
                 Effect.map((splash) => Option.isSome(splash) && !splash.value.isDestroyed()),
               ),
+              splashClosed: Deferred.await(splashClosed),
               quitting: Ref.get(desktopState.quitting),
               reveal: Effect.sync(revealMainWindow),
             }),
@@ -979,7 +982,11 @@ export const make = Effect.gen(function* () {
       yield* rendererHistory.register(splash.webContents, { surface: "splash" });
       yield* Ref.set(splashWindowRef, Option.some(splash));
       splash.once("closed", () => {
-        void runPromise(Ref.set(splashWindowRef, Option.none()));
+        void runPromise(
+          Ref.set(splashWindowRef, Option.none()).pipe(
+            Effect.andThen(Deferred.succeed(splashClosed, undefined)),
+          ),
+        );
       });
       splash.once("ready-to-show", () => {
         if (!splash.isDestroyed()) {
@@ -1007,6 +1014,10 @@ export const make = Effect.gen(function* () {
     if (yield* Ref.get(desktopState.quitting)) return;
     const existingWindow = yield* reveal ? focusedMainWindow : electronWindow.main;
     if (Option.isNone(existingWindow) && (!reveal || (yield* waitingForBackend))) return;
+    // While the splash covers an unpainted main window, a reveal request focuses the
+    // splash instead, exactly like the tray and dock paths; the event still reaches the
+    // renderer, which is already loading.
+    const splashCovering = reveal && (yield* revealConnectingSplashIfCovering);
     const window = Option.isSome(existingWindow) ? existingWindow : yield* ensureMain;
     if (Option.isNone(window) || window.value.isDestroyed()) return;
     const targetWindow = window.value;
@@ -1014,9 +1025,10 @@ export const make = Effect.gen(function* () {
       if (!targetWindow.isDestroyed()) targetWindow.webContents.send(channel, payload);
     });
     // Send before best-effort reveal; another process may refuse to yield foreground focus.
-    const dispatch = reveal
-      ? send.pipe(Effect.andThen(electronWindow.reveal(targetWindow).pipe(Effect.ignoreCause)))
-      : send;
+    const dispatch =
+      reveal && !splashCovering
+        ? send.pipe(Effect.andThen(electronWindow.reveal(targetWindow).pipe(Effect.ignoreCause)))
+        : send;
     if (targetWindow.webContents.isLoadingMainFrame()) {
       targetWindow.webContents.once("did-finish-load", () => void runPromise(dispatch));
       return;

@@ -30,19 +30,21 @@ export const makeLaunchRevealGate: Effect.Effect<LaunchRevealGate> = Effect.gen(
 
 /**
  * Reveals the main window once it has painted and, while the connecting splash covers
- * it, once the backend has settled. Without a splash there is nothing to cover the
- * window, so it reveals as soon as it paints.
+ * it, once the backend has settled or the splash is gone. Without a splash there is
+ * nothing to cover the window, so it reveals as soon as it paints.
  */
 export const revealAfterBackendSettles = Effect.fn("LaunchRevealGate.revealAfterBackendSettles")(
   function* (input: {
     readonly gate: LaunchRevealGate;
     readonly splashExists: Effect.Effect<boolean>;
+    /** Completes when the splash window closes, so a dismissed splash cannot hide the app. */
+    readonly splashClosed: Effect.Effect<void>;
     readonly quitting: Effect.Effect<boolean>;
     readonly reveal: Effect.Effect<void>;
   }) {
     yield* input.gate.awaitWindowPainted;
     if (yield* input.splashExists) {
-      yield* input.gate.awaitBackendSettled;
+      yield* Effect.race(input.gate.awaitBackendSettled, input.splashClosed);
     }
     if (yield* input.quitting) return;
     yield* input.reveal;
