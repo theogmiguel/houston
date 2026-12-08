@@ -153,6 +153,14 @@ export function displayedBlockLength(length: number): number {
   return length - ((length - STREAM_BLOCK_COARSE_FROM) % STREAM_BLOCK_COARSE_STEP);
 }
 
+// A chunk can fall between the two code units of a surrogate pair; show that character next time
+// instead of rendering half of it.
+function safeSliceEnd(text: string, end: number): number {
+  const before = text.charCodeAt(end - 1);
+  const after = text.charCodeAt(end);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff ? end - 1 : end;
+}
+
 export interface StreamedMarkdownDisplay {
   /** The prefix of the source to render; the source itself once the stream ends. */
   readonly text: string;
@@ -173,9 +181,11 @@ export function streamedMarkdownDisplay(
   const last = blocks[blocks.length - 1]!;
   const shownLength = displayedBlockLength(last.length);
   if (shownLength === last.length) return { text, blocks };
-  const shownText = text.slice(0, text.length - last.length + shownLength);
+  const blockStart = text.length - last.length;
+  const shownEnd = safeSliceEnd(text, blockStart + shownLength);
+  const shownText = text.slice(0, shownEnd);
   const shownBlocks = blocks.slice(0, -1);
-  shownBlocks.push(last.slice(0, shownLength));
+  shownBlocks.push(shownText.slice(blockStart));
   return { text: shownText, blocks: shownBlocks };
 }
 

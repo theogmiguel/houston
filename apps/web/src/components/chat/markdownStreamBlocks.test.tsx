@@ -182,6 +182,19 @@ describe("streamedMarkdownDisplay", () => {
     const text = "[ref]\n\n[ref]: src/file.ts";
     expect(streamedMarkdownDisplay(text, true)).toEqual({ text, blocks: null });
   });
+
+  it("never cuts a surrogate pair at a chunk boundary", () => {
+    // The emoji starts at the 512-character commit point, so a raw slice would show half of it.
+    const text = `${"a".repeat(511)}😀${"b".repeat(100)}`;
+    expect(displayedBlockLength(text.length)).toBe(512);
+    const display = streamedMarkdownDisplay(text, true);
+    expect(display.text).toBe("a".repeat(511));
+    expect(display.blocks!.join("")).toBe(display.text);
+    // The next commit point includes the whole character, not a lone surrogate.
+    const later = streamedMarkdownDisplay(`${text}${"c".repeat(200)}`, true);
+    expect(later.text.includes("😀")).toBe(true);
+    expect(/[\uD800-\uDBFF]$/.test(later.text)).toBe(false);
+  });
 });
 
 describe("headingIdsMayCollide", () => {
