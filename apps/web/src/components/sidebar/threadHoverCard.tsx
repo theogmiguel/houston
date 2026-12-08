@@ -84,7 +84,8 @@ export function ThreadHoverCard({
       ? null
       : vcsEnvironment.status({
           environmentId: thread.environmentId,
-          input: { cwd: project.workspaceRoot },
+          // The card shows the branch name only, which is a local read.
+          input: { cwd: project.workspaceRoot, includeRemote: false },
         }),
   );
   const details = threadHoverDetails({

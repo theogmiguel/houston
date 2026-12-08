@@ -106,6 +106,8 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { BranchesWorktreesDialog } from "./ui/branches-worktrees-dialog";
 import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state/vcs";
+import { useLayoutPane } from "~/layout/layoutPaneContext";
+import { useRetainedValue } from "./Sidebar.logic";
 import { randomUUID } from "~/lib/utils";
 import { resolvePathLinkTarget } from "@houston-app/shared/fileLinks";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -964,7 +966,11 @@ function RepositoryActionRow({
 }) {
   const statusQuery = useEnvironmentQuery(
     repository.error === undefined
-      ? vcsEnvironment.status({ environmentId, input: { cwd: repository.root } })
+      ? vcsEnvironment.status({
+          environmentId,
+          // The row shows the branch and change totals, both local reads.
+          input: { cwd: repository.root, includeRemote: false },
+        })
       : null,
   );
   const worktreesQuery = useEnvironmentQuery(
@@ -1010,6 +1016,7 @@ export default function GitActionsControl({
   onOpenChanges,
 }: GitActionsControlProps) {
   const t = useT();
+  const { visible: paneVisible } = useLayoutPane();
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
   const updateThreadMetadata = useAtomCommand(
     threadEnvironment.updateMetadata,
@@ -1134,18 +1141,24 @@ export default function GitActionsControl({
     persistThreadBranchSync(branchUpdate.branch, true);
   };
 
-  const gitStatusQuery = useEnvironmentQuery(
+  const liveGitStatusQuery = useEnvironmentQuery(
     activeEnvironmentId !== null && gitCwd !== null
       ? vcsEnvironment.status({
           environmentId: activeEnvironmentId,
-          input: { cwd: gitCwd },
+          // A pane nobody is looking at reads local status only; showing it restores the
+          // remote subscription.
+          input: { cwd: gitCwd, includeRemote: paneVisible },
         })
       : null,
   );
   const refreshVcsStatus = useAtomCommand(vcsEnvironment.refreshStatus, {
     reportFailure: false,
   });
-  const { data: gitStatus, error: gitStatusError } = gitStatusQuery;
+  const gitStatus = useRetainedValue(
+    activeEnvironmentId !== null && gitCwd !== null ? `${activeEnvironmentId}:${gitCwd}` : null,
+    liveGitStatusQuery.data,
+  );
+  const gitStatusError = liveGitStatusQuery.error;
   const sourceControlPresentation = getSourceControlPresentation(gitStatus?.sourceControlProvider);
   const changeRequestTerminology = sourceControlPresentation.terminology;
   const SourceControlIcon = sourceControlPresentation.Icon;
@@ -1259,7 +1272,9 @@ export default function GitActionsControl({
 
   useAtomMount(
     vcsStatusRevalidation(
-      activeEnvironmentId !== null && gitCwd !== null
+      // Returning to the window revalidates only checkouts a pane is showing; a kept chat off
+      // screen would otherwise refetch on every focus.
+      paneVisible && activeEnvironmentId !== null && gitCwd !== null
         ? { environmentId: activeEnvironmentId, cwd: gitCwd }
         : null,
     ),
