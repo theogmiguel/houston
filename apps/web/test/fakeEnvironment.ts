@@ -703,7 +703,10 @@ const handlers: Record<string, (input: never) => unknown> = {
         };
       },
     ),
-  [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly threadId: ThreadId }) => {
+  [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: {
+    readonly threadId: ThreadId;
+    readonly afterSequence?: number;
+  }) => {
     const thread = threads.find((candidate) => candidate.id === input.threadId);
     if (!thread && deletedThreadIds.has(input.threadId)) {
       // A thread the shell never lists whose detail reports it deleted.
@@ -718,20 +721,24 @@ const handlers: Record<string, (input: never) => unknown> = {
       ]);
     }
     if (!thread) return Stream.never;
-    return subscribe<OrchestrationV2ThreadStreamItem>(
-      [
-        { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
-        { kind: "synchronized" },
-      ],
-      (queue) => {
-        threadSubscribers.set(thread.id, queue);
+    // A resume at the current sequence (a resubscribe, such as the app issues when the window
+    // becomes visible) has nothing to replay: answer like the real server's empty-gap case,
+    // not with a fresh snapshot that would reset the client's history for no reason.
+    const first: ReadonlyArray<OrchestrationV2ThreadStreamItem> =
+      input.afterSequence !== undefined && input.afterSequence >= sequence
+        ? [{ kind: "synchronized" }]
+        : [
+            { kind: "snapshot", snapshotSequence: sequence, projection: projectionOf(thread) },
+            { kind: "synchronized" },
+          ];
+    return subscribe<OrchestrationV2ThreadStreamItem>(first, (queue) => {
+      threadSubscribers.set(thread.id, queue);
 
-        // A replaced subscription closes after its successor registers.
-        return () => {
-          if (threadSubscribers.get(thread.id) === queue) threadSubscribers.delete(thread.id);
-        };
-      },
-    );
+      // A replaced subscription closes after its successor registers.
+      return () => {
+        if (threadSubscribers.get(thread.id) === queue) threadSubscribers.delete(thread.id);
+      };
+    });
   },
   [WS_METHODS.subscribeVcsStatus]: () =>
     subscribe<VcsStatusStreamEvent>(
@@ -1065,6 +1072,24 @@ export function isThreadSubscribed(threadId: ThreadId): boolean {
   return threadSubscribers.has(threadId);
 }
 
+/** Folds a run or turn-item event into the fixture's thread, so a resubscribe's snapshot
+ * (sent on every subscribeThread call, including a window-visible resubscribe) carries it too. */
+function applyThreadEvent(threadId: ThreadId, event: Pick<ThreadEvent, "type" | "payload">): void {
+  const thread = threads.find((candidate) => candidate.id === threadId);
+  if (!thread) return;
+  const upsert = <T extends { readonly id: string }>(list: ReadonlyArray<T>, entry: T) =>
+    list.some((existing) => existing.id === entry.id)
+      ? list.map((existing) => (existing.id === entry.id ? entry : existing))
+      : [...list, entry];
+  let next: FakeThread | undefined;
+  if (event.type === "run.created") {
+    next = { ...thread, runs: upsert(thread.runs, event.payload as OrchestrationV2Run) };
+  } else if (event.type === "turn-item.updated") {
+    next = { ...thread, items: upsert(thread.items, event.payload as OrchestrationV2TurnItem) };
+  }
+  if (next) threads = threads.map((candidate) => (candidate === thread ? next : candidate));
+}
+
 /** Delivers one domain event, such as a run or turn-item update, to the thread's subscription. */
 export async function emitThreadEvent(
   threadId: ThreadId,
@@ -1072,6 +1097,7 @@ export async function emitThreadEvent(
 ): Promise<void> {
   const queue = threadSubscribers.get(threadId);
   if (!queue) throw new Error(`No live subscription for ${threadId}`);
+  applyThreadEvent(threadId, event);
   sequence += 1;
   await Effect.runPromise(
     Queue.offer(queue, {

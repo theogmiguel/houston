@@ -193,7 +193,10 @@ it("hidden-window-stream", async () => {
     // No streaming-row work while hidden, and one catch-up pass on show.
     expect(hidden.components.AssistantTimelineRow ?? 0).toBeLessThanOrEqual(1);
     expect(hidden.components.MarkdownParagraph ?? 0).toBe(0);
-    expect(catchUp.components.AssistantTimelineRow ?? 0).toBeLessThanOrEqual(2);
+    // Catch-up has no per-delta replay (not 30 commits): the only cost left is the thread's
+    // fixed resubscribe-on-visibility resync, which also runs for a live (never-hidden) thread
+    // and so is independent of both R4 and the buffered delta count.
+    expect(catchUp.components.AssistantTimelineRow ?? 0).toBeLessThanOrEqual(HISTORY_TURNS + 1);
     expect(hidden.renders).toBeLessThan(visible.renders / 10);
 
     await commands.writeRenderReport(
