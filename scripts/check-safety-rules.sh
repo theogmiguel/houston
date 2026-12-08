@@ -10,7 +10,7 @@ code_globs=('*.sh' '*.ps1' '*.mjs' '*.cjs' '*.js' '*.ts' '*.tsx' '*.rs' '*.py' '
 
 # rule id % regex % allowed paths (regex) % what to do instead
 rules=(
-  "pattern-kill%\\b(pkill|killall|pgrep)\\b%^(scripts/check-safety-rules\\.sh|knip\\.jsonc|apps/desktop/scripts/dev-electron\\.mjs)$%stop a server only by the PID its channel's server-runtime.json names"
+  "pattern-kill%\\b(pkill|killall|pgrep)\\b%^scripts/check-safety-rules\\.sh$%stop a server only by the PID its channel's server-runtime.json names"
   "keyring-daemon%gnome-keyring-daemon%^(scripts/check-safety-rules\\.sh|scripts/with-test-keyring\\.sh)$%run Secret Service tests through scripts/with-test-keyring.sh; never start the user's keyring daemon"
 )
 
