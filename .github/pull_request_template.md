@@ -16,7 +16,7 @@ Closes #
 <!-- List user-visible changes under the applicable ### Features, ### Fixes,
      ### Performance, ### Refactoring or ### Other headings. Use one bullet per
      change and remove unused categories. Write None for internal-only work.
-     See docs/operations/release.md for the format. Do not leave this empty. -->
+     CI (scripts/release-helper.py check-pr) refuses an empty section. -->
 
 ## Testing
 

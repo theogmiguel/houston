@@ -24,7 +24,7 @@ perl - "${files[@]}" <<'PERL'
 use strict; use warnings;
 
 # The budget, not a taste test: three lines is what fits an invariant, a trap
-# or a reason. Anything longer is a document -- write it in docs/ and link it.
+# or a reason. JS and TS files take oxlint's houston/no-low-value-comments cap.
 my $MAX_BLOCK = 3;
 
 # Each rule: name => [regex over the comment text, what to write instead].
@@ -59,7 +59,7 @@ for my $file (@ARGV) {
 
   my $flush = sub {
     my ($end) = @_;
-    if ($run > $MAX_BLOCK) {
+    if ($run > $MAX_BLOCK && $ext !~ /^[cm]?[jt]sx?$/) {
       $hits{'budget'}++; $total++;
       print "$file:$run_start: [budget] $run consecutive comment lines (cap $MAX_BLOCK); say it shorter, or write it in docs/ and link\n" if $shown++ < $CAP;
     }

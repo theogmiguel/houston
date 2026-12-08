@@ -50,7 +50,6 @@ const watchedDirectories = [
 ];
 const forcedShutdownTimeoutMs = 1_500;
 const restartDebounceMs = 120;
-const childTreeGracePeriodMs = 1_200;
 const remoteDebuggingPort = process.env.HOUSTON_DESKTOP_REMOTE_DEBUGGING_PORT?.trim();
 // oxlint-disable-next-line houston/no-global-process-runtime -- Standalone dev script has no Effect runtime.
 const hostPlatform = NodeOS.platform();
@@ -83,12 +82,17 @@ let restartQueue = Promise.resolve();
 const expectedExits = new WeakSet();
 const watchers = [];
 
-function killChildTreeByPid(pid, signal) {
-  if (hostPlatform === "win32" || typeof pid !== "number") {
+// The app leads its own process group, so one signal reaches Electron, its helpers and the server
+// it started, and nothing else.
+function signalApp(app, signal) {
+  if (hostPlatform === "win32" || typeof app.pid !== "number") {
+    app.kill(signal);
     return;
   }
 
-  NodeChildProcess.spawnSync("pkill", [`-${signal}`, "-P", String(pid)], { stdio: "ignore" });
+  try {
+    process.kill(-app.pid, signal);
+  } catch {}
 }
 
 function listStaleDevAppPids() {
@@ -148,6 +152,7 @@ function startApp() {
     cwd: desktopDir,
     env: childEnv,
     stdio: "inherit",
+    detached: hostPlatform !== "win32",
   });
 
   currentApp = app;
@@ -196,8 +201,7 @@ async function stopApp() {
     };
 
     app.once("exit", finish);
-    app.kill("SIGTERM");
-    killChildTreeByPid(app.pid, "TERM");
+    signalApp(app, "SIGTERM");
     cleanupStaleDevApps();
 
     setTimeout(() => {
@@ -205,8 +209,7 @@ async function stopApp() {
         return;
       }
 
-      app.kill("SIGKILL");
-      killChildTreeByPid(app.pid, "KILL");
+      signalApp(app, "SIGKILL");
       cleanupStaleDevApps();
       finish();
     }, forcedShutdownTimeoutMs).unref();
@@ -256,16 +259,6 @@ function startWatchers() {
   }
 }
 
-function killChildTree(signal) {
-  if (hostPlatform === "win32") {
-    return;
-  }
-
-  NodeChildProcess.spawnSync("pkill", [`-${signal}`, "-P", String(process.pid)], {
-    stdio: "ignore",
-  });
-}
-
 async function shutdown(exitCode) {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -280,11 +273,6 @@ async function shutdown(exitCode) {
   }
 
   await stopApp();
-  killChildTree("TERM");
-  await new Promise((resolve) => {
-    setTimeout(resolve, childTreeGracePeriodMs);
-  });
-  killChildTree("KILL");
 
   process.exit(exitCode);
 }
