@@ -23,6 +23,7 @@ import {
   userItem,
   type FakeDriver,
 } from "./fakeEnvironment";
+import { loadEmptyLayout } from "./loadedLayout";
 import { commitsSoFar, startCounting, stopCounting, type RenderReport } from "./renderCounter";
 import { act, fakeTimers, render } from "./render";
 
@@ -46,6 +47,9 @@ const WARM = threadWithHistory("thread-hidden-warm", HISTORY_TURNS);
 const LIVE = threadWithHistory("thread-hidden-live", HISTORY_TURNS);
 
 installFakeEnvironment([WARM, LIVE]);
+// The fake environment answers no layout stream (see loadedLayout.ts), so AppRoot's
+// sidebar would otherwise stay on its loading state and never show these threads.
+loadEmptyLayout();
 await page.viewport(1400, 900);
 __setClientSettingsForTests({
   ...DEFAULT_CLIENT_SETTINGS,

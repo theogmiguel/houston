@@ -16,6 +16,8 @@ import {
   RuntimeRequestId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadBoundedSnapshot,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -595,6 +597,13 @@ const FAKE_DIFF_PREVIEW = [
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+// The primary environment fetches these on connect. The shell endpoint decodes with the
+// JSON codec (manual decode path); the bounded endpoint decodes with the bare schema
+// (HttpApiClient's own path) — match each so the socket fallback is never needed.
+const encodeShellSnapshot = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellSnapshot));
+const encodeThreadBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
+const THREAD_BOUNDED_SNAPSHOT_PATH = /^\/api\/orchestration\/threads\/([^/]+)\/bounded$/;
+
 // Keyed by thread id: a live thread subscription's queue, for pushing events to it.
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
 // Live shell subscriptions, and the last shell published per thread: the server bumps a
@@ -995,7 +1004,33 @@ export function installFakeEnvironment(
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
     }
-    // Snapshot endpoints fall back to the socket, which serves the same fixtures.
+    if (url.pathname === "/api/orchestration/shell") {
+      return json(
+        encodeShellSnapshot({
+          schemaVersion: 1,
+          snapshotSequence: sequence,
+          projects: [{ ...project, title: projectTitle }],
+          threads: threads.map(currentShellOf),
+          archivedThreads: [],
+        }),
+      );
+    }
+    const boundedMatch = THREAD_BOUNDED_SNAPSHOT_PATH.exec(url.pathname);
+    if (boundedMatch) {
+      const threadId = ThreadId.make(decodeURIComponent(boundedMatch[1]!));
+      const thread = threads.find((candidate) => candidate.id === threadId);
+      if (!thread) return json({}, 404);
+      return json(
+        encodeThreadBoundedSnapshot({
+          snapshotSequence: sequence,
+          projection: projectionOf(thread),
+          historyCursor: null,
+          hasMoreHistory: false,
+          latestLocalTurnOrdinal: thread.items.at(-1)?.ordinal ?? null,
+        }),
+      );
+    }
+    // Other endpoints fall back to the socket, which serves the same fixtures.
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);
     return realFetch(input, init);
   };
