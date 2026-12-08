@@ -11,6 +11,7 @@ import { convertGridTree, readLegacyGrid } from "./layoutWorkspaceConversion.ts"
 import { membershipsFromTabs, type StoredWorkspaceTabs } from "./membershipBackfill.ts";
 import {
   createCommandReadIndexes,
+  createMessageOrdinalIndexes,
   createProjectionReadIndexes,
   createShellReadModels,
   createTimelineReadIndexes,
@@ -1532,6 +1533,7 @@ const houstonMigrationEntries = [
   [34, "TaskFolders", TaskFolders],
   [35, "LimitWindows", LimitWindows],
   [36, "CommandReadIndexes", createCommandReadIndexes],
+  [37, "MessageOrdinalIndex", createMessageOrdinalIndexes],
 ] as const;
 
 /** Every Houston migration id this build knows, for callers that must not run beside an older schema. */

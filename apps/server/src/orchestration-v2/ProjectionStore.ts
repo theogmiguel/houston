@@ -94,8 +94,10 @@ import { MCP_APP_OUTPUT_KEY } from "@houston-app/shared/mcpApp";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import {
   conversationIndexExcludedTypes,
+  messageOrdinalIndexWhereSql,
   pendingBackgroundTasksSql,
   settledLeafNodeSql,
+  turnItemMessageIdSql,
 } from "../houston/projectionReadModels.ts";
 import {
   forgetThreadNativeSessions,
@@ -3986,11 +3988,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? undefined
               : messages.map((message) => message.id);
           const rows = yield* sql<{ message_id: string; ordinal: number }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
+            SELECT ${Statement.literal(turnItemMessageIdSql)} AS message_id,
+              MIN(ordinal) AS ordinal
             FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
-              ${loadedMessageIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${encodeIdList(loadedMessageIds)}))`}
-            GROUP BY json_extract(payload_json, '$.messageId')
+            WHERE thread_id = ${threadId}
+              AND ${Statement.literal(messageOrdinalIndexWhereSql)}
+              ${loadedMessageIds === undefined ? sql`` : sql`AND ${Statement.literal(turnItemMessageIdSql)} IN (SELECT value FROM json_each(${encodeIdList(loadedMessageIds)}))`}
+            GROUP BY ${Statement.literal(turnItemMessageIdSql)}
           `;
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
         }
