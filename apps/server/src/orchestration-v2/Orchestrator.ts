@@ -1868,6 +1868,105 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
       );
 
+  const readRecords = <K extends ProjectionRecordField>(
+    threadId: ThreadId,
+    fields: ReadonlyArray<K>,
+    filter?: ProjectionRecordFilter,
+  ) =>
+    projectionStore
+      .getThreadRecords(threadId, fields, filter)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+
+  // Delegated commands name one parent run (and at most one node): read only those rows
+  // and the run's own provider context, never the parent thread's whole history.
+  const readRunContext = Effect.fn("Orchestrator.readRunContext")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId?: NodeId,
+  ) {
+    const runRecords = yield* readRecords(threadId, ["runs"], { runIds: [runId] });
+    const run = runRecords.runs[0];
+    const [attemptRecords, providerThreadRecords, providerTurnRecords, nodeRecords] =
+      yield* Effect.all([
+        readRecords(threadId, ["attempts"], {
+          attemptIds: run?.activeAttemptId == null ? [] : [run.activeAttemptId],
+        }),
+        readRecords(threadId, ["providerThreads"], {
+          providerThreadIds: run?.providerThreadId == null ? [] : [run.providerThreadId],
+        }),
+        readRecords(threadId, ["providerTurns"], {
+          providerTurnAttemptIds: run?.activeAttemptId == null ? [] : [run.activeAttemptId],
+        }),
+        nodeId === undefined
+          ? Effect.succeed(null)
+          : readRecords(threadId, ["nodes"], { nodeIds: [nodeId] }),
+      ]);
+    const providerTurns = [...providerTurnRecords.providerTurns];
+    const attempt = attemptRecords.attempts[0];
+    if (
+      attempt?.providerTurnId != null &&
+      !providerTurns.some((turn) => turn.id === attempt.providerTurnId)
+    ) {
+      const linked = yield* readRecords(threadId, ["providerTurns"], {
+        providerTurnIds: [attempt.providerTurnId],
+      });
+      providerTurns.push(...linked.providerTurns);
+    }
+    return {
+      thread: runRecords.thread,
+      runs: runRecords.runs,
+      attempts: attemptRecords.attempts,
+      nodes: nodeRecords?.nodes ?? [],
+      providerThreads: providerThreadRecords.providerThreads,
+      providerTurns,
+    };
+  });
+
+  // The parent rows completion planning reads: the task's run, the cohort's tasks and the
+  // delivery message (and its run), each by id.
+  const readDelegatedDelivery = Effect.fn("Orchestrator.readDelegatedDelivery")(function* (
+    parentThreadId: ThreadId,
+    task: OrchestrationV2Subagent,
+  ) {
+    const runRecords = yield* readRecords(parentThreadId, ["runs"], {
+      runIds: task.runId == null ? [] : [task.runId],
+    });
+    const parentRun = runRecords.runs[0];
+    const delivery = parentRun?.delegatedCompletion?.delivery ?? null;
+    if (delivery === null) {
+      return {
+        thread: runRecords.thread,
+        runs: runRecords.runs,
+        messages: [] as ReadonlyArray<OrchestrationV2ConversationMessage>,
+        subagents: [task],
+        providerTurns: [] as ReadonlyArray<OrchestrationV2ProviderTurn>,
+      };
+    }
+    const messageRecords = yield* readRecords(parentThreadId, ["messages"], {
+      messageIds: [delivery.messageId],
+      messageRoles: ["user"],
+    });
+    const message = messageRecords.messages[0];
+    const deliveryRunRecords =
+      message?.runId == null || message.runId === parentRun?.id
+        ? null
+        : yield* readRecords(parentThreadId, ["runs"], { runIds: [message.runId] });
+    const cohortRecords = yield* readRecords(parentThreadId, ["subagents"], {
+      subagentIds: [...new Set([task.id, ...delivery.taskIds])],
+    });
+    const runs = new Map(runRecords.runs.map((run) => [run.id, run]));
+    for (const run of deliveryRunRecords?.runs ?? []) runs.set(run.id, run);
+    const subagents = new Map(cohortRecords.subagents.map((entry) => [entry.id, entry]));
+    subagents.set(task.id, task);
+    return {
+      thread: runRecords.thread,
+      runs: [...runs.values()],
+      messages: messageRecords.messages,
+      subagents: [...subagents.values()],
+      providerTurns: [] as ReadonlyArray<OrchestrationV2ProviderTurn>,
+    };
+  });
+
   // Command reads omit settled tasks, but a completion notice counts its whole cohort.
   const notificationTasks = (
     threadId: ThreadId,
@@ -3539,22 +3638,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const projection = yield* projectionStore
-      .getThreadRecords(
-        command.parentThreadId,
-        ["subagents", "runs", "nodes", "attempts", "turnItems"],
-        { turnItemTypes: [] },
-      )
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorProjectionError({
-              threadId: command.parentThreadId,
-              cause,
-            }),
-        ),
-      );
-    const task = projection.subagents.find(
+    const taskRecords = yield* readRecords(command.parentThreadId, ["subagents"], {
+      subagentIds: [command.taskId],
+    });
+    const task = taskRecords.subagents.find(
       (candidate) => candidate.id === command.taskId && candidate.origin === "app_owned",
     );
     if (task === undefined) {
@@ -3564,6 +3651,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Delegated task ${command.taskId} is not an app-owned task of thread ${command.parentThreadId}.`,
       });
     }
+    const projection = yield* readDelegatedDelivery(command.parentThreadId, task);
     const state =
       command.type === "delegated_task.completion-delivery.acknowledge"
         ? "acknowledged"
@@ -3579,21 +3667,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       const parentRun = projection.runs.find((run) => run.id === task.runId);
       if (parentRun !== undefined && isLiveRun(parentRun)) return;
-      const records = yield* projectionStore
-        .getThreadRecords(command.parentThreadId, ["messages", "providerTurns"], {
-          messageRoles: ["user"],
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorProjectionError({
-                threadId: command.parentThreadId,
-                cause,
-              }),
-          ),
-        );
       const plan = yield* planDelegatedCompletionDelivery({
-        parentProjection: { ...projection, ...records },
+        parentProjection: projection,
         parentRun,
         task,
         updatedTask: task,
@@ -3681,17 +3756,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
-    const { messages } = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["messages"], {
-        messageRoles: ["user"],
-        messageIds: [delivery.messageId],
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
-        ),
-      );
-    const deliveryProjection = { ...projection, messages };
+    const deliveryProjection = projection;
     const remainingTaskIds = delivery.taskIds.filter((taskId) => taskId !== task.id);
     const deliveryRun = completionDeliveryRun(deliveryProjection, delivery);
     const clearDelivery =
@@ -3721,10 +3786,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (deliveryRun?.status === "queued") {
       if (remainingTaskIds.length === 0) {
+        const deliveryRunContext = yield* readRunContext(
+          command.parentThreadId,
+          deliveryRun.id,
+          deliveryRun.rootNodeId ?? undefined,
+        );
         yield* emitQueuedRunCancellation({
           command,
           events,
-          projection,
+          projection: deliveryRunContext,
           run: deliveryRun,
           now,
         });
@@ -9661,22 +9731,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
-      const parentProjection = yield* projectionStore
-        .getThreadRecords(
-          command.parentThreadId,
-          ["runs", "nodes", "providerThreads", "providerTurns", "attempts"],
-          // The parent node must belong to the active run, whose nodes this keeps.
-          { omitSettledLeafNodes: true },
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorProjectionError({
-                threadId: command.parentThreadId,
-                cause,
-              }),
-          ),
-        );
+      const parentProjection = yield* readRunContext(
+        command.parentThreadId,
+        command.parentRunId,
+        command.parentNodeId,
+      );
       const parentRun = parentProjection.runs.find(
         (candidate) => candidate.id === command.parentRunId,
       );
@@ -10161,13 +10220,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const parentProjection = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["runs", "providerTurns", "attempts"])
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
-        ),
-      );
+    const parentProjection = yield* readRunContext(command.parentThreadId, command.parentRunId);
     const parentRun = parentProjection.runs.find(
       (candidate) => candidate.id === command.parentRunId,
     );
@@ -10299,26 +10352,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    // Delivery planning reads only this task and the undelivered tasks of the queued delivery;
+    // Delivery planning reads only this task and the queued delivery's cohort;
     // the task's own node and turn item are all it updates besides.
-    const parentProjection = yield* projectionStore
-      .getThreadRecords(
-        command.parentThreadId,
-        ["runs", "messages", "subagents", "providerTurns", "nodes", "turnItems"],
-        {
-          turnItemTypes: ["subagent"],
-          messageRoles: ["user"],
-          omitSettledSubagents: { except: [command.taskId] },
-          nodeIds: [command.taskId],
-          turnItemNodeIds: [command.taskId],
-        },
-      )
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
-        ),
-      );
-    const task = parentProjection.subagents.find(
+    const taskRecords = yield* readRecords(command.parentThreadId, ["subagents"], {
+      subagentIds: [command.taskId],
+    });
+    const task = taskRecords.subagents.find(
       (candidate) =>
         candidate.id === command.taskId &&
         candidate.origin === "app_owned" &&
@@ -10381,6 +10420,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completedAt: now,
       updatedAt: now,
     };
+    const parentProjection = yield* readDelegatedDelivery(command.parentThreadId, task);
+    const itemRecords = yield* readRecords(command.parentThreadId, ["nodes", "turnItems"], {
+      turnItemTypes: ["subagent"],
+      nodeIds: [task.id],
+      turnItemNodeIds: [task.id],
+    });
     const parentRun =
       task.runId === null
         ? undefined
@@ -10410,7 +10455,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )) {
       yield* emitEvent(event);
     }
-    const node = parentProjection.nodes.find((candidate) => candidate.id === task.id);
+    const node = itemRecords.nodes.find((candidate) => candidate.id === task.id);
     if (node !== undefined) {
       yield* emitEvent({
         type: "node.updated",
@@ -10422,7 +10467,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...node, status: command.status, completedAt: now },
       });
     }
-    const item = parentProjection.turnItems.find(
+    const item = itemRecords.turnItems.find(
       (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
     );
     if (item !== undefined) {
@@ -10458,13 +10503,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    const { subagents } = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["subagents"])
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
-        ),
-      );
+    const { subagents } = yield* readRecords(command.parentThreadId, ["subagents"], {
+      subagentIds: [command.taskId],
+    });
     const task = subagents.find(
       (candidate) =>
         candidate.id === command.taskId &&
@@ -10522,25 +10563,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.wake-policy" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
-    // Delivery planning reads only this task and the undelivered tasks of the queued delivery.
-    const parentProjection = yield* projectionStore
-      .getThreadRecords(
-        command.parentThreadId,
-        ["subagents", "runs", "messages", "providerTurns"],
-        {
-          omitSettledSubagents: { except: [command.taskId] },
-        },
-      )
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorProjectionError({
-              threadId: command.parentThreadId,
-              cause,
-            }),
-        ),
-      );
-    const task = parentProjection.subagents.find(
+    // Delivery planning reads only this task, its run and the queued delivery's cohort.
+    const taskRecords = yield* readRecords(command.parentThreadId, ["subagents"], {
+      subagentIds: [command.taskId],
+    });
+    const task = taskRecords.subagents.find(
       (candidate) => candidate.id === command.taskId && candidate.origin === "app_owned",
     );
     if (task === undefined) {
@@ -10565,6 +10592,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       updatedAt: now,
     };
     // Finalization already offered for ended parent runs; another offer would duplicate the wake.
+    const parentProjection = yield* readDelegatedDelivery(command.parentThreadId, task);
     const parentRun =
       task.runId === null
         ? undefined
@@ -13335,12 +13363,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
-    const projection = yield* loadProjectionForCommand(command, [
-      "runs",
-      "subagents",
-      "providerThreads",
-      "providerTurns",
-    ]);
+    const projection = yield* loadProjectionForCommand(command, ["runs", "subagents"], {
+      runIds: [command.runId],
+      subagentIds: [command.subagentId],
+    });
     const run = projection.runs.find((candidate) => candidate.id === command.runId);
     const subagent = projection.subagents.find((candidate) => candidate.id === command.subagentId);
     // User Stop cancels app-owned tasks with no bound child run unless they are the child's
@@ -13372,6 +13398,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnItemTypes: ["subagent"],
         turnItemRunIds: [subagent.runId],
         omitSettledLeafNodes: true,
+        nodeIds: [subagent.id],
+        turnItemNodeIds: [subagent.id],
       });
       const now = yield* DateTime.now;
       return yield* writeAppOwnedTask({
@@ -13398,10 +13426,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (!["pending", "running", "waiting"].includes(subagent.status)) return;
-    const providerThread = projection.providerThreads.find(
+    const providerContext =
+      run?.providerThreadId == null
+        ? null
+        : yield* projectionStore
+            .getThreadRecords(command.threadId, ["providerThreads", "providerTurns"], {
+              providerThreadIds: [run.providerThreadId],
+              providerTurnThreadIds: [run.providerThreadId],
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+              ),
+            );
+    const providerThread = providerContext?.providerThreads.find(
       (candidate) => candidate.id === run?.providerThreadId,
     );
-    const providerTurn = projection.providerTurns.findLast(
+    const providerTurn = providerContext?.providerTurns.findLast(
       (candidate) => candidate.providerThreadId === providerThread?.id,
     );
     if (
@@ -14686,7 +14727,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const parent = yield* projectionStore.getThreadRecords(
           childControls.thread.lineage.parentThreadId,
           ["nodes", "turnItems"],
-          { turnItemTypes: ["subagent"] },
+          {
+            turnItemTypes: ["subagent"],
+            nodeIds: [task.id],
+            turnItemNodeIds: [task.id],
+          },
         );
         const now = yield* DateTime.now;
         const scope = {
@@ -14753,21 +14798,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnItems: childResult.turnItems,
       };
       const parentThreadId = childControls.thread.lineage.parentThreadId;
-      const parentProjection = yield* projectionStore.getThreadRecords(
+      const parentRecords = yield* projectionStore.getThreadRecords(
         parentThreadId,
-        [
-          "runs",
-          "messages",
-          "subagents",
-          "providerThreads",
-          "providerTurns",
-          "nodes",
-          "turnItems",
-          "contextTransfers",
-        ],
-        { turnItemTypes: ["subagent"], messageRoles: ["user"] },
+        ["runs", "subagents", "nodes", "turnItems", "contextTransfers"],
+        {
+          subagentIds: [options.task.id],
+          runIds: options.task.runId == null ? [] : [options.task.runId],
+          turnItemTypes: ["subagent"],
+          nodeIds: [options.task.id],
+          turnItemNodeIds: [options.task.id],
+          contextTransferTypes: ["subagent_result"],
+          contextTransferSourceThreadIds: [childThreadId],
+        },
       );
-      const task = parentProjection.subagents.find(
+      const task = parentRecords.subagents.find(
         (candidate) =>
           candidate.id === options.task.id &&
           candidate.origin === "app_owned" &&
@@ -14776,7 +14820,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (task === undefined) {
         return;
       }
-      const existingResultTransfer = parentProjection.contextTransfers.find(
+      const existingResultTransfer = parentRecords.contextTransfers.find(
         (transfer) =>
           transfer.type === "subagent_result" &&
           transfer.sourceThreadId === childThreadId &&
@@ -14790,12 +14834,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const parentProjection = yield* readDelegatedDelivery(parentThreadId, task);
       const parentRun =
         task.runId === null
           ? undefined
           : parentProjection.runs.find((candidate) => candidate.id === task.runId);
-      const parentNode = parentProjection.nodes.find((candidate) => candidate.id === task.id);
-      const parentTurnItem = parentProjection.turnItems.find(
+      const parentNode = parentRecords.nodes.find((candidate) => candidate.id === task.id);
+      const parentTurnItem = parentRecords.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
       );
       const updatedTask: OrchestrationV2Subagent = {
@@ -14929,10 +14974,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return;
     const progress = delegatedTaskProgress(childControls);
-    const parent = yield* projectionStore.getThreadRecords(parentThreadId, [
-      "subagents",
-      "contextTransfers",
-    ]);
+    const parent = yield* projectionStore.getThreadRecords(
+      parentThreadId,
+      ["subagents", "contextTransfers"],
+      {
+        subagentChildThreadIds: [childThreadId],
+        contextTransferTypes: ["subagent_result"],
+        contextTransferSourceThreadIds: [childThreadId],
+      },
+    );
     for (const task of parent.subagents) {
       if (
         task.origin !== "app_owned" ||

@@ -382,6 +382,9 @@ export interface ProjectionRecordFilter {
   readonly contextTransferSourceThreadIds?: ReadonlyArray<ThreadId>;
   readonly subagentIds?: ReadonlyArray<NodeId>;
   readonly subagentRunIds?: ReadonlyArray<RunId>;
+  readonly subagentChildThreadIds?: ReadonlyArray<ThreadId>;
+  readonly attemptIds?: ReadonlyArray<RunAttemptId>;
+  readonly providerTurnIds?: ReadonlyArray<ProviderTurnId>;
   readonly nodeIds?: ReadonlyArray<NodeId>;
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
@@ -1112,6 +1115,8 @@ const encodeTimelineSources = Schema.encodeEffect(
   ),
 );
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+// A join on retained ids returns one row per occurrence, so a repeated id must not repeat a row.
+const encodeRetainedIds = (ids: ReadonlyArray<string>) => encodeIdList([...new Set(ids)]);
 
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
 const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>
@@ -3270,7 +3275,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ))
             ? []
             : window === undefined
-              ? yield* sql<PayloadRow>`
+              ? filter?.turnItemNodeIds === undefined
+                ? yield* sql<PayloadRow>`
                 SELECT payload_json
                 FROM orchestration_v2_projection_turn_items
                 ${
@@ -3286,9 +3292,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
                   ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
                   ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
-                  ${filter?.turnItemNodeIds === undefined ? sql`` : sql`AND node_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemNodeIds)}))`}
                   ${filter?.turnItemRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.turnItemRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
                 ORDER BY ordinal ASC, turn_item_id ASC
+              `
+                : yield* sql<PayloadRow>`
+                -- Retained node IDs outermost, so each item comes from the node index, not a thread scan.
+                SELECT item.payload_json
+                FROM json_each(${encodeRetainedIds(filter.turnItemNodeIds)}) AS retained
+                CROSS JOIN orchestration_v2_projection_turn_items AS item
+                  ON item.node_id = retained.value
+                WHERE item.thread_id = ${threadId}
+                  ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(item.payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
+                  ${filter?.turnItemTypes === undefined ? sql`` : sql`AND item.type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
+                  ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND item.status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
+                  ${filter?.turnItemRunId === undefined ? sql`` : sql`AND item.run_id = ${filter.turnItemRunId}`}
+                  ${filter?.turnItemRunIds === undefined ? sql`` : sql`AND (item.run_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.turnItemRunIds.includes(null) ? 1 : 0} = 1 AND item.run_id IS NULL))`}
+                ORDER BY item.ordinal ASC, item.turn_item_id ASC
               `
               : yield* sql<PayloadRow>`
                 ${yield* retainedWindowRows(threadId, window)}
@@ -3448,6 +3467,50 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ) AS last_plan_id
                 FROM latest_owner AS owner
               `;
+        const runStatusSql =
+          filter?.runStatuses === undefined
+            ? sql``
+            : sql`AND (status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)}))
+                    OR (${filter.includeLatestRun === true ? 1 : 0} = 1 AND run_id = (
+                      SELECT run_id FROM orchestration_v2_projection_runs
+                      WHERE thread_id = ${threadId}
+                      ORDER BY ordinal DESC
+                      LIMIT 1
+                    )))`;
+        const subagentFilterSql = sql`
+              ${filter?.subagentRunIds === undefined ? sql`` : sql`AND subagent.run_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentRunIds)}))`}
+              ${filter?.subagentChildThreadIds === undefined ? sql`` : sql`AND subagent.child_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentChildThreadIds)}))`}
+              ${
+                filter?.omitSettledSubagents !== undefined
+                  ? sql`AND (${
+                      filter.omitSettledSubagents === true
+                        ? sql`0`
+                        : sql`subagent.subagent_id IN (SELECT value FROM json_each(${encodeIdList(filter.omitSettledSubagents.except)}))`
+                    } OR NOT (
+                      subagent.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+                      AND COALESCE(subagent.completion_delivery_state, '')
+                        IN ('acknowledged', 'delivered', 'disposed')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM orchestration_v2_projection_runs AS run
+                        WHERE run.run_id = subagent.run_id
+                          AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+                      )
+                    ))`
+                  : sql``
+              }`;
+        const omitSettledLeafNodeSql =
+          filter?.omitSettledLeafNodes === true
+            ? sql`AND NOT (
+                      node.kind IN ('tool_call', 'assistant_message', 'reasoning')
+                      AND node.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+                      AND node.run_id IS NOT NULL
+                      AND NOT EXISTS (
+                        SELECT 1 FROM orchestration_v2_projection_runs AS run
+                        WHERE run.run_id = node.run_id
+                          AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+                      )
+                    )`
+            : sql``;
 
         const [
           thread,
@@ -3473,23 +3536,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               (matchesNothing(filter?.runStatuses) && filter?.includeLatestRun !== true)))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? filter?.runIds === undefined
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId}
-              ${filter?.runIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.runIds)}))`}
-              ${
-                filter?.runStatuses === undefined
-                  ? sql``
-                  : sql`AND (status IN (SELECT value FROM json_each(${encodeIdList(filter.runStatuses)}))
-                    OR (${filter.includeLatestRun === true ? 1 : 0} = 1 AND run_id = (
-                      SELECT run_id FROM orchestration_v2_projection_runs
-                      WHERE thread_id = ${threadId}
-                      ORDER BY ordinal DESC
-                      LIMIT 1
-                    )))`
-              }
+              ${runStatusSql}
             ORDER BY ordinal ASC
+          `
+                : sql<PayloadRow>`
+            SELECT run.payload_json
+            FROM json_each(${encodeRetainedIds(filter.runIds)}) AS retained
+            CROSS JOIN orchestration_v2_projection_runs AS run
+              ON run.run_id = retained.value
+            WHERE run.thread_id = ${threadId}
+              ${runStatusSql}
+            ORDER BY run.ordinal ASC
           `
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_runs
@@ -3510,14 +3572,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ))
             ORDER BY ordinal ASC
           `,
-          fields !== undefined && !fields.includes("attempts")
+          (fields !== undefined && !fields.includes("attempts")) ||
+          (window === undefined && matchesNothing(filter?.attemptIds))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? filter?.attemptIds === undefined
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_run_attempts
             WHERE thread_id = ${threadId}
             ORDER BY run_id ASC, attempt_ordinal ASC
+          `
+                : sql<PayloadRow>`
+            SELECT attempt.payload_json
+            FROM json_each(${encodeRetainedIds(filter.attemptIds)}) AS retained
+            CROSS JOIN orchestration_v2_projection_run_attempts AS attempt
+              ON attempt.attempt_id = retained.value
+            WHERE attempt.thread_id = ${threadId}
+            ORDER BY attempt.run_id ASC, attempt.attempt_ordinal ASC
           `
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_run_attempts
@@ -3530,7 +3602,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           (window === undefined && matchesNothing(filter?.nodeIds))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? filter?.nodeIds === undefined
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_nodes AS node
             WHERE ${
@@ -3555,7 +3628,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   )`
                 : sql`node.thread_id = ${threadId}`
             }
-              ${filter?.nodeIds === undefined ? sql`` : sql`AND node.node_id IN (SELECT value FROM json_each(${encodeIdList(filter.nodeIds)}))`}
+            ORDER BY COALESCE(node.started_at, ''), node.node_id ASC
+              `
+                : sql<PayloadRow>`
+            -- Retained IDs outermost, as in the window read below, so each node is a primary-key lookup.
+            SELECT node.payload_json
+            FROM json_each(${encodeRetainedIds(filter.nodeIds)}) AS retained
+            CROSS JOIN orchestration_v2_projection_nodes AS node
+              ON node.node_id = retained.value
+            WHERE node.thread_id = ${threadId}
+              ${omitSettledLeafNodeSql}
             ORDER BY COALESCE(node.started_at, ''), node.node_id ASC
               `
               : sql<PayloadRow & { readonly position: number }>`
@@ -3573,34 +3655,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ),
           (fields !== undefined && !fields.includes("subagents")) ||
           (window === undefined &&
-            (matchesNothing(filter?.subagentIds) || matchesNothing(filter?.subagentRunIds)))
+            (matchesNothing(filter?.subagentIds) ||
+              matchesNothing(filter?.subagentRunIds) ||
+              matchesNothing(filter?.subagentChildThreadIds)))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? filter?.subagentIds === undefined
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_subagents AS subagent
-            WHERE thread_id = ${threadId}
-              ${filter?.subagentIds === undefined ? sql`` : sql`AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentIds)}))`}
-              ${filter?.subagentRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentRunIds)}))`}
-              ${
-                filter?.omitSettledSubagents !== undefined
-                  ? sql`AND (${
-                      filter.omitSettledSubagents === true
-                        ? sql`0`
-                        : sql`subagent_id IN (SELECT value FROM json_each(${encodeIdList(filter.omitSettledSubagents.except)}))`
-                    } OR NOT (
-                      subagent.status IN ('completed', 'failed', 'cancelled', 'interrupted')
-                      AND COALESCE(subagent.completion_delivery_state, '')
-                        IN ('acknowledged', 'delivered', 'disposed')
-                      AND NOT EXISTS (
-                        SELECT 1 FROM orchestration_v2_projection_runs AS run
-                        WHERE run.run_id = subagent.run_id
-                          AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
-                      )
-                    ))`
-                  : sql``
-              }
-            ORDER BY COALESCE(started_at, ''), subagent_id ASC
+            WHERE subagent.thread_id = ${threadId}
+              ${subagentFilterSql}
+            ORDER BY COALESCE(subagent.started_at, ''), subagent.subagent_id ASC
+          `
+                : sql<PayloadRow>`
+            SELECT subagent.payload_json
+            FROM json_each(${encodeRetainedIds(filter.subagentIds)}) AS retained
+            CROSS JOIN orchestration_v2_projection_subagents AS subagent
+              ON subagent.subagent_id = retained.value
+            WHERE subagent.thread_id = ${threadId}
+              ${subagentFilterSql}
+            ORDER BY COALESCE(subagent.started_at, ''), subagent.subagent_id ASC
           `
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_subagents
@@ -3662,10 +3737,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           `,
           (fields !== undefined && !fields.includes("providerTurns")) ||
           (window === undefined &&
-            matchesNothing(filter?.providerTurnAttemptIds, filter?.providerTurnThreadIds))
+            matchesNothing(
+              filter?.providerTurnAttemptIds,
+              filter?.providerTurnThreadIds,
+              filter?.providerTurnIds,
+            ))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? filter?.providerTurnIds === undefined
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_turns
             WHERE thread_id = ${threadId}
@@ -3678,6 +3758,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               provider_thread_id ASC, ordinal ASC
             LIMIT 1`
                   : sql`ORDER BY provider_thread_id ASC, ordinal ASC`
+              }
+          `
+                : sql<PayloadRow>`
+            SELECT turn.payload_json
+            FROM json_each(${encodeRetainedIds(filter.providerTurnIds)}) AS retained
+            CROSS JOIN orchestration_v2_projection_provider_turns AS turn
+              ON turn.provider_turn_id = retained.value
+            WHERE turn.thread_id = ${threadId}
+              ${filter?.providerTurnAttemptIds === undefined ? sql`` : sql`AND turn.run_attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnAttemptIds)}))`}
+              ${filter?.providerTurnThreadIds === undefined ? sql`` : sql`AND turn.provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnThreadIds)}))`}
+              ${
+                filter?.latestProviderTurnUsageOnly === true
+                  ? sql`AND json_extract(turn.payload_json, '$.tokenUsage') IS NOT NULL
+            ORDER BY julianday(json_extract(turn.payload_json, '$.tokenUsage.updatedAt')) DESC,
+              turn.provider_thread_id ASC, turn.ordinal ASC
+            LIMIT 1`
+                  : sql`ORDER BY turn.provider_thread_id ASC, turn.ordinal ASC`
               }
           `
               : sql<PayloadRow>`
@@ -3712,14 +3809,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             matchesNothing(filter?.messageIds, filter?.messageRoles, filter?.messageRunIds))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? filter?.messageIds === undefined
+                ? sql<PayloadRow>`
                 SELECT payload_json FROM orchestration_v2_projection_messages
                 WHERE thread_id = ${threadId}
-                  ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
                 ORDER BY created_at ASC, message_id ASC
+              `
+                : sql<PayloadRow>`
+                SELECT message.payload_json
+                FROM json_each(${encodeRetainedIds(filter.messageIds)}) AS retained
+                CROSS JOIN orchestration_v2_projection_messages AS message
+                  ON message.message_id = retained.value
+                WHERE message.thread_id = ${threadId}
+                  ${filter?.messageRoles === undefined ? sql`` : sql`AND message.role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
+                  ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(message.payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
+                  ${filter?.messageRunIds === undefined ? sql`` : sql`AND message.run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
+                ORDER BY message.created_at ASC, message.message_id ASC
               `
               : sql<PayloadRow>`
                 SELECT payload_json FROM orchestration_v2_projection_messages AS message

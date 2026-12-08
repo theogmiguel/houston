@@ -16,6 +16,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -376,6 +377,78 @@ it.layer(
   Layer.mergeAll(layerTestNodeServices, ServerSettingsModule.layerTest(), layerTestHttpClient),
 )("ProviderRegistry", (it) => {
   describe("checkCodexProviderStatus", () => {
+    describe("a binary that is missing", () => {
+      const spawnFailure = (binaryPath: string, tag: "NotFound" | "WouldBlock") =>
+        new CodexErrors.CodexAppServerSpawnError({
+          command: `${binaryPath} app-server`,
+          cause: PlatformError.systemError({
+            _tag: tag,
+            module: "ChildProcess",
+            method: "spawn",
+            description: tag === "NotFound" ? "ENOENT" : "EAGAIN",
+          }),
+        });
+      const countingProbe = (failure: CodexErrors.CodexAppServerSpawnError) => {
+        let calls = 0;
+        return {
+          calls: () => calls,
+          probe: () => {
+            calls += 1;
+            return Effect.fail(failure);
+          },
+        };
+      };
+
+      it.effect("is spawned once, then looked up until it appears", () =>
+        Effect.gen(function* () {
+          const binaryPath = "/nonexistent/houston-test/codex-missing-once";
+          const counted = countingProbe(spawnFailure(binaryPath, "NotFound"));
+          const settings = decodeCodexSettings({ binaryPath });
+          for (let check = 0; check < 5; check += 1) {
+            const status = yield* checkCodexProviderStatus(settings, counted.probe);
+            assert.strictEqual(status.installed, false);
+            assert.strictEqual(status.status, "error");
+          }
+          // Each spawn is one error record; the checks after the first make none.
+          assert.strictEqual(counted.calls(), 1);
+        }),
+      );
+
+      it.effect("spawns again once the executable exists", () =>
+        Effect.gen(function* () {
+          if ((yield* HostProcess.Platform) === "win32") return;
+          const { binaryPath } = yield* writeFakeCodexCli(
+            [`[ "$1" = "--version" ] && { echo "codex-cli 0.159.0"; exit 0; }`, "exit 1"].join(
+              "\n",
+            ),
+          );
+          const fileSystem = yield* FileSystem.FileSystem;
+          const moved = `${binaryPath}.moved`;
+          yield* fileSystem.rename(binaryPath, moved);
+          const counted = countingProbe(spawnFailure(binaryPath, "NotFound"));
+          const settings = decodeCodexSettings({ binaryPath });
+          yield* checkCodexProviderStatus(settings, counted.probe);
+          yield* checkCodexProviderStatus(settings, counted.probe);
+          assert.strictEqual(counted.calls(), 1);
+          yield* fileSystem.rename(moved, binaryPath);
+          yield* checkCodexProviderStatus(settings, counted.probe);
+          assert.strictEqual(counted.calls(), 2);
+        }),
+      );
+
+      it.effect("is not remembered after a transient spawn error", () =>
+        Effect.gen(function* () {
+          const binaryPath = "/nonexistent/houston-test/codex-transient";
+          const counted = countingProbe(spawnFailure(binaryPath, "WouldBlock"));
+          const settings = decodeCodexSettings({ binaryPath });
+          for (let check = 0; check < 3; check += 1) {
+            yield* checkCodexProviderStatus(settings, counted.probe);
+          }
+          assert.strictEqual(counted.calls(), 3);
+        }),
+      );
+    });
+
     it.effect("uses the app-server account and model list for provider status", () =>
       Effect.gen(function* () {
         const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
