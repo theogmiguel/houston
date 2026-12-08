@@ -51,7 +51,7 @@ export interface EventStoreV2Shape {
   readonly append: (input: {
     readonly commandId?: CommandId;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
-  }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventStoreV2Error>;
+  }) => Effect.Effect<ReadonlyArray<OrchestrationEventStore.AppendedAgentEvent>, EventStoreV2Error>;
   readonly appendProjectEvent: (
     event: OrchestrationEventStore.UnsequencedProjectEvent,
   ) => Effect.Effect<ApplicationProjectEvent, EventStoreV2Error>;

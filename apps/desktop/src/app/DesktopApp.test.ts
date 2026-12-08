@@ -1,9 +1,51 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
-import { acquireDesktopSingleInstanceLock, isUpdateRelaunchLaunch } from "./DesktopApp.ts";
+import {
+  acquireDesktopSingleInstanceLock,
+  isUpdateRelaunchLaunch,
+  runPrimaryLaunch,
+} from "./DesktopApp.ts";
+
+describe("primary launch sequence", () => {
+  it.effect("opens the main window before the server can report ready", () =>
+    Effect.gen(function* () {
+      const order: string[] = [];
+      const record = (name: string) => Effect.sync(() => void order.push(name));
+      const windowCreated = yield* Deferred.make<void>();
+      const serverReady = yield* Deferred.make<void>();
+
+      const launch = yield* runPrimaryLaunch({
+        showConnectingSplash: record("splash"),
+        publishStarting: record("starting"),
+        createMainWindow: record("main-window").pipe(
+          Effect.andThen(Deferred.succeed(windowCreated, undefined)),
+        ),
+        startBackend: Deferred.await(serverReady).pipe(Effect.andThen(record("server-ready"))),
+        startActivation: record("activation"),
+        reconcileWsl: record("wsl"),
+      }).pipe(Effect.forkChild);
+
+      yield* Deferred.await(windowCreated);
+      // The renderer is already loading while the readiness probe is still pending.
+      assert.deepStrictEqual(order, ["splash", "starting", "main-window"]);
+
+      yield* Deferred.succeed(serverReady, undefined);
+      yield* Fiber.join(launch);
+      assert.deepStrictEqual(order, [
+        "splash",
+        "starting",
+        "main-window",
+        "server-ready",
+        "activation",
+        "wsl",
+      ]);
+    }),
+  );
+});
 
 describe("update relaunch detection", () => {
   it("recognises the environment electron-updater passes to the new AppImage", () => {

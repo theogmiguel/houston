@@ -17,6 +17,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
@@ -185,6 +186,12 @@ function recoveryCancellationNoticeOrdinal(
   }
   return ordinal;
 }
+
+// Recovery reads fan out over the SQLite reader pool (4 workers); writes stay
+// sequential in reconcile() so commits and event ids keep the original order.
+const RECOVERY_READ_CONCURRENCY = 4;
+// Bound how many recovery projections are held in memory at once.
+const RECOVERY_READ_CHUNK_SIZE = 8;
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -866,10 +873,14 @@ export const make = Effect.gen(function* () {
           },
         });
       }
+      // A session reconciled by an earlier thread this pass is already stopped (or its
+      // extensions already cleared) in the store; chunked pre-reads still show the
+      // pre-recovery snapshot here, so stop it only on its first thread.
       for (const session of projection.providerSessions.filter(
         (candidate) =>
-          (candidate.status !== "stopped" && candidate.status !== "error") ||
-          (candidate.status === "error" && (candidate.extensionStatuses?.length ?? 0) > 0),
+          !stoppedThisPass.has(candidate.id) &&
+          ((candidate.status !== "stopped" && candidate.status !== "error") ||
+            (candidate.status === "error" && (candidate.extensionStatuses?.length ?? 0) > 0)),
       )) {
         events.push({
           id: yield* allocateEventId(),
@@ -953,7 +964,10 @@ export const make = Effect.gen(function* () {
           ]
         : [];
       const stoppedSessions = projection.providerSessions.filter(
-        (candidate) => candidate.status !== "stopped" && candidate.status !== "error",
+        (candidate) =>
+          candidate.status !== "stopped" &&
+          candidate.status !== "error" &&
+          !stoppedThisPass.has(candidate.id),
       ).length;
       let retiredEffects: number;
       if (events.length === 0) {
@@ -1026,31 +1040,51 @@ export const make = Effect.gen(function* () {
     let closedRequests = 0;
     let retiredEffects = 0;
     const stoppedThisPass = new Map<string, RecoverySession>();
-    for (const threadId of threadIds) {
-      const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderRuntimeRecoveryError({
-              operation: "read-projections",
-              threadId,
-              cause,
-            }),
-        ),
+    // Read projections in chunks across the reader pool; reconciling stays sequential
+    // in thread order. Per-thread read failures are captured with Effect.exit so
+    // threads before a failing read are reconciled first, as before.
+    for (
+      let chunkStart = 0;
+      chunkStart < threadIds.length;
+      chunkStart += RECOVERY_READ_CHUNK_SIZE
+    ) {
+      const chunk = threadIds.slice(chunkStart, chunkStart + RECOVERY_READ_CHUNK_SIZE);
+      const reads = yield* Effect.forEach(
+        chunk,
+        (threadId) =>
+          Effect.exit(
+            projections.getRuntimeRecoveryProjection(threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId,
+                    cause,
+                  }),
+              ),
+            ),
+          ),
+        { concurrency: RECOVERY_READ_CONCURRENCY },
       );
-      const enabled =
-        continueAfterRestart !== null &&
-        resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
-          .continueThreadsAfterServerUpdate;
-      const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
-      for (const session of projection.providerSessions) {
-        if (session.status !== "stopped" && session.status !== "error") {
-          stoppedThisPass.set(session.id, session);
+      for (let index = 0; index < chunk.length; index += 1) {
+        const read = reads[index]!;
+        if (Exit.isFailure(read)) return yield* Effect.failCause(read.cause);
+        const projection = read.value;
+        const enabled =
+          continueAfterRestart !== null &&
+          resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
+            .continueThreadsAfterServerUpdate;
+        const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+        for (const session of projection.providerSessions) {
+          if (session.status !== "stopped") {
+            stoppedThisPass.set(session.id, session);
+          }
         }
+        terminalizedRuns += result.terminalizedRuns;
+        stoppedSessions += result.stoppedSessions;
+        closedRequests += result.closedRequests;
+        retiredEffects += result.retiredEffects;
       }
-      terminalizedRuns += result.terminalizedRuns;
-      stoppedSessions += result.stoppedSessions;
-      closedRequests += result.closedRequests;
-      retiredEffects += result.retiredEffects;
     }
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(

@@ -347,6 +347,7 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(FAKE_PID),
         exitCode: Effect.never,
+        exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
         isRunning: Effect.succeed(true),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
@@ -1919,13 +1920,18 @@ describe("PiAdapterV2", () => {
           ...fake,
           spawner: ChildProcessSpawner.make((command) =>
             Effect.acquireRelease(
-              fake.spawner
-                .spawn(command)
-                .pipe(
-                  Effect.map((child) =>
-                    ChildProcessSpawner.makeHandle({ ...child, exitCode: Deferred.await(exited) }),
-                  ),
+              fake.spawner.spawn(command).pipe(
+                Effect.map((child) =>
+                  ChildProcessSpawner.makeHandle({
+                    ...child,
+                    exitCode: Deferred.await(exited),
+                    exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+                      _tag: "Exited" as const,
+                      code,
+                    })),
+                  }),
                 ),
+              ),
               () =>
                 Effect.sync(() => {
                   processReleased = true;
@@ -5115,6 +5121,7 @@ describe("PiRpc framing", () => {
           ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(FAKE_PID),
             exitCode: Effect.never,
+            exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
             isRunning: Effect.succeed(true),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),
@@ -5177,6 +5184,7 @@ describe("PiRpc early process exit", () => {
     ChildProcessSpawner.makeHandle({
       pid: ChildProcessSpawner.ProcessId(FAKE_PID),
       exitCode: options.exitCode,
+      exitStatus: Effect.map(options.exitCode, (code) => ({ _tag: "Exited" as const, code })),
       isRunning: Effect.succeed(true),
       kill: () => Effect.void,
       unref: Effect.succeed(Effect.void),

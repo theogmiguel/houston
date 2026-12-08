@@ -13,6 +13,7 @@ import {
   type TextGenerationFallback,
 } from "@houston-app/contracts";
 import {
+  DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER,
   DEFAULT_UNIFIED_SETTINGS,
   type DiffLayout,
   MAX_CONCURRENT_RUNS,
@@ -23,6 +24,7 @@ import {
 } from "@houston-app/contracts/settings";
 import { createModelSelection } from "@houston-app/shared/model";
 import { resolvePastedPath } from "@houston-app/shared/path";
+import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { APP_VERSION } from "../../branding";
@@ -1431,6 +1433,8 @@ export function HoldUnlimitedThreadsRow() {
   );
 }
 
+const RELEASE_IDLE_SESSION_MINUTES = [5, 10, 30, 60] as const;
+
 export function ThreadsSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -1458,6 +1462,15 @@ export function ThreadsSettingsPanel() {
         thread.runtime.status === "waiting"),
   ).length;
   const concurrentRunsValue = String(settings.concurrentRuns);
+  const releaseIdleMinutes = Math.round(
+    Duration.toMillis(settings.releaseIdleAgentSessionsAfter) / 60_000,
+  );
+  // A hand-edited value outside the presets still gets a matching item, so the Select shows it.
+  const releaseIdleMinuteOptions = RELEASE_IDLE_SESSION_MINUTES.some(
+    (minutes) => minutes === releaseIdleMinutes,
+  )
+    ? RELEASE_IDLE_SESSION_MINUTES
+    : [...RELEASE_IDLE_SESSION_MINUTES, releaseIdleMinutes].sort((left, right) => left - right);
 
   const textGenerationProviders = serverProviders.filter(
     (provider) => provider.supportsTextGeneration !== false,
@@ -1659,6 +1672,53 @@ export function ThreadsSettingsPanel() {
                 aria-label="Hold new sub-agents under load"
               />
             </div>
+          }
+        />
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("release-idle-agent-sessions")}
+          description="Free an idle agent's memory after this long. The next message resumes the conversation where it stopped. Providers that cannot resume keep their session for 30 minutes."
+          settingKeys={["releaseIdleAgentSessionsAfter"]}
+          resetAction={
+            releaseIdleMinutes !==
+            Math.round(Duration.toMillis(DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER) / 60_000) ? (
+              <SettingResetButton
+                label="release idle agent sessions"
+                onClick={() =>
+                  updateSettings({
+                    releaseIdleAgentSessionsAfter: DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={String(releaseIdleMinutes)}
+              onValueChange={(value) => {
+                const minutes = Number(value);
+                if (Number.isInteger(minutes)) {
+                  updateSettings({ releaseIdleAgentSessionsAfter: Duration.minutes(minutes) });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-32"
+                aria-label="Release idle agent sessions after"
+              >
+                <SelectValue>
+                  {releaseIdleMinutes} {releaseIdleMinutes === 1 ? "minute" : "minutes"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {releaseIdleMinuteOptions.map((minutes) => (
+                  <SelectItem hideIndicator key={minutes} value={String(minutes)}>
+                    {minutes} minutes
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           }
         />
       </SettingsSection>

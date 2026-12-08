@@ -31,7 +31,9 @@ const requiredFiles = [
   "../server/dist/bin.mjs",
 ];
 const watchedDirectories = [
-  { directory: "dist-electron", files: new Set(["main.cjs", "preload.cjs"]) },
+  // Code splitting gives each build several chunks with hashed names, so every
+  // .cjs in the directory is a restart trigger, not a fixed file list.
+  { directory: "dist-electron", files: null },
   {
     directory: "dist-electron/electron",
     files: new Set(["WindowsForegroundFocusWorker.cjs"]),
@@ -242,7 +244,10 @@ function startWatchers() {
       NodePath.join(desktopDir, directory),
       { persistent: true },
       (_eventType, filename) => {
-        if (typeof filename !== "string" || !files.has(filename)) {
+        if (typeof filename !== "string") return;
+        if (files === null) {
+          if (!filename.endsWith(".cjs")) return;
+        } else if (!files.has(filename)) {
           return;
         }
 

@@ -307,8 +307,12 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   overrides: DeepPartial<ServerSettings> = {},
   managedPolicy?: ManagedPolicySummary,
 ) {
-  const { automaticGitFetchInterval, providerHealthRefreshInterval, ...overridesForMerge } =
-    overrides;
+  const {
+    automaticGitFetchInterval,
+    providerHealthRefreshInterval,
+    releaseIdleAgentSessionsAfter,
+    ...overridesForMerge
+  } = overrides;
   const merged = deepMerge(DEFAULT_SERVER_SETTINGS, overridesForMerge);
   const initialSettings = yield* normalizeServerSettings({
     ...merged,
@@ -317,6 +321,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       : {}),
     ...(providerHealthRefreshInterval !== undefined
       ? { providerHealthRefreshInterval: providerHealthRefreshInterval as Duration.Duration }
+      : {}),
+    ...(releaseIdleAgentSessionsAfter !== undefined
+      ? { releaseIdleAgentSessionsAfter: releaseIdleAgentSessionsAfter as Duration.Duration }
       : {}),
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);

@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -413,7 +414,16 @@ export const make = Effect.gen(function* () {
   const updaterConfiguredRef = yield* Ref.make(false);
   // Completes once configure has settled whether, and how, electron-updater is attached.
   const updaterAttached = yield* Deferred.make<void>();
-  const awaitUpdaterAttached = Deferred.await(updaterAttached);
+  // After a failed attach (electron-updater did not load), the next update action runs it again,
+  // so no action reaches an updater that lacks Houston's settings and listeners.
+  const attachFailedRef = yield* Ref.make(false);
+  const updaterListenersAttachedRef = yield* Ref.make(false);
+  const retryAttachRef = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+  const attachMutex = yield* Semaphore.make(1);
+  const awaitUpdaterAttached = Deferred.await(updaterAttached).pipe(
+    Effect.andThen(Ref.get(retryAttachRef)),
+    Effect.flatten,
+  );
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
   const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
   // The release a track switch's database check cleared. A build crosses to another track only
@@ -1254,6 +1264,8 @@ export const make = Effect.gen(function* () {
           );
         }
 
+        // A retried attach re-runs the settings above but registers listeners and pollers once.
+        if (yield* Ref.getAndSet(updaterListenersAttachedRef, true)) return;
         yield* electronUpdater.on("checking-for-update", () => {
           runEffect(
             logUpdaterInfo("looking for updates").pipe(
@@ -1279,8 +1291,34 @@ export const make = Effect.gen(function* () {
 
         yield* startUpdatePollers;
       }).pipe(Effect.withSpan("desktop.updates.attachUpdater"));
+      const scope = yield* Effect.scope;
+      const attachAndRecord = attach.pipe(
+        Effect.provideService(Scope.Scope, scope),
+        Effect.tapCause((cause) =>
+          logUpdaterError("the updater could not be attached; the next update action retries", {
+            module: "electron-updater",
+            cause: describeUpdateErrorCause(cause),
+          }),
+        ),
+        Effect.onExit((exit) => Ref.set(attachFailedRef, Exit.isFailure(exit))),
+      );
+      // Forked into the configure scope, so an abandoned request cannot leave it half attached.
+      yield* Ref.set(
+        retryAttachRef,
+        Effect.gen(function* () {
+          if (!(yield* Ref.get(attachFailedRef))) return;
+          const retry = yield* attachMutex
+            .withPermits(1)(
+              Ref.get(attachFailedRef).pipe(
+                Effect.flatMap((failed) => (failed ? attachAndRecord : Effect.void)),
+              ),
+            )
+            .pipe(Effect.forkIn(scope));
+          yield* Fiber.join(retry);
+        }),
+      );
       yield* attachUpdater.pipe(
-        Effect.andThen(attach),
+        Effect.andThen(attachAndRecord),
         Effect.ensuring(Deferred.succeed(updaterAttached, undefined)),
         Effect.forkScoped,
       );
