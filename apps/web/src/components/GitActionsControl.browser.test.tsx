@@ -11,6 +11,7 @@ import { makeThreadFixture } from "~/test-fixtures";
 
 import GitActionsControl from "./GitActionsControl";
 import { useActiveRepositoryStore } from "~/state/activeRepository";
+import { LONE_PANE, LayoutPaneContext } from "~/layout/layoutPaneContext";
 import type { RepositoryChoice } from "./diffs/multiRepositoryChanges.logic";
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 
@@ -36,6 +37,8 @@ const state = vi.hoisted(() => ({
   revalidationAtom: null as unknown as Atom.Atom<null>,
   config: null as unknown as Atom.Atom<null>,
   repositoryRefreshCount: 0,
+  refreshStatusCommand: { label: "test-refresh-status" },
+  refreshCalls: [] as Array<{ environmentId: unknown; input: { cwd: string } }>,
 }));
 
 vi.mock("~/state/vcs", () => ({
@@ -44,7 +47,7 @@ vi.mock("~/state/vcs", () => ({
       state.statuses.get(input.cwd) ?? state.idleStatus,
     listWorktrees: ({ input }: { input: { cwd: string } }) =>
       state.worktrees.get(input.cwd) ?? Atom.make(AsyncResult.success({ worktrees: [] })),
-    refreshStatus: {},
+    refreshStatus: state.refreshStatusCommand,
     amendCommit: {},
     fetch: {},
     stageFiles: {},
@@ -82,7 +85,14 @@ vi.mock("~/state/sourceControlActions", () => ({
   useVcsInitAction: () => ({ run: async () => null, isPending: false }),
   useVcsPullAction: () => ({ run: async () => null }),
 }));
-vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => async () => {} }));
+vi.mock("~/state/use-atom-command", () => ({
+  useAtomCommand:
+    (command: unknown) => async (value: { environmentId: unknown; input: { cwd: string } }) => {
+      if (command === state.refreshStatusCommand) {
+        state.refreshCalls.push(value);
+      }
+    },
+}));
 vi.mock("~/editorPreferences", () => ({ useOpenInPreferredEditor: () => async () => {} }));
 vi.mock("~/browser/useOpenLink", () => ({ useOpenLink: () => async () => {} }));
 vi.mock("~/hooks/useDeadline", () => ({ useDeadlinePassed: () => false }));
@@ -162,6 +172,7 @@ function setup(
   state.revalidationAtom = Atom.make(null);
   state.config = Atom.make(null);
   state.repositoryRefreshCount = 0;
+  state.refreshCalls = [];
   const registry = AtomRegistry.make();
   return {
     registry,
@@ -173,24 +184,34 @@ function setup(
   };
 }
 
+function controlTree(
+  registry: ReturnType<typeof AtomRegistry.make>,
+  threadRef: ScopedThreadRef,
+  paneVisible: boolean,
+) {
+  return (
+    <RegistryContext.Provider value={registry}>
+      <LayoutPaneContext.Provider value={{ ...LONE_PANE, visible: paneVisible }}>
+        <GitActionsControl
+          gitCwd="/project"
+          activeThreadRef={threadRef}
+          showActions
+          showChanges
+          onOpenChanges={() => {}}
+        />
+      </LayoutPaneContext.Provider>
+    </RegistryContext.Provider>
+  );
+}
+
 async function renderControl(
   registry: ReturnType<typeof AtomRegistry.make>,
   threadRef: ScopedThreadRef,
+  paneVisible = true,
 ) {
   const container = document.createElement("div");
   container.style.width = "280px";
-  return renderScreen(
-    <RegistryContext.Provider value={registry}>
-      <GitActionsControl
-        gitCwd="/project"
-        activeThreadRef={threadRef}
-        showActions
-        showChanges
-        onOpenChanges={() => {}}
-      />
-    </RegistryContext.Provider>,
-    { container },
-  );
+  return renderScreen(controlTree(registry, threadRef, paneVisible), { container });
 }
 
 it("lists every repository and acts on the selected one", async () => {
@@ -334,6 +355,27 @@ it("unmounts without a repository list for a single worktree repository", async 
   });
   await using screen = await renderControl(context.registry, context.threadRef);
   expect(screen.getByRole("group", { name: "Repositories" }).elements()).toHaveLength(0);
+});
+
+it("refreshes remote status when a kept pane becomes visible again", async () => {
+  using context = setup([apiRepository], {
+    // The cached remote read the broadcaster serves on resubscribe: ahead/behind from
+    // before the pane was hidden, possibly minutes old.
+    "/project": statusFor("/project", [], { aheadCount: 2, behindCount: 1 }),
+  });
+  await using screen = await renderControl(context.registry, context.threadRef, false);
+  expect(state.refreshCalls).toEqual([]);
+
+  // Showing the pane restores the remote subscription, but the cached remote part alone
+  // would sit stale until the poller's first tick; a fresh read must happen right away.
+  await screen.rerender(controlTree(context.registry, context.threadRef, true));
+  expect(state.refreshCalls).toEqual([
+    { environmentId: context.threadRef.environmentId, input: { cwd: "/project" } },
+  ]);
+
+  await screen.rerender(controlTree(context.registry, context.threadRef, false));
+  await screen.rerender(controlTree(context.registry, context.threadRef, true));
+  expect(state.refreshCalls).toHaveLength(2);
 });
 
 type GitActionsCaptureCase =

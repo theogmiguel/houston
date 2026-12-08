@@ -7,7 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
 import { DraftId } from "../../composerDraftStore";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { beginThreadDragAt, endThreadDrag } from "../../threads/threadDrag";
 import {
   createLayoutState,
@@ -113,6 +113,10 @@ const fixtures = vi.hoisted(() => ({
   confirm: vi.fn(async (..._args: unknown[]) => true),
 }));
 
+// One map for the whole file: the real atom keeps its identity until the entries change, and a
+// fresh map per read would repaint every group on every rail render and hide memo regressions.
+const providerEntries = vi.hoisted(() => new Map());
+
 vi.mock(import("./sidebarProviderEntries"), async (original) => ({
   ...(await original()),
   sidebarProviderEntriesAtom: { providerEntriesProbe: true } as never,
@@ -121,7 +125,7 @@ vi.mock(import("./sidebarProviderEntries"), async (original) => ({
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
   useAtomValue: ((atom: { readonly providerEntriesProbe?: true }) =>
-    atom?.providerEntriesProbe === true ? new Map() : []) as never,
+    atom?.providerEntriesProbe === true ? providerEntries : []) as never,
 }));
 
 vi.mock(import("../../state/environments"), async (original) => ({
@@ -816,6 +820,97 @@ describe("ThreadSidebar workspaces", () => {
 
 /** The list's own bottom padding (`pb-10` plus the content's `pb-6`) the zone stops short of. */
 const BLANK_ZONE_BOTTOM_PADDING_PX = 64;
+
+describe("ThreadSidebar move to workspace", () => {
+  const inList = () =>
+    page
+      .getByRole("menuitem")
+      .elements()
+      .map((element) => element.textContent?.trim() ?? "");
+
+  const rowFor = (container: HTMLElement, threadId: string) => {
+    const row = container.querySelector<HTMLElement>(`[data-thread-key="env-1:${threadId}"]`);
+    if (row === null) throw new Error(`the rail has no row for ${threadId}`);
+    return row;
+  };
+
+  // The move list is a submenu of the row's thread menu: open it before reading the targets.
+  async function openMoveMenu(container: HTMLElement, threadId: string) {
+    const row = rowFor(container, threadId);
+    await userEvent.hover(row);
+    await userEvent.click(
+      row.querySelector<HTMLElement>('button[aria-label^="Thread actions for"]')!,
+    );
+    await userEvent.hover(page.getByRole("menuitem", { name: "Move to workspace" }).element());
+    await expect.element(page.getByRole("menuitem", { name: /New workspace/ })).toBeVisible();
+  }
+
+  // Three workspaces, the last one empty, so the focused tab is not a thread: nothing the group
+  // comparator looks at changes when a workspace elsewhere is renamed or added.
+  const seedThree = () =>
+    seed(
+      [
+        { name: "Research", chats: ["t1"] },
+        { name: "Review", chats: ["t2"] },
+        { name: "Elsewhere", chats: [] },
+      ],
+      [liveThread("t1"), liveThread("t2")],
+    );
+
+  // A frozen Date keeps `nowIso` steady in both tests, so only the workspace list can repaint
+  // the kept group.
+  const clock = () => fakeTimers({ now: new Date("2026-03-18T09:00:20.000Z") });
+
+  it("refreshes a kept row's move targets when a workspace is renamed elsewhere", async () => {
+    using _clock = clock();
+    using _seed = seedThree();
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() =>
+      expect(groupNames(screen.container)).toEqual(["Research", "Review", "Elsewhere"]),
+    );
+
+    const review = listLayoutWorkspaces(useLayoutStore.getState().layout).find(
+      (workspace) => workspace.name === "Review",
+    )!;
+    await act(() => useLayoutStore.getState().renameWorkspace(review.id, "Recensione"));
+    await vi.waitFor(() => expect(groupNames(screen.container)).toContain("Recensione"));
+
+    // The row lives in Research, whose own group changed nothing: its menu must still list the
+    // renamed workspace, which only reaches it through the workspace list.
+    await openMoveMenu(screen.container, "t1");
+    await expect.element(page.getByRole("menuitem", { name: "Recensione" })).toBeVisible();
+    expect(inList()).not.toContain("Review");
+  });
+
+  it("adds a workspace created elsewhere to a kept row's move targets", async () => {
+    using _clock = clock();
+    using _seed = seedThree();
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() =>
+      expect(groupNames(screen.container)).toEqual(["Research", "Review", "Elsewhere"]),
+    );
+
+    await act(() => {
+      // What the layout stream carries when another client adds a workspace: the trailing empty
+      // workspace stays the focused one, so no focused thread changes.
+      const layout = useLayoutStore.getState().layout;
+      const trailing = layout.workspaces.at(-1)!;
+      // A named workspace with a chat tab, so it lists: a bare blank one only shows while it is
+      // focused or kept.
+      const newcomer = layoutOf([{ name: "Newcomer", chats: ["t3"] }]).workspaces[0]!;
+      useLayoutStore.getState().setLayoutFromServer({
+        ...layout,
+        workspaces: [...layout.workspaces.slice(0, -1), newcomer, trailing],
+      });
+    });
+    await vi.waitFor(() =>
+      expect(groupNames(screen.container)).toEqual(["Research", "Review", "Newcomer", "Elsewhere"]),
+    );
+
+    await openMoveMenu(screen.container, "t1");
+    await expect.element(page.getByRole("menuitem", { name: "Newcomer" })).toBeVisible();
+  });
+});
 
 describe("ThreadSidebar new workspace drop zone", () => {
   const blank = (container: HTMLElement) =>

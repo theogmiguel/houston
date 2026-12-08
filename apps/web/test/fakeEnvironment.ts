@@ -426,6 +426,34 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   };
 }
 
+/** The shell a subscription would see now: the fixture, or the last bump published for it. */
+function currentShellOf(thread: FakeThread): OrchestrationV2ThreadShell {
+  return publishedShells.get(thread.id) ?? shellOf(thread);
+}
+
+/**
+ * Publishes one shell update for a thread, as the server does while a run streams (it bumps
+ * the shell's timestamps and counts). The rail's section model reads the shell list, so this is
+ * what a background status push costs it.
+ */
+export async function emitShellThreadUpdate(
+  threadId: ThreadId,
+  patch: Partial<OrchestrationV2ThreadShell>,
+): Promise<void> {
+  const thread = threads.find((candidate) => candidate.id === threadId);
+  if (!thread) throw new Error(`No fixture thread ${threadId}`);
+  const next = { ...currentShellOf(thread), ...patch };
+  publishedShells.set(thread.id, next);
+  sequence += 1;
+  const item = {
+    kind: "thread.updated",
+    sequence,
+    location: "active",
+    thread: next,
+  } as OrchestrationV2ShellStreamItem;
+  for (const queue of shellSubscribers) await Effect.runPromise(Queue.offer(queue, item));
+}
+
 function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   const shell = shellOf(thread);
   const providerThreadId = thread.contextUsage
@@ -569,6 +597,10 @@ const json = (body: unknown, status = 200) =>
 
 // Keyed by thread id: a live thread subscription's queue, for pushing events to it.
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
+// Live shell subscriptions, and the last shell published per thread: the server bumps a
+// thread's shell while its run streams, and the stream carries each bump as `thread.updated`.
+const shellSubscribers = new Set<Queue.Queue<OrchestrationV2ShellStreamItem>>();
+const publishedShells = new Map<string, OrchestrationV2ThreadShell>();
 let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
 let deletedThreadIds: ReadonlySet<string> = new Set();
@@ -641,19 +673,27 @@ const handlers: Record<string, (input: never) => unknown> = {
       };
     }),
   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
-    subscribe<OrchestrationV2ShellStreamItem>([
-      {
-        kind: "snapshot",
-        snapshot: {
-          schemaVersion: 1,
-          snapshotSequence: sequence,
-          projects: [{ ...project, title: projectTitle }],
-          threads: threads.map(shellOf),
-          archivedThreads: [],
+    subscribe<OrchestrationV2ShellStreamItem>(
+      [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 1,
+            snapshotSequence: sequence,
+            projects: [{ ...project, title: projectTitle }],
+            threads: threads.map(currentShellOf),
+            archivedThreads: [],
+          },
         },
+        { kind: "synchronized" },
+      ],
+      (queue) => {
+        shellSubscribers.add(queue);
+        return () => {
+          shellSubscribers.delete(queue);
+        };
       },
-      { kind: "synchronized" },
-    ]),
+    ),
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly threadId: ThreadId }) => {
     const thread = threads.find((candidate) => candidate.id === input.threadId);
     if (!thread && deletedThreadIds.has(input.threadId)) {
@@ -930,6 +970,7 @@ export function installFakeEnvironment(
   } = {},
 ): Disposable {
   threads = fixtures;
+  publishedShells.clear();
   dispatchedCommands.length = 0;
   gitActionRequests.length = 0;
   deletedThreadIds = new Set(options.deletedThreadIds ?? []);
@@ -962,6 +1003,8 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
+      publishedShells.clear();
+      shellSubscribers.clear();
       deletedThreadIds = new Set();
       projectTitle = project.title;
       vcsStatusFixture = null;

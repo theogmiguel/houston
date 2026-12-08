@@ -34,15 +34,15 @@ vi.mock(import("../../state/entities"), async (original) => ({
   readEnvironmentSupportsAutoSettleOptOut: () => true,
 }));
 
-const statusCwds: string[] = [];
+const statusInputs: { cwd: string; includeRemote?: boolean }[] = [];
 vi.mock(import("../../state/vcs"), async (original) => {
   const actual = await original();
   return {
     ...actual,
     vcsEnvironment: {
       ...actual.vcsEnvironment,
-      status: ((input: { input: { cwd: string } }) => {
-        statusCwds.push(input.input.cwd);
+      status: ((input: { input: { cwd: string; includeRemote?: boolean } }) => {
+        statusInputs.push(input.input);
         return { cwd: input.input.cwd };
       }) as never,
     },
@@ -127,7 +127,14 @@ describe("ThreadCard branch", () => {
     await using screen = await render(card(thread({ worktreePath: "/worktrees/x" })));
 
     await expect.element(screen.getByText("feature/x", { exact: true })).toBeInTheDocument();
-    expect(statusCwds).toContain("/worktrees/x");
+    expect(statusInputs).toContainEqual({ cwd: "/worktrees/x", includeRemote: false });
+  });
+
+  it("asks for local status only, since the row shows only the branch name", async () => {
+    await using screen = await render(card(thread({ worktreePath: "/worktrees/local-only" })));
+
+    await expect.element(screen.getByText("feature/x", { exact: true })).toBeInTheDocument();
+    expect(statusInputs).toContainEqual({ cwd: "/worktrees/local-only", includeRemote: false });
   });
 
   it("keeps the thread's recorded branch over the checkout's current one", async () => {

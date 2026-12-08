@@ -36,25 +36,8 @@ For an installed build, use the documentation at its version tag from the
 
 ## Working on Houston
 
-Start with the [development runbook](operations/development.md) and
-[`CONTRIBUTING.md`](../CONTRIBUTING.md). The rules that bind a change, and the reasons
-behind them, are in [`AGENTS.md`](../AGENTS.md).
-
-Internals pages carry the constraints and traps the source cannot explain on its own. Most
-changes need no internals change; before adding a paragraph, ask what a contributor would
-get wrong without it.
-
-- [Architecture overview](internals/overview.md) — process model, boundaries, repository
-  map
-- [Renderer](internals/renderer.md) — shell, layout tree, terminal engine, transport,
-  watchdog
-- [Invariants](internals/invariants.md) — the rules, what enforces them, and why
-- [Glossary](internals/glossary.md) — the words that collide
-- [Testing](internals/testing.md) — where tests live, how to read a failure
-- [Style guide](internals/styleguide.md) — tokens, typography, layout, components, motion
-- [Style guard](internals/style-guard.md) — how the renderer rules and baselines work, and
-  how to lower the ratchet
-- [Continuous integration](internals/ci.md) — the gate's jobs, runners and branch rules
+Start with the [development runbook](operations/development.md). The rules that bind a change
+and that no check enforces are in [`AGENTS.md`](../AGENTS.md).
 
 ### Runbooks
 

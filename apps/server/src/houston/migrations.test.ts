@@ -13,7 +13,7 @@ import * as Migrator from "effect/sql/Migrator";
 
 import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { runHoustonMigrations } from "./migrations.ts";
+import { HOUSTON_BUILD_MIGRATION_IDS, runHoustonMigrations } from "./migrations.ts";
 
 const UPSTREAM_HEAD = Math.max(...migrationManifest.map(([id]) => id));
 const HOUSTON_TRACK: Array<readonly [number, string]> = [
@@ -107,6 +107,25 @@ const openThroughSqlite = (file: string) =>
   Layer.fresh(SqlitePersistence.layerFromPath(file)).pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+
+// Merged ids, frozen: a database records ids, so renumbering one reruns or skips its migration.
+const MERGED_HOUSTON_MIGRATION_IDS = [
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+  30, 31, 32, 33, 34, 35,
+];
+
+describe("Houston migration ids", () => {
+  it("keep every merged id and add new ones above the highest", () => {
+    assert.deepStrictEqual(
+      HOUSTON_BUILD_MIGRATION_IDS.slice(0, MERGED_HOUSTON_MIGRATION_IDS.length),
+      MERGED_HOUSTON_MIGRATION_IDS,
+    );
+    HOUSTON_BUILD_MIGRATION_IDS.forEach((id, index) => {
+      if (index > 0)
+        assert.isAbove(id, HOUSTON_BUILD_MIGRATION_IDS[index - 1]!, `id ${id} at ${index}`);
+    });
+  });
+});
 
 describe("the Houston track runs beside upstream's", () => {
   it.effect("a fresh database records the Houston migrations and upstream stays at its head", () =>

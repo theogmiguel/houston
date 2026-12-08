@@ -119,6 +119,10 @@ interface BoxThread {
   /** Completed on the first interrupt there. */
   readonly interruptedOnce: Deferred.Deferred<void>;
   readonly finished: Deferred.Deferred<void>;
+  /** While set, waiting there waits: completed once a gated wait starts, released by `releaseWait`. */
+  readonly holdWait: Ref.Ref<boolean>;
+  readonly waitStarted: Deferred.Deferred<void>;
+  readonly releaseWait: Deferred.Deferred<void>;
   /** While set, reading the thread there waits: completed once a read starts, released by `releaseRead`. */
   readonly holdRead: Ref.Ref<boolean>;
   readonly readStarted: Deferred.Deferred<void>;
@@ -156,6 +160,9 @@ const makeBoxThread = Effect.gen(function* () {
     runless: yield* Ref.make(false),
     interruptedOnce: yield* Deferred.make<void>(),
     finished: yield* Deferred.make<void>(),
+    holdWait: yield* Ref.make(false),
+    waitStarted: yield* Deferred.make<void>(),
+    releaseWait: yield* Deferred.make<void>(),
     holdRead: yield* Ref.make(false),
     readStarted: yield* Deferred.make<void>(),
     releaseRead: yield* Deferred.make<void>(),
@@ -258,6 +265,10 @@ const boxToolkitLayer = (thread: BoxThread) => {
     waitForThread: (input) =>
       Effect.gen(function* () {
         yield* Ref.update(thread.waitedFor, (seen) => [...seen, input.runId]);
+        if (yield* Ref.get(thread.holdWait)) {
+          yield* Deferred.succeed(thread.waitStarted, undefined);
+          yield* Deferred.await(thread.releaseWait);
+        }
         // A thread with no run has nothing to wait for.
         if (yield* Ref.get(thread.runless)) {
           return { threadId: input.threadId, run: null, timedOut: false };
@@ -1504,7 +1515,11 @@ it.effect("cancel ends the task here even when the link is gone", () =>
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
 
+      // Hold the follower's wait there, so it cannot report the lost link
+      // until the cancel below has ended the task here.
+      yield* Ref.set(thread.holdWait, true);
       const delegated = yield* delegateToBox(a);
+      yield* Deferred.await(thread.waitStarted);
       yield* a.links.unlink(box.environmentId);
       const cancel = yield* a.call("task_cancel", { taskId: delegated.taskId });
       expect(cancel.structuredContent).toEqual({
@@ -1514,6 +1529,38 @@ it.effect("cancel ends the task here even when the link is gone", () =>
       const task = yield* taskResult(a, delegated.taskId);
       expect(task?.status).toBe("cancelled");
       expect(task?.result).toContain("could not be stopped in Box");
+      expect(yield* Ref.get(thread.interrupted)).toBe(0);
+      yield* Deferred.succeed(thread.releaseWait, undefined);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cancel after the follower reports the lost link reports the failed task", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const delegated = yield* delegateToBox(a);
+      yield* a.links.unlink(box.environmentId);
+      // The follower's wait there ends, and reading its reply finds no link.
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const task = yield* taskResult(a, delegated.taskId);
+      expect(task?.status).toBe("failed");
+      expect(task?.result).toContain("not linked to");
+      const cancel = yield* a.call("task_cancel", { taskId: delegated.taskId });
+      expect(cancel.structuredContent).toEqual({
+        taskId: delegated.taskId,
+        status: "failed",
+      });
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

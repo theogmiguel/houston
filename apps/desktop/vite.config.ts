@@ -47,8 +47,16 @@ export default defineConfig({
       dts: false,
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
-      outputOptions: { codeSplitting: false },
+      // Code splitting is on: the existing import() boundaries (updater, D-Bus,
+      // public suffix, passkeys, platform capture) become chunks loaded on first
+      // use instead of one bundle that parses them before the window opens.
       entry: ["src/main.ts"],
+      treeshake: {
+        // The contracts barrel re-exports every schema module; without this the
+        // desktop main keeps the whole WS RPC contract for its side effects.
+        moduleSideEffects: (id: string) =>
+          !id.replaceAll("\\", "/").includes("packages/contracts/src/"),
+      },
       clean: true,
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),

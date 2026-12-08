@@ -62,6 +62,10 @@ const makePiSpawner = Effect.fnUntraced(function* (
         // Outside the valid PID range, so transport cleanup cannot signal a real process.
         pid: ChildProcessSpawner.ProcessId(999_999_999),
         exitCode: version ? Effect.succeed(ChildProcessSpawner.ExitCode(0)) : Effect.never,
+        exitStatus: Effect.map(
+          version ? Effect.succeed(ChildProcessSpawner.ExitCode(0)) : Effect.never,
+          (code) => ({ _tag: "Exited" as const, code }),
+        ),
         isRunning: Effect.succeed(!version),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),

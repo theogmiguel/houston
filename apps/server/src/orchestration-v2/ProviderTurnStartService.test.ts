@@ -4,6 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  CommandId,
   ContextHandoffId,
   ContextTransferId,
   GitCommandError,
@@ -33,6 +34,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -44,6 +46,15 @@ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
+import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as ResourceCleanupService from "./ResourceCleanupService.ts";
+import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+import * as RunFinalizationService from "./RunFinalizationService.ts";
+import * as RuntimeRequestService from "./RuntimeRequestService.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -282,6 +293,7 @@ function makeLocalCommandHarness(input: {
   readonly resumeFailure?: ProviderAdapter.ProviderAdapterV2Error;
   readonly interruptOpen?: boolean;
   readonly interruptRunBeforeOpenFailure?: boolean;
+  /** Fails the first guarded write; later ones commit. */
   readonly writeFailure?: unknown;
   readonly failReadsAfterRunning?: boolean;
   readonly duringRecoveryRead?: Effect.Effect<void>;
@@ -876,13 +888,20 @@ function makeLocalCommandHarness(input: {
           }),
         ),
   );
+  let pendingWriteFailure = "writeFailure" in input;
   const writeIfRunCurrent = vi.fn(({ events: incoming, activeAttemptId, expectedStatus }) =>
-    "writeFailure" in input
+    pendingWriteFailure
       ? Effect.fail(
           new EventSink.EventSinkWriteError({
             eventCount: incoming.length,
             cause: input.writeFailure,
           }),
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              pendingWriteFailure = false;
+            }),
+          ),
         )
       : Effect.sync(() => {
           const current = projection.runs.find((candidate) => candidate.id === runId);
@@ -1012,7 +1031,43 @@ function makeLocalCommandHarness(input: {
       ),
     ),
   );
+  // Runs the start as the outbox does, so a last attempt settles what the service could not.
+  const executeStart = (willRetry: boolean) =>
+    Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      yield* executor.execute(
+        {
+          id: "effect:start",
+          commandId: CommandId.make("command:start"),
+          threadId,
+          request: { type: "provider-turn.start", runId },
+          attemptCount: willRetry ? 1 : 5,
+        } as EffectOutbox.OrchestrationEffectV2,
+        { willRetry },
+      );
+    }).pipe(
+      Effect.provide(
+        EffectWorker.layerExecutor.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layer,
+              Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+              Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)({}),
+              Layer.mock(RunFinalizationService.RunFinalizationService)({}),
+              Layer.mock(ResourceCleanupService.ResourceCleanupService)({}),
+              Layer.mock(CheckpointRollbackService.CheckpointRollbackServiceV2)({}),
+              Layer.mock(RuntimeRequestService.RuntimeRequestServiceV2)({}),
+              Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
+              Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+              Layer.succeed(SqlClient.SqlClient, {} as SqlClient.SqlClient),
+              ServerSettings.layerTest(),
+            ),
+          ),
+        ),
+      ),
+    );
   return {
+    executeStart,
     getThreadRecords,
     getTurnStartContext,
     setProjection: (next: OrchestrationV2ThreadProjection) => {
@@ -1435,7 +1490,10 @@ effectIt.effect("retries abandoned-turn cleanup without failing the continuation
   }),
 );
 
-effectIt.effect("does not start the continuation if recording recovery fails", () =>
+effectIt.effect.each([
+  { willRetry: true, runStatus: "starting" },
+  { willRetry: false, runStatus: "failed" },
+])("does not start the continuation if recording recovery fails: %j", ({ willRetry, runStatus }) =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({
       text: "Continue",
@@ -1443,12 +1501,16 @@ effectIt.effect("does not start the continuation if recording recovery fails", (
       writeFailure: new Error("database unavailable"),
     });
 
-    const error = yield* harness.start.pipe(Effect.flip);
+    const error = yield* harness.executeStart(willRetry).pipe(Effect.flip);
 
-    expect(error._tag).toBe("ProviderTurnStartError");
-    expect(harness.projection().runs.at(-1)?.status).toBe("starting");
+    expect(error._tag).toBe("OrchestrationEffectExecutionError");
+    expect(harness.projection().runs.at(-1)?.status).toBe(runStatus);
+    // The unrecorded recovery is still owed to the next start on this conversation.
     expect(harness.projection().providerTurns[0]?.status).toBe("running");
     expect(harness.open).not.toHaveBeenCalled();
+    expect(harness.projection().turnItems.map((item) => item.type)).toEqual(
+      willRetry ? [] : ["error"],
+    );
   }),
 );
 
