@@ -78,6 +78,15 @@ export const OPEN_MODEL_ACCESS_RELEASE = [1, 5, 1] as const;
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
 const PROMPT_STEERING_RELEASE = [1, 5, 0] as const;
 
+// `agy acp` 1.5.22 accepts HTTP MCP servers although it advertises no mcpCapabilities; older
+// runtimes are not known to, and one rejected entry fails the whole session.
+const UNADVERTISED_HTTP_MCP_RELEASE = [1, 5, 22] as const;
+
+export const antigravityAcceptsHttpMcp = (initializeResult: EffectAcpSchema.InitializeResponse) => {
+  const parsed = parseAntigravityVersion(initializeResult.agentInfo?.version);
+  return parsed !== undefined && compareVersions(parsed, UNADVERTISED_HTTP_MCP_RELEASE) >= 0;
+};
+
 export const antigravitySteersWithPrompt = (
   initializeResult: EffectAcpSchema.InitializeResponse,
 ) => {
@@ -125,6 +134,7 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       authenticateEagerly: true,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
+      acceptsUnadvertisedHttpMcp: antigravityAcceptsHttpMcp,
       clientInfo: { name: "houston", title: "Houston", version: packageJson.version },
       sessionMeta: (initializeResult) =>
         antigravitySessionMeta(initializeResult, input.sessionSystemPromptAppend),
