@@ -14,6 +14,7 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronDownIcon, ChevronRightIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
+import { LiveToolShineCopy, liveToolShineClassName } from "../ui/live-tool-shine";
 import {
   NESTED_WORK_TYPE_CLASS,
   RESTART_NOTE_WORKING_CLS,
@@ -517,8 +518,6 @@ export function LiveActivityContent({
   const t = useT();
   const showTrailingFailureMark =
     failed && iconName !== undefined && !toolIconAcceptsTint(toolIcon);
-  // A plain label repeats as the compositor's bright copy; a rich one (a link, markdown)
-  // keeps the clipped-gradient sweep, which cannot be copied without copying its controls.
   const shineText = active && typeof label === "string" ? label : null;
 
   return (
@@ -551,20 +550,11 @@ export function LiveActivityContent({
           className={cn(
             "block truncate",
             highlighted && "text-foreground",
-            active && (shineText === null ? "live-tool-shine-paint" : "live-tool-shine"),
+            active && liveToolShineClassName(shineText),
           )}
         >
           {label}
-          {shineText === null ? null : (
-            <span
-              aria-hidden="true"
-              className="live-tool-shine-sweep pointer-events-none select-none"
-            >
-              <span className="live-tool-shine-counter block">
-                <span className="live-tool-shine-copy block truncate">{shineText}</span>
-              </span>
-            </span>
-          )}
+          {shineText === null ? null : <LiveToolShineCopy text={shineText} />}
         </span>
       }
       trailing={

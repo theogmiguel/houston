@@ -776,6 +776,8 @@ body {
   /* Band-width overhang on each side, so the band enters and leaves beyond the label. */
   position: absolute;
   inset-block: 0;
+  pointer-events: none;
+  user-select: none;
   left: calc(-1 * var(--live-tool-shine-width));
   width: calc(100% + var(--live-tool-shine-width) * 2);
   -webkit-mask-image: linear-gradient(to right, transparent, black, transparent);
@@ -802,6 +804,7 @@ body {
 }
 
 @utility live-tool-shine-counter {
+  display: block;
   width: 100%;
   animation: live-tool-shine-counter 2.2s steps(30) infinite;
   animation-play-state: var(--visible-animation-state, paused);
@@ -820,6 +823,10 @@ body {
 
 /* The copy holds the same box as the base label, one band in from the sweep's left edge. */
 @utility live-tool-shine-copy {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin-inline: var(--live-tool-shine-width);
   color: var(--contrast-foreground);
 }
