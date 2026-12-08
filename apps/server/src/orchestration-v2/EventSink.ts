@@ -302,9 +302,16 @@ const layerBase: Layer.Layer<
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
+    // restoreTransaction re-applies an enclosing mask's restore to the transaction body:
+    // commitThenPublish runs under its own mask, so the body's restore below would
+    // otherwise restore to that mask's uninterruptible region and cancellation could
+    // never interrupt a writer paused inside its transaction.
+    type RestoreEffect = <B, E2, R2>(effect: Effect.Effect<B, E2, R2>) => Effect.Effect<B, E2, R2>;
+    const identityRestore: RestoreEffect = (effect) => effect;
     const commitThenPublishDirect = <A, E, R>(
       transaction: Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
+      restoreTransaction: RestoreEffect = identityRestore,
     ) =>
       Effect.uninterruptibleMask((restore) => {
         let holdsLane = false;
@@ -319,19 +326,23 @@ const layerBase: Layer.Layer<
         // Cancellation may roll back the transaction's work. Once it commits,
         // every subscriber must hear about it before this writer can exit.
         // Otherwise a failed child run can leave its parent's task running.
-        return sql.withTransaction(Effect.tap(restore(transaction), () => takeLane)).pipe(
-          Effect.tap(publish),
-          Effect.ensuring(Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void))),
-          // A rolled-back transaction may have cached an ordinal for a position row that
-          // never committed; drop the cache before any retry re-allocates.
-          Effect.onError(() => turnItemPositions.invalidate()),
-        );
+        return sql
+          .withTransaction(Effect.tap(restore(restoreTransaction(transaction)), () => takeLane))
+          .pipe(
+            Effect.tap(publish),
+            Effect.ensuring(
+              Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
+            ),
+            // A rolled-back transaction may have cached an ordinal for a position row that
+            // never committed; drop the cache before any retry re-allocates.
+            Effect.onError(() => turnItemPositions.invalidate()),
+          );
       });
 
-    // Group commit: writes that arrive while a batch commits share the next batch's single
-    // transaction. Nothing waits on a timer — a batch is whatever is already queued when the
-    // worker frees up — and no caller completes (and nothing is fanned out) before its batch
-    // commits, so a crash after fan-out still loses nothing.
+    // Group commit: writes arriving while a batch commits share its transaction; nothing
+    // waits on a timer and fan-out follows commit, so a crash loses nothing fanned out.
+    // A lone writer claims the slot and commits inline on its own fiber; writers arriving
+    // while the slot is held queue, and the worker waits out an inline leader to batch them.
     interface QueuedCommit {
       // Bodies run with every service captured by closure; the context is supplied by the
       // worker (merged with the caller's), so no requirements are declared here.
@@ -358,6 +369,61 @@ const layerBase: Layer.Layer<
       Effect.sync(() => {
         pendingCommits.delete(item);
       }).pipe(Effect.andThen(Deferred.done(item.deferred, exit)));
+
+    // The commit slot serializes the inline leader against worker batches. It is only ever
+    // read or written inside single synchronous steps, so claims need no lock: a claim is the
+    // check and the assignment in one Effect.sync. "workerPending" means the slot is reserved
+    // for queued writes (the worker claims it next); later writers queue behind them.
+    type CommitSlot = "free" | "inline" | "workerPending" | "worker";
+    let commitSlot: CommitSlot = "free";
+    let commitSlotReleased: Deferred.Deferred<void> | undefined;
+    let commitWorkerShutdown = false;
+    // Offers not yet taken by the worker; lets a release reserve the slot for queued writes.
+    let queuedCommitCount = 0;
+    const releaseCommitSlot = (released: Deferred.Deferred<void>) =>
+      Effect.sync(() => {
+        if (commitSlotReleased === released) {
+          commitSlotReleased = undefined;
+          commitSlot = queuedCommitCount > 0 ? "workerPending" : "free";
+        }
+        Deferred.doneUnsafe(released, Effect.void);
+      });
+    type InlineClaim =
+      | { readonly kind: "claimed"; readonly released: Deferred.Deferred<void> }
+      | { readonly kind: "busy" }
+      | { readonly kind: "shutdown" };
+    const tryClaimInlineCommitSlot = (): InlineClaim => {
+      if (commitWorkerShutdown) return { kind: "shutdown" };
+      if (commitSlot !== "free") return { kind: "busy" };
+      const released = Deferred.makeUnsafe<void>();
+      commitSlot = "inline";
+      commitSlotReleased = released;
+      return { kind: "claimed", released };
+    };
+    // The worker claims the slot for its batch, waiting out an inline leader first. The wait
+    // is uninterruptible, like the batch that follows: on scope close the worker still drains
+    // writes queued behind the leader before it exits and shuts the queue down.
+    const claimWorkerCommitSlot: Effect.Effect<Deferred.Deferred<void>> = Effect.gen(function* () {
+      for (;;) {
+        const step = yield* Effect.sync(
+          ():
+            | { readonly claimed: Deferred.Deferred<void> }
+            | { readonly waiting: Deferred.Deferred<void> | undefined } => {
+            if (commitSlot === "inline") return { waiting: commitSlotReleased };
+            const released = Deferred.makeUnsafe<void>();
+            commitSlot = "worker";
+            commitSlotReleased = released;
+            return { claimed: released };
+          },
+        );
+        if ("claimed" in step) return step.claimed;
+        if (step.waiting === undefined) {
+          yield* Effect.yieldNow;
+        } else {
+          yield* Effect.uninterruptible(Deferred.await(step.waiting));
+        }
+      }
+    });
 
     // The caller's services win over the worker's current context, except the keys stripped
     // at capture (transaction connection, scope, parent span, reactivity deferral,
@@ -486,6 +552,9 @@ const layerBase: Layer.Layer<
 
     // Shuts the queue down and fails every write still pending with the shutdown cause.
     const shutdownCommitQueue = Effect.gen(function* () {
+      // Set synchronously first: a writer arriving after this point must not claim the inline
+      // slot (the direct path would succeed on a sink whose worker is gone).
+      commitWorkerShutdown = true;
       yield* Queue.shutdown(commitQueue);
       const stranded = [...pendingCommits];
       pendingCommits.clear();
@@ -498,14 +567,20 @@ const layerBase: Layer.Layer<
       Effect.gen(function* () {
         for (;;) {
           const first = yield* Queue.take(commitQueue);
-          // Snapshot whatever else is already queued; Queue.takeAll would wait for one more.
+          queuedCommitCount -= 1;
+          // Claim the slot (waiting out an inline leader), then snapshot whatever else is
+          // already queued; Queue.takeAll would wait for one more.
+          const released = yield* claimWorkerCommitSlot;
           const rest: Array<QueuedCommit> = [];
           let next = yield* Queue.poll(commitQueue);
           while (Option.isSome(next)) {
             rest.push(next.value);
+            queuedCommitCount -= 1;
             next = yield* Queue.poll(commitQueue);
           }
-          yield* Effect.uninterruptible(runCommitBatch([first, ...rest]));
+          yield* Effect.uninterruptible(runCommitBatch([first, ...rest])).pipe(
+            Effect.ensuring(releaseCommitSlot(released)),
+          );
         }
       }),
       TurnItemPositionStore.InCommitWorker,
@@ -539,7 +614,22 @@ const layerBase: Layer.Layer<
             (yield* TurnItemPositionStore.InCommitWorker) ||
             Option.isSome(yield* Effect.serviceOption(sql.transactionService))
           ) {
-            return yield* commitThenPublishDirect(transaction, publish);
+            return yield* commitThenPublishDirect(transaction, publish, restore);
+          }
+          // No commit in flight: stay on this fiber instead of handing off to the worker.
+          // Marked InCommitWorker because the sink owns this transaction (and invalidates the
+          // position cache if it rolls back), exactly as on the worker fiber; a caller's own
+          // transaction above stays unmarked, so its allocations bypass the cache.
+          const inlineClaim = yield* Effect.sync(tryClaimInlineCommitSlot);
+          if (inlineClaim.kind === "shutdown") {
+            return yield* Effect.fail(commitWorkerShutdownCause);
+          }
+          if (inlineClaim.kind === "claimed") {
+            return yield* Effect.provideService(
+              commitThenPublishDirect(transaction, publish, restore),
+              TurnItemPositionStore.InCommitWorker,
+              true,
+            ).pipe(Effect.ensuring(releaseCommitSlot(inlineClaim.released)));
           }
           const deferred = yield* Deferred.make<A, E>();
           const cancelledSignal = yield* Deferred.make<void>();
@@ -565,12 +655,14 @@ const layerBase: Layer.Layer<
           };
           yield* Effect.sync(() => {
             pendingCommits.add(item);
+            queuedCommitCount += 1;
           });
           const offered = yield* Queue.offer(commitQueue, item);
           if (!offered) {
             // The queue is shut down because the commit worker exited; fail fast with
             // the shutdown cause rather than awaiting a deferred nobody completes.
             pendingCommits.delete(item);
+            queuedCommitCount -= 1;
             return yield* Effect.fail(commitWorkerShutdownCause);
           }
           // onExit marks the item cancelled and fires its interrupt signal; onInterrupt

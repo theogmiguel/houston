@@ -37,9 +37,9 @@ export class TurnItemPositionStoreV2 extends Context.Service<
   TurnItemPositionStoreV2Shape
 >()("@houston-app/cli/orchestration-v2/TurnItemPositionStore/TurnItemPositionStoreV2") {}
 
-// True only on the event sink's group-commit worker fiber, whose transaction the sink
-// observes (and invalidates this cache on rollback). A caller's own transaction sets
-// neither this nor any rollback hook here, so allocations inside one must bypass the cache.
+// True only inside a sink-owned commit transaction (worker batch or inline leader),
+// whose rollback the sink observes. A caller's own transaction sets no rollback hook,
+// so allocations inside one must bypass the position cache.
 export const InCommitWorker = Context.Reference<boolean>(
   "@houston-app/cli/orchestration-v2/EventSink/InCommitWorker",
   { defaultValue: () => false },
@@ -68,10 +68,9 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
       Effect.fnUntraced(
         function* ({ threadId, turnItemId, runId, runOrdinal: suppliedRunOrdinal }) {
           const cacheKey = `${threadId}\u0000${turnItemId}`;
-          // Inside a caller's transaction the cache cannot observe that transaction's
-          // rollback, so an ordinal allocated (or merely served) there may outlive its
-          // row. Bypass both reads and writes; the worker's own transaction is exempt
-          // because the sink invalidates this cache when that transaction rolls back.
+          // Inside a caller's transaction the cache cannot observe its rollback, so an
+          // ordinal there may outlive its row: bypass reads and writes. Sink-owned
+          // commits are exempt because the sink invalidates this cache on their rollback.
           const bypassCache =
             Option.isSome(yield* Effect.serviceOption(sql.transactionService)) &&
             !(yield* InCommitWorker);

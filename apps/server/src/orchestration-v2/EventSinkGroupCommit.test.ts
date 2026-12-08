@@ -606,4 +606,75 @@ describe("EventSink group commit", () => {
       yield* writers.pipe(Effect.provide(sinkLayer));
     }).pipe(Effect.provide(layerStores)),
   );
+
+  it.effect("followers behind an inline leader batch together and publish after it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const events = yield* EventStore.EventStoreV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      let txCount = 0;
+      const countingWithTransaction: typeof sql.withTransaction = (effect) =>
+        Effect.sync(() => {
+          txCount += 1;
+        }).pipe(Effect.andThen(sql.withTransaction(effect)));
+      const countingSql = new Proxy(sql, {
+        get: (target, key, receiver) =>
+          key === "withTransaction" ? countingWithTransaction : Reflect.get(target, key, receiver),
+      });
+      const entered = yield* Deferred.make<void>();
+      const latch = yield* Deferred.make<void>();
+      const sinkLayer = sinkLayerWithSql(
+        blockingSql(countingSql as SqlClient.SqlClient, entered, latch),
+        events,
+        projections,
+      );
+
+      const writers = Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread:inline-leader");
+        const itemId = TurnItemId.make("turn-item:inline-leader");
+        const subscriber = yield* sink
+          .stream({})
+          .pipe(Stream.take(3), Stream.runCollect, Effect.forkChild);
+        // The first writer is the inline leader; its transaction is latched before it begins.
+        const leader = yield* sink
+          .write({ events: [delta(now, threadId, itemId, "d", 1)] })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(entered);
+        const follower1 = yield* sink
+          .write({ events: [delta(now, threadId, itemId, "d", 2)] })
+          .pipe(Effect.forkChild);
+        const follower2 = yield* sink
+          .write({ events: [delta(now, threadId, itemId, "d", 3)] })
+          .pipe(Effect.forkChild);
+        yield* letForkedWritersRun;
+        assert(
+          follower1.pollUnsafe() === undefined && follower2.pollUnsafe() === undefined,
+          "followers must wait behind the latched leader, not commit around it",
+        );
+        yield* Deferred.succeed(latch, undefined);
+
+        for (const [name, fiber] of [
+          ["leader", leader],
+          ["follower 1", follower1],
+          ["follower 2", follower2],
+        ] as const) {
+          assert(Exit.isSuccess(yield* Fiber.await(fiber)), `${name} must commit`);
+        }
+        const published = Array.from(yield* Fiber.join(subscriber));
+        assert.deepStrictEqual(
+          published.map((stored) => stored.event.id),
+          [1, 2, 3].map((index) => EventId.make(`event:${threadId}:d:${index}`)),
+          "fan-out must keep the leader ahead of its batched followers",
+        );
+      });
+      yield* writers.pipe(Effect.provide(sinkLayer));
+      assert.strictEqual(
+        txCount,
+        2,
+        "the leader commits alone; both followers share one batch transaction",
+      );
+    }).pipe(Effect.provide(layerStores)),
+  );
 });
