@@ -24,7 +24,10 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
-import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
+import type {
+  AppendedAgentEvent,
+  UnsequencedProjectEvent,
+} from "../persistence/OrchestrationEventStore.ts";
 import { projectDomainEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
@@ -389,12 +392,20 @@ const layerBase: Layer.Layer<
       );
     };
 
+    const toStoredEvents = (appended: ReadonlyArray<AppendedAgentEvent>) =>
+      appended.map((entry) => entry.stored);
+
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-      Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
-        yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
-          concurrency: 1,
-        });
+      Effect.fnUntraced(function* (appended: ReadonlyArray<AppendedAgentEvent>) {
+        const storedEvents = appended.map((entry) => entry.stored);
+        yield* Effect.forEach(
+          appended,
+          (entry) => projectionStore.applyWithEncodedPayload(entry.stored.event, entry.payloadJson),
+          {
+            concurrency: 1,
+          },
+        );
         const sequence = storedEvents.at(-1)?.sequence;
         if (sequence !== undefined) {
           const now = DateTime.formatIso(yield* DateTime.now);
@@ -492,10 +503,10 @@ const layerBase: Layer.Layer<
             if (input.effects.length > 0) {
               yield* effectOutbox.notifyAvailable(input.effects.length);
             }
-            yield* publishStoredEvents(committed, outcomes);
+            yield* publishStoredEvents(toStoredEvents(committed), outcomes);
           }),
       );
-      return committed;
+      return toStoredEvents(committed);
     });
 
     const writeIfRunCurrentEffect = Effect.fn("orchestrationV2.EventSink.writeIfRunCurrent")(
@@ -544,7 +555,11 @@ const layerBase: Layer.Layer<
             });
             const outcomes = yield* applyStoredEvents(storedEvents);
             yield* effectOutbox.enqueue(input.effects ?? []);
-            return { committed: true as const, storedEvents, outcomes };
+            return {
+              committed: true as const,
+              storedEvents: toStoredEvents(storedEvents),
+              outcomes,
+            };
           }),
           (result) =>
             Effect.gen(function* () {
@@ -608,7 +623,7 @@ const layerBase: Layer.Layer<
             events: normalized,
           });
           const outcomes = yield* applyStoredEvents(storedEvents);
-          return { committed: true as const, storedEvents, outcomes };
+          return { committed: true as const, storedEvents: toStoredEvents(storedEvents), outcomes };
         }),
         (result) =>
           result.committed
@@ -644,7 +659,7 @@ const layerBase: Layer.Layer<
           const normalized = yield* normalizeEvents(input.events);
           const storedEvents = yield* eventStore.append({ events: normalized });
           const outcomes = yield* applyStoredEvents(storedEvents);
-          return { committed: true as const, storedEvents, outcomes };
+          return { committed: true as const, storedEvents: toStoredEvents(storedEvents), outcomes };
         }),
         (result) =>
           result.committed
@@ -700,7 +715,7 @@ const layerBase: Layer.Layer<
           });
           // A Stop that changes nothing can still queue the stop of its delegated tasks.
           const sequence =
-            storedEvents.at(-1)?.sequence ??
+            storedEvents.at(-1)?.stored.sequence ??
             (input.effects.length === 0
               ? undefined
               : yield* eventStore.latestSequence({ threadId: input.threadId }));
@@ -728,7 +743,13 @@ const layerBase: Layer.Layer<
                   threadId: input.threadId,
                   ...input.cancelUnsettledEffects,
                 });
-          return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
+          return {
+            receipt,
+            storedEvents: toStoredEvents(storedEvents),
+            outcomes,
+            committed: true as const,
+            cancelledEffectIds,
+          };
         }),
         (result) =>
           Effect.gen(function* () {
