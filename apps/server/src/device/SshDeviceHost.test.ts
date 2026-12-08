@@ -93,6 +93,10 @@ it.effect("preserves installed status after probes and cleans failed agent activ
           exitCode: forwarding
             ? Effect.never
             : Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+          exitStatus: Effect.map(
+            forwarding ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+            (code) => ({ _tag: "Exited" as const, code }),
+          ),
           isRunning: Effect.succeed(forwarding),
           kill: () => Effect.void,
           stdin: Sink.drain,
@@ -239,6 +243,10 @@ it.effect("lists Android devices without probing the host again once it reports 
           stderr: Stream.empty,
           all: Stream.empty,
           exitCode: forwarding ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.map(
+            forwarding ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            (code) => ({ _tag: "Exited" as const, code }),
+          ),
           isRunning: Effect.succeed(forwarding),
           kill: () => Effect.void,
           stdin: Sink.drain,
@@ -396,6 +404,14 @@ it.effect.each([
               ChildProcessSpawner.ExitCode(
                 shellCheck ? 0 : platformCheck ? (nodePlatform === null ? 1 : 0) : exitCode,
               ),
+            ),
+            exitStatus: Effect.map(
+              Effect.succeed(
+                ChildProcessSpawner.ExitCode(
+                  shellCheck ? 0 : platformCheck ? (nodePlatform === null ? 1 : 0) : exitCode,
+                ),
+              ),
+              (code) => ({ _tag: "Exited" as const, code }),
             ),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,

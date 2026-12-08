@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   scopes: new Map<string, Set<string>>(),
   requests: [] as { action: string; environmentId: string | null }[],
+  statusInputs: [] as { cwd?: string; includeRemote?: boolean }[],
 }));
 
 vi.mock("react", () => ({ useCallback: (callback: unknown) => callback }));
@@ -41,7 +42,14 @@ vi.mock("./use-atom-command", () => ({
     },
 }));
 vi.mock("./vcs", () => ({
-  vcsEnvironment: { init: { action: "init" }, pull: { action: "pull" }, status: () => "status" },
+  vcsEnvironment: {
+    init: { action: "init" },
+    pull: { action: "pull" },
+    status: (input: { input: { cwd?: string; includeRemote?: boolean } }) => {
+      state.statusInputs.push(input.input);
+      return "status";
+    },
+  },
   vcsActionManager: {
     stateAtom: () => "state",
     resetError: () => {},
@@ -129,6 +137,20 @@ beforeEach(() => {
     [secondary, new Set<string>()],
   ]);
   state.requests = [];
+  state.statusInputs = [];
+});
+
+describe("source control action status subscriptions", () => {
+  it("reads local status only, because the actions use only its refresh handle", () => {
+    useVcsPullAction(scope);
+    useGitStackedAction(scope);
+    useSourceControlPublishRepositoryAction(scope);
+    expect(state.statusInputs).toEqual([
+      { cwd: "/repo", includeRemote: false },
+      { cwd: "/repo", includeRemote: false },
+      { cwd: "/repo", includeRemote: false },
+    ]);
+  });
 });
 
 describe("source control callback grants", () => {
