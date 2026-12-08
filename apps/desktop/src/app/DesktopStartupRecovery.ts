@@ -167,6 +167,9 @@ export const listen: Effect.Effect<
   const failureRef = yield* Ref.make(Option.none<BackendStartupFailure>());
   const renderedHtmlRef = yield* Ref.make("");
   const checkedRef = yield* Ref.make(false);
+  // A main window can exist before the app ever opened (the launch creates it early
+  // to load the renderer). Only a backend that was ready once means the app opened.
+  const everReadyRef = yield* Ref.make(false);
   const { latest, changes: updateChanges } = yield* updates.subscribe;
   const updateStateRef = yield* Ref.make(latest);
 
@@ -231,7 +234,9 @@ export const listen: Effect.Effect<
     function* () {
       if (yield* Ref.get(quitting)) return;
       // A backend that crashes after the app opened is reported by the app itself.
-      if (Option.isSome(yield* electronWindow.main)) return;
+      // Before the first ready the early main window is still hidden, so the
+      // recovery window must show even though it exists.
+      if (yield* Ref.get(everReadyRef)) return;
       const existing = yield* Ref.get(windowRef);
       if (Option.isSome(existing) && !existing.value.isDestroyed()) {
         yield* electronWindow.reveal(existing.value);
@@ -303,6 +308,7 @@ export const listen: Effect.Effect<
     Stream.runForEach(
       Effect.fn("desktop.startupRecovery.onStartupChange")(function* (startup) {
         if (startup._tag === "Ready") {
+          yield* Ref.set(everReadyRef, true);
           yield* Ref.set(failureRef, Option.none());
           yield* close;
           yield* rememberStartedVersion;
