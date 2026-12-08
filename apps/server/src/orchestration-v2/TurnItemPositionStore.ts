@@ -27,6 +27,8 @@ export interface TurnItemPositionStoreV2Shape {
     item: OrchestrationV2TurnItem,
     runOrdinal?: number,
   ) => Effect.Effect<OrchestrationV2TurnItem, TurnItemPositionStoreError>;
+  /** Drop cached ordinals after the caller's transaction rolled back; see the layer. */
+  readonly invalidate: () => Effect.Effect<void>;
 }
 
 export class TurnItemPositionStoreV2 extends Context.Service<
@@ -38,18 +40,37 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
   TurnItemPositionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // An item's ordinal never changes once allocated, so repeat deltas skip the lookup.
+    // Bounded (oldest-first eviction) so a long-lived server does not grow it without limit.
+    // A cached ordinal is only as durable as the allocation that produced it: callers that
+    // allocate inside a transaction must call `invalidate` when that transaction rolls back.
+    const MAX_CACHED_POSITIONS = 8192;
+    const cachedOrdinals = new Map<string, number>();
+    const remember = (key: string, ordinal: number) => {
+      if (!cachedOrdinals.has(key) && cachedOrdinals.size >= MAX_CACHED_POSITIONS) {
+        const oldest = cachedOrdinals.keys().next().value;
+        if (oldest !== undefined) cachedOrdinals.delete(oldest);
+      }
+      cachedOrdinals.set(key, ordinal);
+    };
 
     const allocate: TurnItemPositionStoreV2Shape["allocate"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
         function* ({ threadId, turnItemId, runId, runOrdinal: suppliedRunOrdinal }) {
+          const cacheKey = `${threadId}\u0000${turnItemId}`;
+          const cached = cachedOrdinals.get(cacheKey);
+          if (cached !== undefined) return cached;
           const existing = yield* sql<{ readonly ordinal: number }>`
           SELECT ordinal
           FROM orchestration_v2_turn_item_positions
           WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}
           LIMIT 1
         `;
-          if (existing[0] !== undefined) return existing[0].ordinal;
+          if (existing[0] !== undefined) {
+            remember(cacheKey, existing[0].ordinal);
+            return existing[0].ordinal;
+          }
 
           const runRows =
             runId === null
@@ -89,6 +110,7 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
               cause: "Position allocation returned no row.",
             });
           }
+          remember(cacheKey, ordinal);
           return ordinal;
         },
         (effect, { threadId, turnItemId }) =>
@@ -103,6 +125,9 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
 
     return TurnItemPositionStoreV2.of({
       allocate,
+      invalidate: Effect.fn("TurnItemPositionStoreV2.invalidate")(function* () {
+        cachedOrdinals.clear();
+      }),
       // Per-event normalization shares the enclosing orchestration span.
       normalize: Effect.fnUntraced(function* (item, runOrdinal) {
         return yield* allocate({
