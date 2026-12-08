@@ -21,6 +21,8 @@ import {
   LINUX_DEB_DEPENDS,
   asarEntryPath,
   missingPackagedResources,
+  PACKAGED_RESOURCE_REQUIREMENTS,
+  verifyPackagedOutput,
   stageWindowsServerSidecar,
   resolveDesktopTargets,
   resolveExtraResources,
@@ -447,6 +449,87 @@ NodeTest.test("the Windows resources check the server in server.asar, not app.as
   NodeAssert.equal(linux.missing.includes("server.asar/apps/server/dist/bin.mjs"), false);
 });
 
+const BUILT_BUNDLES = [
+  "main.cjs",
+  "Schema-B1OZltS-.cjs",
+  "main-AbC123xyz.cjs",
+  "snapShot/RegionSnapShotWorker.cjs",
+];
+
+function writeFiles(root, paths) {
+  for (const path of paths) {
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, path)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, path), "");
+  }
+}
+
+/** A packaged output tree as electron-builder lays it out, carrying `bundles`. */
+async function writePackagedOutput(root, platform, bundles) {
+  const unpacked = {
+    linux: "linux-unpacked/resources",
+    win: "win-unpacked/resources",
+    mac: "mac/Houston.app/Contents/Resources",
+  }[platform];
+  const resources = NodePath.join(root, "out", unpacked);
+  const requirements = PACKAGED_RESOURCE_REQUIREMENTS.filter(
+    (entry) => entry.platforms === undefined || entry.platforms.includes(platform),
+  );
+  const sources = (area) =>
+    requirements
+      .filter((entry) => entry.area === area)
+      .map((entry) =>
+        platform === "win" && entry.executable ? `${entry.source}.exe` : entry.source,
+      );
+  writeFiles(resources, [...sources("resources"), "app-update.yml"]);
+
+  const app = platform === "win" ? NodePath.join(root, "app") : NodePath.join(resources, "app");
+  writeFiles(app, [
+    ...sources("app").filter((path) => !path.endsWith("main.cjs")),
+    ...bundles.map((bundle) => `apps/desktop/dist-electron/${bundle}`),
+  ]);
+  if (platform === "win") {
+    const asar = NodeModule.createRequire(import.meta.url)("@electron/asar");
+    const server = NodePath.join(root, "server");
+    writeFiles(server, sources("server"));
+    await asar.createPackage(app, NodePath.join(resources, "app.asar"));
+    await asar.createPackage(server, NodePath.join(resources, "server.asar"));
+  }
+}
+
+NodeTest.test("a package that drops a split main-process chunk fails verification", async () => {
+  for (const platform of ["linux", "win", "mac"]) {
+    for (const dropped of [undefined, ...BUILT_BUNDLES.slice(1)]) {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-packaged-"));
+      try {
+        const buildDir = NodePath.join(root, "dist-electron");
+        writeFiles(buildDir, [...BUILT_BUNDLES, "main.cjs.map"]);
+        await writePackagedOutput(
+          root,
+          platform,
+          BUILT_BUNDLES.filter((bundle) => bundle !== dropped),
+        );
+        const options = {
+          platform,
+          arch: "x64",
+          target: platform === "linux" ? "AppImage" : "nsis",
+          outputDir: NodePath.join(root, "out"),
+        };
+        if (dropped === undefined) {
+          verifyPackagedOutput(options, buildDir);
+        } else {
+          NodeAssert.throws(
+            () => verifyPackagedOutput(options, buildDir),
+            (error) => error.message.endsWith(`: apps/desktop/dist-electron/${dropped}.`),
+            `${platform}: ${dropped}`,
+          );
+        }
+      } finally {
+        NodeFS.rmSync(root, { recursive: true });
+      }
+    }
+  }
+});
+
 NodeTest.test("a macOS build drops node-pty's Windows and Linux binaries", () => {
   const globs = resolveMacFileExclusions("arm64").map((glob) => glob.slice(1));
   for (const file of [
@@ -487,6 +570,8 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/LICENSE.txt",
       "node_modules/undici/index.js",
       "apps/desktop/dist-electron/main.cjs",
+      "apps/desktop/dist-electron/main-AbC123xyz.cjs",
+      "apps/desktop/dist-electron/Schema-B1OZltS-.cjs",
     ]) {
       NodeAssert.equal(isExcludedPath(file, globs), false, `${platform}: ${file}`);
     }
