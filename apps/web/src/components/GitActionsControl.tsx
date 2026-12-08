@@ -108,6 +108,7 @@ import { BranchesWorktreesDialog } from "./ui/branches-worktrees-dialog";
 import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state/vcs";
 import { useLayoutPane } from "~/layout/layoutPaneContext";
 import { useRetainedValue } from "./Sidebar.logic";
+import { useVcsStatusRefreshOnPaneVisible } from "~/hooks/useVcsStatusRefreshOnPaneVisible";
 import { randomUUID } from "~/lib/utils";
 import { resolvePathLinkTarget } from "@houston-app/shared/fileLinks";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -1154,6 +1155,9 @@ export default function GitActionsControl({
   const refreshVcsStatus = useAtomCommand(vcsEnvironment.refreshStatus, {
     reportFailure: false,
   });
+  // Resubscribing remote is served the cached remote part; re-read it on show so
+  // ahead/behind, upstream and the push/pull enabled state are never stale.
+  useVcsStatusRefreshOnPaneVisible(paneVisible, activeEnvironmentId, gitCwd);
   const gitStatus = useRetainedValue(
     activeEnvironmentId !== null && gitCwd !== null ? `${activeEnvironmentId}:${gitCwd}` : null,
     liveGitStatusQuery.data,

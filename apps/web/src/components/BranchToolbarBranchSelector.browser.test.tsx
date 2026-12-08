@@ -96,17 +96,20 @@ vi.mock(import("./ThreadStatusIndicators"), async (original) => ({
 
 import "~/index.css";
 import { render } from "../../test/render";
+import { LONE_PANE, LayoutPaneContext } from "~/layout/layoutPaneContext";
 import { BranchToolbarBranchSelector } from "./BranchToolbarBranchSelector";
 
-function view() {
+function view(paneVisible = true) {
   return (
-    <BranchToolbarBranchSelector
-      environmentId={EnvironmentId.make("environment-local")}
-      threadId={ThreadId.make("thread-1")}
-      envLocked
-      startFromOrigin={false}
-      onStartFromOriginChange={() => {}}
-    />
+    <LayoutPaneContext.Provider value={{ ...LONE_PANE, visible: paneVisible }}>
+      <BranchToolbarBranchSelector
+        environmentId={EnvironmentId.make("environment-local")}
+        threadId={ThreadId.make("thread-1")}
+        envLocked
+        startFromOrigin={false}
+        onStartFromOriginChange={() => {}}
+      />
+    </LayoutPaneContext.Provider>
   );
 }
 
@@ -126,6 +129,18 @@ describe("BranchToolbarBranchSelector", () => {
     // The DOM click of a disabled button is a no-op; a pointer click would wait for it to enable.
     (trigger.element() as HTMLElement).click();
     await expect.element(page.getByPlaceholder("Search refs...")).not.toBeInTheDocument();
+  });
+
+  it("refreshes remote status when a kept pane becomes visible again", async () => {
+    mocks.runtimeStatus = "idle";
+    mocks.calls = [];
+    await using screen = await render(view(false));
+    expect(mocks.calls.filter((label) => label.endsWith("refresh-status"))).toEqual([]);
+
+    // The PR badge is served the cached remote part on resubscribe; showing the pane
+    // must re-read remotely instead of waiting for the poller's first tick.
+    await screen.rerender(view(true));
+    expect(mocks.calls.filter((label) => label.endsWith("refresh-status"))).toHaveLength(1);
   });
 
   it("never stops the provider session when choosing a branch", async () => {

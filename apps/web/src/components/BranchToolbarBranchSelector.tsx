@@ -42,6 +42,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { vcsEnvironment } from "../state/vcs";
 import { useLayoutPane } from "~/layout/layoutPaneContext";
 import { useRetainedValue } from "./Sidebar.logic";
+import { useVcsStatusRefreshOnPaneVisible } from "~/hooks/useVcsStatusRefreshOnPaneVisible";
 import { useWorktreeRepositories } from "../state/worktreeRepositories";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
@@ -259,6 +260,9 @@ export function BranchToolbarBranchSelector({
       liveBranchStatusQuery.data,
     ),
   };
+  // Resubscribing remote is served the cached remote part; re-read it on show so the
+  // PR badge is never stale.
+  useVcsStatusRefreshOnPaneVisible(paneVisible, environmentId, branchCwd);
   const trimmedBranchQuery = branchQuery.trim();
   const branchRefState = usePaginatedBranches({
     environmentId,
