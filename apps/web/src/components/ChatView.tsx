@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import { registerChatTabActions } from "../layout/chatTabActions";
+import { useLayoutPane } from "../layout/layoutPaneContext";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
@@ -295,7 +296,7 @@ import {
   type ExternalTerminalCommandActions,
 } from "./chat/ChatComposer";
 import { useThreadActions } from "../hooks/useThreadActions";
-import { resolveThreadStatusPill } from "./Sidebar.logic";
+import { resolveThreadStatusPill, useRetainedValue } from "./Sidebar.logic";
 import { DraftHeroHeadline, DraftHeroProjectContext } from "./chat/DraftHeroHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
@@ -388,6 +389,7 @@ import {
   shouldRefocusComposerOnWindowFocus,
 } from "./ChatView.logic";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useVcsStatusRefreshOnPaneVisible } from "~/hooks/useVcsStatusRefreshOnPaneVisible";
 import { useComposerHandleContext } from "../composerHandleContext";
 import { clampFileAttachmentUploadBytes } from "@houston-app/client-runtime/state/attachments";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -1795,18 +1797,30 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath: activeThread?.worktreePath ?? null,
       })
     : null;
+  const { visible: paneVisible } = useLayoutPane();
   const gitStatusCwd = activeThread?.worktreePath ?? gitCwd;
   const gitStatusAtom =
     gitStatusCwd === null
       ? null
       : vcsEnvironment.status({
           environmentId,
-          input: { cwd: gitStatusCwd },
+          // A kept chat off screen reads local status only: its remote poller would run for a
+          // pane nobody is looking at. Showing it again restores the live subscription.
+          input: { cwd: gitStatusCwd, includeRemote: paneVisible },
         });
+  const liveGitStatus = useAtomValue(
+    gitStatusAtom ? chatGitStatusAtom(gitStatusAtom) : NO_CHAT_GIT_STATUS_ATOM,
+  );
   const gitStatusQuery = {
-    data: useAtomValue(gitStatusAtom ? chatGitStatusAtom(gitStatusAtom) : NO_CHAT_GIT_STATUS_ATOM),
+    data: useRetainedValue(
+      gitStatusCwd === null ? null : `${environmentId}:${gitStatusCwd}`,
+      liveGitStatus,
+    ),
     refresh: useEnvironmentQueryRefresh(gitStatusAtom).refresh,
   };
+  // Resubscribing remote is served the cached remote part; re-read it on show so the
+  // PR state is never stale.
+  useVcsStatusRefreshOnPaneVisible(paneVisible, environmentId, gitStatusCwd);
   useWorkspaceMutationRefresh({
     enabled: gitStatusCwd !== null,
     mutationId: workspaceMutationId,

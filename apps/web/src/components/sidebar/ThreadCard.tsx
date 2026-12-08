@@ -160,7 +160,11 @@ function useThreadBranch(thread: EnvironmentThreadShell): {
   const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
   const status = useEnvironmentQuery(
     readsCheckout && cwd !== null
-      ? vcsEnvironment.status({ environmentId: thread.environmentId, input: { cwd } })
+      ? vcsEnvironment.status({
+          environmentId: thread.environmentId,
+          // The row shows the branch name and whether it is the default, both local reads.
+          input: { cwd, includeRemote: false },
+        })
       : null,
   );
   const name = thread.branch ?? status.data?.refName ?? null;
