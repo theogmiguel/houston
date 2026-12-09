@@ -288,7 +288,7 @@ describe("sidebar tree: guides and alignment", () => {
     const within = (id: string, selector: string) =>
       screen.container.querySelector<HTMLElement>(`[data-workspace-key="${id}"] ${selector}`)!;
     expect(within("mono", "[data-workspace-icon] text").textContent).toBe("CD");
-    expect(within("mono", "[data-workspace-rail]").className).toContain("text-amber-");
+    expect(within("mono", "[data-workspace-rail]").className).toContain("--workspace-amber");
     expect(within("emoji", "[data-workspace-icon]").textContent).toBe("🚀");
     expect(within("emoji", "[data-workspace-rail]").className).toContain("text-sidebar-foreground");
   });
@@ -311,7 +311,7 @@ describe("sidebar tree: guides and alignment", () => {
       )!;
     expect(railOf("plain").className).toContain("text-sidebar-foreground");
     expect(railOf("plain").className).toContain("opacity-40");
-    expect(railOf("colored").className).toContain("text-violet-");
+    expect(railOf("colored").className).toContain("--workspace-violet");
     expect(railOf("colored").className).toContain("opacity-45");
     expect(getComputedStyle(railOf("colored")).color).not.toBe(
       getComputedStyle(railOf("plain")).color,

@@ -19,9 +19,18 @@ import {
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { WorkspaceMonogram } from "./WorkspaceIcon";
+import { WorkspaceMonogram } from "../ui/workspace-icon";
+import {
+  WORKSPACE_ICON_EMOJI_TILE_CLS,
+  WORKSPACE_ICON_ERROR_HINT_CLS,
+  WORKSPACE_ICON_HINT_CLS,
+  WORKSPACE_ICON_NO_MATCH_CLS,
+  WORKSPACE_ICON_SWATCH_CLS,
+  WORKSPACE_ICON_SWATCH_DOT_CLS,
+  WORKSPACE_ICON_TILE_CLS,
+} from "../ui/workspace-icon-picker-recipes";
 import type { WorkspaceIconChoice } from "./workspaceIconRequest";
-import { WORKSPACE_ICON_COLORS, workspaceIconColorClassName } from "./workspaceIconColors";
+import { WORKSPACE_ICON_COLORS, workspaceIconColorClassName } from "../ui/workspace-icon-colors";
 
 /** What an empty search shows: icons that suit the kinds of work a workspace usually holds. */
 const SUGGESTED_ICONS: ReadonlyArray<string> = [
@@ -133,10 +142,6 @@ export function defaultMonogram(name: string): string {
 
 type Mode = HoustonLayoutWorkspaceIcon["kind"];
 
-const TILE_CLS =
-  "flex aspect-square cursor-pointer items-center justify-center rounded-md border border-transparent outline-none hover:bg-(--hover) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
-const TILE_PRESSED_CLS = "border-border bg-(--sel)";
-
 function TileGrid(props: { children: ReactNode }) {
   return <div className="grid grid-cols-8 gap-1 p-0.5 sm:grid-cols-10">{props.children}</div>;
 }
@@ -211,13 +216,10 @@ export default function WorkspaceIconDialog({
                     type="button"
                     aria-label={t(option.label)}
                     aria-pressed={color === option.value}
-                    className={cn(
-                      "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      color === option.value && "border-foreground/64",
-                    )}
+                    className={WORKSPACE_ICON_SWATCH_CLS}
                     onClick={() => setColor(option.value)}
                   >
-                    <span className={cn("size-4 rounded-full bg-current", option.className)} />
+                    <span className={cn(WORKSPACE_ICON_SWATCH_DOT_CLS, option.className)} />
                   </button>
                 ))}
               </div>
@@ -243,7 +245,7 @@ export default function WorkspaceIconDialog({
                 <div className="h-64">
                   <ScrollArea scrollFade>
                     {icons.length === 0 ? (
-                      <p className="py-8 text-center text-sm text-muted-foreground">
+                      <p className={WORKSPACE_ICON_NO_MATCH_CLS}>
                         {t("No icon matches “{query}”.", { query: query.trim() })}
                       </p>
                     ) : (
@@ -254,11 +256,7 @@ export default function WorkspaceIconDialog({
                             type="button"
                             aria-label={icon}
                             aria-pressed={name === icon}
-                            className={cn(
-                              TILE_CLS,
-                              name === icon && TILE_PRESSED_CLS,
-                              colorClassName,
-                            )}
+                            className={cn(WORKSPACE_ICON_TILE_CLS, colorClassName)}
                             onClick={() => setName(icon)}
                           >
                             {createElement(lucideIconByName(icon)!, { className: "size-5" })}
@@ -278,7 +276,7 @@ export default function WorkspaceIconDialog({
                       type="button"
                       aria-label={option}
                       aria-pressed={emoji === option}
-                      className={cn(TILE_CLS, "text-xl", emoji === option && TILE_PRESSED_CLS)}
+                      className={WORKSPACE_ICON_EMOJI_TILE_CLS}
                       onClick={() => setEmoji(option)}
                     >
                       {option}
@@ -299,7 +297,7 @@ export default function WorkspaceIconDialog({
                     }}
                   />
                   {pastedRefused ? (
-                    <p id="workspace-emoji-hint" className="text-xs text-destructive-foreground">
+                    <p id="workspace-emoji-hint" className={WORKSPACE_ICON_ERROR_HINT_CLS}>
                       {t("Paste text that starts with an emoji; “{text}” does not.", {
                         text: pasted.trim(),
                       })}
@@ -326,10 +324,9 @@ export default function WorkspaceIconDialog({
                   />
                   <p
                     id="workspace-monogram-hint"
-                    className={cn(
-                      "text-xs",
-                      monogramValid ? "text-muted-foreground" : "text-destructive-foreground",
-                    )}
+                    className={
+                      monogramValid ? WORKSPACE_ICON_HINT_CLS : WORKSPACE_ICON_ERROR_HINT_CLS
+                    }
                   >
                     {monogramValid
                       ? t("One or two letters or digits.")

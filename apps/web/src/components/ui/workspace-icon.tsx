@@ -6,7 +6,7 @@ import { cn } from "~/lib/utils";
 
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 
-import { workspaceIconColorClassName } from "./workspaceIconColors";
+import { workspaceIconColorClassName } from "./workspace-icon-colors";
 
 /** Drawn for a name this Lucide build does not have, such as one an agent made up. */
 const UNKNOWN_ICON = "shapes";
