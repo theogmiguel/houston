@@ -267,6 +267,27 @@ describe("lifting a card over a workspace's rows", () => {
     expect(layoutOf(screen.container, "ws-a")).toEqual(["x", "y", "z"]);
   });
 
+  it("closes the source workspace's slot once the rows have slid, so no empty band stays behind", async () => {
+    using _cleanup = cleanUp();
+    configureMotion({ off: false });
+    await using screen = await render(<Rail onDrop={vi.fn()} sort="grid" />);
+    const section = sectionOf(screen.container, "ws-a");
+    const next = sectionOf(screen.container, "ws-b");
+    const rowHeight = rowOf(screen.container, "y").offsetHeight;
+    const before = next.getBoundingClientRect().top;
+    await dragTo(screen.container, card("ws-a", "x"), (c) => upperHalf(rowOf(c, "q")));
+    // The next section moves up by the row that left, whatever the rows' slide did meanwhile.
+    await vi.waitFor(() => {
+      const rows = section.querySelector<HTMLElement>("[data-slot=animated-height]")!;
+      expect(rows.getBoundingClientRect().height).toBe(
+        rows.firstElementChild!.getBoundingClientRect().height,
+      );
+      expect(Math.round(before - next.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+        rowHeight,
+      );
+    });
+  });
+
   it("takes the gap and the lifted card away on Escape", async () => {
     using _cleanup = cleanUp();
     configureMotion({ off: true });

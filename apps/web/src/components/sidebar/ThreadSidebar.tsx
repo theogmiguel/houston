@@ -2348,7 +2348,7 @@ function SidebarWorkspaceGroupRow({
           </span>
         )}
       </div>
-      <AnimatedHeight>
+      <AnimatedHeight layoutOnly>
         {threads.length === 0 && section.empty && !collapsed && gapIndex === null ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
             <WorkspaceBranch last onScreen={open} icon={section.icon}>
