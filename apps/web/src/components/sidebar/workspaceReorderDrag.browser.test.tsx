@@ -100,4 +100,20 @@ describe("dragging a workspace heading", () => {
     expect(document.querySelector("[data-thread-drag-lift]")).toBeNull();
     expect(onDrop).not.toHaveBeenCalled();
   });
+
+  it("with motion on, the dropped heading settles into its new place before its lift goes", async () => {
+    configureMotion({ off: false });
+    const onDrop = vi.fn();
+    await using screen = await render(<Rail onDrop={onDrop} />, { router: false });
+    const heading = headingOf(screen.container, "a");
+    const from = heading.getBoundingClientRect();
+    await act(() => fire("pointerdown", heading, from.left + 20, from.top + 10));
+    const target = headingOf(screen.container, "c").getBoundingClientRect();
+    await act(() => fire("pointermove", window, from.left + 20, target.bottom + 20));
+
+    await act(() => fire("pointerup", window, from.left + 20, target.bottom + 20));
+    expect(onDrop).toHaveBeenCalledWith("a", "c", "after");
+    expect(document.querySelector("[data-thread-drag-lift]")).not.toBeNull();
+    await vi.waitFor(() => expect(document.querySelector("[data-thread-drag-lift]")).toBeNull());
+  });
 });
