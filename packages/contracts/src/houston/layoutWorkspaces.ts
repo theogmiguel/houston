@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { ProjectIconOverride } from "../project.ts";
 
 /** The bounds a layout workspace is checked against; a refusal names the bound and the value. */
 export const HOUSTON_LAYOUT_WORKSPACE_LIMITS = {
@@ -23,6 +24,8 @@ export const HOUSTON_LAYOUT_WORKSPACE_LIMITS = {
   surfaceIdChars: 4160,
   /** The longest href a page tab keeps; matches the usual URL length ceiling of browsers. */
   hrefChars: 2048,
+  /** A monogram fills a 16px tile; a third character no longer reads at that size. */
+  monogramGraphemes: 2,
 } as const;
 
 const Id = Schema.String.check(
@@ -247,6 +250,13 @@ export const findLayoutViolation = (layout: LayoutShape): HoustonLayoutViolation
 };
 
 /**
+ * A workspace's sidebar icon, shaped like a project's: a Lucide icon in a color, an emoji, or a
+ * monogram of up to `monogramGraphemes` characters in a color. The server counts the characters.
+ */
+export const HoustonLayoutWorkspaceIcon = ProjectIconOverride;
+export type HoustonLayoutWorkspaceIcon = typeof HoustonLayoutWorkspaceIcon.Type;
+
+/**
  * One workspace as stored. On-screen focus, camera width and ghost tabs stay with the client; the
  * server keeps the last reported focus as the default workspace for threads created without a parent.
  */
@@ -260,6 +270,8 @@ export const HoustonLayoutWorkspaceRecord = Schema.Struct({
   ),
   pinnedAt: Schema.NullOr(IsoDateTime),
   hidden: Schema.Boolean,
+  /** Absent: the sidebar draws the workspace without an icon and with a neutral guide line. */
+  icon: Schema.optional(HoustonLayoutWorkspaceIcon),
   createdAt: IsoDateTime,
   /** Counts the saves of this workspace; the first is 1. A put's revision and time are set by the server. */
   revision: NonNegativeInt,

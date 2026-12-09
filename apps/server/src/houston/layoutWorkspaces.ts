@@ -44,6 +44,7 @@ import {
 import { nowIso } from "./tasks/TaskStore.ts";
 
 const LIMITS = HOUSTON_LAYOUT_WORKSPACE_LIMITS;
+const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export class HoustonLayoutWorkspaceService extends Context.Service<
   HoustonLayoutWorkspaceService,
@@ -381,6 +382,17 @@ const make = Effect.gen(function* () {
         `A workspace name holds at most ${LIMITS.nameChars} characters, got ${name.length}.`,
         { field: "name", limit: LIMITS.nameChars, actual: name.length },
       );
+    }
+    if (record.icon?.kind === "monogram") {
+      const characters = Array.from(monogramSegmenter.segment(record.icon.text)).length;
+      if (characters > LIMITS.monogramGraphemes) {
+        return yield* refuse(
+          "limit",
+          operation,
+          `A workspace monogram holds at most ${LIMITS.monogramGraphemes} characters, got ${characters} in '${record.icon.text}' for workspace '${record.id}'.`,
+          { field: "icon.text", limit: LIMITS.monogramGraphemes, actual: characters },
+        );
+      }
     }
     if (record.id.length === 0 || record.id.length > LIMITS.idChars) {
       return yield* refuse(

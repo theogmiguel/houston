@@ -63,6 +63,40 @@ describe("HoustonLayoutWorkspaceRecord", () => {
     ).toBe(true);
   });
 
+  it("reads a record stored before icons as having none, and keeps each icon kind", () => {
+    expect(accepts(HoustonLayoutWorkspaceRecord, record())).toBe(true);
+    expect(
+      accepts(
+        HoustonLayoutWorkspaceRecord,
+        record({ icon: { kind: "lucide", name: "git-branch", color: "teal" } }),
+      ),
+    ).toBe(true);
+    expect(
+      accepts(HoustonLayoutWorkspaceRecord, record({ icon: { kind: "emoji", emoji: "🚀" } })),
+    ).toBe(true);
+    expect(
+      accepts(
+        HoustonLayoutWorkspaceRecord,
+        record({ icon: { kind: "monogram", text: "CD", color: "amber" } }),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses a malformed icon of each kind and an unknown kind", () => {
+    for (const icon of [
+      { kind: "lucide", name: "GitBranch", color: "teal" },
+      { kind: "lucide", name: "git branch", color: "teal" },
+      { kind: "lucide", name: "", color: "teal" },
+      { kind: "lucide", name: "x".repeat(65), color: "teal" },
+      { kind: "lucide", name: "rocket", color: "black" },
+      { kind: "emoji", emoji: "" },
+      { kind: "monogram", text: "A B", color: "amber" },
+      { kind: "image", url: "https://example.com/a.png" },
+    ]) {
+      expect(accepts(HoustonLayoutWorkspaceRecord, record({ icon }))).toBe(false);
+    }
+  });
+
   it("refuses an unknown content kind or page", () => {
     expect(
       accepts(
