@@ -1480,33 +1480,12 @@ const TaskFolders = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS idx_houston_task_folders_real_path ON houston_task_folders(real_path)`;
 });
 
-// A thread's place in its workspace's rail. Top-level threads are numbered from 0 in each
-// workspace, oldest first (a thread with no projection row last, then by id); subagent children
-// follow their parent and stay unnumbered.
+// A thread's place in its workspace's rail. The column starts NULL for every row: the visible
+// order of existing threads comes from the client's layout, so no order is invented here, and the
+// first reorder writes a full order for the workspace.
 const LayoutThreadRailPosition = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`ALTER TABLE houston_layout_thread_membership ADD COLUMN rail_position INTEGER`;
-  yield* sql`
-    WITH ranked AS (
-      SELECT
-        m.environment_id AS environment_id,
-        m.thread_id AS thread_id,
-        ROW_NUMBER() OVER (
-          PARTITION BY m.workspace_id
-          ORDER BY p.created_at IS NULL, p.created_at, m.thread_id
-        ) - 1 AS position
-      FROM houston_layout_thread_membership m
-      LEFT JOIN orchestration_v2_projection_threads p ON p.thread_id = m.thread_id
-      WHERE m.parent_thread_id IS NULL
-    )
-    UPDATE houston_layout_thread_membership
-    SET rail_position = (
-      SELECT ranked.position FROM ranked
-      WHERE ranked.environment_id = houston_layout_thread_membership.environment_id
-        AND ranked.thread_id = houston_layout_thread_membership.thread_id
-    )
-    WHERE parent_thread_id IS NULL
-  `;
 });
 
 // Account-level limit windows Houston learned from a limit failure or a provider usage reading.
