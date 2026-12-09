@@ -255,6 +255,24 @@ describe("sidebar tree: guides and alignment", () => {
     }
   });
 
+  it("draws a placeholder icon for a Lucide name this build does not have", async () => {
+    await page.viewport(1440, 900);
+    await using screen = await render(
+      tree([
+        {
+          value: section("made-up", [thread("a")], {
+            icon: { kind: "lucide", name: "not-a-real-icon", color: "red" },
+          }),
+        },
+      ]),
+    );
+    await expect
+      .poll(() =>
+        screen.container.querySelector(`[data-workspace-key="made-up"] [data-workspace-icon] svg`),
+      )
+      .not.toBeNull();
+  });
+
   it("draws a monogram in its color and an emoji with a neutral guide line", async () => {
     await page.viewport(1440, 900);
     await using screen = await render(

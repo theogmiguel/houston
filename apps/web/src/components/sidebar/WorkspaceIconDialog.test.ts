@@ -9,6 +9,10 @@ describe("workspace icon picker text rules", () => {
     expect(firstEmoji("1️⃣")).toBe("1️⃣");
     expect(firstEmoji("👩‍💻")).toBe("👩‍💻");
     expect(firstEmoji("launch 🚀")).toBeNull();
+    expect(firstEmoji("© Acme")).toBeNull();
+    expect(firstEmoji("™")).toBeNull();
+    expect(firstEmoji("©️")).toBe("©️");
+    expect(firstEmoji("🛠️ tools")).toBe("🛠️");
     expect(firstEmoji("")).toBeNull();
   });
 

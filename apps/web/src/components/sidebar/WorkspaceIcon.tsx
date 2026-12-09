@@ -4,13 +4,18 @@ import { createElement, lazy, type ReactNode, Suspense } from "react";
 
 import { cn } from "~/lib/utils";
 
+import { RenderErrorBoundary } from "../RenderErrorBoundary";
+
 import { workspaceIconColorClassName } from "./workspaceIconColors";
+
+/** Drawn for a name this Lucide build does not have, such as one an agent made up. */
+const UNKNOWN_ICON = "shapes";
 
 // Every Lucide icon loads as one chunk, and only once a workspace has an icon.
 const LucideGlyph = lazy(() =>
   import("../../lib/lucideIconByName").then(({ lucideIconByName }) => ({
     default: function LucideGlyph(props: { name: string; className: string }) {
-      const icon = lucideIconByName(props.name);
+      const icon = lucideIconByName(props.name) ?? lucideIconByName(UNKNOWN_ICON);
       return icon ? createElement(icon, { className: props.className, "aria-hidden": true }) : null;
     },
   })),
@@ -74,10 +79,14 @@ export function WorkspaceIcon(props: { icon: HoustonLayoutWorkspaceIcon; classNa
       return <WorkspaceMonogram text={icon.text} color={icon.color} className={props.className} />;
     case "lucide": {
       const className = cn(props.className, workspaceIconColorClassName(icon.color));
+      const placeholder = <span aria-hidden className={className} />;
+      // A chunk that fails to load leaves the icon's space empty instead of failing the sidebar.
       return (
-        <Suspense fallback={<span aria-hidden className={className} />}>
-          <LucideGlyph name={icon.name} className={className} />
-        </Suspense>
+        <RenderErrorBoundary fallback={placeholder} resetKeys={[icon.name]}>
+          <Suspense fallback={placeholder}>
+            <LucideGlyph name={icon.name} className={className} />
+          </Suspense>
+        </RenderErrorBoundary>
       );
     }
   }

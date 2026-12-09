@@ -100,7 +100,8 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const isMonogramText = Schema.is(ProjectMonogramText);
 const REGIONAL_FLAG = /^\p{Regional_Indicator}{2}$/u;
 const KEYCAP = /^[#*0-9]\uFE0F?\u20E3$/u;
-const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+// Emoji presentation, not just a pictograph: © ® ™ and arrows are text unless U+FE0F follows.
+const EMOJI_PRESENTATION = /\p{Emoji_Presentation}|\uFE0F/u;
 const WORD_START = /[\p{L}\p{N}]/u;
 const WORD_BREAK = /\s+/u;
 
@@ -108,7 +109,9 @@ const WORD_BREAK = /\s+/u;
 export function firstEmoji(value: string): string | null {
   const first = graphemes.segment(value.trim())[Symbol.iterator]().next().value?.segment;
   if (!first) return null;
-  return PICTOGRAPH.test(first) || REGIONAL_FLAG.test(first) || KEYCAP.test(first) ? first : null;
+  return EMOJI_PRESENTATION.test(first) || REGIONAL_FLAG.test(first) || KEYCAP.test(first)
+    ? first
+    : null;
 }
 
 /** One or two letters or digits, as the server accepts them. */
@@ -160,6 +163,7 @@ export default function WorkspaceIconDialog({
     current?.kind === "monogram" ? current.text : defaultMonogram(workspaceName),
   );
   const [query, setQuery] = useState("");
+  const pastedRefused = pasted.trim() !== "" && firstEmoji(pasted) === null;
   const monogram = letters.normalize("NFKC").trim().toUpperCase();
   const monogramValid = isValidMonogram(monogram);
   const icons = mode === "lucide" ? filterWorkspaceIconNames(query) : [];
@@ -168,7 +172,9 @@ export default function WorkspaceIconDialog({
     mode === "lucide"
       ? { kind: "lucide", name, color }
       : mode === "emoji"
-        ? { kind: "emoji", emoji }
+        ? pastedRefused
+          ? null
+          : { kind: "emoji", emoji }
         : monogramValid
           ? { kind: "monogram", text: monogram, color }
           : null;
@@ -279,16 +285,27 @@ export default function WorkspaceIconDialog({
                     </button>
                   ))}
                 </TileGrid>
-                <Input
-                  value={pasted}
-                  aria-label={t("Paste an emoji")}
-                  placeholder={t("Or paste any emoji")}
-                  onChange={(event) => {
-                    setPasted(event.currentTarget.value);
-                    const next = firstEmoji(event.currentTarget.value);
-                    if (next) setEmoji(next);
-                  }}
-                />
+                <div className="flex flex-col gap-1.5">
+                  <Input
+                    value={pasted}
+                    aria-label={t("Paste an emoji")}
+                    aria-invalid={pastedRefused}
+                    aria-describedby={pastedRefused ? "workspace-emoji-hint" : undefined}
+                    placeholder={t("Or paste any emoji")}
+                    onChange={(event) => {
+                      setPasted(event.currentTarget.value);
+                      const next = firstEmoji(event.currentTarget.value);
+                      if (next) setEmoji(next);
+                    }}
+                  />
+                  {pastedRefused ? (
+                    <p id="workspace-emoji-hint" className="text-xs text-destructive-foreground">
+                      {t("Paste text that starts with an emoji; “{text}” does not.", {
+                        text: pasted.trim(),
+                      })}
+                    </p>
+                  ) : null}
+                </div>
               </>
             ) : (
               <div className="flex items-center gap-4 py-2">

@@ -1369,5 +1369,7 @@
   "Or paste any emoji": "Or paste any emoji",
   "Monogram letters": "Monogram letters",
   "One or two letters or digits.": "One or two letters or digits.",
-  "A monogram is one or two letters or digits; “{text}” is not.": "A monogram is one or two letters or digits; “{text}” is not."
+  "A monogram is one or two letters or digits; “{text}” is not.": "A monogram is one or two letters or digits; “{text}” is not.",
+  "Paste text that starts with an emoji; “{text}” does not.": "Paste text that starts with an emoji; “{text}” does not.",
+  "Could not open the workspace icon picker": "Could not open the workspace icon picker"
 }
