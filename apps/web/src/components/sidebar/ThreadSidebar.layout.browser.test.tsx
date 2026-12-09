@@ -288,6 +288,7 @@ function seed(
         entry.chats.map((threadId) => ({
           environmentId: "env-1",
           threadId,
+          railPosition: null,
           workspaceId: idOfWorkspace(entry.name),
           parentThreadId: null,
         })),
@@ -295,6 +296,7 @@ function seed(
       ...members.map(([threadId, name]) => ({
         environmentId: "env-1",
         threadId,
+        railPosition: null,
         workspaceId: idOfWorkspace(name),
         parentThreadId: null,
       })),

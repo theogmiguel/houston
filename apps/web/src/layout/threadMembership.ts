@@ -9,6 +9,8 @@ export interface ThreadMembershipEntry {
   readonly workspaceId: string;
   /** Set for a subagent child, which follows its parent and has no workspace choice of its own. */
   readonly parentThreadId: string | null;
+  /** The thread's place among its workspace's rail rows, from 0; null until the server places it. */
+  readonly railPosition: number | null;
 }
 
 export interface ThreadMembershipState {
@@ -38,7 +40,8 @@ const sameEntries = (
     if (
       other === undefined ||
       other.workspaceId !== entry.workspaceId ||
-      other.parentThreadId !== entry.parentThreadId
+      other.parentThreadId !== entry.parentThreadId ||
+      other.railPosition !== entry.railPosition
     ) {
       return false;
     }
@@ -54,7 +57,11 @@ export function setThreadMemberships(
   const byThread = new Map<string, ThreadMembershipEntry>(
     memberships.map((row) => [
       membershipKeyOf(row.environmentId, row.threadId),
-      { workspaceId: row.workspaceId, parentThreadId: row.parentThreadId },
+      {
+        workspaceId: row.workspaceId,
+        parentThreadId: row.parentThreadId,
+        railPosition: row.railPosition,
+      },
     ]),
   );
   const state = useThreadMembershipStore.getState();

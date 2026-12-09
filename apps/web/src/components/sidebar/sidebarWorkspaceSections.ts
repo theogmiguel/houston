@@ -117,11 +117,23 @@ function chatTabOrder(layout: LayoutState): string[] {
   return order;
 }
 
+/**
+ * Under the grid order rows follow the rail position the server holds; a row without one keeps
+ * its place after the placed rows. A time order ignores the positions.
+ */
 function sortRows(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   order: SidebarGridThreadSortOrder,
+  railPositionOf: (thread: EnvironmentThreadShell) => number | null,
 ): EnvironmentThreadShell[] {
-  return pinnedThreadsFirst(order === "grid" ? threads : sortThreads(threads, order));
+  if (order !== "grid") return pinnedThreadsFirst(sortThreads(threads, order));
+  return pinnedThreadsFirst(
+    threads.toSorted(
+      (left, right) =>
+        (railPositionOf(left) ?? Number.POSITIVE_INFINITY) -
+          (railPositionOf(right) ?? Number.POSITIVE_INFINITY) || 0,
+    ),
+  );
 }
 
 const keyOf = (thread: EnvironmentThreadShell) =>
@@ -164,6 +176,9 @@ export function buildSidebarWorkspaceSections(
       return a.since === b.since ? 0 : a.since - b.since;
     });
 
+  const railPositionOf = (thread: EnvironmentThreadShell) =>
+    input.memberships.byThread.get(keyOf(thread))?.railPosition ?? null;
+
   const byWorkspace = new Map<string, EnvironmentThreadShell[]>();
   for (const thread of rows) {
     const home = input.memberships.byThread.get(keyOf(thread))?.workspaceId;
@@ -195,6 +210,7 @@ export function buildSidebarWorkspaceSections(
     const shown = sortRows(
       excluded === undefined ? matched : matched.filter((thread) => !excluded.has(thread.id)),
       input.threadSort,
+      railPositionOf,
     );
     if (query.length > 0 && !nameMatches && shown.length === 0) return null;
     return {
