@@ -30,7 +30,24 @@ let settling: { readonly outer: HTMLElement; cancel: () => void } | null = null;
 const [X1, Y1, X2, Y2] = MOTION_EASE.standard;
 const STANDARD_EASING = `cubic-bezier(${X1}, ${Y1}, ${X2}, ${Y2})`;
 
-const rowSelector = (key: string) => `[${RAIL_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`;
+/** Finds the element a lift copies and settles onto. */
+export type LiftFinder = () => HTMLElement | null;
+
+/** The card of the rail row for the thread with membership key `key`. */
+export const threadCardFinder =
+  (key: string): LiftFinder =>
+  () =>
+    document.querySelector<HTMLElement>(
+      `[${RAIL_ROW_ATTRIBUTE}="${CSS.escape(key)}"] [data-thread-row]`,
+    );
+
+/** The heading row of the workspace `workspaceId`. */
+export const workspaceHeadingFinder =
+  (workspaceId: string): LiftFinder =>
+  () =>
+    document.querySelector<HTMLElement>(
+      `[data-workspace-key="${CSS.escape(workspaceId)}"] [data-workspace-heading-row]`,
+    );
 
 /** Attributes the copy must not carry: other code finds the real row by them. */
 const COPY_STRIPPED_ATTRIBUTES = [
@@ -40,15 +57,18 @@ const COPY_STRIPPED_ATTRIBUTES = [
   "data-sidebar-row",
   "data-sidebar-parent",
   "data-search-highlighted",
+  "data-workspace-heading",
+  "data-workspace-heading-row",
+  "data-reorder-side",
   "tabindex",
 ] as const;
 
-/** True while a card copy follows the pointer, so the rail knows its row closes. */
-export function isThreadLifted(): boolean {
+/** True while a copy follows the pointer, so the rail knows the row it came from closes. */
+export function isLifted(): boolean {
   return lift !== null;
 }
 
-/** The height the lifted card had in the rail, for the gap that opens where it will land. */
+/** The height the lifted element had in the rail, for the gap that opens where it will land. */
 export function liftedCardHeight(): number | null {
   return lift === null ? null : lift.origin.height;
 }
@@ -59,16 +79,17 @@ function place(current: Lift, point: { x: number; y: number }): void {
   current.outer.style.transform = `translate(${x}px, ${y}px)`;
 }
 
-/** Lifts the card of the rail row for `key`, if the rail draws one. Returns whether it did. */
-export function beginLift(key: string, point: { x: number; y: number }): boolean {
+/** Lifts the element `find` names, if the rail draws it. Returns whether it did. */
+export function beginLift(find: LiftFinder, point: { x: number; y: number }): boolean {
   disposeLift();
   settling?.cancel();
-  const card = document.querySelector<HTMLElement>(`${rowSelector(key)} [data-thread-row]`);
+  const card = find();
   if (card === null) return false;
   const origin = card.getBoundingClientRect();
   const copy = card.cloneNode(true) as HTMLElement;
-  for (const attribute of COPY_STRIPPED_ATTRIBUTES) copy.removeAttribute(attribute);
-  for (const element of copy.querySelectorAll("[id]")) element.removeAttribute("id");
+  for (const element of [copy, ...copy.querySelectorAll<HTMLElement>("*")]) {
+    for (const attribute of COPY_STRIPPED_ATTRIBUTES) element.removeAttribute(attribute);
+  }
   copy.setAttribute("inert", "");
   copy.style.pointerEvents = "none";
   const inner = document.createElement("div");
@@ -112,11 +133,11 @@ const frames = (count: number, then: () => void): (() => void) => {
 };
 
 /**
- * Releases the copy. `land` flies it into the slot the thread's row holds by then, which is its
+ * Releases the copy. `land` flies it into the slot the element holds by then, which is its
  * old one after a cancel; `dissolve` fades it where it is, for a drop that does not place the row.
  * Under reduced motion the copy just goes.
  */
-export function settleLift(key: string, outcome: "land" | "dissolve"): void {
+export function settleLift(find: LiftFinder, outcome: "land" | "dissolve"): void {
   const released = lift;
   lift = null;
   if (released === null) return;
@@ -145,7 +166,7 @@ export function settleLift(key: string, outcome: "land" | "dissolve"): void {
   }
   // The store update behind a drop renders on the next frame; the row is measured after that.
   const cancelFrames = frames(2, () => {
-    const row = document.querySelector<HTMLElement>(`${rowSelector(key)} [data-thread-row]`);
+    const row = find();
     if (row === null) {
       dissolve();
       return;

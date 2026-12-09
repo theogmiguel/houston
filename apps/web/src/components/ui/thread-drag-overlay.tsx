@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { LayoutDragGhost } from "./layout-pane";
 
 import { useThreadContextDragGhost } from "~/components/chat/threadContextDrag";
-import { isThreadLifted } from "~/threads/dragLift";
+import { isLifted } from "~/threads/dragLift";
 import { isTabDragSource, useThreadDragPoint, useThreadDragState } from "~/threads/threadDrag";
 
 /**
@@ -21,7 +21,7 @@ export function ThreadDragOverlay() {
   if (state === null) return null;
   const title = isTabDragSource(state.source) ? undefined : state.source.title;
   // A lifted card stands in for the chip while a rail slot has the pointer.
-  const chipShown = state.target === null || !isThreadLifted();
+  const chipShown = state.target === null || !isLifted();
   return createPortal(
     <>
       <div

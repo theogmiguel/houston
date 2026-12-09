@@ -19,7 +19,7 @@ import {
 import { useStableCallback } from "../hooks/useStableCallback";
 import { cancelLayoutDrag, dropLayoutDrag, moveLayoutDrag } from "../layout/layoutDrag";
 import { membershipKeyOf } from "../layout/threadMembership";
-import { beginLift, moveLift, setLiftMode, settleLift } from "./dragLift";
+import { beginLift, moveLift, setLiftMode, settleLift, threadCardFinder } from "./dragLift";
 
 /** The thread a drag carries: a sidebar row. */
 export interface ThreadDragSource {
@@ -276,7 +276,8 @@ function beginDragState(source: WorkspaceDragSource, point?: ThreadDragPoint): v
   releaseSelection = suppressTextSelection(document.documentElement);
   document.documentElement.setAttribute(THREAD_DRAG_ATTRIBUTE, "");
   // The card is copied before the rail reacts to the drag by closing the row's slot.
-  if (!isTabDragSource(source) && point !== undefined) beginLift(liftKeyOf(source), point);
+  if (!isTabDragSource(source) && point !== undefined)
+    beginLift(threadCardFinder(liftKeyOf(source)), point);
   publish({ source, target: null });
 }
 
@@ -322,7 +323,7 @@ function trackGesture(
     if (!gesture.dragging) {
       if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG_THRESHOLD_PX) return;
       gesture.dragging = true;
-      beginDragState(source, { x: event.clientX, y: event.clientY });
+      beginDragState(source, start);
     }
     event.preventDefault();
     updateDrag(source, { x: event.clientX, y: event.clientY });
@@ -354,7 +355,7 @@ function trackGesture(
     // a drop that sends the thread somewhere else has no row to land on.
     const leftTheRail =
       commit && (layoutTookIt || (zone !== null && target !== null && target.kind !== "workspace"));
-    settleLift(liftKeyOf(source), leftTheRail ? "dissolve" : "land");
+    settleLift(threadCardFinder(liftKeyOf(source)), leftTheRail ? "dissolve" : "land");
     swallowNextClick();
   };
 

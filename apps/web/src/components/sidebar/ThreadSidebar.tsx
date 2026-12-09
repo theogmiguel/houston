@@ -129,7 +129,7 @@ import {
   planRailDrop,
   railItemsWithGap,
 } from "../../threads/railDrop";
-import { isThreadLifted, liftedCardHeight } from "../../threads/dragLift";
+import { isLifted, liftedCardHeight } from "../../threads/dragLift";
 import { useListFlip } from "../../motion/listFlip";
 import {
   moveThreadToWorkspaceWithFeedback,
@@ -148,6 +148,7 @@ import { useNeedsYouAnswer } from "./needsYouAnswer";
 import type { NeedsYouEntry } from "./needsYouSection";
 import { buildNeedsYouEntries, isNeedsYouThread } from "./needsYouSection";
 import {
+  WORKSPACE_GAP_ATTRIBUTE,
   WORKSPACE_REORDER_ATTRIBUTE,
   useWorkspaceReorderDrag,
   type WorkspaceReorderDrag,
@@ -211,9 +212,10 @@ import {
   SIDEBAR_GROUP_EDITOR_CLS,
   SIDEBAR_GROUP_EDITOR_LINE_CLS,
   SIDEBAR_GROUP_HEADING_CLS,
-  SIDEBAR_GROUP_HEADING_DROP_CLS,
   SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS,
   SIDEBAR_GROUP_RENAME_MESSAGE_CLS,
+  SIDEBAR_GROUP_CLOSED_CLS,
+  SIDEBAR_GROUP_GAP_CLS,
   SIDEBAR_GROUP_HEADING_ROW_CLS,
   SIDEBAR_GROUP_LABEL_BUTTON_CLS,
   SIDEBAR_RAIL_GAP_CLS,
@@ -1108,6 +1110,17 @@ export function ThreadSidebar({
     reorderLayoutWorkspaceAction(draggedId, targetId, side),
   );
 
+  // While a workspace heading is lifted, a gap opens before or after the group the pointer is on.
+  const sectionsRef = useRef<HTMLDivElement | null>(null);
+  useListFlip(sectionsRef, "data-workspace-key");
+  const groupsWithGap = sections.flatMap((section, index) => {
+    const entry = { section, index };
+    if (reorder.drag === null || reorder.drag.targetKey !== section.workspaceId || !isLifted()) {
+      return [entry];
+    }
+    return reorder.drag.side === "before" ? ["gap" as const, entry] : [entry, "gap" as const];
+  });
+
   const startCreatingWorkspace = () => {
     const refusal = startNewWorkspaceAction();
     if (refusal !== null) explain(t("Cannot create a workspace"), refusal);
@@ -1313,8 +1326,20 @@ export function ThreadSidebar({
                       ) : null
                     }
                   />
-                  <div className="flex flex-col gap-px">
-                    {sections.map(renderGroup)}
+                  <div ref={sectionsRef} className="flex flex-col gap-px">
+                    {groupsWithGap.map((item) =>
+                      item === "gap" ? (
+                        <div
+                          key="workspace-gap"
+                          aria-hidden
+                          {...{ [WORKSPACE_GAP_ATTRIBUTE]: "" }}
+                          className={SIDEBAR_GROUP_GAP_CLS}
+                          style={{ height: liftedCardHeight() ?? WORKSPACE_GAP_DEFAULT_PX }}
+                        />
+                      ) : (
+                        renderGroup(item.section, item.index)
+                      ),
+                    )}
                     {searching ? <SidebarContentResults results={contentResults} /> : null}
                     {searching &&
                     sections.length === 0 &&
@@ -1893,6 +1918,9 @@ export interface RailOrder {
 /** The height of the gap a drag opens when the dragged card's own height is unknown, a typical two-line card. */
 const RAIL_GAP_DEFAULT_PX = 52;
 
+/** The height of the gap a workspace drag opens when the lifted heading's own height is unknown: a 24px heading row. */
+const WORKSPACE_GAP_DEFAULT_PX = 24;
+
 /** One layout workspace: its heading, then the threads whose chat tab it holds. */
 function SidebarWorkspaceGroupRow({
   section,
@@ -1995,8 +2023,8 @@ function SidebarWorkspaceGroupRow({
     );
     return () => window.clearTimeout(timer);
   }, [headingHovered, open, workspaceId]);
-  const reorderHighlight =
-    !renaming && reorder.drag !== null && reorder.drag.targetKey === workspaceId;
+  // The group whose heading is lifted closes up; the gap it left is drawn by the rail.
+  const groupClosed = reorder.drag?.draggedKey === workspaceId && isLifted();
   const reorderTarget =
     reorder.drag !== null && reorder.drag.targetKey === workspaceId ? reorder.drag.side : null;
   const revealedThread = collapsed
@@ -2009,7 +2037,7 @@ function SidebarWorkspaceGroupRow({
   // The thread being dragged leaves its slot while its card is lifted, and the workspace the drop
   // would land in opens a gap where the thread will go.
   const draggedKey = dragState === null ? null : dragSourceThreadKey(dragState.source);
-  const liftedKey = draggedKey !== null && isThreadLifted() ? draggedKey : null;
+  const liftedKey = draggedKey !== null && isLifted() ? draggedKey : null;
   const gapIndex =
     !collapsed && dropTarget?.kind === "workspace" && isDropTarget
       ? (dropTarget.index ?? null)
@@ -2137,7 +2165,7 @@ function SidebarWorkspaceGroupRow({
   return (
     <div
       ref={sectionRef}
-      className="mt-0.5 flex flex-col"
+      className={cn("mt-0.5 flex flex-col", groupClosed && SIDEBAR_GROUP_CLOSED_CLS)}
       data-workspace-key={workspaceId}
       data-drop-over={isDropTarget || undefined}
       {...{ [WORKSPACE_REORDER_ATTRIBUTE]: "" }}
@@ -2150,7 +2178,6 @@ function SidebarWorkspaceGroupRow({
         className={cn(
           SIDEBAR_GROUP_HEADING_ROW_CLS,
           renaming && SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS,
-          reorderHighlight && SIDEBAR_GROUP_HEADING_DROP_CLS,
         )}
         onPointerDown={(event) => {
           if (renaming) return;

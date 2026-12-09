@@ -31,9 +31,6 @@ export const SIDEBAR_GROUP_HEADING_CLS =
 export const SIDEBAR_GROUP_HEADING_ROW_CLS =
   "group/workspace relative mx-1 flex h-6 items-center rounded-lg transition-colors duration-(--motion-feedback) ease-standard hover:bg-sidebar-row-hover";
 
-export const SIDEBAR_GROUP_HEADING_DROP_CLS =
-  "bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
-
 /** The new-workspace area's fill and ring while a drag is over it. */
 const SIDEBAR_NEW_WORKSPACE_DROP_CLS =
   "rounded-lg bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
@@ -357,6 +354,12 @@ export const SIDEBAR_RAIL_ROW_CLOSED_CLS = "invisible -mb-1 h-0 overflow-hidden"
 
 /** The gap a drag opens in a workspace's rows, where the thread will land. */
 export const SIDEBAR_RAIL_GAP_CLS = "rounded-(--r-group) bg-(--accent-muted)";
+
+/** A workspace group whose heading is lifted: the group closes up while the heading is away. */
+export const SIDEBAR_GROUP_CLOSED_CLS = "invisible -mt-0.5 -mb-px h-0 overflow-hidden";
+
+/** The gap a workspace drag opens between groups, as tall as the lifted heading. */
+export const SIDEBAR_GROUP_GAP_CLS = "mx-1 rounded-lg bg-(--accent-muted)";
 
 /** A text button on a row's hover actions (Close, Wake, Reopen). */
 export const SIDEBAR_THREAD_TEXT_ACTION_CLS =
