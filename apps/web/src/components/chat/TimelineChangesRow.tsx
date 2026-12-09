@@ -171,17 +171,16 @@ export function TimelineChangesRow({
           />
         ) : null}
         {onOpenDiff === undefined ? null : (
-          <span className="ms-auto shrink-0 opacity-0 focus-within:opacity-100 group-hover/changes:opacity-100 max-phone:opacity-100">
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost-muted"
-              aria-label={t("Open diff")}
-              onClick={onOpenDiff}
-            >
-              <ChevronRightIcon aria-hidden className="size-3" />
-            </Button>
-          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            className="ms-auto shrink-0"
+            aria-label={t("Open diff")}
+            onClick={onOpenDiff}
+          >
+            <ChevronRightIcon aria-hidden className="size-3" />
+          </Button>
         )}
       </div>
       {expanded && detail !== undefined ? <div className="mt-1">{detail}</div> : null}
