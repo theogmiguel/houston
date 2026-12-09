@@ -4,6 +4,7 @@ import {
   fullRailOrder,
   isSameSlot,
   moveKeyToSlot,
+  planRailDrop,
   railItemsWithGap,
   railSlotAtPointer,
   type RailRowBox,
@@ -153,5 +154,92 @@ describe("railItemsWithGap", () => {
     expect(keys(railItemsWithGap(rows, "b", 1))).toEqual(["a", "b", "gap", "c"]);
     expect(keys(railItemsWithGap(rows, "b", 2))).toEqual(["a", "b", "c", "gap"]);
     expect(keys(railItemsWithGap(rows, "a", 0))).toEqual(["a", "gap", "b", "c"]);
+  });
+});
+
+describe("planRailDrop", () => {
+  const placed = (...keys: string[]) =>
+    keys.map((key, index) => ({ key, railPosition: index as number | null }));
+  const unplaced = (...keys: string[]) =>
+    keys.map((key) => ({ key, railPosition: null as number | null }));
+
+  it("plans nothing for a drop that leaves the rows where they are", () => {
+    expect(
+      planRailDrop({
+        sourceKey: "b",
+        sameWorkspace: true,
+        index: 1,
+        members: placed("a", "b", "c"),
+        previousShown: ["a", "b", "c"],
+      }),
+    ).toBeNull();
+  });
+
+  it("stores the whole new order for a reorder inside the workspace", () => {
+    const plan = planRailDrop({
+      sourceKey: "a",
+      sameWorkspace: true,
+      index: 2,
+      members: unplaced("a", "b", "c"),
+      previousShown: ["a", "b", "c"],
+    });
+    expect(plan).toEqual({
+      shown: ["b", "c", "a"],
+      order: ["b", "c", "a"],
+      prepare: null,
+      railIndex: 2,
+    });
+  });
+
+  it("places a thread from another workspace and first numbers an unplaced target", () => {
+    const plan = planRailDrop({
+      sourceKey: "x",
+      sameWorkspace: false,
+      index: 1,
+      members: unplaced("a", "b"),
+      previousShown: ["a", "b"],
+    });
+    expect(plan).toEqual({
+      shown: ["a", "x", "b"],
+      order: ["a", "x", "b"],
+      prepare: ["a", "b"],
+      railIndex: 1,
+    });
+  });
+
+  it("skips the first numbering when the target is placed or empty", () => {
+    const placedTarget = planRailDrop({
+      sourceKey: "x",
+      sameWorkspace: false,
+      index: 0,
+      members: placed("a", "b"),
+      previousShown: ["a", "b"],
+    });
+    expect(placedTarget?.prepare).toBeNull();
+    expect(placedTarget?.railIndex).toBe(0);
+    const empty = planRailDrop({
+      sourceKey: "x",
+      sameWorkspace: false,
+      index: 0,
+      members: [],
+      previousShown: [],
+    });
+    expect(empty).toEqual({ shown: ["x"], order: ["x"], prepare: null, railIndex: 0 });
+  });
+
+  it("counts the index in the order that holds the held threads too", () => {
+    const plan = planRailDrop({
+      sourceKey: "x",
+      sameWorkspace: false,
+      index: 1,
+      members: [
+        { key: "a", railPosition: 0 },
+        { key: "held", railPosition: 1 },
+        { key: "b", railPosition: 2 },
+      ],
+      previousShown: ["a", "b"],
+    });
+    expect(plan?.order).toEqual(["a", "held", "x", "b"]);
+    expect(plan?.railIndex).toBe(2);
   });
 });

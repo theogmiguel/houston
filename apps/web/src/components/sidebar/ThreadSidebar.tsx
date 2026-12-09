@@ -37,7 +37,12 @@ import {
 } from "../../layout/layoutModel";
 import { chatTargetThreadRef } from "../../layout/layoutThreadRef";
 import { runInNewLayoutTab, useLayoutStore } from "../../layout/layoutStore";
-import { useThreadMembershipStore } from "../../layout/threadMembership";
+import {
+  applyOptimisticMemberships,
+  threadRefOfMembershipKey as threadRefOfKey,
+  useThreadMembershipStore,
+  type ThreadMembershipEntry,
+} from "../../layout/threadMembership";
 import {
   deleteLayoutWorkspaceAction,
   hideLayoutWorkspaceAction,
@@ -121,11 +126,16 @@ import { dragSourceThreadKey, resolveRailTarget } from "./railTarget";
 import {
   RAIL_ROW_ATTRIBUTE,
   RAIL_ROW_PINNED_ATTRIBUTE,
+  planRailDrop,
   railItemsWithGap,
 } from "../../threads/railDrop";
 import { isThreadLifted, liftedCardHeight } from "../../threads/dragLift";
 import { useListFlip } from "../../motion/listFlip";
-import { moveThreadToWorkspaceWithFeedback } from "./workspaceMoveFeedback";
+import {
+  moveThreadToWorkspaceWithFeedback,
+  reorderThreadsWithFeedback,
+  type RailPlacement,
+} from "./workspaceMoveFeedback";
 import { planForeignThreadAssignments } from "./foreignThreadMembership";
 import { assignThreadWorkspace } from "../../layout/threadWorkspaceCommands";
 import { layoutEnvironmentId } from "../../layout/layoutSyncRuntime";
@@ -854,15 +864,87 @@ export function ThreadSidebar({
     return action !== null;
   };
 
+  // Shows the thread in its new workspace at once, at the slot the drop chose, and returns what
+  // the move needs to store that slot. Under a time sort the sort places the row, so there is no
+  // slot to store.
+  const placeArrivingThread = (
+    key: string,
+    workspaceId: string,
+    index: number,
+  ): RailPlacement | undefined => {
+    const arriving = memberships.byThread.get(key);
+    const entryIn = (railPosition: number | null): ThreadMembershipEntry => ({
+      parentThreadId: arriving?.parentThreadId ?? null,
+      workspaceId,
+      railPosition,
+    });
+    if (threadSort !== "grid") {
+      return {
+        prepare: null,
+        railIndex: null,
+        rollback: applyOptimisticMemberships([{ key, entry: entryIn(null) }]),
+      };
+    }
+    const plan = planRailDrop({
+      sourceKey: key,
+      sameWorkspace: false,
+      index,
+      ...railContextOf(workspaceId),
+    });
+    if (plan === null) return undefined;
+    return {
+      prepare: plan.prepare === null ? null : plan.prepare.map(threadRefOfKey),
+      railIndex: plan.railIndex,
+      rollback: applyOptimisticMemberships(optimisticOrder(workspaceId, plan.order)),
+    };
+  };
+  // The workspace's top-level threads and the rows its rail draws, for planning a drop.
+  const railContextOf = (workspaceId: string) => ({
+    members: [...memberships.byThread]
+      .filter(([, entry]) => entry.workspaceId === workspaceId && entry.parentThreadId === null)
+      .map(([memberKey, entry]) => ({ key: memberKey, railPosition: entry.railPosition })),
+    previousShown: (
+      sections.find((candidate) => candidate.workspaceId === workspaceId)?.threads ?? []
+    ).map(threadKeyOf),
+  });
+  const optimisticOrder = (workspaceId: string, order: ReadonlyArray<string>) =>
+    order.map((memberKey, railPosition) => ({
+      key: memberKey,
+      entry: {
+        parentThreadId: memberships.byThread.get(memberKey)?.parentThreadId ?? null,
+        workspaceId,
+        railPosition,
+      },
+    }));
+  // A drop on the thread's own workspace under the grid sort stores the new row order.
+  const reorderInWorkspace = (key: string, workspaceId: string, index: number) => {
+    const plan = planRailDrop({
+      sourceKey: key,
+      sameWorkspace: true,
+      index,
+      ...railContextOf(workspaceId),
+    });
+    if (plan === null) return;
+    void reorderThreadsWithFeedback({
+      workspaceId,
+      order: plan.order.map(threadRefOfKey),
+      rollback: applyOptimisticMemberships(optimisticOrder(workspaceId, plan.order)),
+    });
+  };
   // The server moves the thread, its children and their tabs in one step but does not move the
   // user; the toast offers the workspace and the way back.
   const moveThreadToWorkspace = useStableCallback(
     (
       thread: { environmentId: string; id: string; title: string | null },
       target: string | "new-workspace",
+      placement?: { readonly index: number },
     ) => {
       const current = memberships.byThread.get(threadKeyOf(thread))?.workspaceId;
       if (target === current) return;
+      const rail =
+        placement === undefined || target === "new-workspace"
+          ? undefined
+          : placeArrivingThread(threadKeyOf(thread), target, placement.index);
       void moveThreadToWorkspaceWithFeedback({
         thread: { environmentId: thread.environmentId, threadId: thread.id },
         threadTitle: thread.title,
@@ -872,31 +954,45 @@ export function ThreadSidebar({
             : { workspaceId: target, name: workspaceNames.get(target) ?? "" },
         nameOf: (workspaceId) => workspaceNames.get(workspaceId) ?? "",
         onOpenTarget: (workspaceId) => useLayoutStore.getState().focusWorkspace(workspaceId),
+        ...(rail === undefined ? {} : { rail }),
       });
     },
   );
   // A drop calls the move the thread menu calls; a tab without a server thread moves as a tab.
-  const dropOnWorkspace = useStableCallback((source: DraggedThread, targetWorkspaceId: string) => {
-    if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
-    const operation = resolveWorkspaceDrop(source, targetWorkspaceId);
-    if (operation.kind === "move-thread") {
-      const shell = threadById.get(operation.thread.threadId);
-      moveThreadToWorkspace(
-        shell ?? {
-          environmentId: operation.thread.environmentId,
-          id: operation.thread.threadId,
-          title: operation.title,
-        },
-        operation.target,
-      );
-    } else if (operation.kind === "move-tab") {
-      try {
-        moveTabToWorkspaceDrop(operation.tabId, operation.target);
-      } catch (error) {
-        explain("Cannot move this tab", error instanceof Error ? error.message : String(error));
+  const dropOnWorkspace = useStableCallback(
+    (source: DraggedThread, targetWorkspaceId: string, placement?: { readonly index: number }) => {
+      if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
+      const sourceKey = dragSourceThreadKey(source);
+      if (
+        placement !== undefined &&
+        sourceKey !== null &&
+        threadSort === "grid" &&
+        memberships.byThread.get(sourceKey)?.workspaceId === targetWorkspaceId
+      ) {
+        reorderInWorkspace(sourceKey, targetWorkspaceId, placement.index);
+        return;
       }
-    }
-  });
+      const operation = resolveWorkspaceDrop(source, targetWorkspaceId);
+      if (operation.kind === "move-thread") {
+        const shell = threadById.get(operation.thread.threadId);
+        moveThreadToWorkspace(
+          shell ?? {
+            environmentId: operation.thread.environmentId,
+            id: operation.thread.threadId,
+            title: operation.title,
+          },
+          operation.target,
+          placement,
+        );
+      } else if (operation.kind === "move-tab") {
+        try {
+          moveTabToWorkspaceDrop(operation.tabId, operation.target);
+        } catch (error) {
+          explain("Cannot move this tab", error instanceof Error ? error.message : String(error));
+        }
+      }
+    },
+  );
   // Every row's move menu lists `everything.sections`, so a workspace added, renamed or deleted
   // elsewhere changes the menu of every group, not just the one that changed. The groups compare
   // this signature to notice that without repainting on an unchanged list (see

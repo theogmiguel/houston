@@ -126,3 +126,42 @@ export function railItemsWithGap<T extends { readonly key: string }>(
   if (beforeKey === null) items.push("gap");
   return items;
 }
+
+export interface RailDropPlan {
+  /** The rows the workspace draws after the drop, in order. */
+  readonly shown: ReadonlyArray<string>;
+  /** Every top-level thread of the workspace in the order to store. */
+  readonly order: ReadonlyArray<string>;
+  /**
+   * For a thread arriving from another workspace: the order to store before the move, so every
+   * thread of the target holds a position and the arriving one slots in without renumbering the
+   * rest by id; null when they all do already.
+   */
+  readonly prepare: ReadonlyArray<string> | null;
+  /** Where the dragged thread sits in `order`. */
+  readonly railIndex: number;
+}
+
+/**
+ * What a drop at `index` stores. `members` are the workspace's top-level threads (the dragged one
+ * only when it already belongs to it), `previousShown` the rows the rail draws now. Returns null
+ * for a drop inside the workspace that leaves the rows where they are.
+ */
+export function planRailDrop(input: {
+  readonly sourceKey: string;
+  readonly sameWorkspace: boolean;
+  readonly index: number;
+  readonly members: ReadonlyArray<RailMember>;
+  readonly previousShown: ReadonlyArray<string>;
+}): RailDropPlan | null {
+  const { sourceKey, previousShown, members } = input;
+  if (input.sameWorkspace && isSameSlot(previousShown, sourceKey, input.index)) return null;
+  const shown = moveKeyToSlot(previousShown, sourceKey, input.index);
+  const order = fullRailOrder({ members, previousShown, shown });
+  const unplaced = members.some((member) => member.railPosition === null);
+  const prepare =
+    input.sameWorkspace || !unplaced || members.length === 0
+      ? null
+      : fullRailOrder({ members, previousShown, shown: previousShown });
+  return { shown, order, prepare, railIndex: order.indexOf(sourceKey) };
+}
