@@ -4,6 +4,7 @@ import type { Translate } from "~/i18n/useT";
 export type WorkspaceHeadingMenuAction =
   | "new-thread"
   | "rename"
+  | "icon"
   | "toggle-pin"
   | "move-up"
   | "move-down"
@@ -29,6 +30,7 @@ export function workspaceHeadingMenuItems(input: {
   const items: ContextMenuItem<WorkspaceHeadingMenuAction>[] = [
     { id: "new-thread", label: t("New thread") },
     { id: "rename", label: t("Rename workspace") },
+    { id: "icon", label: t("Workspace icon…") },
     {
       id: "toggle-pin",
       label: input.pinned ? t("Unpin workspace") : t("Pin workspace"),

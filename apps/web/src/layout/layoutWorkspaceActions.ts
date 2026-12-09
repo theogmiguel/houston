@@ -1,4 +1,5 @@
 /** The workspace operations of `layoutWorkspaces` applied to the layout store. Each returns the refusal text, or null when it applied. */
+import type { HoustonLayoutWorkspaceIcon } from "@houston-app/contracts/houston/layoutWorkspaces";
 import { type LayoutState, type LayoutTabContent } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
 import {
@@ -9,6 +10,7 @@ import {
   renameLayoutWorkspaceChecked,
   reorderLayoutWorkspace,
   setLayoutWorkspaceHidden,
+  setLayoutWorkspaceIcon,
   setLayoutWorkspacePinned,
   type WorkspaceResult,
 } from "./layoutWorkspaces";
@@ -60,6 +62,16 @@ export function pinLayoutWorkspaceAction(workspaceId: string, pinned: boolean): 
 export function hideLayoutWorkspaceAction(workspaceId: string, hidden: boolean): void {
   applyWorkspaceChange((layout) => ({
     state: setLayoutWorkspaceHidden(layout, workspaceId, hidden),
+    refusal: null,
+  }));
+}
+
+export function setLayoutWorkspaceIconAction(
+  workspaceId: string,
+  icon: HoustonLayoutWorkspaceIcon | null,
+): void {
+  applyWorkspaceChange((layout) => ({
+    state: setLayoutWorkspaceIcon(layout, workspaceId, icon),
     refusal: null,
   }));
 }

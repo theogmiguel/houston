@@ -4,7 +4,10 @@
  * offending value and the rule, so the surface can show it as is.
  */
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
-import { HOUSTON_LAYOUT_WORKSPACE_LIMITS } from "@houston-app/contracts/houston/layoutWorkspaces";
+import {
+  HOUSTON_LAYOUT_WORKSPACE_LIMITS,
+  type HoustonLayoutWorkspaceIcon,
+} from "@houston-app/contracts/houston/layoutWorkspaces";
 
 import {
   findLayoutPane,
@@ -23,6 +26,7 @@ import {
   type LayoutTabContent,
   type LayoutTab,
   type LayoutWorkspace,
+  workspaceIconKey,
 } from "./layoutModel";
 
 /** The longest name the server stores; a longer one is refused here before it is saved. */
@@ -222,6 +226,19 @@ export function setLayoutWorkspacePinned(
     const isPinned = (workspace.pinnedAt ?? null) !== null;
     if (isPinned === pinned) return workspace;
     return { ...workspace, pinnedAt: pinned ? now : null };
+  });
+}
+
+/** Set a workspace's sidebar icon, or remove it with null. */
+export function setLayoutWorkspaceIcon(
+  state: LayoutState,
+  workspaceId: string,
+  icon: HoustonLayoutWorkspaceIcon | null,
+): LayoutState {
+  return mapWorkspace(state, workspaceId, (workspace) => {
+    if (workspaceIconKey(workspace.icon) === workspaceIconKey(icon)) return workspace;
+    const { icon: _previous, ...rest } = workspace;
+    return icon === null ? rest : { ...rest, icon };
   });
 }
 

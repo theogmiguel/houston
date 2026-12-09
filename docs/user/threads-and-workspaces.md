@@ -215,7 +215,7 @@ The **Workspaces** header carries **Filter by project**, the **Hidden workspaces
 **New workspace**.
 **View options** sorts threads (**Workspace order**, **Last activity** or **Created**), opens
 **Customize rows…** and holds **New workspace**. A workspace's menu offers
-**New thread**, **Rename workspace** (`F2`), **Pin workspace** / **Unpin workspace**,
+**New thread**, **Rename workspace** (`F2`), **Workspace icon…**, **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
 switcher still lists it, and **Hidden workspaces** restores it. The last workspace cannot be
@@ -227,7 +227,12 @@ rail's header and footer, a top bar with search and new thread, and a bottom tab
 **Threads**, **Pull requests**, **Usage** and **Settings**. A thread opens alone with a back
 control that returns to the list.
 
-Each group hangs its threads from a thin guide line. A collapsed group shows how many threads
+Each group hangs its threads from a thin guide line, with a short branch into each thread; the
+line is brighter for the workspace on screen. **Workspace icon…** gives a workspace a Lucide icon,
+an emoji or a one- or two-letter monogram, shown before its name. An icon or monogram also
+colors the guide line; an emoji leaves it plain. Search finds any Lucide icon, and **Remove
+icon** goes back to the plain line. Agents can set or remove the icon with
+`houston_workspace_update` when you ask them to. A collapsed group shows how many threads
 it holds on its right, with an amber dot when any of them waits for you, failed or came back; an open one
 shows nothing there. Hovering or focusing a heading shows its actions, including **New
 thread** (the **+** button), in place of the count. A collapsed group still lists the thread

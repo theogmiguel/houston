@@ -51,7 +51,7 @@ interface, workspace layout model, desktop host and Linux window-capture helpers
 adapted from T3 Code, https://github.com/pingdotgg/t3code, starting from commit
 5b357b3b8 (the layout model from pull request 28845 at 1f9675e2a; batch environment
 linking and the Environments map from pull requests 39426, 39445, 43017 and 43149 at
-30e7a1f84). MIT asks
+30e7a1f84; the workspace icon picker from the project icon picker at d7f5fbed). MIT asks
 that a copy of the software carry this notice, so here it is in full:
 
   MIT License

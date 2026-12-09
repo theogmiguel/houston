@@ -2,6 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/env
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
 import { effectiveSnoozed } from "@houston-app/client-runtime/state/thread-settled";
 import { sortThreads } from "@houston-app/client-runtime/state/thread-sort";
+import type { HoustonLayoutWorkspaceIcon } from "@houston-app/contracts/houston/layoutWorkspaces";
 import type { SidebarGridThreadSortOrder } from "@houston-app/contracts/settings";
 import { projectKeyOf } from "@houston-app/shared/projectKey";
 
@@ -21,6 +22,7 @@ export interface SidebarWorkspaceSection {
   readonly name: string;
   readonly pinned: boolean;
   readonly hidden: boolean;
+  readonly icon?: HoustonLayoutWorkspaceIcon | undefined;
   /** The workspace has no tab open; it is listed because threads belong to it or the user is on it. */
   readonly empty: boolean;
   /** The rows the section draws, in order. */
@@ -200,6 +202,7 @@ export function buildSidebarWorkspaceSections(
       name,
       pinned: (workspace.pinnedAt ?? null) !== null,
       hidden,
+      icon: workspace.icon,
       empty: isBlankLayoutWorkspace(workspace),
       threads: shown,
       needsYouThreads: lifted,

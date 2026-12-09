@@ -38,6 +38,7 @@ import { useThreadMembershipStore } from "../../layout/threadMembership";
 import {
   deleteLayoutWorkspaceAction,
   hideLayoutWorkspaceAction,
+  setLayoutWorkspaceIconAction,
   pinLayoutWorkspaceAction,
   renameLayoutWorkspaceAction,
   reorderLayoutWorkspaceAction,
@@ -172,6 +173,8 @@ import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
 import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
+import { WorkspaceBranch, WorkspaceIcon } from "./WorkspaceIcon";
+import { requestWorkspaceIcon } from "./workspaceIconRequest";
 import type { ThreadActionMenuWorkspaceInput } from "../../hooks/useThreadActionMenu";
 import {
   SIDEBAR_EMPTY_ACTION_CLS,
@@ -1915,6 +1918,11 @@ function SidebarWorkspaceGroupRow({
       case "rename":
         startRenaming();
         return;
+      case "icon": {
+        const choice = await requestWorkspaceIcon(section.icon ?? null, workspaceName);
+        if (choice !== null) setLayoutWorkspaceIconAction(workspaceId, choice.icon);
+        return;
+      }
       case "toggle-pin":
         pinLayoutWorkspaceAction(workspaceId, !section.pinned);
         return;
@@ -2055,6 +2063,11 @@ function SidebarWorkspaceGroupRow({
                   />
                 }
               >
+                {section.icon ? (
+                  <span data-workspace-icon="" className="inline-grid shrink-0 place-items-center">
+                    <WorkspaceIcon icon={section.icon} className="size-3.5" />
+                  </span>
+                ) : null}
                 <span data-workspace-name="" className={sidebarGroupNameCls(open)}>
                   <HighlightedText text={workspaceName} query={query} />
                 </span>
@@ -2131,49 +2144,58 @@ function SidebarWorkspaceGroupRow({
       <AnimatedHeight>
         {threads.length === 0 && section.empty && !collapsed ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
-            <div className="flex items-center gap-2 px-2 text-xs text-secondary-label">
-              <span className="min-w-0 flex-1 truncate">{t("No threads yet")}</span>
-              <button type="button" onClick={createThread} className={SIDEBAR_EMPTY_ACTION_CLS}>
-                New thread
-              </button>
-            </div>
+            <WorkspaceBranch last onScreen={open} icon={section.icon}>
+              <div className="flex items-center gap-2 px-2 text-xs text-secondary-label">
+                <span className="min-w-0 flex-1 truncate">{t("No threads yet")}</span>
+                <button type="button" onClick={createThread} className={SIDEBAR_EMPTY_ACTION_CLS}>
+                  New thread
+                </button>
+              </div>
+            </WorkspaceBranch>
           </div>
         ) : shownThreads.length === 0 ? null : (
           <div data-workspace-guide="" className={SIDEBAR_GROUP_THREADS_CLS}>
-            {shownThreads.map((thread) => {
+            {shownThreads.map((thread, index) => {
               const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
               return (
-                <ThreadCard
+                <WorkspaceBranch
                   key={thread.id}
-                  workspaceId={workspaceId}
-                  thread={thread}
-                  query={query}
-                  providerEntries={
-                    providerEntriesByEnvironment.get(thread.environmentId) ?? EMPTY_PROVIDER_ENTRIES
-                  }
-                  nowIso={nowIso}
-                  focused={open && focusedThreadKey === key}
-                  selected={selection.selectedThreadKeys.has(key)}
-                  dragging={dragging?.threadId === thread.id}
-                  runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
-                  projectTitle={projectTitleOf(thread)}
-                  timeLabel={
-                    thread.settledOverride === "settled"
-                      ? closedAgeLabel(thread, Date.parse(nowIso))
-                      : null
-                  }
-                  treeParent={workspaceRowId(workspaceId)}
-                  onOpen={() => onOpenThread(thread)}
-                  onSelect={(input) => onSelectThread(thread, input)}
-                  onClose={() => onCloseThread(thread)}
-                  onHold={(preset) => onHoldThread(thread, preset)}
-                  onPickHoldTime={onPickHoldTime}
-                  onRename={(title) => onRenameThread(thread, title)}
-                  onSetAutoClose={(enabled) => onSetAutoClose(thread, enabled)}
-                  onDropOnThread={(source) => onDropOnWorkspace(source, workspaceId)}
-                  workspaceMove={workspaceMoveFor(thread)}
-                  handleNewThread={handleNewThread}
-                />
+                  last={index === shownThreads.length - 1}
+                  onScreen={open}
+                  icon={section.icon}
+                >
+                  <ThreadCard
+                    workspaceId={workspaceId}
+                    thread={thread}
+                    query={query}
+                    providerEntries={
+                      providerEntriesByEnvironment.get(thread.environmentId) ??
+                      EMPTY_PROVIDER_ENTRIES
+                    }
+                    nowIso={nowIso}
+                    focused={open && focusedThreadKey === key}
+                    selected={selection.selectedThreadKeys.has(key)}
+                    dragging={dragging?.threadId === thread.id}
+                    runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
+                    projectTitle={projectTitleOf(thread)}
+                    timeLabel={
+                      thread.settledOverride === "settled"
+                        ? closedAgeLabel(thread, Date.parse(nowIso))
+                        : null
+                    }
+                    treeParent={workspaceRowId(workspaceId)}
+                    onOpen={() => onOpenThread(thread)}
+                    onSelect={(input) => onSelectThread(thread, input)}
+                    onClose={() => onCloseThread(thread)}
+                    onHold={(preset) => onHoldThread(thread, preset)}
+                    onPickHoldTime={onPickHoldTime}
+                    onRename={(title) => onRenameThread(thread, title)}
+                    onSetAutoClose={(enabled) => onSetAutoClose(thread, enabled)}
+                    onDropOnThread={(source) => onDropOnWorkspace(source, workspaceId)}
+                    workspaceMove={workspaceMoveFor(thread)}
+                    handleNewThread={handleNewThread}
+                  />
+                </WorkspaceBranch>
               );
             })}
           </div>
