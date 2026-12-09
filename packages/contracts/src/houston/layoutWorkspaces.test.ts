@@ -224,8 +224,14 @@ describe("payloads", () => {
       threadId: "t1",
       workspaceId: "w1",
       parentThreadId: null,
+      railPosition: null,
     };
     expect(accepts(HoustonLayoutWorkspaceStreamEvent, { membership })).toBe(true);
+    expect(
+      accepts(HoustonLayoutWorkspaceStreamEvent, {
+        membership: { ...membership, railPosition: 2 },
+      }),
+    ).toBe(true);
     expect(
       accepts(HoustonLayoutWorkspaceStreamEvent, {
         membershipRemoved: { environmentId: "env", threadId: "t1" },
@@ -243,6 +249,7 @@ describe("payloads", () => {
       threadId: NESTED_SUBAGENT_THREAD_ID,
       workspaceId: "w1",
       parentThreadId: DELEGATED_THREAD_ID,
+      railPosition: null,
     };
     expect(
       accepts(HoustonLayoutWorkspaceStreamEvent, {
