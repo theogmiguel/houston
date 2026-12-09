@@ -6,6 +6,7 @@ import { cn } from "~/lib/utils";
 
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 
+import { SIDEBAR_RAIL_ROW_CLOSED_CLS } from "./sidebar-sections";
 import { workspaceIconColorClassName } from "./workspace-icon-colors";
 
 /** Drawn for a name this Lucide build does not have, such as one an agent made up. */
@@ -109,9 +110,11 @@ export function WorkspaceBranch({
   onScreen,
   icon,
   children,
-  className,
+  closed = false,
   ...rest
-}: Omit<ComponentProps<"div">, "children"> & {
+}: Omit<ComponentProps<"div">, "children" | "className"> & {
+  /** The row's slot is closed while its card is lifted by a drag. */
+  closed?: boolean;
   last: boolean;
   onScreen: boolean;
   icon: HoustonLayoutWorkspaceIcon | undefined;
@@ -119,7 +122,11 @@ export function WorkspaceBranch({
 }) {
   const color = workspaceIconColor(icon);
   return (
-    <div data-workspace-branch="" className={cn("group/branch relative", className)} {...rest}>
+    <div
+      data-workspace-branch=""
+      className={cn("group/branch relative", closed && SIDEBAR_RAIL_ROW_CLOSED_CLS)}
+      {...rest}
+    >
       {/* One opacity group: the line and the branch share pixels where they meet, and two
           translucent strokes would add up there. */}
       <span
@@ -128,13 +135,7 @@ export function WorkspaceBranch({
         className={cn(
           "pointer-events-none absolute -start-1.75 -top-1 bottom-0 hidden w-1.75 group-first/branch:-top-0.5 sm:block",
           color ? workspaceIconColorClassName(color) : "text-sidebar-foreground",
-          color
-            ? onScreen
-              ? "opacity-80"
-              : "opacity-45"
-            : onScreen
-              ? "opacity-40"
-              : "opacity-20",
+          color ? (onScreen ? "opacity-80" : "opacity-45") : onScreen ? "opacity-40" : "opacity-20",
         )}
       >
         {last ? null : <span className="absolute inset-y-0 start-0 w-px bg-current" />}

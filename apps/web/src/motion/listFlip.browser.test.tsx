@@ -36,8 +36,8 @@ describe("useListFlip", () => {
   it("starts a row at the place it left", async () => {
     await using screen = await render(<List order={["a", "b"]} />, { router: false });
     await screen.rerender(<List order={["b", "a"]} />);
-    const [keyframe] = rowOf(screen.container, "a").getAnimations()[0]!.effect!.getKeyframes();
-    expect(keyframe!.transform).toBe("translateY(-30px)");
+    const effect = rowOf(screen.container, "a").getAnimations()[0]!.effect as KeyframeEffect;
+    expect(effect.getKeyframes()[0]!.transform).toBe("translateY(-30px)");
   });
 
   it("changes places without animating when animations are off", async () => {

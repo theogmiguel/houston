@@ -35,7 +35,8 @@ export const SIDEBAR_GROUP_HEADING_DROP_CLS =
   "bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
 
 /** The new-workspace area's fill and ring while a drag is over it. */
-const SIDEBAR_NEW_WORKSPACE_DROP_CLS = "rounded-lg bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
+const SIDEBAR_NEW_WORKSPACE_DROP_CLS =
+  "rounded-lg bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
 
 /**
  * The blank area below the last workspace: it takes the rest of the list's height and, during a
@@ -340,6 +341,22 @@ export function sidebarThreadRowCls(state: {
     SIDEBAR_ROW_SURFACE_CLS[surface],
   );
 }
+
+/** The fixed frame that carries the lifted copy; its transform follows the pointer. */
+export const SIDEBAR_RAIL_LIFT_FRAME_CLS = "pointer-events-none fixed top-0 left-0 z-[95]";
+
+/**
+ * The copy of a rail card that follows the pointer during a drag: raised and a touch larger. Over
+ * the panes (`data-lift-mode="chip"`) it shrinks away and the tab-chip ghost takes over.
+ */
+export const SIDEBAR_RAIL_LIFT_CLS =
+  "origin-center scale-[1.02] rounded-(--r-group) bg-(--raised) shadow-(--shadow-2) transition-[opacity,transform] duration-(--motion-feedback) ease-standard data-[lift-mode=chip]:scale-90 data-[lift-mode=chip]:opacity-0";
+
+/** A rail row whose card is lifted: its slot closes (the list's gap closes with it). */
+export const SIDEBAR_RAIL_ROW_CLOSED_CLS = "invisible -mb-1 h-0 overflow-hidden";
+
+/** The gap a drag opens in a workspace's rows, where the thread will land. */
+export const SIDEBAR_RAIL_GAP_CLS = "rounded-(--r-group) bg-(--accent-muted)";
 
 /** A text button on a row's hover actions (Close, Wake, Reopen). */
 export const SIDEBAR_THREAD_TEXT_ACTION_CLS =

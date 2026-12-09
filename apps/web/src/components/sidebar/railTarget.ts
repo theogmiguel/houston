@@ -1,7 +1,12 @@
 // What a drag over a workspace of the rail means: which workspace, and which slot among its rows.
 // The DOM measuring lives here; the arithmetic is `threads/railDrop.ts`.
 import { membershipKeyOf } from "../../layout/threadMembership";
-import { railSlotAtPointer, type RailRowBox } from "../../threads/railDrop";
+import {
+  RAIL_ROW_ATTRIBUTE,
+  RAIL_ROW_PINNED_ATTRIBUTE,
+  railSlotAtPointer,
+  type RailRowBox,
+} from "../../threads/railDrop";
 import {
   dragSourceWorkspaceId,
   isTabDragSource,
@@ -9,10 +14,6 @@ import {
   type ThreadDropTarget,
   type WorkspaceDragSource,
 } from "../../threads/threadDrag";
-
-/** Marks a rail row's wrapper; its value is the thread's membership key. */
-export const RAIL_ROW_ATTRIBUTE = "data-rail-row-key";
-export const RAIL_ROW_PINNED_ATTRIBUTE = "data-rail-row-pinned";
 
 /** The thread a drag carries, as a membership key; null for a tab that shows no server thread. */
 export function dragSourceThreadKey(source: WorkspaceDragSource): string | null {

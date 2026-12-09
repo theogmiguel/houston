@@ -2,6 +2,11 @@
 // its rows and hands the numbers in, so the slot a pointer means and the order the server stores
 // are decided (and tested) without a DOM.
 
+/** Marks a rail row's wrapper; its value is the thread's membership key. */
+export const RAIL_ROW_ATTRIBUTE = "data-rail-row-key";
+/** Present on the wrapper of a pinned thread's row. */
+export const RAIL_ROW_PINNED_ATTRIBUTE = "data-rail-row-pinned";
+
 /** A rail row as the pointer sees it: its key, whether it is pinned, and where it sits on screen. */
 export interface RailRowBox {
   readonly key: string;
@@ -99,4 +104,25 @@ export function fullRailOrder(input: {
     ...(hiddenAfter.get(null) ?? []),
     ...input.shown.flatMap((key) => [key, ...(hiddenAfter.get(key) ?? [])]),
   ];
+}
+
+/**
+ * The rows a workspace draws while a drag is over it, with `"gap"` standing where the dragged
+ * thread will land. `gapIndex` counts the rows without the dragged one, which keeps its own
+ * (closed) entry where it was so it does not remount.
+ */
+export function railItemsWithGap<T extends { readonly key: string }>(
+  rows: ReadonlyArray<T>,
+  draggedKey: string | null,
+  gapIndex: number | null,
+): Array<T | "gap"> {
+  if (gapIndex === null) return [...rows];
+  const beforeKey = rows.filter((row) => row.key !== draggedKey)[gapIndex]?.key ?? null;
+  const items: Array<T | "gap"> = [];
+  for (const row of rows) {
+    if (row.key === beforeKey) items.push("gap");
+    items.push(row);
+  }
+  if (beforeKey === null) items.push("gap");
+  return items;
 }

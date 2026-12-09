@@ -4,12 +4,18 @@ import {
   fullRailOrder,
   isSameSlot,
   moveKeyToSlot,
+  railItemsWithGap,
   railSlotAtPointer,
   type RailRowBox,
 } from "./railDrop";
 
 const rows = (...specs: ReadonlyArray<readonly [string, boolean?]>): RailRowBox[] =>
-  specs.map(([key, pinned], index) => ({ key, pinned: pinned ?? false, top: index * 30, height: 30 }));
+  specs.map(([key, pinned], index) => ({
+    key,
+    pinned: pinned ?? false,
+    top: index * 30,
+    height: 30,
+  }));
 
 describe("railSlotAtPointer", () => {
   const list = rows(["a"], ["b"], ["c"]);
@@ -124,5 +130,28 @@ describe("fullRailOrder", () => {
         shown: ["b", "a"],
       }),
     ).toEqual(["b", "held", "a"]);
+  });
+});
+
+describe("railItemsWithGap", () => {
+  const rows = ["a", "b", "c"].map((key) => ({ key }));
+  const keys = (items: ReadonlyArray<{ key: string } | "gap">) =>
+    items.map((item) => (item === "gap" ? "gap" : item.key));
+
+  it("changes nothing without a gap", () => {
+    expect(keys(railItemsWithGap(rows, "b", null))).toEqual(["a", "b", "c"]);
+  });
+
+  it("opens the gap before the row that will follow it, or at the end", () => {
+    expect(keys(railItemsWithGap(rows, null, 1))).toEqual(["a", "gap", "b", "c"]);
+    expect(keys(railItemsWithGap(rows, null, 3))).toEqual(["a", "b", "c", "gap"]);
+    expect(keys(railItemsWithGap([], null, 0))).toEqual(["gap"]);
+  });
+
+  it("counts the slot without the dragged row and keeps that row's entry", () => {
+    // Without b the rows are a and c, so slot 1 is before c; b's closed entry stays in place.
+    expect(keys(railItemsWithGap(rows, "b", 1))).toEqual(["a", "b", "gap", "c"]);
+    expect(keys(railItemsWithGap(rows, "b", 2))).toEqual(["a", "b", "c", "gap"]);
+    expect(keys(railItemsWithGap(rows, "a", 0))).toEqual(["a", "gap", "b", "c"]);
   });
 });

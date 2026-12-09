@@ -61,6 +61,7 @@ import {
   type ThreadDragPoint,
   type ThreadDragSource,
   type ThreadDropTarget,
+  useThreadDragState,
   useThreadDropTarget,
   useThreadDropZone,
   type WorkspaceDragSource,
@@ -116,12 +117,14 @@ import {
   slotUnderSort,
   type SidebarWorkspaceSection,
 } from "./sidebarWorkspaceSections";
+import { dragSourceThreadKey, resolveRailTarget } from "./railTarget";
 import {
-  dragSourceThreadKey,
   RAIL_ROW_ATTRIBUTE,
   RAIL_ROW_PINNED_ATTRIBUTE,
-  resolveRailTarget,
-} from "./railTarget";
+  railItemsWithGap,
+} from "../../threads/railDrop";
+import { isThreadLifted, liftedCardHeight } from "../../threads/dragLift";
+import { useListFlip } from "../../motion/listFlip";
 import { moveThreadToWorkspaceWithFeedback } from "./workspaceMoveFeedback";
 import { planForeignThreadAssignments } from "./foreignThreadMembership";
 import { assignThreadWorkspace } from "../../layout/threadWorkspaceCommands";
@@ -203,6 +206,7 @@ import {
   SIDEBAR_GROUP_RENAME_MESSAGE_CLS,
   SIDEBAR_GROUP_HEADING_ROW_CLS,
   SIDEBAR_GROUP_LABEL_BUTTON_CLS,
+  SIDEBAR_RAIL_GAP_CLS,
   SIDEBAR_NEEDS_YOU_DOT_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_GLYPH_CLS,
@@ -1790,6 +1794,9 @@ export interface RailOrder {
   readonly threadOf: (threadId: string) => EnvironmentThreadShell | undefined;
 }
 
+/** The height of the gap a drag opens when the dragged card's own height is unknown, a typical two-line card. */
+const RAIL_GAP_DEFAULT_PX = 52;
+
 /** One layout workspace: its heading, then the threads whose chat tab it holds. */
 function SidebarWorkspaceGroupRow({
   section,
@@ -1830,7 +1837,8 @@ function SidebarWorkspaceGroupRow({
   const renaming = renamingByUser || naming;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const newThreadShortcut = shortcutLabelForCommand(keybindings, "chat.new");
-  const dropTarget = useThreadDropTarget();
+  const dragState = useThreadDragState();
+  const dropTarget = dragState?.target ?? null;
   const isDropTarget = dropTarget?.kind === "workspace" && dropTarget.workspaceId === workspaceId;
   const headingHovered = isDropTarget && dropTarget.heading === true;
   const sectionRef = useRef<HTMLDivElement | null>(null);
@@ -1902,6 +1910,23 @@ function SidebarWorkspaceGroupRow({
       )
     : undefined;
   const shownThreads = revealedThread === undefined ? (collapsed ? [] : threads) : [revealedThread];
+  // The thread being dragged leaves its slot while its card is lifted, and the workspace the drop
+  // would land in opens a gap where the thread will go.
+  const draggedKey = dragState === null ? null : dragSourceThreadKey(dragState.source);
+  const liftedKey = draggedKey !== null && isThreadLifted() ? draggedKey : null;
+  const gapIndex =
+    !collapsed && dropTarget?.kind === "workspace" && isDropTarget
+      ? (dropTarget.index ?? null)
+      : null;
+  const railItems = railItemsWithGap(
+    shownThreads.map((thread) => ({
+      thread,
+      key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+    })),
+    draggedKey,
+    gapIndex,
+  );
+  useListFlip(listRef, RAIL_ROW_ATTRIBUTE);
   const readyThreads = threads.filter(
     (thread) => resolveThreadRowState(thread, nowIso) === "ready",
   );
@@ -2201,7 +2226,7 @@ function SidebarWorkspaceGroupRow({
         )}
       </div>
       <AnimatedHeight>
-        {threads.length === 0 && section.empty && !collapsed ? (
+        {threads.length === 0 && section.empty && !collapsed && gapIndex === null ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
             <WorkspaceBranch last onScreen={open} icon={section.icon}>
               <div className="flex items-center gap-2 px-2 text-xs text-secondary-label">
@@ -2214,18 +2239,39 @@ function SidebarWorkspaceGroupRow({
               </div>
             </WorkspaceBranch>
           </div>
-        ) : shownThreads.length === 0 ? null : (
+        ) : shownThreads.length === 0 && gapIndex === null ? null : (
           <div data-workspace-guide="" ref={listRef} className={SIDEBAR_GROUP_THREADS_CLS}>
-            {shownThreads.map((thread, index) => {
-              const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+            {railItems.map((item, index) => {
+              const last = index === railItems.length - 1;
+              if (item === "gap") {
+                return (
+                  <WorkspaceBranch
+                    key="rail-gap"
+                    last={last}
+                    onScreen={open}
+                    icon={section.icon}
+                    data-rail-gap=""
+                  >
+                    <div
+                      aria-hidden
+                      className={SIDEBAR_RAIL_GAP_CLS}
+                      style={{ height: liftedCardHeight() ?? RAIL_GAP_DEFAULT_PX }}
+                    />
+                  </WorkspaceBranch>
+                );
+              }
+              const { thread, key } = item;
               return (
                 <WorkspaceBranch
                   key={thread.id}
-                  last={index === shownThreads.length - 1}
+                  last={last}
                   onScreen={open}
                   icon={section.icon}
+                  closed={key === liftedKey}
                   {...{ [RAIL_ROW_ATTRIBUTE]: key }}
-                  {...(thread.pinnedAt === null ? {} : { [RAIL_ROW_PINNED_ATTRIBUTE]: "" })}
+                  {...((thread.pinnedAt ?? null) === null
+                    ? {}
+                    : { [RAIL_ROW_PINNED_ATTRIBUTE]: "" })}
                 >
                   <ThreadCard
                     workspaceId={workspaceId}
