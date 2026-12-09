@@ -173,7 +173,7 @@ import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
 import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
-import { WorkspaceBranch, WorkspaceIcon } from "../ui/workspace-icon";
+import { WorkspaceBranch, WorkspaceIconGlyph } from "../ui/workspace-icon";
 import { requestWorkspaceIcon } from "./workspaceIconRequest";
 import type { ThreadActionMenuWorkspaceInput } from "../../hooks/useThreadActionMenu";
 import {
@@ -2065,7 +2065,7 @@ function SidebarWorkspaceGroupRow({
               >
                 {section.icon ? (
                   <span data-workspace-icon="" className="inline-grid shrink-0 place-items-center">
-                    <WorkspaceIcon icon={section.icon} className="size-3.5" />
+                    <WorkspaceIconGlyph icon={section.icon} className="size-3.5" />
                   </span>
                 ) : null}
                 <span data-workspace-name="" className={sidebarGroupNameCls(open)}>

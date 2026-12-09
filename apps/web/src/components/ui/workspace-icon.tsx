@@ -60,7 +60,7 @@ export function WorkspaceMonogram(props: {
 }
 
 /** A workspace's icon. A Lucide name Lucide no longer has draws nothing. */
-export function WorkspaceIcon(props: { icon: HoustonLayoutWorkspaceIcon; className: string }) {
+export function WorkspaceIconGlyph(props: { icon: HoustonLayoutWorkspaceIcon; className: string }) {
   const { icon } = props;
   switch (icon.kind) {
     case "emoji":
