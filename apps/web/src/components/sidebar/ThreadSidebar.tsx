@@ -2146,7 +2146,9 @@ function SidebarWorkspaceGroupRow({
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
             <WorkspaceBranch last onScreen={open} icon={section.icon}>
               <div className="flex items-center gap-2 px-2 text-xs text-secondary-label">
-                <span className="min-w-0 flex-1 truncate">{t("No threads yet")}</span>
+                <span data-workspace-empty-label="" className="min-w-0 flex-1 truncate">
+                  {t("No threads yet")}
+                </span>
                 <button type="button" onClick={createThread} className={SIDEBAR_EMPTY_ACTION_CLS}>
                   New thread
                 </button>
