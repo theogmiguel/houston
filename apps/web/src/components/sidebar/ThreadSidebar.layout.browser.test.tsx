@@ -37,6 +37,8 @@ import { ThreadSidebar } from "./ThreadSidebar";
 
 const moves = vi.hoisted(() => ({
   calls: [] as Array<{ thread: { threadId: string }; workspaceId: string }>,
+  /** The workspaces whose rows were numbered before a move. */
+  reorders: [] as string[],
   created: 0,
 }));
 
@@ -71,6 +73,10 @@ vi.mock(import("../../layout/threadWorkspaceCommands"), async (original) => ({
   createEmptyWorkspaceOnServer: (async () => {
     moves.created += 1;
     return { id: "ws-new", name: "Workspace 9" };
+  }) as never,
+  reorderWorkspaceThreadsOnServer: (async (input: { workspaceId: string }) => {
+    moves.reorders.push(input.workspaceId);
+    return [];
   }) as never,
   moveThreadToWorkspaceOnServer: (async (input: {
     thread: { threadId: string };
@@ -274,6 +280,7 @@ function seed(
   localStorage.clear();
   fixtures.threads = threads;
   moves.calls = [];
+  moves.reorders = [];
   moves.created = 0;
   openedThreads.refs = [];
   openedThreads.result = null;
@@ -554,7 +561,11 @@ describe("ThreadSidebar workspaces", () => {
       thread: { threadId: "t1" },
       workspaceId: before.workspaces[1]!.id,
     });
+    // The target's threads had no stored order, so it was numbered before the thread joined it.
+    expect(moves.reorders).toEqual([before.workspaces[1]!.id]);
     expect(useLayoutStore.getState().layout.focusedWorkspaceId).toBe(focusedBefore);
+    // The lifted card has finished settling, so it cannot reach into the next test's rail.
+    await vi.waitFor(() => expect(document.querySelector("[data-thread-drag-lift]")).toBeNull());
   });
 
   it("creates a workspace in place under a default name, opens its name for editing, then opens a draft", async () => {
