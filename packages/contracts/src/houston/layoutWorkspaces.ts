@@ -15,6 +15,8 @@ export const HOUSTON_LAYOUT_WORKSPACE_LIMITS = {
   tabsPerPane: 50,
   /** Caps a workspace's stored size independently of how its tabs are spread over panes. */
   tabsPerWorkspace: 200,
+  /** Bounds one thread-order request; well above the threads a person keeps in one workspace. */
+  threadsPerReorder: 2000,
   /** The ids a layout mints: workspace, column, pane, tab, draft and launcher. */
   idChars: 128,
   /**
@@ -335,6 +337,19 @@ export const HoustonLayoutWorkspaceReorderInput = Schema.Struct({
 export type HoustonLayoutWorkspaceReorderInput = typeof HoustonLayoutWorkspaceReorderInput.Type;
 
 /**
+ * Every top-level thread of the workspace, once, in the new rail order. Subagent children follow
+ * their parent and are not listed.
+ */
+export const HoustonLayoutThreadReorderInput = Schema.Struct({
+  environmentId: Id,
+  workspaceId: Id,
+  threadIds: Schema.Array(ThreadIdText).check(
+    Schema.isMaxLength(HOUSTON_LAYOUT_WORKSPACE_LIMITS.threadsPerReorder),
+  ),
+});
+export type HoustonLayoutThreadReorderInput = typeof HoustonLayoutThreadReorderInput.Type;
+
+/**
  * Deleting a workspace is refused while a live thread belongs to it; the caller deletes those
  * threads first. Chat tabs of other content move to the first remaining workspace.
  */
@@ -353,8 +368,14 @@ export const HoustonLayoutThreadMembership = Schema.Struct({
   threadId: ThreadIdText,
   workspaceId: Id,
   parentThreadId: Schema.NullOr(ThreadIdText),
+  /** The thread's place among its workspace's rail rows, from 0; null until it has been placed. */
+  railPosition: Schema.NullOr(NonNegativeInt),
 });
 export type HoustonLayoutThreadMembership = typeof HoustonLayoutThreadMembership.Type;
+
+/** The workspace's memberships after the reorder, in rail order. */
+export const HoustonLayoutThreadMembershipList = Schema.Array(HoustonLayoutThreadMembership);
+export type HoustonLayoutThreadMembershipList = typeof HoustonLayoutThreadMembershipList.Type;
 
 /** Records the workspace a new thread belongs to; a thread that already has one keeps it. */
 export const HoustonLayoutThreadAssignInput = Schema.Struct({
@@ -374,6 +395,8 @@ export const HoustonLayoutThreadMoveInput = Schema.Struct({
   workspaceId: Id,
   paneId: Schema.optional(Id),
   index: Schema.optional(NonNegativeInt),
+  /** The thread's place among the target workspace's rail rows; absent appends it. */
+  railIndex: Schema.optional(NonNegativeInt),
 });
 export type HoustonLayoutThreadMoveInput = typeof HoustonLayoutThreadMoveInput.Type;
 

@@ -52,6 +52,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [35, "LimitWindows"],
   [36, "CommandReadIndexes"],
   [37, "MessageOrdinalIndex"],
+  [38, "LayoutThreadRailPosition"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -1265,7 +1266,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 37 and ends without the table",
+    "a file database at the main track's head applies 18 to 38 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1293,6 +1294,7 @@ describe("the grids removal migration", () => {
               [35, "LimitWindows"],
               [36, "CommandReadIndexes"],
               [37, "MessageOrdinalIndex"],
+              [38, "LayoutThreadRailPosition"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
@@ -2148,6 +2150,60 @@ describe("the deleted-thread purge migration", () => {
       `;
       assert.deepEqual(tombstone, [{ deleted_at: at }]);
       assert.deepEqual(yield* runHoustonMigrations(), []);
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the layout thread rail position migration", () => {
+  it.effect("numbers top-level threads per workspace by age and leaves children unnumbered", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Composed fixture: memberships a build before migration 38 leaves behind, without the column.
+      yield* sql`ALTER TABLE houston_layout_thread_membership DROP COLUMN rail_position`;
+      yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 38`;
+      const thread = (threadId: string, createdAt: string) => sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, provider_instance_id, runtime_mode,
+          interaction_mode, active_provider_thread_id, created_at, updated_at, archived_at,
+          deleted_at, payload_json
+        ) VALUES (
+          ${threadId}, 'project:rail', ${threadId}, 'codex', 'codex', 'full-access', 'default',
+          NULL, ${createdAt}, ${createdAt}, NULL, NULL, '{}'
+        )
+      `;
+      yield* thread("young", "2026-03-01T00:00:00.000Z");
+      yield* thread("old", "2026-01-01T00:00:00.000Z");
+      yield* thread("other", "2026-02-01T00:00:00.000Z");
+      const member = (threadId: string, workspaceId: string, parent: string | null) => sql`
+        INSERT INTO houston_layout_thread_membership
+          (environment_id, thread_id, workspace_id, parent_thread_id)
+        VALUES ('env', ${threadId}, ${workspaceId}, ${parent})
+      `;
+      yield* member("young", "a", null);
+      yield* member("old", "a", null);
+      yield* member("child", "a", "old");
+      // No projection row: sorts after the threads that have one, by id.
+      yield* member("unknown", "a", null);
+      yield* member("other", "b", null);
+
+      assert.deepEqual(yield* runHoustonMigrations(), [[38, "LayoutThreadRailPosition"]]);
+
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly rail_position: number | null;
+      }>`
+        SELECT thread_id, rail_position FROM houston_layout_thread_membership ORDER BY thread_id
+      `;
+      assert.deepEqual(
+        rows.map((row) => [row.thread_id, row.rail_position]),
+        [
+          ["child", null],
+          ["old", 0],
+          ["other", 0],
+          ["unknown", 2],
+          ["young", 1],
+        ],
+      );
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
 });

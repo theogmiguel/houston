@@ -118,6 +118,12 @@ export function createLayoutWorkspaceEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    reorderThreads: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:layout-workspaces:reorder-threads",
+      tag: WS_METHODS.houstonLayoutWorkspacesReorderThreads,
+      scheduler,
+      concurrency,
+    }),
     setFocus: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:layout-workspaces:set-focus",
       tag: WS_METHODS.houstonLayoutWorkspacesSetFocus,
