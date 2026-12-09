@@ -217,7 +217,7 @@ export default function WorkspaceIconDialog({
                     )}
                     onClick={() => setColor(option.value)}
                   >
-                    <span className={cn("size-4 rounded-full", option.swatchClassName)} />
+                    <span className={cn("size-4 rounded-full bg-current", option.className)} />
                   </button>
                 ))}
               </div>

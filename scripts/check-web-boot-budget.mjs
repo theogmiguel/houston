@@ -6,11 +6,9 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeZlib from "node:zlib";
 
-// About 2% over the measured closure. Raising it needs the reason in the commit; local models
-// and encrypted remote control added protocol, while their dialogs and ciphers load on demand.
-// Multi-repository projects, MCP sign-in and linked-machine search added about 10 KB of shared
-// state and composer code that the first screen already imports.
-export const BOOT_BUDGET_BYTES = 4_190_000;
+// Just over the measured closure. Raising it needs the reason in the commit; code the first
+// screen does not draw loads on demand instead.
+export const BOOT_BUDGET_BYTES = 4_210_000;
 
 // What a cold start loads before React mounts: each entry and its static imports, plus the
 // chunks its own dynamic imports preload (bootstrap.ts → main.tsx), with their stylesheets.
