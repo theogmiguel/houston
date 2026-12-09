@@ -136,6 +136,17 @@ function sortRows(
   );
 }
 
+/** The slot `moved` takes among `rows` under `order`, which is where a time sort would draw it. */
+export function slotUnderSort(
+  rows: ReadonlyArray<EnvironmentThreadShell>,
+  moved: EnvironmentThreadShell,
+  order: SidebarGridThreadSortOrder,
+  railPositionOf: (thread: EnvironmentThreadShell) => number | null,
+): number {
+  const others = rows.filter((row) => row.id !== moved.id);
+  return sortRows([...others, moved], order, railPositionOf).indexOf(moved);
+}
+
 const keyOf = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 

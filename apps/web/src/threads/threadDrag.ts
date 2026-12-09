@@ -62,6 +62,11 @@ export type ThreadDropTarget =
       readonly workspaceId: string;
       /** True over the workspace's heading, where a hover switches the visible workspace. */
       readonly heading?: true;
+      /**
+       * The slot among the workspace's rows the thread would take, counted without the dragged
+       * row; absent where the rail places it itself (a collapsed workspace, a time order).
+       */
+      readonly index?: number;
     }
   | { readonly kind: "new-workspace" }
   | { readonly kind: "closed" };
@@ -75,6 +80,9 @@ export interface ThreadDragPoint {
   readonly x: number;
   readonly y: number;
 }
+
+/** Set on the root while a drag is live, so styles can hide what would only distract from it. */
+export const THREAD_DRAG_ATTRIBUTE = "data-thread-drag";
 
 /** Pointer travel before a press becomes a drag, so a short press still clicks. */
 const DRAG_THRESHOLD_PX = 6;
@@ -212,7 +220,8 @@ function sameTarget(left: ThreadDropTarget | null, right: ThreadDropTarget | nul
     return (
       right.kind === "workspace" &&
       left.workspaceId === right.workspaceId &&
-      left.heading === right.heading
+      left.heading === right.heading &&
+      left.index === right.index
     );
   }
   return true;
@@ -254,6 +263,7 @@ function beginDragState(source: WorkspaceDragSource): void {
   // selection; a drag starts with none.
   releaseSelection?.();
   releaseSelection = suppressTextSelection(document.documentElement);
+  document.documentElement.setAttribute(THREAD_DRAG_ATTRIBUTE, "");
   publish({ source, target: null });
 }
 
@@ -264,6 +274,7 @@ function endDragState(cancelLayout = true): void {
   if (cancelLayout) cancelLayoutDrag();
   releaseSelection?.();
   releaseSelection = null;
+  document.documentElement.removeAttribute(THREAD_DRAG_ATTRIBUTE);
   publish(null);
 }
 

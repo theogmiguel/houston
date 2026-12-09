@@ -34,9 +34,8 @@ export const SIDEBAR_GROUP_HEADING_ROW_CLS =
 export const SIDEBAR_GROUP_HEADING_DROP_CLS =
   "bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
 
-/** A workspace section a drag can drop on: the pane drop zones' fill and ring around the whole section. */
-export const SIDEBAR_GROUP_SECTION_DROP_CLS =
-  "rounded-lg bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
+/** The new-workspace area's fill and ring while a drag is over it. */
+const SIDEBAR_NEW_WORKSPACE_DROP_CLS = "rounded-lg bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
 
 /**
  * The blank area below the last workspace: it takes the rest of the list's height and, during a
@@ -60,7 +59,7 @@ export function SidebarNewWorkspaceDropArea({
       className={cn(
         "mx-1 mt-0.5 flex flex-1 items-center justify-center text-xs text-secondary-label",
         dragging && "min-h-24",
-        over && SIDEBAR_GROUP_SECTION_DROP_CLS,
+        over && SIDEBAR_NEW_WORKSPACE_DROP_CLS,
       )}
     >
       {over ? "New workspace" : null}

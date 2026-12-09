@@ -1,6 +1,6 @@
 import type { ProjectIconColor } from "@houston-app/contracts";
 import type { HoustonLayoutWorkspaceIcon } from "@houston-app/contracts/houston/layoutWorkspaces";
-import { createElement, lazy, type ReactNode, Suspense } from "react";
+import { createElement, lazy, type ComponentProps, type ReactNode, Suspense } from "react";
 
 import { cn } from "~/lib/utils";
 
@@ -104,15 +104,22 @@ export function workspaceIconColor(
  * (the default layout's title line). The line crosses the gap above and stops at the last row; an
  * emoji icon leaves it neutral, and a phone draws none.
  */
-export function WorkspaceBranch(props: {
+export function WorkspaceBranch({
+  last,
+  onScreen,
+  icon,
+  children,
+  className,
+  ...rest
+}: Omit<ComponentProps<"div">, "children"> & {
   last: boolean;
   onScreen: boolean;
   icon: HoustonLayoutWorkspaceIcon | undefined;
   children: ReactNode;
 }) {
-  const color = workspaceIconColor(props.icon);
+  const color = workspaceIconColor(icon);
   return (
-    <div data-workspace-branch="" className="group/branch relative">
+    <div data-workspace-branch="" className={cn("group/branch relative", className)} {...rest}>
       {/* One opacity group: the line and the branch share pixels where they meet, and two
           translucent strokes would add up there. */}
       <span
@@ -122,21 +129,21 @@ export function WorkspaceBranch(props: {
           "pointer-events-none absolute -start-1.75 -top-1 bottom-0 hidden w-1.75 group-first/branch:-top-0.5 sm:block",
           color ? workspaceIconColorClassName(color) : "text-sidebar-foreground",
           color
-            ? props.onScreen
+            ? onScreen
               ? "opacity-80"
               : "opacity-45"
-            : props.onScreen
+            : onScreen
               ? "opacity-40"
               : "opacity-20",
         )}
       >
-        {props.last ? null : <span className="absolute inset-y-0 start-0 w-px bg-current" />}
+        {last ? null : <span className="absolute inset-y-0 start-0 w-px bg-current" />}
         <span
           data-workspace-elbow=""
           className="absolute start-0 top-0 h-[calc(50%+2px)] w-full rounded-es-(--r-badge) border-s border-b border-current group-first/branch:h-[calc(50%+1px)]"
         />
       </span>
-      {props.children}
+      {children}
     </div>
   );
 }

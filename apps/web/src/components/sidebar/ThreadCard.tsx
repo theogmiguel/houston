@@ -41,6 +41,8 @@ import {
   beginThreadDrag,
   dragSourceWorkspaceId,
   useThreadDropZone,
+  type ThreadDragPoint,
+  type ThreadDropTarget,
   type WorkspaceDragSource,
 } from "../../threads/threadDrag";
 import { useProject } from "../../state/entities";
@@ -232,7 +234,9 @@ interface ThreadCardProps {
   onSetAutoClose: (enabled: boolean) => void;
   onWake?: () => void;
   onReopen?: () => void;
-  onDropOnThread: (source: WorkspaceDragSource) => void;
+  onDropOnThread: (source: WorkspaceDragSource, target: ThreadDropTarget) => void;
+  /** Where a drag over this row lands in its workspace; absent, the row is a plain drop on it. */
+  resolveDropTarget?: ((point: ThreadDragPoint, source: WorkspaceDragSource) => ThreadDropTarget | null) | undefined;
   /** Lists the other workspaces in the thread menu; absent hides Move to workspace. */
   workspaceMove?: ThreadActionMenuWorkspaceInput | undefined;
   /** Supplies New thread on branch; absent hides that item. */
@@ -264,6 +268,7 @@ function ThreadCardRow({
   onWake,
   onReopen,
   onDropOnThread,
+  resolveDropTarget,
   workspaceMove,
   handleNewThread,
 }: ThreadCardProps) {
@@ -382,14 +387,18 @@ function ThreadCardRow({
   };
   useThreadDropZone(
     rowRef,
-    (_point, source) =>
-      shelf === null &&
-      workspaceId !== null &&
-      dragSourceWorkspaceId(source) !== workspaceId &&
-      !("threadId" in source && source.threadId === thread.id)
-        ? { kind: "workspace", workspaceId }
-        : null,
-    (source) => onDropOnThread(source),
+    (point, source) => {
+      if (
+        shelf !== null ||
+        workspaceId === null ||
+        ("threadId" in source && source.threadId === thread.id)
+      ) {
+        return null;
+      }
+      if (resolveDropTarget !== undefined) return resolveDropTarget(point, source);
+      return dragSourceWorkspaceId(source) === workspaceId ? null : { kind: "workspace", workspaceId };
+    },
+    onDropOnThread,
   );
 
   // A closed row keeps its "Closed 2h" age even when its last run left an unseen status behind.
