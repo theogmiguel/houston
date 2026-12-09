@@ -352,14 +352,20 @@ export const SIDEBAR_RAIL_LIFT_CLS =
 /** A rail row whose card is lifted: its slot closes (the list's gap closes with it). */
 export const SIDEBAR_RAIL_ROW_CLOSED_CLS = "invisible -mb-1 h-0 overflow-hidden";
 
-/** The gap a drag opens in a workspace's rows, where the thread will land. */
-export const SIDEBAR_RAIL_GAP_CLS = "rounded-(--r-group) bg-(--accent-muted)";
+/**
+ * The row of an empty workspace while a drag is on: a dashed outline, one row tall, because no
+ * sliding row marks where the thread would land. The drop target adds a faint primary tint and a
+ * stronger border.
+ */
+export const SIDEBAR_EMPTY_DROP_CLS =
+  "rounded-(--r-group) border border-dashed border-sidebar-foreground/25";
+export const SIDEBAR_EMPTY_DROP_TARGET_CLS = "border-(--accent-ink)/55 bg-(--accent-muted)/30";
 
 /** A workspace group whose heading is lifted: the group closes up while the heading is away. */
 export const SIDEBAR_GROUP_CLOSED_CLS = "invisible -mt-0.5 -mb-px h-0 overflow-hidden";
 
-/** The gap a workspace drag opens between groups, as tall as the lifted heading. */
-export const SIDEBAR_GROUP_GAP_CLS = "mx-1 rounded-lg bg-(--accent-muted)";
+/** The gap a workspace drag opens between groups: unfilled, as tall as the lifted heading. */
+export const SIDEBAR_GROUP_GAP_CLS = "mx-1";
 
 /** A text button on a row's hover actions (Close, Wake, Reopen). */
 export const SIDEBAR_THREAD_TEXT_ACTION_CLS =

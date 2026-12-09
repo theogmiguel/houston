@@ -131,6 +131,7 @@ function Group({
 const WORKSPACES = {
   "ws-a": ["x", "y", "z"].map(thread),
   "ws-b": ["p", "q"].map(thread),
+  "ws-empty": [],
 };
 
 function Rail({ onDrop, sort }: { onDrop: Drop; sort: RailOrder["sort"] }) {
@@ -300,6 +301,35 @@ describe("lifting a card over a workspace's rows", () => {
     expect(rowOf(screen.container, "x").offsetHeight).toBeGreaterThan(0);
     expect(document.querySelector("[data-thread-drag-lift]")).toBeNull();
     expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("draws the slot as unfilled empty space, with the lifted card as the only highlight", async () => {
+    using _cleanup = cleanUp();
+    configureMotion({ off: true });
+    await using screen = await render(<Rail onDrop={vi.fn()} sort="grid" />);
+    await dragTo(screen.container, card("ws-a", "x"), (c) => lowerHalf(rowOf(c, "z")));
+
+    const gap = gapOf(screen.container)!;
+    expect(gap.offsetHeight).toBeGreaterThan(0);
+    expect(getComputedStyle(gap).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(gap).borderTopWidth).toBe("0px");
+  });
+
+  it("outlines an empty workspace's row, dashed while a drag is on and tinted as the target", async () => {
+    using _cleanup = cleanUp();
+    configureMotion({ off: true });
+    await using screen = await render(<Rail onDrop={vi.fn()} sort="grid" />);
+    const emptyRow = () =>
+      sectionOf(screen.container, "ws-empty").querySelector<HTMLElement>(
+        "[data-workspace-empty-label]",
+      )!.parentElement!;
+    await act(() => beginThreadDragAt(card("ws-a", "x"), { x: 900, y: 900 }, 1));
+    expect(getComputedStyle(emptyRow()).borderStyle).toBe("dashed");
+    expect(getComputedStyle(emptyRow()).borderTopWidth).toBe("1px");
+    expect(getComputedStyle(emptyRow()).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    await act(() => firePointer("pointermove", lowerHalf(emptyRow().querySelector("span")!)));
+    expect(sectionOf(screen.container, "ws-empty").hasAttribute("data-drop-over")).toBe(true);
+    expect(getComputedStyle(emptyRow()).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   });
 
   it("shows the tab chip, not the card, when the pointer is over no slot", async () => {

@@ -218,7 +218,8 @@ import {
   SIDEBAR_GROUP_GAP_CLS,
   SIDEBAR_GROUP_HEADING_ROW_CLS,
   SIDEBAR_GROUP_LABEL_BUTTON_CLS,
-  SIDEBAR_RAIL_GAP_CLS,
+  SIDEBAR_EMPTY_DROP_CLS,
+  SIDEBAR_EMPTY_DROP_TARGET_CLS,
   SIDEBAR_NEEDS_YOU_DOT_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_GLYPH_CLS,
@@ -2352,7 +2353,13 @@ function SidebarWorkspaceGroupRow({
         {threads.length === 0 && section.empty && !collapsed && gapIndex === null ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
             <WorkspaceBranch last onScreen={open} icon={section.icon}>
-              <div className="flex items-center gap-2 px-2 text-xs text-secondary-label">
+              <div
+                className={cn(
+                  "flex items-center gap-2 px-2 text-xs text-secondary-label",
+                  dragState !== null && SIDEBAR_EMPTY_DROP_CLS,
+                  isDropTarget && SIDEBAR_EMPTY_DROP_TARGET_CLS,
+                )}
+              >
                 <span data-workspace-empty-label="" className="min-w-0 flex-1 truncate">
                   {t("No threads yet")}
                 </span>
@@ -2367,6 +2374,9 @@ function SidebarWorkspaceGroupRow({
             {railItems.map((item, index) => {
               const last = index === railItems.length - 1;
               if (item === "gap") {
+                // The slot is empty space the rows slide apart to make. Only an empty workspace
+                // has nothing to slide, so its slot gets an outline to show where the thread lands.
+                const emptyWorkspace = shownThreads.length === 0;
                 return (
                   <WorkspaceBranch
                     key="rail-gap"
@@ -2377,7 +2387,11 @@ function SidebarWorkspaceGroupRow({
                   >
                     <div
                       aria-hidden
-                      className={SIDEBAR_RAIL_GAP_CLS}
+                      className={
+                        emptyWorkspace
+                          ? cn(SIDEBAR_EMPTY_DROP_CLS, SIDEBAR_EMPTY_DROP_TARGET_CLS)
+                          : ""
+                      }
                       style={{ height: liftedCardHeight() ?? RAIL_GAP_DEFAULT_PX }}
                     />
                   </WorkspaceBranch>

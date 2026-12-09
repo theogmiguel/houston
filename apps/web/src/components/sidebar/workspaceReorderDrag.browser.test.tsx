@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { configureMotion } from "../../motion/registry";
+import { SIDEBAR_GROUP_GAP_CLS } from "../ui/sidebar-sections";
 import { act, render } from "../../../test/render";
 import {
   WORKSPACE_GAP_ATTRIBUTE,
@@ -35,7 +36,11 @@ function Rail({
           <div style={{ height: 40 }} />
         </div>
       ))}
-      <div {...{ [WORKSPACE_GAP_ATTRIBUTE]: "" }} style={{ height: 0 }} />
+      <div
+        {...{ [WORKSPACE_GAP_ATTRIBUTE]: "" }}
+        className={SIDEBAR_GROUP_GAP_CLS}
+        style={{ height: 0 }}
+      />
     </div>
   );
 }
@@ -115,5 +120,13 @@ describe("dragging a workspace heading", () => {
     expect(onDrop).toHaveBeenCalledWith("a", "c", "after");
     expect(document.querySelector("[data-thread-drag-lift]")).not.toBeNull();
     await vi.waitFor(() => expect(document.querySelector("[data-thread-drag-lift]")).toBeNull());
+  });
+});
+
+describe("the workspace gap", () => {
+  it("is unfilled empty space, as tall as the lifted heading", async () => {
+    await using screen = await render(<Rail onDrop={vi.fn()} />);
+    const gap = screen.container.querySelector<HTMLElement>(`[${WORKSPACE_GAP_ATTRIBUTE}]`)!;
+    expect(getComputedStyle(gap).backgroundColor).toBe("rgba(0, 0, 0, 0)");
   });
 });
