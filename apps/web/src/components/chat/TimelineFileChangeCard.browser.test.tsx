@@ -27,16 +27,7 @@ function resolveRadius(value: string): string {
   return radius;
 }
 
-function resolveColor(value: string): string {
-  const probe = document.createElement("span");
-  probe.style.color = value;
-  document.body.append(probe);
-  const color = getComputedStyle(probe).color;
-  probe.remove();
-  return color;
-}
-
-it("draws a change as the shared compact row, with Open diff inside on the right", async () => {
+it("draws a change as one quiet line, with Open diff inside on the right", async () => {
   await using screen = await render(
     <TimelineFileChangeCard
       item={fileChange()}
@@ -50,8 +41,7 @@ it("draws a change as the shared compact row, with Open diff inside on the right
   )!;
   const row = section.querySelector<HTMLElement>("[data-timeline-changes] > div")!;
   const style = getComputedStyle(row);
-  expect(style.borderTopWidth).toBe("1px");
-  expect(style.borderTopColor).toBe(resolveColor("var(--border)"));
+  expect(style.borderTopWidth).toBe("0px");
   expect(style.borderTopLeftRadius).toBe(resolveRadius("var(--r-ctl)"));
   expect(style.height).toBe("28px");
 
@@ -64,19 +54,41 @@ it("draws a change as the shared compact row, with Open diff inside on the right
   expect(openBox.left).toBeGreaterThan(box.left + box.width / 2);
 });
 
-it("lists the changed file as a chip with the same radius and height", async () => {
+it("names the changed file with its nearest folder and keeps the full path in its label", async () => {
   await using screen = await render(
-    <TimelineFileChangeCard item={fileChange()} workspaceRoot="/work/atlas-api" />,
+    <TimelineFileChangeCard
+      item={fileChange({ fileName: "/tmp/claude-1000/scratch/d7bca/survey-cases-cleanup.py" })}
+      workspaceRoot={undefined}
+    />,
     { router: false },
   );
-  const chip = screen.container.querySelector<HTMLButtonElement>(
-    'button[aria-label="Open diff for atlas-api/CHANGELOG.md"]',
+  const link = screen.container.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Open diff for"]',
   )!;
-  const style = getComputedStyle(chip);
-  expect(style.borderTopLeftRadius).toBe(resolveRadius("var(--r-ctl)"));
-  expect(style.height).toBe("28px");
-  expect(chip.textContent).toContain("atlas-api/CHANGELOG.md");
+  expect(link.textContent).toBe("…/d7bca/survey-cases-cleanup.py");
+  expect(link.getAttribute("aria-label")).toBe(
+    "Open diff for /tmp/claude-1000/scratch/d7bca/survey-cases-cleanup.py",
+  );
 });
+
+it.each([
+  { name: "no counts", additions: 0, deletions: 0, stat: false },
+  { name: "added lines", additions: 22, deletions: 0, stat: true },
+])(
+  "shows the stat only when the change has lines ($name)",
+  async ({ additions, deletions, stat }) => {
+    await using screen = await render(
+      <TimelineFileChangeCard
+        item={fileChange({ additions, deletions })}
+        workspaceRoot="/work/atlas-api"
+      />,
+      { router: false },
+    );
+    const group = screen.container.querySelector('[role="group"]');
+    expect(group !== null).toBe(stat);
+    expect(screen.container.textContent).not.toContain("+0");
+  },
+);
 
 it("keeps the inline diff behind the shared row and qualifies it with its own line numbers", async () => {
   await using screen = await render(
