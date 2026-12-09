@@ -2076,61 +2076,96 @@ describe("TimelineChangesRow", () => {
     expect(getComputedStyle(row).position).toBe("static");
   });
 
-  it("rounds its row and its file chips with the control radius", async () => {
+  it("names the first file and counts the rest on one line", async () => {
     await using screen = await render(<ChangedFilesTimeline />);
     const row = screen.container.querySelector<HTMLElement>("[data-timeline-changes] > div")!;
-    const chip = screen.getByRole("button", { name: "Open diff for src/a.ts" }).element();
+    const file = screen.getByRole("button", { name: "Open diff for src/a.ts" }).element();
+    expect(file.textContent).toBe("src/a.ts");
+    expect(row.textContent).toContain("Edited");
+    expect(row.textContent).toContain("+2 more");
+    expect(row.textContent).not.toContain("src/b.ts");
     expect(getComputedStyle(row).borderTopLeftRadius).toBe("6px");
-    expect(getComputedStyle(chip).borderTopLeftRadius).toBe("6px");
-    expect(getComputedStyle(chip).height).toBe(getComputedStyle(row).height);
   });
 
   it.each([
-    { name: "a single file", count: 1, additions: 7, deletions: 2 },
-    { name: "a file without counts", count: 1, additions: 0, deletions: 0 },
-    { name: "several files", count: 3, additions: 12, deletions: 4 },
-  ])(
-    "carries +added −removed on the summary of $name, expanded and collapsed",
-    async ({ count, additions, deletions }) => {
-      await using screen = await render(
-        <TimelineChangesRow
-          files={[{ path: "src/only.ts", additions, deletions }]}
-          totals={{ count, additions, deletions }}
-          onOpenDiff={() => {}}
-          onOpenFile={() => {}}
-        />,
-      );
-      const label = `${count} file${count === 1 ? "" : "s"}`;
-      const summary = (name: string) => screen.getByRole("button", { name }).element();
-      const stat = `${additions} additions, ${deletions} deletions`;
-      expect(summary(`Collapse ${label}`).querySelector(`[aria-label="${stat}"]`)).not.toBeNull();
-      await screen.getByRole("button", { name: `Collapse ${label}` }).click();
-      expect(summary(`Expand ${label}`).querySelector(`[aria-label="${stat}"]`)).not.toBeNull();
-    },
-  );
+    { name: "a single file", count: 1, additions: 7, deletions: 2, stat: true },
+    { name: "a file without counts", count: 1, additions: 0, deletions: 0, stat: false },
+    { name: "several files", count: 3, additions: 12, deletions: 4, stat: true },
+  ])("shows +added −removed for $name only when there are lines", async (c) => {
+    await using screen = await render(
+      <TimelineChangesRow
+        files={[{ path: "src/only.ts", additions: c.additions, deletions: c.deletions }]}
+        totals={{ count: c.count, additions: c.additions, deletions: c.deletions }}
+        onOpenDiff={() => {}}
+        onOpenFile={() => {}}
+      />,
+    );
+    const stat = screen.container.querySelector(
+      `[aria-label="${c.additions} additions, ${c.deletions} deletions"]`,
+    );
+    expect(stat !== null).toBe(c.stat);
+  });
 
-  it("collapses and expands its file chips in one commit", async () => {
-    await using screen = await render(<ChangedFilesTimeline />);
+  it("opens the file's diff from its name and the whole turn's from the chevron and the count", async () => {
+    const onOpenDiff = vi.fn();
+    const onOpenFile = vi.fn();
+    await using screen = await render(
+      <TimelineChangesRow
+        files={[{ path: "src/a.ts", additions: 1, deletions: 0 }]}
+        totals={{ count: 3, additions: 3, deletions: 0 }}
+        onOpenDiff={onOpenDiff}
+        onOpenFile={onOpenFile}
+      />,
+    );
+    await screen.getByRole("button", { name: "Open diff for src/a.ts" }).click();
+    expect(onOpenFile).toHaveBeenCalledWith("src/a.ts");
+    await screen.getByRole("button", { name: "Open diff" }).click();
+    await screen.getByRole("button", { name: "+2 more" }).click();
+    expect(onOpenDiff).toHaveBeenCalledTimes(2);
+  });
+
+  it("collapses and expands its inline detail in one commit", async () => {
+    await using screen = await render(
+      <LegendList
+        data={["files", "after"]}
+        keyExtractor={(item) => item}
+        estimatedItemSize={100}
+        recycleItems={false}
+        className="h-[600px]"
+        renderItem={({ item }) =>
+          item === "files" ? (
+            <TimelineChangesRow
+              files={[{ path: "src/a.ts", additions: 1, deletions: 0 }]}
+              totals={{ count: 1, additions: 1, deletions: 0 }}
+              onOpenFile={() => {}}
+              detail={<div data-testid="detail">inline diff</div>}
+            />
+          ) : (
+            <div data-testid="after">After</div>
+          )
+        }
+      />,
+    );
     const after = () =>
       screen.container.querySelector('[data-testid="after"]')!.getBoundingClientRect().top;
     const rowBottom = () =>
       screen.container.querySelector("[data-timeline-changes]")!.getBoundingClientRect().bottom;
     await vi.waitFor(() => expect(after()).toBe(rowBottom()));
     const topBefore = after();
-    const toggle = screen.getByRole("button", { name: "Collapse 3 files" });
+    const toggle = screen.getByRole("button", { name: "Collapse 1 file" });
     await act(() => {
       flushSync(() => toggle.element().dispatchEvent(new MouseEvent("click", { bubbles: true })));
-      expect(screen.container.textContent).not.toContain("src/a.ts");
+      expect(screen.container.textContent).not.toContain("inline diff");
       expect(after()).toBeLessThan(topBefore);
     });
     await act(() => {
       flushSync(() =>
         screen
-          .getByRole("button", { name: "Expand 3 files" })
+          .getByRole("button", { name: "Expand 1 file" })
           .element()
           .dispatchEvent(new MouseEvent("click", { bubbles: true })),
       );
-      expect(screen.container.textContent).toContain("src/a.ts");
+      expect(screen.container.textContent).toContain("inline diff");
       expect(after()).toBe(topBefore);
     });
   });

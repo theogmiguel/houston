@@ -61,3 +61,15 @@ export function formatWorkspaceRelativePath(
 
   return formatFilePathPosition({ ...position, path: displayPath });
 }
+
+/**
+ * Splits a display path into a quiet directory prefix and the file name. Deep paths keep only
+ * the nearest folder behind an ellipsis, so a scratch path outside the workspace stays readable
+ * on one line; the caller keeps the full path for the tooltip.
+ */
+export function splitChangePath(displayPath: string): { dir: string; name: string } {
+  const segments = displayPath.split("/");
+  const name = segments[segments.length - 1] ?? displayPath;
+  if (segments.length <= 2) return { dir: segments.length === 2 ? `${segments[0]}/` : "", name };
+  return { dir: `…/${segments[segments.length - 2]}/`, name };
+}

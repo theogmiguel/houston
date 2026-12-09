@@ -797,6 +797,7 @@
   "created thread": "thread criada",
   "on {environment}": "em {environment}",
   "{count} failed": "{count} com falha",
+  "Edited": "Editou",
   "{count} file": "{count} arquivo",
   "{count} files": "{count} arquivos",
   "{index} of {count}": "{index} de {count}",
