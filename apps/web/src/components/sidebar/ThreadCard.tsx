@@ -236,7 +236,9 @@ interface ThreadCardProps {
   onReopen?: () => void;
   onDropOnThread: (source: WorkspaceDragSource, target: ThreadDropTarget) => void;
   /** Where a drag over this row lands in its workspace; absent, the row is a plain drop on it. */
-  resolveDropTarget?: ((point: ThreadDragPoint, source: WorkspaceDragSource) => ThreadDropTarget | null) | undefined;
+  resolveDropTarget?:
+    | ((point: ThreadDragPoint, source: WorkspaceDragSource) => ThreadDropTarget | null)
+    | undefined;
   /** Lists the other workspaces in the thread menu; absent hides Move to workspace. */
   workspaceMove?: ThreadActionMenuWorkspaceInput | undefined;
   /** Supplies New thread on branch; absent hides that item. */
@@ -396,7 +398,9 @@ function ThreadCardRow({
         return null;
       }
       if (resolveDropTarget !== undefined) return resolveDropTarget(point, source);
-      return dragSourceWorkspaceId(source) === workspaceId ? null : { kind: "workspace", workspaceId };
+      return dragSourceWorkspaceId(source) === workspaceId
+        ? null
+        : { kind: "workspace", workspaceId };
     },
     onDropOnThread,
   );
