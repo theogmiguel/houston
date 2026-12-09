@@ -24,6 +24,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
@@ -2015,3 +2016,374 @@ describe("Stop on a parent with running sub-agents", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 });
+
+/** The plans of the node statements `effect` issues, recorded through the SQL transformer. */
+const nodePlansOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const recorded: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    const record: Statement.Transformer = (statement) => {
+      const compiled = statement.compile();
+      if (compiled[0].includes("FROM orchestration_v2_projection_nodes AS node"))
+        recorded.push(compiled);
+      return Effect.succeed(statement);
+    };
+    const exit = yield* Effect.exit(
+      effect.pipe(Effect.provideService(Statement.CurrentTransformer, record)),
+    );
+    assert.isNotEmpty(recorded, "a node read ran");
+    const sql = yield* SqlClient.SqlClient;
+    const details: Array<string> = [];
+    for (const [query, params] of recorded) {
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      );
+      details.push(...plan.map((row) => row.detail.trim()));
+    }
+    return { details, exit };
+  });
+
+it.effect("Stop reads the kept nodes instead of every node of the thread", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:stop-kept-nodes");
+    yield* createWatchingThread(threadId, 1);
+    yield* send(threadId, "first", "start_immediately");
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+
+    const { details, exit } = yield* nodePlansOf(
+      orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop-kept-nodes"),
+        threadId,
+        runId: run.id,
+        holdQueue: true,
+      }),
+    );
+    assert.isTrue(Exit.isSuccess(exit));
+    assert.isTrue(
+      details.some((detail) => detail.includes("houston_nodes_kept_idx (thread_id=?)")),
+      details.join(" | "),
+    );
+    assert.notInclude(details.join(" | "), "nodes_thread_run_idx (thread_id=?)");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the queue edit that steers reads the kept nodes instead of every node", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:steer-kept-nodes");
+    yield* createWatchingThread(threadId, 1);
+    yield* send(threadId, "first", "start_immediately");
+    const first = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("event:steer-kept-nodes:first-running"),
+      type: "run.updated",
+      threadId,
+      runId: first.id,
+      occurredAt: now,
+      payload: { ...first, status: "running", startedAt: now },
+    });
+    const attempt = (yield* orchestrator.getThreadProjection(threadId)).attempts.find(
+      (candidate) => candidate.runId === first.id,
+    )!;
+    yield* projections.apply({
+      id: EventId.make("event:steer-kept-nodes:attempt-running"),
+      type: "run-attempt.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...attempt, status: "running", startedAt: now },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:steer-kept-nodes:provider-turn"),
+      type: "provider-turn.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: ProviderTurnId.make("provider-turn:steer-kept-nodes"),
+        providerThreadId: first.providerThreadId!,
+        nodeId: first.rootNodeId!,
+        runAttemptId: attempt.id,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    yield* send(threadId, "queued", "queue_after_active");
+    const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (candidate) => candidate.status === "queued",
+    )!;
+
+    // The node read happens before the command refuses a provider session this harness never
+    // starts, so the read is still what the plan asserts.
+    const { details, exit } = yield* nodePlansOf(
+      orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("steer-kept-nodes"),
+        threadId,
+        queuedRunId: queued.id,
+        targetRunId: first.id,
+      }),
+    );
+    assert.isTrue(Exit.isFailure(exit));
+    assert.isTrue(
+      details.some((detail) => detail.includes("houston_nodes_kept_idx (thread_id=?)")),
+      details.join(" | "),
+    );
+    assert.notInclude(details.join(" | "), "nodes_thread_run_idx (thread_id=?)");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the background-work settle after Stop reads the kept nodes", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:settle-kept-nodes");
+    yield* createWatchingThread(threadId, 1);
+    yield* send(threadId, "first", "start_immediately");
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+
+    const { details } = yield* nodePlansOf(
+      orchestrator.dispatch({
+        type: "thread.background-work.settle",
+        commandId: CommandId.make("settle-kept-nodes"),
+        threadId,
+        providerThreadId: run.providerThreadId!,
+        providerTurnId: ProviderTurnId.make("provider-turn:settle-kept-nodes"),
+      }),
+    );
+    assert.isTrue(
+      details.some((detail) => detail.includes("houston_nodes_kept_idx (thread_id=?)")),
+      details.join(" | "),
+    );
+    assert.notInclude(details.join(" | "), "nodes_thread_run_idx (thread_id=?)");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("cancelling a queued run reads the kept nodes", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:queued-cancel-kept-nodes");
+    yield* createWatchingThread(threadId, 1);
+    yield* send(threadId, "first", "start_immediately");
+    yield* send(threadId, "queued", "queue_after_active");
+    const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (candidate) => candidate.status === "queued",
+    )!;
+
+    const { details, exit } = yield* nodePlansOf(
+      orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("queued-cancel-kept-nodes"),
+        threadId,
+        runId: queued.id,
+      }),
+    );
+    assert.isTrue(Exit.isSuccess(exit));
+    assert.isTrue(
+      details.some((detail) => detail.includes("houston_nodes_kept_idx (thread_id=?)")),
+      details.join(" | "),
+    );
+    assert.notInclude(details.join(" | "), "nodes_thread_run_idx (thread_id=?)");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("Stop still ends an open tool of an earlier run", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:stop-earlier-tool");
+    yield* createWatchingThread(threadId, 1);
+    yield* send(threadId, "first", "start_immediately");
+    const first = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    const now = yield* DateTime.now;
+    const itemId = TurnItemId.make("item:stop-earlier-tool");
+    yield* projections.apply({
+      id: EventId.make("event:stop-earlier-tool:item"),
+      type: "turn-item.updated",
+      threadId,
+      runId: first.id,
+      nodeId: first.rootNodeId!,
+      occurredAt: now,
+      payload: {
+        id: itemId,
+        threadId,
+        runId: first.id,
+        nodeId: first.rootNodeId!,
+        providerThreadId: first.providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1000,
+        status: "running",
+        title: "earlier tool",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "command_execution",
+        input: "earlier tool",
+      },
+    });
+    // The earlier run settles; a later run becomes the one Stop targets.
+    yield* projections.apply({
+      id: EventId.make("event:stop-earlier-tool:first-completed"),
+      type: "run.updated",
+      threadId,
+      runId: first.id,
+      occurredAt: now,
+      payload: { ...first, status: "completed", completedAt: now },
+    });
+    yield* send(threadId, "second", "start_immediately");
+    const second = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+    const secondAttempt = (yield* orchestrator.getThreadProjection(threadId)).attempts.find(
+      (candidate) => candidate.runId === second.id,
+    )!;
+    yield* projections.apply({
+      id: EventId.make("event:stop-earlier-tool:second-running"),
+      type: "run.updated",
+      threadId,
+      runId: second.id,
+      occurredAt: now,
+      payload: { ...second, status: "running", startedAt: now },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:stop-earlier-tool:second-attempt"),
+      type: "run-attempt.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...secondAttempt, status: "running", startedAt: now },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:stop-earlier-tool:second-turn"),
+      type: "provider-turn.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: ProviderTurnId.make("provider-turn:stop-earlier-tool"),
+        providerThreadId: second.providerThreadId!,
+        nodeId: second.rootNodeId!,
+        runAttemptId: secondAttempt.id,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+
+    yield* orchestrator.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("stop-earlier-tool"),
+      threadId,
+      runId: second.id,
+      holdQueue: true,
+    });
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(after.turnItems.find((item) => item.id === itemId)?.status, "interrupted");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("Stop still ends the background work of a settled thread", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:stop-settled-background");
+    yield* createWatchingThread(threadId, 1);
+    yield* send(threadId, "first", "start_immediately");
+    const started = yield* orchestrator.getThreadProjection(threadId);
+    const run = started.runs.at(-1)!;
+    const providerThread = started.providerThreads.find(
+      (candidate) => candidate.id === run.providerThreadId,
+    )!;
+    const attempt = started.attempts.find((candidate) => candidate.runId === run.id)!;
+    const now = yield* DateTime.now;
+    const itemId = TurnItemId.make("item:stop-settled-background");
+    yield* projections.apply({
+      id: EventId.make("event:stop-settled-background:item"),
+      type: "turn-item.updated",
+      threadId,
+      runId: run.id,
+      nodeId: run.rootNodeId!,
+      occurredAt: now,
+      payload: {
+        id: itemId,
+        threadId,
+        runId: run.id,
+        nodeId: run.rootNodeId!,
+        providerThreadId: run.providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1000,
+        status: "running",
+        title: "background command",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "command_execution",
+        input: "background command",
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:stop-settled-background:provider-thread"),
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...providerThread,
+        status: "active",
+        pendingBackgroundTasks: [{ taskId: "background-task", kind: "command" }],
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:stop-settled-background:provider-turn"),
+      type: "provider-turn.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: ProviderTurnId.make("provider-turn:stop-settled-background"),
+        providerThreadId: providerThread.id,
+        nodeId: run.rootNodeId!,
+        runAttemptId: attempt.id,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:stop-settled-background:run-completed"),
+      type: "run.updated",
+      threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: { ...run, status: "completed", completedAt: now },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:stop-settled-background:attempt-completed"),
+      type: "run-attempt.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...attempt, status: "completed", completedAt: now },
+    });
+
+    yield* orchestrator.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("stop-settled-background"),
+      threadId,
+      runId: run.id,
+      holdQueue: true,
+    });
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(after.turnItems.find((item) => item.id === itemId)?.status, "interrupted");
+    assert.deepEqual(
+      after.providerThreads.find((candidate) => candidate.id === providerThread.id)
+        ?.pendingBackgroundTasks,
+      [],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
