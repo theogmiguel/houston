@@ -334,7 +334,12 @@ asks for confirmation.
   a pane to open its chat there, or onto a composer to attach it. The palette closes when the
   drag starts.
 - Drag a thread row onto another workspace group to move its chat tab to that workspace,
-  where it opens in a column of its own. Drag a workspace heading to reorder workspaces.
+  where it opens in a column of its own. Under **Workspace order**, the group opens a gap at
+  the slot under the pointer, and the thread takes that place among the group's rows. Drag a
+  workspace heading to reorder workspaces.
+- Under **Workspace order**, drag a row up or down inside its own group to give it a new place.
+  The other rows slide to make room. Release the row on no group, or press `Escape`, to leave it
+  where it was. The order is kept after a restart.
 - Drag a **Closed** or **On hold** row into the rail to reopen or wake it in its workspace.
 - Drop files from a file manager onto a row to add them to that thread's draft; they go
   out with its next message. Files over an environment's limit, or beyond the attachment
@@ -351,8 +356,10 @@ The foot of the rail carries two shelves:
   you choose **Show more**; the button reads **Loading** while it works and offers **Retry**
   if the read fails.
 
-**View options ▸ Sort threads** sets the thread order inside a group: **Workspace order** (the
-panes' order) by default, **Last activity** or **Created**.
+**View options ▸ Sort threads** sets how each group orders its rows. **Workspace order** keeps the
+order you set by dragging and is the default. **Last activity** and **Created** sort by time
+instead, so a drag inside a group changes nothing there; a thread dragged into such a group still
+moves to it, and the sort places it.
 
 ## Thread actions
 
