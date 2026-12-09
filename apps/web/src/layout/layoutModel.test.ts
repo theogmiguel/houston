@@ -7,9 +7,12 @@ import {
   createLayoutState,
   countLayoutTabs,
   evenLayoutColumnEdge,
+  evenLayoutWorkspace,
   focusLayoutTab,
   isBlankLayoutWorkspace,
   keepLayoutTab,
+  LAYOUT_MIN_COLUMN_WIDTH,
+  LAYOUT_MIN_PANE_SIZE,
   layoutChatSwaps,
   normalizeLayout,
   moveLayoutTab,
@@ -619,6 +622,119 @@ describe("evenLayoutColumnEdge", () => {
   it("leaves a lone column as it is", () => {
     const lone = strip(column("a", 0.7));
     expect(evenLayoutColumnEdge(lone, "a")).toBe(lone);
+  });
+});
+
+describe("evenLayoutWorkspace", () => {
+  const evenColumn = (id: string, width: number, sizes: number[] = [1]) => ({
+    id,
+    width,
+    panes: sizes.map((size, index) => ({
+      id: `${id}-p${index}`,
+      size,
+      tabs: [],
+      activeTabId: null,
+    })),
+  });
+  const strip = (...columns: ReturnType<typeof evenColumn>[]): LayoutState => ({
+    focusedWorkspaceId: "workspace",
+    workspaces: [{ id: "workspace", name: null, focusedPaneId: null, cameraWidth: 1000, columns }],
+  });
+  const widths = (state: LayoutState) => state.workspaces[0]!.columns.map((entry) => entry.width);
+  const sizes = (state: LayoutState, columnIndex: number) =>
+    state.workspaces[0]!.columns[columnIndex]!.panes.map((pane) => pane.size);
+  const total = (values: number[]) => values.reduce((sum, value) => sum + value, 0);
+
+  it("gives two columns the same width and keeps the strip's length", () => {
+    const state = strip(evenColumn("a", 0.6), evenColumn("b", 0.2));
+    const evened = evenLayoutWorkspace(state);
+    expect(widths(evened)).toEqual([0.4, 0.4]);
+    expect(total(widths(evened))).toBeCloseTo(total(widths(state)));
+  });
+
+  it("gives three columns the same width and keeps the strip's length", () => {
+    const state = strip(evenColumn("a", 0.2), evenColumn("b", 0.5), evenColumn("c", 0.25));
+    const evened = evenLayoutWorkspace(state);
+    for (const width of widths(evened)) expect(width).toBeCloseTo(0.95 / 3);
+    expect(total(widths(evened))).toBeCloseTo(total(widths(state)));
+  });
+
+  it("gives four columns the same width and keeps every column at least the minimum width", () => {
+    const state = strip(
+      evenColumn("a", 1.2),
+      evenColumn("b", 0.2),
+      evenColumn("c", 0.2),
+      evenColumn("d", 0.2),
+    );
+    const evened = evenLayoutWorkspace(state);
+    for (const width of widths(evened))
+      expect(width).toBeGreaterThanOrEqual(LAYOUT_MIN_COLUMN_WIDTH);
+    expect(total(widths(evened))).toBeCloseTo(1.8);
+  });
+
+  it("gives the panes of each column the same height, keeping each column's total height", () => {
+    const state = strip(
+      evenColumn("a", 0.6, [0.7, 0.3]),
+      evenColumn("b", 0.2, [0.2, 0.3, 0.5]),
+      evenColumn("c", 0.4, [1]),
+    );
+    const evened = evenLayoutWorkspace(state);
+    expect(sizes(evened, 0)).toEqual([0.5, 0.5]);
+    for (const size of sizes(evened, 1)) {
+      expect(size).toBeCloseTo(1 / 3);
+      expect(size).toBeGreaterThanOrEqual(LAYOUT_MIN_PANE_SIZE);
+    }
+    expect(sizes(evened, 2)).toEqual([1]);
+    for (const width of widths(evened)) expect(width).toBeCloseTo(0.4);
+  });
+
+  it("evens the panes of a lone column without touching its width", () => {
+    const state = strip(evenColumn("a", 0.7, [0.8, 0.2]));
+    const evened = evenLayoutWorkspace(state);
+    expect(widths(evened)).toEqual([0.7]);
+    expect(sizes(evened, 0)).toEqual([0.5, 0.5]);
+  });
+
+  it("leaves a single pane as it is", () => {
+    const state = strip(evenColumn("a", 0.7));
+    expect(evenLayoutWorkspace(state)).toBe(state);
+  });
+
+  it("returns the same state when the focused workspace is already even", () => {
+    const state = strip(evenColumn("a", 0.4, [0.5, 0.5]), evenColumn("b", 0.4));
+    expect(evenLayoutWorkspace(state)).toBe(state);
+  });
+
+  it("keeps the strip's length when the equal share falls below the minimum width", () => {
+    // Four columns share 0.4, so no equal share can reach the 0.2 minimum for all of them:
+    // equality and the strip's length win, as they do for a pair of columns.
+    const state = strip(
+      evenColumn("a", 0.25),
+      evenColumn("b", 0.05),
+      evenColumn("c", 0.05),
+      evenColumn("d", 0.05),
+    );
+    const evened = evenLayoutWorkspace(state);
+    for (const width of widths(evened)) expect(width).toBeCloseTo(0.1);
+    expect(total(widths(evened))).toBeCloseTo(0.4);
+    expect(widths(evened)[0]).toBeCloseTo(Math.min(LAYOUT_MIN_COLUMN_WIDTH, 0.4 / 4));
+  });
+
+  it("evens only the focused workspace", () => {
+    const workspace = (id: string, first: number, second: number) => ({
+      id,
+      name: null,
+      focusedPaneId: null,
+      cameraWidth: 1000,
+      columns: [evenColumn(`${id}a`, first), evenColumn(`${id}b`, second)],
+    });
+    const state: LayoutState = {
+      focusedWorkspaceId: "second",
+      workspaces: [workspace("first", 0.9, 0.1), workspace("second", 0.9, 0.1)],
+    };
+    const evened = evenLayoutWorkspace(state);
+    expect(evened.workspaces[0]).toBe(state.workspaces[0]);
+    expect(evened.workspaces[1]!.columns.map((column) => column.width)).toEqual([0.5, 0.5]);
   });
 });
 

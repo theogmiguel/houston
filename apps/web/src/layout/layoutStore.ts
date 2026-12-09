@@ -15,6 +15,7 @@ import {
   cycleLayoutColumnWidth,
   evenLayoutColumnEdge,
   evenLayoutPaneEdge,
+  evenLayoutWorkspace,
   findLayoutTabByContent,
   isLayoutTabInFocusedGroup,
   keepLayoutTab,
@@ -297,6 +298,8 @@ export interface LayoutStoreState {
   /** Split the edge after this column or pane evenly with its neighbor. */
   evenColumnEdge: (columnId: string) => void;
   evenPaneEdge: (paneId: string) => void;
+  /** Give every column of the focused workspace the same width and its panes the same height. */
+  evenWorkspace: () => void;
   // The keyboard map (layoutCommands.ts).
   focusColumnEdge: (edge: "first" | "last") => void;
   moveFocused: (direction: LayoutDirection) => void;
@@ -489,6 +492,7 @@ export const useLayoutStore = create<LayoutStoreState>()((set) => {
     resizePane: (paneId, size) => apply((layout) => resizeLayoutPane(layout, paneId, size)),
     evenColumnEdge: (columnId) => apply((layout) => evenLayoutColumnEdge(layout, columnId), true),
     evenPaneEdge: (paneId) => apply((layout) => evenLayoutPaneEdge(layout, paneId)),
+    evenWorkspace: () => apply((layout) => evenLayoutWorkspace(layout), true),
     focusColumnEdge: (edge) => focusSoon((layout) => focusLayoutColumnEdge(layout, edge)),
     moveFocused: (direction) => apply((layout) => moveLayoutFocused(layout, direction)),
     pullPane: (side) => apply((layout) => pullLayoutPane(layout, side)),
