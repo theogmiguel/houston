@@ -46,7 +46,9 @@ const [one, two] = layout.workspaces;
 
 const state = (loaded: boolean, keys: string[] = []): ThreadMembershipState => ({
   loaded,
-  byThread: new Map(keys.map((key) => [key, { workspaceId: one!.id, parentThreadId: null }])),
+  byThread: new Map(
+    keys.map((key) => [key, { workspaceId: one!.id, parentThreadId: null, railPosition: null }]),
+  ),
   occupied: new Set(),
 });
 

@@ -58,6 +58,7 @@ describe("applyLayoutWorkspaceStreamEvent", () => {
       threadId: "t",
       workspaceId,
       parentThreadId: null,
+      railPosition: null,
     });
     const placed = applyLayoutWorkspaceStreamEvent(loaded, { membership: membership("a") });
     expect(placed.memberships.map((row) => row.workspaceId)).toEqual(["a"]);

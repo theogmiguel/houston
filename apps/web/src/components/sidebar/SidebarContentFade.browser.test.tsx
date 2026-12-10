@@ -208,6 +208,7 @@ function seed(spec: Parameters<typeof layoutOf>[0], threads: EnvironmentThreadSh
       entry.chats.map((threadId) => ({
         environmentId: "env-1",
         threadId,
+        railPosition: null,
         workspaceId: listLayoutWorkspaces(layout).find(
           (workspace) => workspace.name === entry.name,
         )!.id,

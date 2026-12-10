@@ -403,6 +403,13 @@ export default defineConfig(() => {
       emptyOutDir: true,
       manifest: true,
       sourcemap: buildSourcemap,
+      modulePreload: {
+        // The whole Lucide set imports a few hundred shared icon chunks; listing them as preloads
+        // puts their names in every chunk that lazy-loads the set, the sidebar's included. The
+        // set's own static imports still fetch them once it loads.
+        resolveDependencies: (filename, deps) =>
+          filename.includes("lucideIconByName") ? deps.filter((dep) => dep === filename) : deps,
+      },
       rolldownOptions: {
         output: {
           // PDF.js resolves decoder modules and ICC data relative to wasmUrl.

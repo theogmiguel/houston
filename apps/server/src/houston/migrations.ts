@@ -1480,6 +1480,14 @@ const TaskFolders = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS idx_houston_task_folders_real_path ON houston_task_folders(real_path)`;
 });
 
+// A thread's place in its workspace's rail. The column starts NULL for every row: the visible
+// order of existing threads comes from the client's layout, so no order is invented here, and the
+// first reorder writes a full order for the workspace.
+const LayoutThreadRailPosition = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE houston_layout_thread_membership ADD COLUMN rail_position INTEGER`;
+});
+
 // Account-level limit windows Houston learned from a limit failure or a provider usage reading.
 // One row per provider instance and scope; `*` is the account and a model slug is a model-only
 // weekly limit. A no-reset row carries the next test-release time.
@@ -1534,6 +1542,7 @@ const houstonMigrationEntries = [
   [35, "LimitWindows", LimitWindows],
   [36, "CommandReadIndexes", createCommandReadIndexes],
   [37, "MessageOrdinalIndex", createMessageOrdinalIndexes],
+  [38, "LayoutThreadRailPosition", LayoutThreadRailPosition],
 ] as const;
 
 /** Every Houston migration id this build knows, for callers that must not run beside an older schema. */

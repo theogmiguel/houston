@@ -9,6 +9,7 @@ import {
   HoustonLayoutThreadMembership,
   type HoustonLayoutThreadMoveInput,
   type HoustonLayoutThreadMoveResult,
+  type HoustonLayoutThreadReorderInput,
   HoustonLayoutWorkspaceError,
   type HoustonLayoutWorkspaceDeleteInput,
   type HoustonLayoutWorkspaceDeleteResult,
@@ -44,6 +45,7 @@ import {
 import { nowIso } from "./tasks/TaskStore.ts";
 
 const LIMITS = HOUSTON_LAYOUT_WORKSPACE_LIMITS;
+const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export class HoustonLayoutWorkspaceService extends Context.Service<
   HoustonLayoutWorkspaceService,
@@ -89,6 +91,13 @@ export class HoustonLayoutWorkspaceService extends Context.Service<
     readonly moveThread: (
       input: HoustonLayoutThreadMoveInput,
     ) => Effect.Effect<HoustonLayoutThreadMoveResult, HoustonLayoutWorkspaceError>;
+    /**
+     * Numbers the workspace's top-level threads 0..n-1 in the given order; the list must hold every
+     * one of them once.
+     */
+    readonly reorderThreads: (
+      input: HoustonLayoutThreadReorderInput,
+    ) => Effect.Effect<ReadonlyArray<HoustonLayoutThreadMembership>, HoustonLayoutWorkspaceError>;
     /** Forgets a deleted thread's workspace. */
     readonly removeThread: (input: {
       readonly environmentId: string;
@@ -188,6 +197,7 @@ interface MembershipRow {
   readonly thread_id: string;
   readonly workspace_id: string;
   readonly parent_thread_id: string | null;
+  readonly rail_position: number | null;
 }
 
 const membershipOf = (row: MembershipRow): HoustonLayoutThreadMembership => ({
@@ -195,6 +205,7 @@ const membershipOf = (row: MembershipRow): HoustonLayoutThreadMembership => ({
   threadId: row.thread_id,
   workspaceId: row.workspace_id,
   parentThreadId: row.parent_thread_id,
+  railPosition: row.rail_position,
 });
 
 // Typed as a plain predicate: a stored row already has the membership's shape, not its bounds.
@@ -278,7 +289,7 @@ const make = Effect.gen(function* () {
 
   const readMemberships = run(
     sql<MembershipRow>`
-      SELECT environment_id, thread_id, workspace_id, parent_thread_id
+      SELECT environment_id, thread_id, workspace_id, parent_thread_id, rail_position
       FROM houston_layout_thread_membership ORDER BY environment_id, thread_id
     `,
   ).pipe(Effect.map((rows) => rows.map(membershipOf)));
@@ -286,7 +297,7 @@ const make = Effect.gen(function* () {
   const readMembership = (environmentId: string, threadId: string) =>
     run(
       sql<MembershipRow>`
-        SELECT environment_id, thread_id, workspace_id, parent_thread_id
+        SELECT environment_id, thread_id, workspace_id, parent_thread_id, rail_position
         FROM houston_layout_thread_membership
         WHERE environment_id = ${environmentId} AND thread_id = ${threadId}
       `,
@@ -295,18 +306,56 @@ const make = Effect.gen(function* () {
   const writeMembership = (membership: HoustonLayoutThreadMembership) =>
     run(sql`
       INSERT INTO houston_layout_thread_membership
-        (environment_id, thread_id, workspace_id, parent_thread_id)
+        (environment_id, thread_id, workspace_id, parent_thread_id, rail_position)
       VALUES (${membership.environmentId}, ${membership.threadId}, ${membership.workspaceId},
-              ${membership.parentThreadId})
+              ${membership.parentThreadId}, ${membership.railPosition})
       ON CONFLICT (environment_id, thread_id) DO UPDATE SET
         workspace_id = excluded.workspace_id,
-        parent_thread_id = excluded.parent_thread_id
+        parent_thread_id = excluded.parent_thread_id,
+        rail_position = excluded.rail_position
     `);
+
+  /** A workspace's top-level threads in rail order: placed ones by position, then the rest by id. */
+  const readRailMembers = (workspaceId: string, environmentId: string) =>
+    run(
+      sql<MembershipRow>`
+        SELECT environment_id, thread_id, workspace_id, parent_thread_id, rail_position
+        FROM houston_layout_thread_membership
+        WHERE workspace_id = ${workspaceId} AND environment_id = ${environmentId}
+          AND parent_thread_id IS NULL
+        ORDER BY rail_position IS NULL, rail_position, thread_id
+      `,
+    ).pipe(Effect.map((rows) => rows.map(membershipOf)));
+
+  /**
+   * Gives `ordered` the positions 0..n-1 and returns them as stored, with an event for each one
+   * whose position changed.
+   */
+  const writeRailOrder = Effect.fn("HoustonLayoutWorkspaceService.writeRailOrder")(function* (
+    ordered: ReadonlyArray<HoustonLayoutThreadMembership>,
+  ) {
+    const result: HoustonLayoutThreadMembership[] = [];
+    const changes: HoustonLayoutWorkspaceStreamEvent[] = [];
+    for (const [index, row] of ordered.entries()) {
+      if (row.railPosition === index) {
+        result.push(row);
+        continue;
+      }
+      const placed = { ...row, railPosition: index };
+      yield* run(sql`
+        UPDATE houston_layout_thread_membership SET rail_position = ${index}
+        WHERE environment_id = ${row.environmentId} AND thread_id = ${row.threadId}
+      `);
+      result.push(placed);
+      changes.push(membershipEvent(placed));
+    }
+    return { result, changes };
+  });
 
   const readChildren = (environmentId: string, threadId: string) =>
     run(
       sql<MembershipRow>`
-        SELECT environment_id, thread_id, workspace_id, parent_thread_id
+        SELECT environment_id, thread_id, workspace_id, parent_thread_id, rail_position
         FROM houston_layout_thread_membership
         WHERE environment_id = ${environmentId} AND parent_thread_id = ${threadId}
       `,
@@ -334,7 +383,7 @@ const make = Effect.gen(function* () {
     const changes: HoustonLayoutWorkspaceStreamEvent[] = [];
     for (const row of yield* readMemberships) {
       if (known.has(row.workspaceId)) continue;
-      const repaired = { ...row, workspaceId: first.id };
+      const repaired = { ...row, workspaceId: first.id, railPosition: null };
       yield* writeMembership(repaired);
       changes.push(membershipEvent(repaired));
     }
@@ -381,6 +430,17 @@ const make = Effect.gen(function* () {
         `A workspace name holds at most ${LIMITS.nameChars} characters, got ${name.length}.`,
         { field: "name", limit: LIMITS.nameChars, actual: name.length },
       );
+    }
+    if (record.icon?.kind === "monogram") {
+      const characters = Array.from(monogramSegmenter.segment(record.icon.text)).length;
+      if (characters > LIMITS.monogramGraphemes) {
+        return yield* refuse(
+          "limit",
+          operation,
+          `A workspace monogram holds at most ${LIMITS.monogramGraphemes} characters, got ${characters} in '${record.icon.text}' for workspace '${record.id}'.`,
+          { field: "icon.text", limit: LIMITS.monogramGraphemes, actual: characters },
+        );
+      }
     }
     if (record.id.length === 0 || record.id.length > LIMITS.idChars) {
       return yield* refuse(
@@ -463,11 +523,16 @@ const make = Effect.gen(function* () {
         const row = yield* readMembership(ref.environmentId, ref.threadId);
         if (row !== null && (row.parentThreadId !== null || row.workspaceId === record.id))
           continue;
-        const moved = { ...ref, workspaceId: record.id, parentThreadId: null };
+        const moved = {
+          ...ref,
+          workspaceId: record.id,
+          parentThreadId: null,
+          railPosition: null,
+        };
         yield* writeMembership(moved);
         changes.push(membershipEvent(moved));
         for (const child of yield* readChildren(ref.environmentId, ref.threadId)) {
-          const followed = { ...child, workspaceId: record.id };
+          const followed = { ...child, workspaceId: record.id, railPosition: null };
           yield* writeMembership(followed);
           changes.push(membershipEvent(followed));
         }
@@ -653,7 +718,7 @@ const make = Effect.gen(function* () {
         }
         for (const member of members) {
           if (orphaned.includes(member)) {
-            const moved = { ...member, workspaceId: target.id };
+            const moved = { ...member, workspaceId: target.id, railPosition: null };
             yield* writeMembership(moved);
             changes.push(membershipEvent(moved));
             continue;
@@ -762,7 +827,7 @@ const make = Effect.gen(function* () {
         yield* requireWorkspace(operation, input.workspaceId);
         const existing = yield* readMembership(input.environmentId, input.threadId);
         if (existing !== null) return { result: existing, events: [] };
-        const created = { ...input, parentThreadId: null };
+        const created = { ...input, parentThreadId: null, railPosition: null };
         yield* writeMembership(created);
         return { result: created, events: [membershipEvent(created)] };
       }),
@@ -787,6 +852,7 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               workspaceId: "",
               parentThreadId: null,
+              railPosition: null,
             },
             events: [],
           };
@@ -796,6 +862,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           workspaceId,
           parentThreadId: input.follows ? input.parentThreadId : null,
+          railPosition: null,
         };
         yield* writeMembership(created);
         return { result: created, events: [membershipEvent(created)] };
@@ -885,24 +952,106 @@ const make = Effect.gen(function* () {
           yield* writeRecord(record);
           changes.push(upserted(record));
         }
+        // The thread keeps its rail place when it stays in its workspace without naming one; else it
+        // takes `railIndex` in the target's rail, or the end of it.
+        const stays = current !== null && current.workspaceId === target.id;
+        const others = (yield* readRailMembers(target.id, input.environmentId)).filter(
+          (row) => row.threadId !== input.threadId,
+        );
+        let railPosition: number | null = stays ? current.railPosition : null;
+        if (input.railIndex !== undefined) {
+          const at = Math.min(input.railIndex, others.length);
+          const draft = {
+            environmentId: input.environmentId,
+            threadId: input.threadId,
+            workspaceId: target.id,
+            parentThreadId: null,
+            railPosition,
+          };
+          const renumbered = yield* writeRailOrder([
+            ...others.slice(0, at),
+            draft,
+            ...others.slice(at),
+          ]);
+          changes.push(...renumbered.changes);
+          railPosition = at;
+        } else if (!stays) {
+          const last = others.reduce((max, row) => Math.max(max, row.railPosition ?? -1), -1);
+          railPosition = last < 0 ? null : last + 1;
+        }
         let moved: HoustonLayoutThreadMembership = {
           environmentId: input.environmentId,
           threadId: input.threadId,
           workspaceId: target.id,
           parentThreadId: null,
+          railPosition,
         };
         yield* writeMembership(moved);
-        if (current?.workspaceId !== target.id || current === null) {
-          changes.push(membershipEvent(moved));
-        }
+        // A rail index already published the thread's entry with the renumbering.
+        if (!stays && input.railIndex === undefined) changes.push(membershipEvent(moved));
         for (const child of children) {
           if (child.workspaceId === target.id) continue;
-          const followed = { ...child, workspaceId: target.id };
+          const followed = { ...child, workspaceId: target.id, railPosition: null };
           yield* writeMembership(followed);
           changes.push(membershipEvent(followed));
         }
         moved = { ...moved };
         return { result: { membership: moved, previous }, events: changes };
+      }),
+    );
+  });
+
+  const reorderThreads: HoustonLayoutWorkspaceService["Service"]["reorderThreads"] = Effect.fn(
+    "HoustonLayoutWorkspaceService.reorderThreads",
+  )(function* (input) {
+    const operation = "houston.layoutWorkspaces.reorderThreads";
+    if (input.threadIds.length > LIMITS.threadsPerReorder) {
+      return yield* refuse(
+        "limit",
+        operation,
+        `Cannot reorder the threads of workspace '${input.workspaceId}': the request lists ${input.threadIds.length} threads, the limit is ${LIMITS.threadsPerReorder}.`,
+        { field: "threadIds", limit: LIMITS.threadsPerReorder, actual: input.threadIds.length },
+      );
+    }
+    return yield* transact<
+      ReadonlyArray<HoustonLayoutThreadMembership>,
+      HoustonLayoutWorkspaceError
+    >(
+      Effect.gen(function* () {
+        yield* requireWorkspace(operation, input.workspaceId);
+        const members = yield* readRailMembers(input.workspaceId, input.environmentId);
+        const byId = new Map(members.map((row) => [row.threadId, row] as const));
+        const seen = new Set<string>();
+        const unknown: string[] = [];
+        const repeated: string[] = [];
+        for (const id of input.threadIds) {
+          if (!byId.has(id)) unknown.push(id);
+          else if (seen.has(id)) repeated.push(id);
+          seen.add(id);
+        }
+        const missing = members.filter((row) => !seen.has(row.threadId)).map((row) => row.threadId);
+        if (unknown.length > 0 || repeated.length > 0 || missing.length > 0) {
+          const quoted = (ids: ReadonlyArray<string>) =>
+            ids
+              .slice(0, 5)
+              .map((id) => `'${id}'`)
+              .join(", ") + (ids.length > 5 ? ", …" : "");
+          const problems = [
+            unknown.length > 0 ? `not top-level threads of the workspace: ${quoted(unknown)}` : "",
+            repeated.length > 0 ? `listed more than once: ${quoted(repeated)}` : "",
+            missing.length > 0 ? `omitted: ${quoted(missing)}` : "",
+          ].filter((problem) => problem.length > 0);
+          return yield* refuse(
+            "invalid",
+            operation,
+            `Cannot reorder the threads of workspace '${input.workspaceId}': the request lists ${input.threadIds.length} threads but the workspace has ${members.length}; ${problems.join("; ")}. It must list every top-level thread of the workspace once.`,
+            { field: "threadIds" },
+          );
+        }
+        const { result, changes } = yield* writeRailOrder(
+          input.threadIds.map((id) => byId.get(id)!),
+        );
+        return { result, events: changes };
       }),
     );
   });
@@ -1010,6 +1159,7 @@ const make = Effect.gen(function* () {
               threadId: thread.threadId,
               workspaceId: parent?.workspaceId ?? first.id,
               parentThreadId: thread.follows ? thread.parent : null,
+              railPosition: null,
             };
             yield* writeMembership(created);
             changes.push(membershipEvent(created));
@@ -1058,6 +1208,7 @@ const make = Effect.gen(function* () {
     assignThread,
     assignCreated,
     moveThread,
+    reorderThreads,
     removeThread,
     setFocus,
     reconcileThreads,

@@ -18,6 +18,8 @@ import {
 } from "../components/chat/threadContextDrag";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { cancelLayoutDrag, dropLayoutDrag, moveLayoutDrag } from "../layout/layoutDrag";
+import { membershipKeyOf } from "../layout/threadMembership";
+import { beginLift, moveLift, setLiftMode, settleLift, threadCardFinder } from "./dragLift";
 
 /** The thread a drag carries: a sidebar row. */
 export interface ThreadDragSource {
@@ -62,6 +64,11 @@ export type ThreadDropTarget =
       readonly workspaceId: string;
       /** True over the workspace's heading, where a hover switches the visible workspace. */
       readonly heading?: true;
+      /**
+       * The slot among the workspace's rows the thread would take, counted without the dragged
+       * row; absent where the rail places it itself (a collapsed workspace, a time order).
+       */
+      readonly index?: number;
     }
   | { readonly kind: "new-workspace" }
   | { readonly kind: "closed" };
@@ -75,6 +82,9 @@ export interface ThreadDragPoint {
   readonly x: number;
   readonly y: number;
 }
+
+/** Set on the root while a drag is live, so styles can hide what would only distract from it. */
+export const THREAD_DRAG_ATTRIBUTE = "data-thread-drag";
 
 /** Pointer travel before a press becomes a drag, so a short press still clicks. */
 const DRAG_THRESHOLD_PX = 6;
@@ -212,7 +222,8 @@ function sameTarget(left: ThreadDropTarget | null, right: ThreadDropTarget | nul
     return (
       right.kind === "workspace" &&
       left.workspaceId === right.workspaceId &&
-      left.heading === right.heading
+      left.heading === right.heading &&
+      left.index === right.index
     );
   }
   return true;
@@ -223,6 +234,11 @@ function updateDrag(source: WorkspaceDragSource, point: ThreadDragPoint): void {
   activeZone = found?.zone ?? null;
   setLastPoint(point);
   const target = found?.target ?? null;
+  if (!isTabDragSource(source)) {
+    moveLift(point);
+    // A source with a title has a chip to turn into; one without stays a card.
+    setLiftMode(target === null && source.title !== undefined ? "chip" : "card");
+  }
   // Over no rail target, a titled card can still land on a chat composer or in the layout's
   // panes; the layout drag decides which pane side or edge takes it.
   if (!isTabDragSource(source) && source.title !== undefined) {
@@ -241,6 +257,10 @@ function updateDrag(source: WorkspaceDragSource, point: ThreadDragPoint): void {
   publish({ source, target });
 }
 
+function liftKeyOf(source: ThreadDragSource): string {
+  return membershipKeyOf(source.environmentId, source.threadId);
+}
+
 function layoutSourceOf(source: ThreadDragSource) {
   return {
     kind: "thread",
@@ -249,11 +269,15 @@ function layoutSourceOf(source: ThreadDragSource) {
   } as const;
 }
 
-function beginDragState(source: WorkspaceDragSource): void {
+function beginDragState(source: WorkspaceDragSource, point?: ThreadDragPoint): void {
   // A press that travelled before the threshold may already have painted a
   // selection; a drag starts with none.
   releaseSelection?.();
   releaseSelection = suppressTextSelection(document.documentElement);
+  document.documentElement.setAttribute(THREAD_DRAG_ATTRIBUTE, "");
+  // The card is copied before the rail reacts to the drag by closing the row's slot.
+  if (!isTabDragSource(source) && point !== undefined)
+    beginLift(threadCardFinder(liftKeyOf(source)), point);
   publish({ source, target: null });
 }
 
@@ -264,6 +288,7 @@ function endDragState(cancelLayout = true): void {
   if (cancelLayout) cancelLayoutDrag();
   releaseSelection?.();
   releaseSelection = null;
+  document.documentElement.removeAttribute(THREAD_DRAG_ATTRIBUTE);
   publish(null);
 }
 
@@ -298,7 +323,7 @@ function trackGesture(
     if (!gesture.dragging) {
       if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG_THRESHOLD_PX) return;
       gesture.dragging = true;
-      beginDragState(source);
+      beginDragState(source, start);
     }
     event.preventDefault();
     updateDrag(source, { x: event.clientX, y: event.clientY });
@@ -326,6 +351,11 @@ function trackGesture(
         scopeThreadRef(source.environmentId as EnvironmentId, source.threadId as ThreadId),
       ]);
     }
+    // The lifted card lands in the slot its row holds after the drop, the old one after a cancel;
+    // a drop that sends the thread somewhere else has no row to land on.
+    const leftTheRail =
+      commit && (layoutTookIt || (zone !== null && target !== null && target.kind !== "workspace"));
+    settleLift(threadCardFinder(liftKeyOf(source)), leftTheRail ? "dissolve" : "land");
     swallowNextClick();
   };
 
@@ -370,7 +400,7 @@ export function beginThreadDragAt(
   pointerId = 0,
 ): void {
   if (cancelGesture !== null) return;
-  beginDragState(source);
+  beginDragState(source, point);
   updateDrag(source, point);
   trackGesture(source, pointerId, point, true);
 }

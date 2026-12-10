@@ -233,7 +233,10 @@ describe("ThreadCard drag source", () => {
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
     });
 
-    expect(onDropOnThread).toHaveBeenCalledWith(source);
+    expect(onDropOnThread).toHaveBeenCalledWith(
+      source,
+      expect.objectContaining({ kind: "workspace" }),
+    );
   });
 });
 

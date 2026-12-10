@@ -28,6 +28,7 @@ import {
   renameLayoutWorkspaceChecked,
   reorderLayoutWorkspace,
   setLayoutWorkspaceHidden,
+  setLayoutWorkspaceIcon,
   setLayoutWorkspacePinned,
   WORKSPACE_NAME_MAX_CHARS,
   workspaceDisplayName,
@@ -245,6 +246,32 @@ describe("setLayoutWorkspacePinned and setLayoutWorkspaceHidden", () => {
     expect(hidden.workspaces[1]!.columns).toBe(state.workspaces[1]!.columns);
     expect(setLayoutWorkspaceHidden(hidden, id, true)).toBe(hidden);
     expect(setLayoutWorkspaceHidden(hidden, id, false).workspaces[1]!.hidden).toBe(false);
+  });
+});
+
+describe("setLayoutWorkspaceIcon", () => {
+  it("sets, replaces and removes the icon, and an equal icon changes nothing", () => {
+    const state = twoWorkspaces();
+    const id = state.workspaces[0]!.id;
+    const rocket = setLayoutWorkspaceIcon(state, id, {
+      kind: "lucide",
+      name: "rocket",
+      color: "violet",
+    });
+    expect(rocket.workspaces[0]!.icon).toEqual({ kind: "lucide", name: "rocket", color: "violet" });
+    expect(rocket.workspaces[1]).toBe(state.workspaces[1]);
+    expect(
+      setLayoutWorkspaceIcon(rocket, id, { kind: "lucide", name: "rocket", color: "violet" }),
+    ).toBe(rocket);
+    const teal = setLayoutWorkspaceIcon(rocket, id, {
+      kind: "lucide",
+      name: "rocket",
+      color: "teal",
+    });
+    expect(teal.workspaces[0]!.icon).toEqual({ kind: "lucide", name: "rocket", color: "teal" });
+    const cleared = setLayoutWorkspaceIcon(teal, id, null);
+    expect(cleared.workspaces[0]).not.toHaveProperty("icon");
+    expect(setLayoutWorkspaceIcon(cleared, id, null)).toBe(cleared);
   });
 });
 
