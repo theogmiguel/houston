@@ -91,6 +91,8 @@ interface ThreadDetailsPanelProps extends Pick<
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const t = useT();
   const visible = useClientSettings(resolveThreadDetailsVisibility);
+  // The phone sheet always shows limits and context, whatever the desktop card hides.
+  const phoneSheetOpen = props.sheet === true && props.open === true;
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const fileScripts = useHoustonProjectFileScripts(
     props.environmentId,
@@ -266,15 +268,12 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 />
               ) : null}
 
-              {visible.usage ||
-              visible.context ||
-              visible.memory ||
-              (props.sheet === true && props.open === true) ? (
+              {visible.usage || visible.context || visible.memory || phoneSheetOpen ? (
                 <>
                   <ThreadDetailsUsage
                     {...props.usage}
-                    showLimits={visible.usage}
-                    showContext={visible.context}
+                    showLimits={visible.usage || phoneSheetOpen}
+                    showContext={visible.context || phoneSheetOpen}
                     memory={
                       visible.memory
                         ? {
