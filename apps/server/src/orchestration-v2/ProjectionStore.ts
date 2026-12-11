@@ -1131,6 +1131,21 @@ const readsConversationItemsOnly = (filter: ProjectionRecordFilter | undefined) 
   filter.turnItemNodeIds === undefined &&
   filter.turnItemTypes.every((type) => DEFERRED_WORK_ITEM_TYPES.every((tool) => tool !== type));
 
+// The upstream partial indexes for live items are defined on exactly these statuses, so a read
+// whose statuses are a subset can repeat them literally and seek those indexes. The requested
+// statuses still filter the rows: the literal only lets SQLite match the index predicate.
+const activeTurnItemStatuses = ["pending", "running", "waiting"] as const;
+const activeTurnItemStatusList = `(${activeTurnItemStatuses.map((status) => `'${status}'`).join(", ")})`;
+const readsActiveTurnItemsOnly = (filter: ProjectionRecordFilter | undefined) =>
+  filter?.turnItemStatuses !== undefined &&
+  filter.turnItemStatuses.length > 0 &&
+  filter.turnItemRunId === undefined &&
+  filter.turnItemRunIds === undefined &&
+  filter.turnItemNodeIds === undefined &&
+  filter.turnItemStatuses.every((status) =>
+    (activeTurnItemStatuses as ReadonlyArray<string>).includes(status),
+  );
+
 const encodeThreadPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
@@ -3280,13 +3295,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT payload_json
                 FROM orchestration_v2_projection_turn_items
                 ${
-                  // A type list of conversation items reads them from the conversation index.
-                  // Any other plan fetches every tool call of the thread to check its type.
-                  readsConversationItemsOnly(filter)
-                    ? sql`INDEXED BY houston_turn_items_conversation_idx
+                  // A live-status read seeks the active items. A type list of conversation
+                  // items reads them from the conversation index. Any other plan fetches every
+                  // tool call of the thread to check its type.
+                  readsActiveTurnItemsOnly(filter)
+                    ? sql`INDEXED BY orchestration_v2_projection_turn_items_active_ordinal_idx
+                WHERE thread_id = ${threadId}
+                  AND status IN ${Statement.literal(activeTurnItemStatusList)}`
+                    : readsConversationItemsOnly(filter)
+                      ? sql`INDEXED BY houston_turn_items_conversation_idx
                 WHERE thread_id = ${threadId}
                   AND type NOT IN ${Statement.literal(conversationIndexExcludedTypes)}`
-                    : sql`WHERE thread_id = ${threadId}`
+                      : sql`WHERE thread_id = ${threadId}`
                 }
                   ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
                   ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}

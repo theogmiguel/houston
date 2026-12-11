@@ -1,6 +1,7 @@
 // Item reads filtered by status or type name their partial index. SQLite plans without statistics,
 // so it otherwise prefers the covering timeline index, which reads every item of the thread.
 import { assert, describe, it } from "@effect/vitest";
+import { EventId, type OrchestrationV2TurnItem } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -13,6 +14,7 @@ import { replayedTurnEvents } from "./shellReads.testkit.ts";
 const TIMELINE_INDEX = "houston_turn_items_timeline_idx";
 const CONVERSATION_INDEX = "houston_turn_items_conversation_idx";
 const KEPT_NODES_INDEX = "houston_nodes_kept_idx";
+const ACTIVE_ITEMS_INDEX = "orchestration_v2_projection_turn_items_active_ordinal_idx";
 const MESSAGE_ORDINAL_INDEX = "houston_turn_items_message_ordinal_idx";
 
 const layer = Layer.fresh(
@@ -170,6 +172,69 @@ describe("item reads filtered by status or type use their partial index", () => 
         // The index is ordered by message id, so grouping needs no temporary sort.
         for (const plan of plans) assert.notInclude(plan.join(" | "), "TEMP B-TREE");
       }
+    }).pipe(Effect.provide(layer)),
+  );
+  it.effect("a live-status item read seeks the active items, for the whole set or a subset", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const read = (statuses: ReadonlyArray<OrchestrationV2TurnItem["status"]>) =>
+        plansOf(
+          "FROM orchestration_v2_projection_turn_items",
+          store.getThreadRecords(threadId, ["turnItems"], { turnItemStatuses: statuses }),
+        );
+      for (const statuses of [["pending", "running", "waiting"], ["running"]] as const) {
+        assertSearches(
+          yield* read(statuses),
+          "orchestration_v2_projection_turn_items",
+          new RegExp(` INDEX ${ACTIVE_ITEMS_INDEX} `),
+          1,
+        );
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a status outside the active set still returns its own rows", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const all = (yield* store.getThreadRecords(threadId, ["turnItems"])).turnItems;
+      assert.isAbove(all.length, 0);
+      const target = all[0]!;
+      yield* store.apply({
+        id: EventId.make("event:status-filter:failed"),
+        type: "turn-item.updated",
+        threadId,
+        ...(target.runId === null ? {} : { runId: target.runId }),
+        ...(target.nodeId === null ? {} : { nodeId: target.nodeId }),
+        occurredAt: target.updatedAt,
+        payload: { ...target, status: "failed" },
+      });
+      const idsWhere = (status: OrchestrationV2TurnItem["status"]) =>
+        Effect.map(
+          store.getThreadRecords(threadId, ["turnItems"], { turnItemStatuses: [status] }),
+          (records) => records.turnItems.map((item) => item.id),
+        );
+      assert.deepEqual(yield* idsWhere("failed"), [target.id]);
+      assert.deepEqual(
+        yield* idsWhere("running"),
+        all.filter((item) => item.status === "running").map((item) => item.id),
+      );
+      // A mix of a live and another status keeps both: the live-status literal must not apply.
+      const updated = (yield* store.getThreadRecords(threadId, ["turnItems"])).turnItems;
+      const mixed = yield* store.getThreadRecords(threadId, ["turnItems"], {
+        turnItemStatuses: ["running", "failed"],
+      });
+      assert.include(
+        mixed.turnItems.map((item) => item.id),
+        target.id,
+      );
+      assert.deepEqual(
+        mixed.turnItems.map((item) => item.id),
+        updated
+          .filter((item) => item.status === "running" || item.status === "failed")
+          .map((item) => item.id),
+      );
     }).pipe(Effect.provide(layer)),
   );
 });
