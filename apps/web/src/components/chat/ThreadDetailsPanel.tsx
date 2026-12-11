@@ -266,10 +266,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 />
               ) : null}
 
-              {visible.usage || visible.memory || (props.sheet === true && props.open === true) ? (
+              {visible.usage ||
+              visible.context ||
+              visible.memory ||
+              (props.sheet === true && props.open === true) ? (
                 <>
                   <ThreadDetailsUsage
                     {...props.usage}
+                    showLimits={visible.usage}
+                    showContext={visible.context}
                     memory={
                       visible.memory
                         ? {
