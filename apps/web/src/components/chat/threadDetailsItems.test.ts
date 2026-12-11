@@ -26,10 +26,25 @@ describe("thread details items", () => {
     expect(visibility.servers).toBe(true);
   });
 
-  it("lists the Memory item after Usage, off by default", () => {
+  it("resolves Usage, Context and Memory independently", () => {
+    const base = { threadDetailsUsageEnabled: false };
+    const visibility = resolveThreadDetailsVisibility({
+      ...base,
+      threadDetailsItems: { usage: true, memory: true },
+    });
+    expect([visibility.usage, visibility.context, visibility.memory]).toEqual([true, false, true]);
+    const legacy = resolveThreadDetailsVisibility({
+      threadDetailsItems: { context: false },
+      threadDetailsUsageEnabled: true,
+    });
+    expect([legacy.usage, legacy.context, legacy.memory]).toEqual([true, false, false]);
+  });
+
+  it("lists Context and Memory after Usage, all off by default", () => {
     const usageIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "usage");
     const memoryIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "memory");
-    expect(memoryIndex).toBe(usageIndex + 1);
+    const contextIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "context");
+    expect([contextIndex, memoryIndex]).toEqual([usageIndex + 1, usageIndex + 2]);
     expect(memory.defaultVisible).toBe(false);
   });
 
