@@ -97,6 +97,7 @@ async function bootAt(path: string, shape: string[][][][] = [[]]) {
       threadId: thread.id,
       workspaceId: layout.workspaces[0]!.id,
       parentThreadId: null,
+      railPosition: null,
     })),
     true,
   );

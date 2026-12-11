@@ -21,6 +21,7 @@ import {
   type LayoutTab,
   type LayoutTabContent,
   type LayoutWorkspace,
+  workspaceIconKey,
 } from "./layoutModel";
 
 /** What the server already holds for a workspace, kept so a save does not rename or re-date it. */
@@ -163,6 +164,7 @@ export function layoutStateToRecords(
     })),
     pinnedAt: workspace.pinnedAt ?? null,
     hidden: workspace.hidden ?? false,
+    ...(workspace.icon ? { icon: workspace.icon } : {}),
     createdAt: known.get(workspace.id)?.createdAt ?? now,
     revision: 0,
     updatedAt: now,
@@ -172,13 +174,14 @@ export function layoutStateToRecords(
 /** The stored content of a workspace, so a local change and the server's copy can be compared. */
 export function layoutRecordContentKey(
   record: Pick<HoustonLayoutWorkspaceRecord, "name" | "columns"> &
-    Partial<Pick<HoustonLayoutWorkspaceRecord, "pinnedAt" | "hidden">>,
+    Partial<Pick<HoustonLayoutWorkspaceRecord, "pinnedAt" | "hidden" | "icon">>,
 ): string {
   return JSON.stringify([
     record.name,
     record.columns,
     record.pinnedAt ?? null,
     record.hidden ?? false,
+    workspaceIconKey(record.icon),
   ]);
 }
 
@@ -224,6 +227,7 @@ export function layoutStateFromRecords(
       cameraWidth: local?.cameraWidth ?? null,
       ...(record.pinnedAt === null ? {} : { pinnedAt: record.pinnedAt }),
       ...(record.hidden ? { hidden: true } : {}),
+      ...(record.icon ? { icon: record.icon } : {}),
       keepWhenEmpty: true,
     };
   });

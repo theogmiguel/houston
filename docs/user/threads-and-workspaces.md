@@ -215,7 +215,7 @@ The **Workspaces** header carries **Filter by project**, the **Hidden workspaces
 **New workspace**.
 **View options** sorts threads (**Workspace order**, **Last activity** or **Created**), opens
 **Customize rows…** and holds **New workspace**. A workspace's menu offers
-**New thread**, **Rename workspace** (`F2`), **Pin workspace** / **Unpin workspace**,
+**New thread**, **Rename workspace** (`F2`), **Workspace icon…**, **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
 switcher still lists it, and **Hidden workspaces** restores it. The last workspace cannot be
@@ -227,7 +227,12 @@ rail's header and footer, a top bar with search and new thread, and a bottom tab
 **Threads**, **Pull requests**, **Usage** and **Settings**. A thread opens alone with a back
 control that returns to the list.
 
-Each group hangs its threads from a thin guide line. A collapsed group shows how many threads
+Each group hangs its threads from a thin guide line, with a short branch into each thread; the
+line is brighter for the workspace on screen. **Workspace icon…** gives a workspace a Lucide icon,
+an emoji or a one- or two-letter monogram, shown before its name. An icon or monogram also
+colors the guide line; an emoji leaves it plain. Search finds any Lucide icon, and **Remove
+icon** goes back to the plain line. Agents can set or remove the icon with
+`houston_workspace_update` when you ask them to. A collapsed group shows how many threads
 it holds on its right, with an amber dot when any of them waits for you, failed or came back; an open one
 shows nothing there. Hovering or focusing a heading shows its actions, including **New
 thread** (the **+** button), in place of the count. A collapsed group still lists the thread
@@ -329,7 +334,12 @@ asks for confirmation.
   a pane to open its chat there, or onto a composer to attach it. The palette closes when the
   drag starts.
 - Drag a thread row onto another workspace group to move its chat tab to that workspace,
-  where it opens in a column of its own. Drag a workspace heading to reorder workspaces.
+  where it opens in a column of its own. Under **Workspace order**, the group opens a gap at
+  the slot under the pointer, and the thread takes that place among the group's rows. Drag a
+  workspace heading to reorder workspaces.
+- Under **Workspace order**, drag a row up or down inside its own group to give it a new place.
+  The other rows slide to make room. Release the row on no group, or press `Escape`, to leave it
+  where it was. The order is kept after a restart.
 - Drag a **Closed** or **On hold** row into the rail to reopen or wake it in its workspace.
 - Drop files from a file manager onto a row to add them to that thread's draft; they go
   out with its next message. Files over an environment's limit, or beyond the attachment
@@ -346,8 +356,10 @@ The foot of the rail carries two shelves:
   you choose **Show more**; the button reads **Loading** while it works and offers **Retry**
   if the read fails.
 
-**View options ▸ Sort threads** sets the thread order inside a group: **Workspace order** (the
-panes' order) by default, **Last activity** or **Created**.
+**View options ▸ Sort threads** sets how each group orders its rows. **Workspace order** keeps the
+order you set by dragging and is the default. **Last activity** and **Created** sort by time
+instead, so a drag inside a group changes nothing there; a thread dragged into such a group still
+moves to it, and the sort places it.
 
 ## Thread actions
 

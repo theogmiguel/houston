@@ -14,6 +14,9 @@ import type { LayoutTabLabel } from "../../layout/PaneTabBar";
 import { useLayoutSurfaceSync } from "../../layout/surfaceSync";
 import { LayoutWorkspaceStrip } from "../../layout/WorkspaceStrip";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { beginThreadDragAt, endThreadDrag } from "../../threads/threadDrag";
+import { ThreadDragOverlay } from "../ui/thread-drag-overlay";
+import { ThreadContextDragGhost } from "./ThreadContextDragGhost";
 import { TimelineFileChangeCard } from "./TimelineFileChangeCard";
 
 type FileChangeItem = Extract<OrchestrationV2TurnItem, { type: "file_change" }>;
@@ -112,5 +115,43 @@ describe("dragging a changed file into the layout", () => {
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef).surfaces,
     ).toEqual([expect.objectContaining({ kind: "file", relativePath: "CHANGELOG.md" })]);
     expect(useLayoutStore.getState().layout.workspaces[0]!.columns).toHaveLength(3);
+  });
+});
+
+describe("dragging a thread over the panes", () => {
+  it("still shows the tab chip, not the card, while the pointer is over a pane", async () => {
+    using _layout = openLayout();
+    using _drag = { [Symbol.dispose]: () => endThreadDrag() };
+    await using screen = await render(
+      <>
+        <Scene />
+        <ThreadContextDragGhost />
+        <ThreadDragOverlay />
+      </>,
+    );
+    const target = screen.container
+      .querySelector<HTMLElement>("[data-layout-pane-id='w0c0p0']")!
+      .getBoundingClientRect();
+
+    await act(() =>
+      beginThreadDragAt(
+        {
+          workspaceId: "w9",
+          threadId: "t1",
+          environmentId: "local",
+          projectId: "p1",
+          title: "Fix the build",
+        },
+        { x: target.left + target.width / 2, y: target.top + target.height / 2 },
+        9,
+      ),
+    );
+
+    // Over a pane the context drag draws the chip that names the thread; the sidebar card does not
+    // lift, because this scene draws no rail row to lift it from.
+    expect(document.querySelector("[data-thread-context-drag-ghost]")?.textContent).toContain(
+      "Fix the build",
+    );
+    expect(document.querySelector("[data-thread-drag-lift]")).toBeNull();
   });
 });

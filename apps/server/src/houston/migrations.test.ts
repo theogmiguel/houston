@@ -52,6 +52,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [35, "LimitWindows"],
   [36, "CommandReadIndexes"],
   [37, "MessageOrdinalIndex"],
+  [38, "LayoutThreadRailPosition"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -1265,7 +1266,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 37 and ends without the table",
+    "a file database at the main track's head applies 18 to 38 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1293,6 +1294,7 @@ describe("the grids removal migration", () => {
               [35, "LimitWindows"],
               [36, "CommandReadIndexes"],
               [37, "MessageOrdinalIndex"],
+              [38, "LayoutThreadRailPosition"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
@@ -2148,6 +2150,46 @@ describe("the deleted-thread purge migration", () => {
       `;
       assert.deepEqual(tombstone, [{ deleted_at: at }]);
       assert.deepEqual(yield* runHoustonMigrations(), []);
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the layout thread rail position migration", () => {
+  it.effect("leaves every existing membership unplaced so the visible order is kept", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Composed fixture: memberships a build before migration 38 leaves behind, without the column.
+      yield* sql`ALTER TABLE houston_layout_thread_membership DROP COLUMN rail_position`;
+      yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 38`;
+      const member = (threadId: string, workspaceId: string, parent: string | null) => sql`
+        INSERT INTO houston_layout_thread_membership
+          (environment_id, thread_id, workspace_id, parent_thread_id)
+        VALUES ('env', ${threadId}, ${workspaceId}, ${parent})
+      `;
+      yield* member("young", "a", null);
+      yield* member("old", "a", null);
+      yield* member("child", "a", "old");
+      yield* member("unknown", "a", null);
+      yield* member("other", "b", null);
+
+      assert.deepEqual(yield* runHoustonMigrations(), [[38, "LayoutThreadRailPosition"]]);
+
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly rail_position: number | null;
+      }>`
+        SELECT thread_id, rail_position FROM houston_layout_thread_membership ORDER BY thread_id
+      `;
+      assert.deepEqual(
+        rows.map((row) => [row.thread_id, row.rail_position]),
+        [
+          ["child", null],
+          ["old", null],
+          ["other", null],
+          ["unknown", null],
+          ["young", null],
+        ],
+      );
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
 });

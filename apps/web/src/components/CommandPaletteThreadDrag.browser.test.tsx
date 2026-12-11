@@ -128,6 +128,21 @@ describe("dragging a thread out of the command palette", () => {
     expect(useLayoutStore.getState().layout.workspaces[0]!.columns).toHaveLength(3);
   });
 
+  it("drops on a pane's tab bar at the slot under the pointer, before the tab it is over", async () => {
+    using _layout = openLayout();
+    await using screen = await render(<Scene onExecute={() => {}} />, { router: false });
+    const target = screen.container.ownerDocument
+      .querySelector<HTMLElement>("[data-layout-pane-id='w0c0p0']")!
+      .getBoundingClientRect();
+    const { start } = await pressRow();
+    await move(start.x + 2, start.y);
+    const point = { x: target.left + 10, y: target.top + 20 };
+    await move(point.x, point.y);
+    await release(point.x, point.y);
+    expect(threadTab()?.pane.id).toBe("w0c0p0");
+    expect(threadTab()?.tabIndex).toBe(0);
+  });
+
   it("cancels on Escape without opening the thread", async () => {
     using _layout = openLayout();
     await using _screen = await render(<Scene onExecute={() => {}} />, { router: false });

@@ -2,6 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/env
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
 import { effectiveSnoozed } from "@houston-app/client-runtime/state/thread-settled";
 import { sortThreads } from "@houston-app/client-runtime/state/thread-sort";
+import type { HoustonLayoutWorkspaceIcon } from "@houston-app/contracts/houston/layoutWorkspaces";
 import type { SidebarGridThreadSortOrder } from "@houston-app/contracts/settings";
 import { projectKeyOf } from "@houston-app/shared/projectKey";
 
@@ -21,6 +22,7 @@ export interface SidebarWorkspaceSection {
   readonly name: string;
   readonly pinned: boolean;
   readonly hidden: boolean;
+  readonly icon?: HoustonLayoutWorkspaceIcon | undefined;
   /** The workspace has no tab open; it is listed because threads belong to it or the user is on it. */
   readonly empty: boolean;
   /** The rows the section draws, in order. */
@@ -115,11 +117,34 @@ function chatTabOrder(layout: LayoutState): string[] {
   return order;
 }
 
+/**
+ * Under the grid order rows follow the rail position the server holds; a row without one keeps
+ * its place after the placed rows. A time order ignores the positions.
+ */
 function sortRows(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   order: SidebarGridThreadSortOrder,
+  railPositionOf: (thread: EnvironmentThreadShell) => number | null,
 ): EnvironmentThreadShell[] {
-  return pinnedThreadsFirst(order === "grid" ? threads : sortThreads(threads, order));
+  if (order !== "grid") return pinnedThreadsFirst(sortThreads(threads, order));
+  return pinnedThreadsFirst(
+    threads.toSorted(
+      (left, right) =>
+        (railPositionOf(left) ?? Number.POSITIVE_INFINITY) -
+          (railPositionOf(right) ?? Number.POSITIVE_INFINITY) || 0,
+    ),
+  );
+}
+
+/** The slot `moved` takes among `rows` under `order`, which is where a time sort would draw it. */
+export function slotUnderSort(
+  rows: ReadonlyArray<EnvironmentThreadShell>,
+  moved: EnvironmentThreadShell,
+  order: SidebarGridThreadSortOrder,
+  railPositionOf: (thread: EnvironmentThreadShell) => number | null,
+): number {
+  const others = rows.filter((row) => row.id !== moved.id);
+  return sortRows([...others, moved], order, railPositionOf).indexOf(moved);
 }
 
 const keyOf = (thread: EnvironmentThreadShell) =>
@@ -162,6 +187,9 @@ export function buildSidebarWorkspaceSections(
       return a.since === b.since ? 0 : a.since - b.since;
     });
 
+  const railPositionOf = (thread: EnvironmentThreadShell) =>
+    input.memberships.byThread.get(keyOf(thread))?.railPosition ?? null;
+
   const byWorkspace = new Map<string, EnvironmentThreadShell[]>();
   for (const thread of rows) {
     const home = input.memberships.byThread.get(keyOf(thread))?.workspaceId;
@@ -193,6 +221,7 @@ export function buildSidebarWorkspaceSections(
     const shown = sortRows(
       excluded === undefined ? matched : matched.filter((thread) => !excluded.has(thread.id)),
       input.threadSort,
+      railPositionOf,
     );
     if (query.length > 0 && !nameMatches && shown.length === 0) return null;
     return {
@@ -200,6 +229,7 @@ export function buildSidebarWorkspaceSections(
       name,
       pinned: (workspace.pinnedAt ?? null) !== null,
       hidden,
+      icon: workspace.icon,
       empty: isBlankLayoutWorkspace(workspace),
       threads: shown,
       needsYouThreads: lifted,
