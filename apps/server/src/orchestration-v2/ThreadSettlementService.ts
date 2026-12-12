@@ -154,6 +154,15 @@ export function isAutoSettlementCandidate(
   if (thread.activityRunStatus != null) return false;
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
   if (threadHasQueuedTurnStart(thread, nowMs)) return false;
+  // An armed child waits for its reset; settling it would cancel the recovery. The
+  // auto-settle handler rechecks under the thread lock for the race with arming.
+  if (
+    thread.lineage.relationshipToParent === "subagent" &&
+    thread.limitRecovery?.autoResume === true
+  ) {
+    const resetAtMs = Date.parse(thread.limitRecovery.resetAt);
+    if (Number.isFinite(resetAtMs) && resetAtMs > nowMs) return false;
+  }
   // Interrupted runs must keep the same snooze protection the sidebar shows.
   return !isSnoozed(thread, nowMs);
 }

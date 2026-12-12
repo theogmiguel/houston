@@ -309,7 +309,8 @@ const layerTest = Layer.mergeAll(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest()),
+  // Exposed so settlement tests can turn the limit protections on and off.
+  Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(layerProjectServiceTest),
@@ -9224,6 +9225,665 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.equal(resumed.runs[2]?.status, "starting");
         assert.isFalse(resumed.runs[2]?.queueHeld);
       }
+    }),
+  );
+
+  // A delegated child waiting for usage-limit recovery must survive settlement,
+  // re-issue a consumed arm and retry a blocked continuation.
+  const withLimitSettings = (patch: {
+    readonly autoResumeLimitedThreads?: boolean;
+    readonly snoozeLimitedThreads?: boolean;
+  }) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings(patch);
+      yield* Effect.addFinalizer(() =>
+        settings
+          .updateSettings({ autoResumeLimitedThreads: false, snoozeLimitedThreads: false })
+          .pipe(Effect.ignore),
+      );
+    });
+
+  const seedLimitedThread = (input: { readonly name: string; readonly delegated?: boolean }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make(`settle-limit:${input.name}`);
+      const projectId = ProjectId.make(`settle-limit:project:${input.name}`);
+      yield* seedProject({
+        projectId,
+        title: "Limit project",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`settle-limit:create:${input.name}`),
+        threadId,
+        projectId,
+        title: "Limited thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`settle-limit:message:${input.name}`),
+        threadId,
+        messageId: MessageId.make(`settle-limit:message:${input.name}`),
+        text: "Work on this.",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+      yield* events.write({
+        commandId: CommandId.make(`settle-limit:failure:${input.name}`),
+        events: [
+          {
+            id: EventId.make(`settle-limit:run:${input.name}`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...run, status: "failed", completedAt: now },
+          },
+          {
+            id: EventId.make(`settle-limit:error:${input.name}`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`settle-limit:error:${input.name}`),
+              type: "error",
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit reached",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                code: "usageLimitExceeded",
+                retryable: null,
+                resetAt,
+              },
+            },
+          },
+        ],
+      });
+      if (input.delegated === true) {
+        const current = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        const parentThreadId = ThreadId.make(`settle-limit:parent:${input.name}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`settle-limit:create-parent:${input.name}`),
+          threadId: parentThreadId,
+          projectId,
+          title: "Delegating parent",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`settle-limit:lineage:${input.name}`),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...current,
+                lineage: {
+                  parentThreadId,
+                  rootThreadId: parentThreadId,
+                  relationshipToParent: "subagent",
+                },
+              },
+            },
+          ],
+        });
+      }
+      return { threadId, projectId, run, now, resetAt };
+    });
+
+  const shellOf = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      );
+      if (shell === undefined) throw new Error(`Missing shell for ${threadId}`);
+      return shell;
+    });
+
+  const armOf = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const arm = limitRecoveryCommand(yield* shellOf(threadId), true, DateTime.toEpochMillis(now));
+      if (arm?.type !== "thread.metadata.update" || arm.limitRecovery == null) {
+        throw new Error(`Expected an arm command for ${threadId}`);
+      }
+      return { commandId: arm.commandId, threadId, limitRecovery: arm.limitRecovery };
+    });
+
+  const autoSettle = (input: {
+    readonly name: string;
+    readonly threadId: ThreadId;
+    readonly snapshotAt: DateTime.Utc;
+  }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      return yield* orchestrator.dispatch({
+        type: "thread.auto-settle",
+        commandId: CommandId.make(`settle-limit:auto:${input.name}`),
+        threadId: input.threadId,
+        snapshotAt: input.snapshotAt,
+      });
+    });
+
+  const autoSettleError = (input: {
+    readonly name: string;
+    readonly threadId: ThreadId;
+    readonly snapshotAt: DateTime.Utc;
+  }) =>
+    autoSettle(input).pipe(
+      Effect.flip,
+      Effect.map((error) => {
+        if (error._tag !== "OrchestratorDispatchError") {
+          throw new Error(`Expected an orchestrator refusal, got ${error._tag}`);
+        }
+        return error;
+      }),
+    );
+
+  it.effect("protects a delegated child waiting on usage-limit recovery from auto-settle", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+      const { threadId, run, now } = yield* seedLimitedThread({
+        name: "recheck",
+        delegated: true,
+      });
+
+      // Criterion 12: the sweep can reach the child before the worker arms it.
+      const unarmed = yield* shellOf(threadId);
+      const beforeArm = yield* autoSettleError({
+        name: "before-arm",
+        threadId,
+        snapshotAt: unarmed.updatedAt,
+      });
+      assert.equal(beforeArm.cause, "The delegated thread is waiting for usage-limit recovery.");
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
+
+      // Criterion 1: the arm and the settlement share the lock; an equal timestamp still refuses.
+      const arm = yield* armOf(threadId);
+      yield* orchestrator.autoArmLimitRecovery(arm);
+      const armed = yield* shellOf(threadId);
+      assert.equal(DateTime.toEpochMillis(armed.updatedAt), DateTime.toEpochMillis(now));
+      for (const [name, snapshotAt] of [
+        ["equal", armed.updatedAt],
+        ["before", DateTime.add(armed.updatedAt, { milliseconds: 1 })],
+      ] as const) {
+        const refused = yield* autoSettleError({ name, threadId, snapshotAt });
+        assert.equal(refused.cause, "The delegated thread is waiting for usage-limit recovery.");
+        assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
+      }
+      const stale = yield* autoSettleError({
+        name: "stale",
+        threadId,
+        snapshotAt: DateTime.subtract(armed.updatedAt, { milliseconds: 1 }),
+      });
+      assert.match(String(stale.cause), /changed before automatic settlement/);
+
+      // Criterion 2: an arm from the chat banner is the owner's explicit choice.
+      yield* withLimitSettings({ autoResumeLimitedThreads: false });
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("settle-limit:clear-for-banner"),
+        threadId,
+        limitRecovery: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("settle-limit:banner-arm"),
+        threadId,
+        limitRecovery: {
+          runId: run.id,
+          resetAt: resetAtOf(armed.limitRecovery),
+          autoResume: true,
+          snooze: false,
+        },
+      });
+      const banner = yield* shellOf(threadId);
+      const refusedBanner = yield* autoSettleError({
+        name: "banner",
+        threadId,
+        snapshotAt: banner.updatedAt,
+      });
+      assert.equal(
+        refusedBanner.cause,
+        "The delegated thread is waiting for usage-limit recovery.",
+      );
+
+      // Criterion 3: no arm and the setting off settles as today.
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("settle-limit:clear"),
+        threadId,
+        limitRecovery: null,
+      });
+      const plain = yield* shellOf(threadId);
+      yield* autoSettle({ name: "settle", threadId, snapshotAt: plain.updatedAt });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+    }),
+  );
+
+  function resetAtOf(recovery: { readonly resetAt: string } | null | undefined) {
+    if (recovery == null) throw new Error("Expected an armed shell");
+    return recovery.resetAt;
+  }
+
+  it.effect("refuses auto-settle while a runtime request is pending, for roots and children", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      for (const delegated of [false, true] as const) {
+        const name = delegated ? "child" : "root";
+        const { threadId, run } = yield* seedLimitedThread({ name: `pending-${name}`, delegated });
+        const now = yield* DateTime.now;
+        const nodeId = run.rootNodeId!;
+        const requestId = RuntimeRequestId.make(`settle-limit:pending:${name}`);
+        yield* events.write({
+          commandId: CommandId.make(`settle-limit:pending-request:${name}`),
+          events: [
+            {
+              id: EventId.make(`settle-limit:pending-request-event:${name}`),
+              type: "runtime-request.updated",
+              threadId,
+              nodeId,
+              occurredAt: now,
+              payload: {
+                id: requestId,
+                nodeId,
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+          ],
+        });
+        const current = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        const refused = yield* autoSettleError({
+          name: `pending-${name}`,
+          threadId,
+          snapshotAt: current.updatedAt,
+        });
+        assert.equal(refused.cause, "The thread is waiting for a runtime request.");
+        assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
+      }
+    }),
+  );
+
+  it.effect("settles when the limit is not the latest failure or not the thread's provider", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+
+      // The latest run is no longer failed, although an older error item says usage_limit.
+      const completed = yield* seedLimitedThread({ name: "not-failed", delegated: true });
+      const completedRun = (yield* orchestrator.getThreadProjection(completed.threadId)).runs[0]!;
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make("settle-limit:completed-run"),
+            type: "run.updated",
+            threadId: completed.threadId,
+            runId: completedRun.id,
+            occurredAt: completed.now,
+            payload: { ...completedRun, status: "completed", completedAt: completed.now },
+          },
+        ],
+      });
+      const completedShell = yield* shellOf(completed.threadId);
+      yield* autoSettle({
+        name: "not-failed",
+        threadId: completed.threadId,
+        snapshotAt: completedShell.updatedAt,
+      });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(completed.threadId)).thread.settledOverride,
+        "settled",
+      );
+
+      // The latest failure is not a usage limit.
+      const otherFailure = yield* seedLimitedThread({ name: "other-failure", delegated: true });
+      const errorItem = (yield* orchestrator.getThreadProjection(
+        otherFailure.threadId,
+      )).turnItems.find((item) => item.type === "error")!;
+      if (errorItem.type !== "error") throw new Error("Expected an error item");
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make("settle-limit:replacement-failure"),
+            type: "turn-item.updated",
+            threadId: otherFailure.threadId,
+            occurredAt: otherFailure.now,
+            payload: {
+              ...errorItem,
+              failure: { ...errorItem.failure, class: "provider_error", message: "A replacement." },
+            },
+          },
+        ],
+      });
+      const otherShell = yield* shellOf(otherFailure.threadId);
+      yield* autoSettle({
+        name: "other-failure",
+        threadId: otherFailure.threadId,
+        snapshotAt: otherShell.updatedAt,
+      });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(otherFailure.threadId)).thread.settledOverride,
+        "settled",
+      );
+
+      // The failed run belongs to another provider than the thread's current one.
+      const switched = yield* seedLimitedThread({ name: "provider-changed", delegated: true });
+      const switchedRun = (yield* orchestrator.getThreadProjection(switched.threadId)).runs[0]!;
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make("settle-limit:provider-changed"),
+            type: "run.updated",
+            threadId: switched.threadId,
+            runId: switchedRun.id,
+            occurredAt: switched.now,
+            payload: { ...switchedRun, providerInstanceId: alternateInstanceId },
+          },
+        ],
+      });
+      const switchedShell = yield* shellOf(switched.threadId);
+      yield* autoSettle({
+        name: "provider-changed",
+        threadId: switched.threadId,
+        snapshotAt: switchedShell.updatedAt,
+      });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(switched.threadId)).thread.settledOverride,
+        "settled",
+      );
+    }),
+  );
+
+  it.effect("re-arms a cleared or rejected limit recovery under a fresh command", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+      const cleared = yield* seedLimitedThread({ name: "cleared-arm", delegated: true });
+      const arm = yield* armOf(cleared.threadId);
+      yield* orchestrator.autoArmLimitRecovery(arm);
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("settle-limit:clear-arm"),
+        threadId: cleared.threadId,
+        limitRecovery: null,
+      });
+      yield* orchestrator.autoArmLimitRecovery(arm);
+      const restored = (yield* orchestrator.getThreadProjection(cleared.threadId)).thread
+        .limitRecovery;
+      assert.deepInclude(restored, { runId: cleared.run.id, autoResume: true });
+      assert.notEqual(restored?.requestId, arm.commandId);
+      const requestId = restored?.requestId;
+      // A second identical attempt is a no-op: the arm already matches.
+      yield* orchestrator.autoArmLimitRecovery(arm);
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(cleared.threadId)).thread.limitRecovery?.requestId,
+        requestId,
+      );
+      yield* TestClock.adjust("1 minute");
+      const resume = limitRecoveryCommand(
+        yield* shellOf(cleared.threadId),
+        true,
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
+      if (resume?.type !== "message.dispatch") throw new Error("Expected a resume");
+      yield* orchestrator.dispatch(resume);
+      yield* orchestrator.dispatch(resume);
+      assert.lengthOf((yield* orchestrator.getThreadProjection(cleared.threadId)).runs, 2);
+
+      // The arm rejected while the thread was settled is retried after the unsettle.
+      const rejected = yield* seedLimitedThread({ name: "rejected-arm", delegated: true });
+      const rejectedArm = yield* armOf(rejected.threadId);
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-limit:settle-before-arm"),
+        threadId: rejected.threadId,
+      });
+      assert.equal(
+        (yield* orchestrator.autoArmLimitRecovery(rejectedArm).pipe(Effect.exit))._tag,
+        "Failure",
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.unsettle",
+        commandId: CommandId.make("settle-limit:unsettle"),
+        threadId: rejected.threadId,
+        reason: "user",
+      });
+      yield* orchestrator.autoArmLimitRecovery(rejectedArm);
+      const retried = (yield* orchestrator.getThreadProjection(rejected.threadId)).thread
+        .limitRecovery;
+      assert.deepInclude(retried, { runId: rejected.run.id, autoResume: true });
+      assert.notEqual(retried?.requestId, rejectedArm.commandId);
+    }),
+  );
+
+  it.effect("retries a blocked limit continuation after the request is answered", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+      const { threadId, run } = yield* seedLimitedThread({
+        name: "blocked-delivery",
+        delegated: true,
+      });
+      yield* orchestrator.autoArmLimitRecovery(yield* armOf(threadId));
+      yield* TestClock.adjust("1 minute");
+      const nodeId = run.rootNodeId!;
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make("settle-limit:blocked-request");
+      const request = {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input" as const,
+        status: "pending" as const,
+        responseCapability: { type: "message" as const },
+        createdAt: now,
+        resolvedAt: null,
+      };
+      // The sweep read the candidate, and the resume is built before the request lands.
+      const first = limitRecoveryCommand(
+        yield* shellOf(threadId),
+        true,
+        DateTime.toEpochMillis(now),
+      );
+      if (first?.type !== "message.dispatch") throw new Error("Expected a resume");
+      yield* events.write({
+        commandId: CommandId.make("settle-limit:blocked-request-write"),
+        events: [
+          {
+            id: EventId.make("settle-limit:blocked-request-event"),
+            type: "runtime-request.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: request,
+          },
+        ],
+      });
+      yield* orchestrator.dispatch(first);
+      let current = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      assert.equal(current.limitRecovery?.requestId, first.commandId);
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+      // Answered later: the next sweep starts exactly one continuation.
+      const answeredAt = yield* DateTime.now;
+      yield* events.write({
+        commandId: CommandId.make("settle-limit:blocked-request-answer"),
+        events: [
+          {
+            id: EventId.make("settle-limit:blocked-request-answered"),
+            type: "runtime-request.updated",
+            threadId,
+            nodeId,
+            occurredAt: answeredAt,
+            payload: { ...request, status: "resolved", resolvedAt: answeredAt },
+          },
+        ],
+      });
+      const second = limitRecoveryCommand(
+        yield* shellOf(threadId),
+        true,
+        DateTime.toEpochMillis(answeredAt),
+      );
+      if (second?.type !== "message.dispatch") throw new Error("Expected a resume");
+      assert.notEqual(second.commandId, first.commandId);
+      yield* orchestrator.dispatch(second);
+      yield* orchestrator.dispatch(second);
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
+    }),
+  );
+
+  it.effect("retries a blocked limit continuation after the provider returns", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+      const { threadId } = yield* seedLimitedThread({ name: "blocked-provider", delegated: true });
+      yield* orchestrator.autoArmLimitRecovery(yield* armOf(threadId));
+      yield* TestClock.adjust("1 minute");
+      const alternateSelection = {
+        instanceId: alternateInstanceId,
+        model: modelSelection.model,
+      } satisfies ModelSelection;
+      yield* orchestrator.dispatch({
+        type: "provider.switch",
+        commandId: CommandId.make("settle-limit:switch-away"),
+        threadId,
+        modelSelection: alternateSelection,
+      });
+      const away = limitRecoveryCommand(
+        yield* shellOf(threadId),
+        true,
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
+      if (away?.type !== "message.dispatch") throw new Error("Expected a resume");
+      yield* orchestrator.dispatch(away);
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.requestId,
+        away.commandId,
+      );
+      yield* orchestrator.dispatch({
+        type: "provider.switch",
+        commandId: CommandId.make("settle-limit:switch-back"),
+        threadId,
+        modelSelection,
+      });
+      const back = limitRecoveryCommand(
+        yield* shellOf(threadId),
+        true,
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
+      if (back?.type !== "message.dispatch") throw new Error("Expected a resume");
+      assert.notEqual(back.commandId, away.commandId);
+      yield* orchestrator.dispatch(back);
+      yield* orchestrator.dispatch(back);
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
+    }),
+  );
+
+  it.effect("does not resume a child whose run a Stop reached before the limit landed", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+      const { threadId, run, now } = yield* seedLimitedThread({
+        name: "stop-before-arm",
+        delegated: true,
+      });
+      yield* events.write({
+        commandId: CommandId.make("settle-limit:stop-item"),
+        events: [
+          {
+            id: EventId.make("settle-limit:stop-item-event"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("settle-limit:stop-item"),
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 3,
+              status: "completed",
+              title: "Interrupt requested",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "run_interrupt_request",
+              message: "Stopped by the user.",
+            },
+          },
+        ],
+      });
+      yield* orchestrator.autoArmLimitRecovery(yield* armOf(threadId));
+      const stopped = (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery;
+      assert.isFalse(stopped?.autoResume);
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      assert.isUndefined(
+        (yield* projections.getLimitRecoveryCandidates({
+          now: yield* DateTime.now,
+          autoResume: true,
+          snooze: false,
+        })).find((row) => row.id === threadId),
+      );
+      const shell = yield* shellOf(threadId);
+      yield* autoSettle({ name: "stopped", threadId, snapshotAt: shell.updatedAt });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
     }),
   );
 });

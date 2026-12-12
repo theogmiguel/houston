@@ -901,6 +901,55 @@ describe("ThreadSettlementServiceV2 worker", () => {
     ),
   );
 
+  it.effect("skips an armed child until its reset, then settles it once the arm is cleared", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const resetAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(NOW), { hours: 2 }));
+        const inactiveAt = DateTime.makeUnsafe(Date.parse(NOW) - 3 * DAY_MS - 60 * 1_000);
+        const armedChild = makeThread("armed-child", {
+          status: "failed",
+          lineage: {
+            parentThreadId: ThreadId.make("parent"),
+            rootThreadId: ThreadId.make("parent"),
+            relationshipToParent: "subagent",
+          },
+          limitRecovery: {
+            runId: RunId.make("run:armed"),
+            resetAt,
+            autoResume: true,
+            snooze: false,
+          },
+          latestUserMessageAt: inactiveAt,
+          updatedAt: inactiveAt,
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([armedChild]),
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          for (let sweep = 0; sweep < 10; sweep++) {
+            yield* TestClock.adjust("1 minute");
+            yield* service.drain;
+          }
+          assert.deepEqual(yield* Ref.get(fixture.commands), []);
+          yield* Ref.update(fixture.snapshots, (snapshot) => ({
+            ...snapshot,
+            threads: snapshot.threads.map((thread) => ({ ...thread, limitRecovery: null })),
+          }));
+          yield* TestClock.adjust("1 minute");
+          yield* service.drain;
+          assert.deepEqual(
+            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
+            [armedChild.id],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
   it.effect("looks up a branch in its worktree only while the worktree has .git", () =>
     Effect.scoped(
       Effect.gen(function* () {

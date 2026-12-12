@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RunId, ThreadId, type OrchestrationV2DomainEvent } from "@houston-app/contracts";
+import {
+  CommandId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2DomainEvent,
+} from "@houston-app/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -114,5 +119,28 @@ describe("limitRecoveryCommand arming", () => {
   it("does not arm a reset that is 24 hours and 1ms overdue", () => {
     const thread = failedThread(30 * HOUR_MS, 24 * HOUR_MS + 1);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
+  });
+});
+
+describe("limitRecoveryCommand with the automatic settings off", () => {
+  it("creates no new arm for a limited thread", () => {
+    const thread = failedThread(6 * HOUR_MS, HOUR_MS);
+    assert.isNull(limitRecoveryCommand(thread, false, nowMs));
+    assert.isNull(limitRecoveryCommand(thread, false, nowMs, false));
+  });
+
+  it("still resumes a per-thread armed thread once at its reset", () => {
+    const thread: ProjectionStore.ProjectionLimitRecoveryCandidate = {
+      ...failedThread(2 * HOUR_MS, HOUR_MS),
+      limitRecovery: {
+        runId: RunId.make("run:limited"),
+        resetAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - HOUR_MS)),
+        autoResume: true,
+        snooze: false,
+        requestId: CommandId.make("limit-arm:owner"),
+      },
+    };
+    const resume = limitRecoveryCommand(thread, false, nowMs);
+    assert.equal(resume?.type, "message.dispatch");
   });
 });
