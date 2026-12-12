@@ -50,25 +50,43 @@ const transcript = JSON.parse(
     ? Buffer.from(encodedTranscript ?? "", "base64").toString("utf8")
     : NodeFS.readFileSync(transcriptPath, "utf8"),
 ) as ReplayTranscript;
+function sleepSyncMillis(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
 /**
  * A recording can span processes: a `runtime_exit` mid-transcript marks where
  * one agent process ended, and a respawned replay agent continues from the
- * cursor the previous one left in the status file.
+ * cursor the previous one left in the status file. Wait for that publish
+ * instead of restarting from zero, which wedges the parent on unmatched frames.
  */
 function resumedCursor(): number {
-  try {
-    const previous = JSON.parse(NodeFS.readFileSync(statusPath ?? "", "utf8")) as {
-      readonly cursor?: unknown;
-      readonly failure?: unknown;
-    };
-    const resumeAt = typeof previous.cursor === "number" ? previous.cursor : 0;
-    return previous.failure === undefined &&
-      transcript.entries[resumeAt - 1]?.type === "runtime_exit"
-      ? resumeAt
-      : 0;
-  } catch {
-    return 0;
+  for (let attempt = 0; attempt < 250; attempt += 1) {
+    let raw: string;
+    try {
+      raw = NodeFS.readFileSync(statusPath ?? "", "utf8");
+    } catch (cause) {
+      // No status file yet is a first process. Any other read failure is a
+      // replacement in flight on Windows; retry until the writer publishes.
+      if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+      sleepSyncMillis(20);
+      continue;
+    }
+    try {
+      const previous = JSON.parse(raw) as {
+        readonly cursor?: unknown;
+        readonly failure?: unknown;
+      };
+      if (previous.failure !== undefined) return 0;
+      const resumeAt = typeof previous.cursor === "number" ? previous.cursor : 0;
+      if (transcript.entries[resumeAt - 1]?.type === "runtime_exit") return resumeAt;
+      // The previous process is still replaying toward its recorded exit.
+      sleepSyncMillis(20);
+    } catch {
+      sleepSyncMillis(20);
+    }
   }
+  return 0;
 }
 let cursor = resumedCursor();
 let stopped = false;
@@ -79,20 +97,30 @@ const pendingClientRequestIds = new Map<string, Array<string | number>>();
 const pendingAgentRequestMethods = new Map<string, string>();
 
 // The test reads status while this agent may still be running; rename makes each
-// write atomic so a reader never sees a truncated file.
+// write atomic so a reader never sees a truncated file. On Windows a rename over
+// an open file fails until it closes, so retry briefly instead of dying mid-batch.
+const TRANSIENT_STATUS_ERROR_CODES = new Set(["EPERM", "EACCES", "EBUSY", "EEXIST"]);
 function writeStatus(failure?: unknown): void {
   const temporaryStatusPath = `${replayStatusPath}.${process.pid}.tmp`;
-  NodeFS.writeFileSync(
-    temporaryStatusPath,
-    JSON.stringify({
-      scenario: transcript.scenario,
-      cursor,
-      total: transcript.entries.length,
-      ...(failure === undefined ? {} : { failure }),
-    }),
-    "utf8",
-  );
-  NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+  const contents = JSON.stringify({
+    scenario: transcript.scenario,
+    cursor,
+    total: transcript.entries.length,
+    ...(failure === undefined ? {} : { failure }),
+  });
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      NodeFS.writeFileSync(temporaryStatusPath, contents, "utf8");
+      NodeFS.renameSync(temporaryStatusPath, replayStatusPath);
+      return;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException)?.code;
+      if (code === undefined || !TRANSIENT_STATUS_ERROR_CODES.has(code) || attempt >= 100) {
+        throw cause;
+      }
+      sleepSyncMillis(20);
+    }
+  }
 }
 
 function stableStringify(value: unknown): string {
@@ -158,10 +186,16 @@ function stopWithFailure(detail: string, actual?: unknown): void {
     expected: entry,
     ...(actual === undefined ? {} : { actual }),
   };
-  writeStatus(failure);
-  process.stderr.write(`ACP replay mismatch: ${JSON.stringify(failure)}\n`);
-  process.exitCode = 1;
-  process.stdin.pause();
+  try {
+    writeStatus(failure);
+  } catch {
+    // The parent reads the failure from stderr/exit below even if the status
+    // publish itself could not complete.
+  }
+  // Exit explicitly: pausing stdin can leave this process alive holding its
+  // stdio pipes open, which wedges the parent until the test timeout instead
+  // of failing at the mismatch.
+  process.stderr.write(`ACP replay mismatch: ${JSON.stringify(failure)}\n`, () => process.exit(1));
 }
 
 function send(message: JsonRpcMessage): void {
@@ -247,6 +281,11 @@ function inboundMessage(recorded: LogicalFrame): JsonRpcMessage | undefined {
 // runtime exits, before publishing any frames.
 function flushInbound(): void {
   const messages: Array<JsonRpcMessage> = [];
+  // A recorded runtime exit ends this process; later frames belong to the next
+  // one. Exit once the batch is written rather than lingering for the parent
+  // to kill this process, which is slow and unreliable on Windows and can
+  // stall the respawn behind it.
+  let processEnded = false;
   while (!stopped) {
     const entry = transcript.entries[cursor];
     if (entry === undefined || entry.type === "expect_outbound") break;
@@ -256,6 +295,7 @@ function flushInbound(): void {
         break;
       }
       cursor += 1;
+      processEnded = true;
       // Frames after a mid-transcript exit belong to the next process.
       if (cursor < transcript.entries.length) break;
       continue;
@@ -276,7 +316,23 @@ function flushInbound(): void {
     cursor += 1;
   }
   if (!stopped) writeStatus();
-  messages.forEach(send);
+  if (!processEnded || stopped) {
+    messages.forEach(send);
+    return;
+  }
+  // Flush every frame before exiting so process.exit cannot truncate a pipe
+  // write the parent is about to read.
+  let pending = messages.length;
+  if (pending === 0) {
+    process.exit(0);
+    return;
+  }
+  for (const message of messages) {
+    process.stdout.write(`${JSON.stringify(message)}\n`, () => {
+      pending -= 1;
+      if (pending === 0) process.exit(0);
+    });
+  }
 }
 
 function handleMessage(message: JsonRpcMessage): void {
