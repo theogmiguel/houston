@@ -407,20 +407,13 @@ export function workflowOpeningParentThreadId(input: {
     : null;
 }
 
-/** The opening block's heading: the workflow, what it does, and how its agents stand. */
-export function workflowOpeningHeadline(opening: WorkflowOpening): {
-  readonly title: string;
-  readonly description: string | null;
-  readonly agents: string | null;
-} {
-  const title = opening.name ?? opening.description ?? "Workflow";
+/** How a workflow's agents stand, such as "8 agents · 1 working · 7 done"; null before any starts. */
+export function workflowAgentsSummary(group: SubagentWorkflowGroup | null): string | null {
   const members =
-    opening.group === null
+    group === null
       ? []
-      : [
-          ...opening.group.phases.flatMap((phase) => phase.members),
-          ...opening.group.unphasedMembers,
-        ];
+      : [...group.phases.flatMap((phase) => phase.members), ...group.unphasedMembers];
+  if (members.length === 0) return null;
   const counts = new Map<string, number>();
   for (const member of members) {
     const key = isTerminalSubagentStatus(member.status)
@@ -432,18 +425,35 @@ export function workflowOpeningHeadline(opening: WorkflowOpening): {
       : "working";
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  const agents =
-    members.length === 0
-      ? null
-      : `${members.length} ${members.length === 1 ? "agent" : "agents"} · ${[
-          "working",
-          "done",
-          "failed",
-          "stopped",
-        ]
-          .filter((key) => counts.has(key))
-          .map((key) => `${counts.get(key)} ${key}`)
-          .join(" · ")}`;
+  return `${members.length} ${members.length === 1 ? "agent" : "agents"} · ${[
+    "working",
+    "done",
+    "failed",
+    "stopped",
+  ]
+    .filter((key) => counts.has(key))
+    .map((key) => `${counts.get(key)} ${key}`)
+    .join(" · ")}`;
+}
+
+/** The agents summary of a projected sub-agent that runs a workflow; null for any other. */
+export function projectedWorkflowAgentsSummary(
+  subagent: Parameters<typeof projectedSubagentsToRuntime>[0][number],
+): string | null {
+  if (subagent.workflow === undefined) return null;
+  return workflowAgentsSummary(
+    deriveWorkflowGroups(projectedSubagentsToRuntime([subagent]))[0] ?? null,
+  );
+}
+
+/** The opening block's heading: the workflow, what it does, and how its agents stand. */
+export function workflowOpeningHeadline(opening: WorkflowOpening): {
+  readonly title: string;
+  readonly description: string | null;
+  readonly agents: string | null;
+} {
+  const title = opening.name ?? opening.description ?? "Workflow";
+  const agents = workflowAgentsSummary(opening.group);
   return {
     title,
     description:

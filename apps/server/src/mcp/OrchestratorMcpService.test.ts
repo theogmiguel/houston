@@ -284,6 +284,120 @@ describe("OrchestratorMcpService", () => {
     }),
   );
 
+  it.effect(
+    "reports a completed run whose native subagent was interrupted as interrupted, result stored or not",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-native-interrupt-parent");
+        const childThreadId = ThreadId.make("thread:mcp-native-interrupt-child");
+        const childRunId = RunId.make("run:mcp-native-interrupt-child");
+        const taskId = NodeId.make("node:mcp-native-interrupt-task");
+        const nativeStatus = yield* Ref.make<"interrupted" | "completed">("interrupted");
+        const parentProjection = {
+          thread: { id: parentThreadId },
+          runs: [],
+          contextTransfers: [],
+          subagents: [
+            {
+              id: taskId,
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId,
+              driver: "codex",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.6-terra",
+              status: "completed",
+              result: "Child task completed without an assistant result.",
+              completionDelivery: { state: "disposed" },
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childProjection = {
+          thread: { id: childThreadId },
+          runs: [
+            {
+              id: childRunId,
+              ordinal: 1,
+              status: "completed",
+              delegatedTaskId: taskId,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.6-terra",
+              },
+              startedAt: DateTime.makeUnsafe("2026-10-03T10:00:00Z"),
+              completedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
+            },
+          ],
+          messages: [],
+          turnItems: [],
+          subagents: [],
+          providerThreads: [],
+          runtimeRequests: [],
+          nodes: [],
+          contextTransfers: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              threadId === parentThreadId
+                ? Effect.succeed(parentProjection)
+                : Ref.get(nativeStatus).pipe(
+                    Effect.map(
+                      (status) =>
+                        ({
+                          ...childProjection,
+                          subagents: [
+                            {
+                              id: NodeId.make("node:mcp-native-interrupt-subagent"),
+                              origin: "provider_native",
+                              status,
+                              runId: childRunId,
+                            },
+                          ],
+                        }) as unknown as OrchestrationV2ThreadProjection,
+                    ),
+                  ),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({} as never),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-native-interrupt"),
+          requestNamespace: "provider-session:mcp-native-interrupt",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-native-interrupt",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const interrupted = yield* service.taskStatus(scope, taskId);
+          assert.equal(interrupted.status, "interrupted");
+          assert.equal(interrupted.summary, "Child task ended with status interrupted.");
+          yield* Ref.set(nativeStatus, "completed");
+          const completed = yield* service.taskStatus(scope, taskId);
+          assert.equal(completed.status, "completed");
+          assert.equal(completed.summary, "Child task completed without an assistant result.");
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
+  );
+
   it.effect("acknowledges a remote task from its parent's active run alone", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-remote-ack-parent");

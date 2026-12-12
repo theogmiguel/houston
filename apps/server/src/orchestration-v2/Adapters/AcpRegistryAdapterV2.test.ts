@@ -3021,6 +3021,29 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
+  it.effect("publishes ACP resumability from the load or resume capabilities", () =>
+    Effect.gen(function* () {
+      const sessionWithCapabilities = (agentCapabilities: Record<string, unknown>) =>
+        openClaudeReplaySession(
+          claudeFrames.open.map((entry) =>
+            entry.frame.method === "initialize" && entry.type === "emit_inbound"
+              ? {
+                  ...entry,
+                  frame: {
+                    ...entry.frame,
+                    result: { protocolVersion: 1, agentCapabilities, authMethods: [] },
+                  },
+                }
+              : entry,
+          ),
+        );
+      const loadable = yield* sessionWithCapabilities({ loadSession: true });
+      assert.isTrue(loadable.runtime.canResumeAfterRestart);
+      const notResumable = yield* sessionWithCapabilities({});
+      assert.isFalse(notResumable.runtime.canResumeAfterRestart);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("surfaces Mistral's retry notice for a local vibe command", () =>
     Effect.gen(function* () {
       const session = yield* openClaudeReplaySession(

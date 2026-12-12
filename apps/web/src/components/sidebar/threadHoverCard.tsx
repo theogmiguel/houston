@@ -28,6 +28,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { vcsEnvironment } from "../../state/vcs";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { useNowMinuteMs } from "../../hooks/useNowMinute";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useT } from "~/i18n/useT";
@@ -61,9 +62,12 @@ export function ThreadHoverCard({
   providerEntries: ReadonlyMap<string, Pick<ProviderInstanceEntry, "displayName" | "models">>;
   /** The branch the row shows: the thread's own, else its checkout's. */
   branchName: string | null;
-  nowMs: number;
+  /** The clock's now, for relative times; defaults to the moment the card opens. */
+  nowMs?: number;
 }) {
   const t = useT();
+  const minuteNow = useNowMinuteMs();
+  const now = nowMs ?? minuteNow;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { environments } = useEnvironments();
   const terminalIds = useThreadRunningTerminalIds({
@@ -80,7 +84,8 @@ export function ThreadHoverCard({
       ? null
       : vcsEnvironment.status({
           environmentId: thread.environmentId,
-          input: { cwd: project.workspaceRoot },
+          // The card shows the branch name only, which is a local read.
+          input: { cwd: project.workspaceRoot, includeRemote: false },
         }),
   );
   const details = threadHoverDetails({
@@ -93,7 +98,7 @@ export function ThreadHoverCard({
             ?.label ?? null)
         : null,
     terminalCount: terminalIds.length,
-    nowMs,
+    nowMs: now,
   });
   const shownBranch = details.branch ?? branchName;
 

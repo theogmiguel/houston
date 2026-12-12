@@ -191,8 +191,8 @@ it.effect(
                   ],
                 });
                 assert.ok(stored);
-                liveSequence = stored.sequence;
-                yield* store.publishCommitted([stored]);
+                liveSequence = stored.stored.sequence;
+                yield* store.publishCommitted([stored.stored]);
               }),
         ),
         Stream.take(catchUp.length + 1),

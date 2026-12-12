@@ -34,7 +34,7 @@ import { NOW_ISO, type ThreadProbe } from "./fixture.ts";
 export type QueryPath = "boot" | "interactive" | "search" | "turn" | "stream" | "maintenance";
 
 // p95 budgets: an interactive read fits one 60 Hz frame, a per-event stream write half of one;
-// boot and search are one-off waits; maintenance holds the writer (docs/operations/development.md).
+// boot and search are one-off waits; maintenance holds the writer.
 export const BUDGET_MS: Readonly<Record<QueryPath, number>> = {
   boot: 100,
   interactive: 16,

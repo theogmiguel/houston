@@ -9500,6 +9500,21 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
               run.userMessageId === MessageId.make(`${threadId}:message:2`),
           )!;
           const now = yield* DateTime.now;
+          // Await the drain reactor's hold event itself: it reacts to the completion below
+          // on its own fiber, so the projection read must not race it.
+          const drainHeld = yield* events
+            .stream({ threadId, afterSequence: yield* events.latestSequence() })
+            .pipe(
+              Stream.filter(
+                (stored) =>
+                  stored.event.type === "run.updated" &&
+                  stored.event.payload.id === disabledRun.id &&
+                  stored.event.payload.queueHeld === true,
+              ),
+              Stream.take(1),
+              Stream.runCollect,
+              Effect.forkScoped,
+            );
           yield* events.write({
             events: [
               {
@@ -9512,6 +9527,7 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
               },
             ],
           });
+          yield* Fiber.join(drainHeld);
           // Composed fixture from the issue's projection table: the drain never held the older
           // run, so it is still queued and looks resumable (queueHeld false).
           const heldByDrain = (yield* orchestrator.getThreadProjection(threadId)).runs.find(

@@ -341,6 +341,7 @@ function makePiReplaySpawner(
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(REPLAY_PID),
         exitCode: Effect.never,
+        exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
         isRunning: Effect.succeed(true),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),

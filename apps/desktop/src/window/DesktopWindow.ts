@@ -42,6 +42,7 @@ import * as TrayHost from "../tray/TrayHost.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { makeRendererRecovery } from "./RendererRecovery.ts";
+import * as LaunchRevealGate from "./LaunchRevealGate.ts";
 
 // Match --workspace-topbar-height in apps/web/src/index.css; native macOS buttons stay 14 points at any zoom.
 const MACOS_WORKSPACE_TOPBAR_HEIGHT = 52;
@@ -103,9 +104,17 @@ export class DesktopWindow extends Context.Service<
     ) => Effect.Effect<void, DesktopWindowError>;
     readonly activate: Effect.Effect<void, DesktopWindowError>;
     readonly createMainIfBackendReady: Effect.Effect<void, DesktopWindowError>;
-    readonly showConnectingSplash: Effect.Effect<void>;
+    /** Creates and loads the main window while the backend is still starting. */
+    readonly createMainEarly: Effect.Effect<void, DesktopWindowError>;
+    readonly showConnectingSplash: (input: { readonly wsl: boolean }) => Effect.Effect<void>;
     readonly handleBackendReady: (httpBaseUrl: URL) => Effect.Effect<void, DesktopWindowError>;
     readonly handleBackendNotReady: Effect.Effect<void>;
+    /** Records the backend failure; the startup recovery window owns the visible error. */
+    readonly handleBackendStartFailure: Effect.Effect<void>;
+    /** The startup recovery window is visible: take the splash down without revealing main. */
+    readonly startupRecoveryOpened: Effect.Effect<void>;
+    /** The startup recovery window closed: release the first reveal. */
+    readonly startupRecoveryClosed: Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
     readonly prepareCaptureReveal: Effect.Effect<void>;
     readonly dispatchMenuAction: (
@@ -180,12 +189,12 @@ export function resolveInitialMainWindowBounds(
   return DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
 }
 
-function buildConnectingSplashDataUrl(shouldUseDarkColors: boolean): string {
+function buildConnectingSplashDataUrl(shouldUseDarkColors: boolean, message: string): string {
   const background = getInitialWindowBackgroundColor(shouldUseDarkColors);
   const label = shouldUseDarkColors ? "#9ca3af" : "#6b7280";
   const accent = shouldUseDarkColors ? "#f8fafc" : "#1f2937";
   const track = shouldUseDarkColors ? "rgba(248,250,252,0.18)" : "rgba(31,41,55,0.18)";
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>html,body{margin:0;height:100%}body{background:${background};color:${label};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;-webkit-user-select:none;user-select:none;-webkit-app-region:drag}.spinner{width:26px;height:26px;border:3px solid ${track};border-top-color:${accent};border-radius:50%;animation:spin .8s linear infinite}.label{font-size:13px}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><div class="spinner"></div><div class="label">Connecting to WSL…</div></body></html>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>html,body{margin:0;height:100%}body{background:${background};color:${label};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;-webkit-user-select:none;user-select:none;-webkit-app-region:drag}.spinner{width:26px;height:26px;border:3px solid ${track};border-top-color:${accent};border-radius:50%;animation:spin .8s linear infinite}.label{font-size:13px}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><div class="spinner"></div><div class="label">${message}</div></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
@@ -300,6 +309,12 @@ export const make = Effect.gen(function* () {
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
   const backendReadyRef = yield* Ref.make(false);
   const splashWindowRef = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+  // Completes when the covering window closes, whether it was the splash or the startup
+  // recovery window, so the launch gate never reveals under a visible error window.
+  const splashClosed = yield* Deferred.make<void>();
+  // Recovery took over the launch: the splash comes down without releasing the reveal.
+  const startupRecoveryShowing = yield* Ref.make(false);
+  const launchReveal = yield* LaunchRevealGate.makeLaunchRevealGate;
   const context = yield* Effect.context<DesktopWindowRuntimeServices>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -310,6 +325,17 @@ export const make = Effect.gen(function* () {
     if (Option.isSome(splash) && !splash.value.isDestroyed()) {
       splash.value.close();
     }
+  });
+
+  // The startup recovery window is the visible error surface for a launch that never
+  // became ready: it replaces the splash, and closing it hands the window to the app.
+  const startupRecoveryOpened = Effect.gen(function* () {
+    yield* Ref.set(startupRecoveryShowing, true);
+    yield* dismissConnectingSplash;
+  });
+  const startupRecoveryClosed = Effect.gen(function* () {
+    const wasShowing = yield* Ref.getAndSet(startupRecoveryShowing, false);
+    if (wasShowing) yield* Deferred.succeed(splashClosed, undefined);
   });
 
   // Electron's first-window fallback can select the unregistered connecting splash; exclude it so main creation retries.
@@ -825,10 +851,9 @@ export const make = Effect.gen(function* () {
     if (environment.platform === "linux") {
       revealSubscribers.push((fire) => window.webContents.once("did-finish-load", fire));
     }
-    bindFirstRevealTrigger(revealSubscribers, () => {
-      if (!window.isDestroyed()) {
-        window.webContents.setBackgroundThrottling(true);
-      }
+    const revealMainWindow = () => {
+      if (window.isDestroyed()) return;
+      window.webContents.setBackgroundThrottling(true);
       if (persistedSettings.mainWindowMaximized) {
         window.maximize();
       }
@@ -837,6 +862,32 @@ export const make = Effect.gen(function* () {
           Effect.ensuring(Deferred.succeed(desktopState.mainWindowRevealed, undefined)),
         ),
       );
+    };
+    // The connecting splash covers this window until the launch may show the app;
+    // revealing earlier would trade the splash for a blank frame. A failed start keeps
+    // the window hidden under the startup recovery window until that one closes.
+    bindFirstRevealTrigger(revealSubscribers, () => {
+      runFork(
+        launchReveal.windowPainted.pipe(
+          Effect.andThen(
+            LaunchRevealGate.revealWhenLaunchSettles({
+              gate: launchReveal,
+              coveringExists: Effect.gen(function* () {
+                if (yield* Ref.get(startupRecoveryShowing)) return true;
+                const splash = yield* Ref.get(splashWindowRef);
+                return Option.isSome(splash) && !splash.value.isDestroyed();
+              }),
+              coveringClosed: Deferred.await(splashClosed),
+              quitting: Ref.get(desktopState.quitting),
+              reveal: Effect.sync(revealMainWindow),
+            }),
+          ),
+        ),
+      );
+    });
+    // Any other reveal (second instance, tray, dock) takes the splash down with it.
+    window.on("show", () => {
+      runFork(dismissConnectingSplash);
     });
 
     loadApplication();
@@ -854,7 +905,7 @@ export const make = Effect.gen(function* () {
     return Option.some(window);
   });
 
-  const createMain = Effect.gen(function* () {
+  const openMainWindow = Effect.gen(function* () {
     const window = yield* createWindow();
     if (Option.isSome(window)) {
       yield* electronWindow.setMain(window.value);
@@ -862,6 +913,16 @@ export const make = Effect.gen(function* () {
     }
     return window;
   }).pipe(Effect.withSpan("desktop.window.createMain"));
+
+  const createMain = openMainWindow;
+
+  // Launch path: the renderer loads while the backend is still starting. The first
+  // reveal waits for the backend in createWindow, behind the connecting splash.
+  const createMainEarly = Effect.gen(function* () {
+    if (yield* Ref.get(desktopState.quitting)) return;
+    if (Option.isSome(yield* currentMainWindow)) return;
+    yield* openMainWindow;
+  }).pipe(Effect.withSpan("desktop.window.createMainEarly"));
 
   const ensureMain = Effect.gen(function* () {
     if (yield* Ref.get(desktopState.quitting)) return Option.none<Electron.BrowserWindow>();
@@ -897,55 +958,84 @@ export const make = Effect.gen(function* () {
     yield* createMain;
   }).pipe(Effect.withSpan("desktop.window.createMainIfBackendReady"));
 
-  const showConnectingSplash = Effect.gen(function* () {
-    if (yield* Ref.get(desktopState.quitting)) return;
-    const existingSplash = yield* Ref.get(splashWindowRef);
-    if (Option.isSome(existingSplash)) return;
-    const existingWindow = yield* electronWindow.currentMainOrFirst;
-    if (Option.isSome(existingWindow)) return;
-
-    const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
-    if (yield* Ref.get(desktopState.quitting)) return;
-    const splash = yield* electronWindow.create({
-      width: 360,
-      height: 220,
-      resizable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      frame: false,
-      center: true,
-      show: false,
-      skipTaskbar: false,
-      backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
-      title: environment.displayName,
-      webPreferences: {
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
-    });
-    if (yield* Ref.get(desktopState.quitting)) {
-      yield* electronWindow.destroyAll;
-      return;
+  // While the connecting splash covers the app, focus it instead of the loaded-but-hidden main.
+  const revealConnectingSplashIfCovering = Effect.gen(function* () {
+    if (yield* Deferred.isDone(desktopState.mainWindowRevealed)) return false;
+    const splash = yield* Ref.get(splashWindowRef);
+    if (Option.isSome(splash) && !splash.value.isDestroyed()) {
+      yield* electronWindow.reveal(splash.value);
+      return true;
     }
-    yield* rendererHistory.register(splash.webContents, { surface: "splash" });
-    yield* Ref.set(splashWindowRef, Option.some(splash));
-    splash.once("closed", () => {
-      void runPromise(Ref.set(splashWindowRef, Option.none()));
-    });
-    splash.once("ready-to-show", () => {
-      if (!splash.isDestroyed()) {
-        splash.show();
+    // The first reveal is still pending: with the splash gone (dismissed, or replaced by
+    // startup recovery) focus nothing and let the launch gate reveal the painted window.
+    return Option.isSome(yield* currentMainWindow);
+  });
+
+  const showConnectingSplash = Effect.fn("desktop.window.showConnectingSplash")(
+    function* (input: { readonly wsl: boolean }) {
+      if (yield* Ref.get(desktopState.quitting)) return;
+      const existingSplash = yield* Ref.get(splashWindowRef);
+      if (Option.isSome(existingSplash)) return;
+      const existingWindow = yield* electronWindow.currentMainOrFirst;
+      if (Option.isSome(existingWindow)) return;
+
+      const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+      if (yield* Ref.get(desktopState.quitting)) return;
+      const splash = yield* electronWindow.create({
+        width: 360,
+        height: 220,
+        resizable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        frame: false,
+        center: true,
+        show: false,
+        skipTaskbar: false,
+        backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+        title: environment.displayName,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+      if (yield* Ref.get(desktopState.quitting)) {
+        yield* electronWindow.destroyAll;
+        return;
       }
-    });
-    void splash.loadURL(buildConnectingSplashDataUrl(shouldUseDarkColors));
-    yield* logWindowInfo("connecting splash shown");
-  }).pipe(
+      yield* rendererHistory.register(splash.webContents, { surface: "splash" });
+      yield* Ref.set(splashWindowRef, Option.some(splash));
+      splash.once("closed", () => {
+        void runPromise(
+          Ref.set(splashWindowRef, Option.none()).pipe(
+            Effect.andThen(
+              Ref.get(startupRecoveryShowing).pipe(
+                Effect.flatMap((showing) =>
+                  // Recovery owns the reveal while it is up; it releases it on close.
+                  showing ? Effect.void : Deferred.succeed(splashClosed, undefined),
+                ),
+              ),
+            ),
+          ),
+        );
+      });
+      splash.once("ready-to-show", () => {
+        if (!splash.isDestroyed()) {
+          splash.show();
+        }
+      });
+      void splash.loadURL(
+        buildConnectingSplashDataUrl(
+          shouldUseDarkColors,
+          input.wsl ? "Connecting to WSL…" : "Starting Houston…",
+        ),
+      );
+      yield* logWindowInfo("connecting splash shown");
+    },
     Effect.catch((error) =>
       logWindowWarning("failed to show connecting splash", { message: error.message }),
     ),
-    Effect.withSpan("desktop.window.showConnectingSplash"),
   );
 
   const dispatchRendererEvent = Effect.fn("desktop.window.dispatchRendererEvent")(function* (
@@ -956,6 +1046,10 @@ export const make = Effect.gen(function* () {
     if (yield* Ref.get(desktopState.quitting)) return;
     const existingWindow = yield* reveal ? focusedMainWindow : electronWindow.main;
     if (Option.isNone(existingWindow) && (!reveal || (yield* waitingForBackend))) return;
+    // While the splash covers an unpainted main window, a reveal request focuses the
+    // splash instead, exactly like the tray and dock paths; the event still reaches the
+    // renderer, which is already loading.
+    const splashCovering = reveal && (yield* revealConnectingSplashIfCovering);
     const window = Option.isSome(existingWindow) ? existingWindow : yield* ensureMain;
     if (Option.isNone(window) || window.value.isDestroyed()) return;
     const targetWindow = window.value;
@@ -963,9 +1057,10 @@ export const make = Effect.gen(function* () {
       if (!targetWindow.isDestroyed()) targetWindow.webContents.send(channel, payload);
     });
     // Send before best-effort reveal; another process may refuse to yield foreground focus.
-    const dispatch = reveal
-      ? send.pipe(Effect.andThen(electronWindow.reveal(targetWindow).pipe(Effect.ignoreCause)))
-      : send;
+    const dispatch =
+      reveal && !splashCovering
+        ? send.pipe(Effect.andThen(electronWindow.reveal(targetWindow).pipe(Effect.ignoreCause)))
+        : send;
     if (targetWindow.webContents.isLoadingMainFrame()) {
       targetWindow.webContents.once("did-finish-load", () => void runPromise(dispatch));
       return;
@@ -978,6 +1073,7 @@ export const make = Effect.gen(function* () {
     ensureMain: ensureMain.pipe(Effect.flatMap(requireWindow)),
     revealOrCreateMain,
     showMain: Effect.gen(function* () {
+      if (yield* revealConnectingSplashIfCovering) return;
       const window = yield* revealOrCreateMain;
       if (!window.isDestroyed()) {
         window.webContents.send(TRAY_WINDOW_HIDDEN_CHANNEL, false);
@@ -1001,30 +1097,34 @@ export const make = Effect.gen(function* () {
     }),
     activate: Effect.gen(function* () {
       if (yield* Ref.get(desktopState.quitting)) return;
+      if (yield* revealConnectingSplashIfCovering) return;
       const existingWindow = yield* currentMainWindow;
       if (Option.isSome(existingWindow)) {
         yield* electronWindow.reveal(existingWindow.value);
         return;
       }
-      const backendReady = yield* Ref.get(backendReadyRef);
-      if (!backendReady) {
-        const splash = yield* Ref.get(splashWindowRef);
-        if (Option.isSome(splash)) {
-          yield* electronWindow.reveal(splash.value);
-          return;
-        }
-      }
       yield* createMainIfBackendReady;
     }).pipe(Effect.withSpan("desktop.window.activate")),
     createMainIfBackendReady,
+    createMainEarly,
     showConnectingSplash,
     handleBackendReady: Effect.fn("desktop.window.handleBackendReady")(function* (httpBaseUrl) {
       yield* Ref.set(backendReadyRef, true);
       yield* logWindowInfo("backend ready", { source: "http", url: httpBaseUrl.href });
+      yield* launchReveal.backendReady;
       yield* createMainIfBackendReady;
     }),
     handleBackendNotReady: Ref.set(backendReadyRef, false).pipe(
       Effect.withSpan("desktop.window.handleBackendNotReady"),
+    ),
+    handleBackendStartFailure: launchReveal.backendFailed.pipe(
+      Effect.withSpan("desktop.window.handleBackendStartFailure"),
+    ),
+    startupRecoveryOpened: startupRecoveryOpened.pipe(
+      Effect.withSpan("desktop.window.startupRecoveryOpened"),
+    ),
+    startupRecoveryClosed: startupRecoveryClosed.pipe(
+      Effect.withSpan("desktop.window.startupRecoveryClosed"),
     ),
     flushMainWindowBounds: Effect.suspend(() => flushMainWindowBounds).pipe(
       Effect.withSpan("desktop.window.flushMainWindowBounds"),

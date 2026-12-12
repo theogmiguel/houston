@@ -277,6 +277,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.houstonLayoutWorkspacesList]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesPut]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesReorder]: "houstonLayoutWorkspaces",
+  [WS_METHODS.houstonLayoutWorkspacesReorderThreads]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesDelete]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesSubscribe]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesAssignThread]: "houstonLayoutWorkspaces",

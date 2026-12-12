@@ -381,7 +381,8 @@ export default function DiffPanel({
     activeThread !== null && activeThread !== undefined && activeCwd != null
       ? vcsEnvironment.status({
           environmentId: activeThread.environmentId,
-          input: { cwd: activeCwd },
+          // The panel reads the branch, working-tree files and any paused operation: local reads.
+          input: { cwd: activeCwd, includeRemote: false },
         })
       : null,
   );

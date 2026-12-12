@@ -1591,12 +1591,15 @@ const make = Effect.gen(function* () {
     const workState =
       task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
     const resultRun = taskResultRun ?? childRun;
-    const effectiveResultRun =
-      resultRun !== undefined && runInterruptedByNativeSubagent(resultRun, childControls.subagents)
-        ? { ...resultRun, status: "interrupted" as const }
-        : resultRun;
+    // A native subagent interrupted by a Stop wins over a completed run and over
+    // a result recorded from that run before the interruption landed here.
+    const interruptedByNativeSubagent =
+      resultRun !== undefined && runInterruptedByNativeSubagent(resultRun, childControls.subagents);
+    const effectiveResultRun = interruptedByNativeSubagent
+      ? { ...resultRun, status: "interrupted" as const }
+      : resultRun;
     const status =
-      task.result !== null
+      task.result !== null && !interruptedByNativeSubagent
         ? taskStatusForRun(
             task.status === "completed" ||
               task.status === "failed" ||
@@ -1611,7 +1614,7 @@ const make = Effect.gen(function* () {
             ? "queued"
             : "running";
     const derivedResult =
-      task.result !== null
+      task.result !== null && !interruptedByNativeSubagent
         ? task.result
         : effectiveResultRun !== undefined && isTerminalTaskStatus(status)
           ? subagentResultForRun(childProjection, effectiveResultRun).text
@@ -2466,7 +2469,12 @@ const make = Effect.gen(function* () {
           ? awaitTask(scope, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      yield* requireCapability(callerScope);
+      const scope = yield* requireThreadScope(callerScope, "delegate_task");
+      // Starting a task needs only the thread row and its active runs.
+      const parent = yield* loadThreadRecords(scope.thread.threadId, ["runs"], {
+        runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+      });
       const otherProject =
         input.target?.projectId === undefined || input.target.projectId === parent.thread.projectId
           ? undefined

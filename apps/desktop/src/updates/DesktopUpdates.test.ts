@@ -54,6 +54,33 @@ describe("DesktopUpdates.configure", () => {
     }).pipe(Effect.provide(harness.layer), Effect.scoped);
   });
 
+  it.effect("attaches again on the next check when electron-updater failed to load", () => {
+    let loads = 0;
+    const harness = makeHarness({
+      setDisableDifferentialDownload: Effect.suspend(() => {
+        loads += 1;
+        return loads === 1
+          ? Effect.die(new Error("Cannot find module './main-abc123.cjs'"))
+          : Effect.void;
+      }),
+    });
+    return Effect.gen(function* () {
+      const updates = yield* DesktopUpdates.DesktopUpdates;
+      yield* updates.configure(Effect.void);
+      yield* flushCallbacks;
+      yield* flushCallbacks;
+      assert.strictEqual(harness.listenerCount(), 0);
+
+      const result = yield* updates.check("menu");
+      assert.isTrue(result.checked);
+      assert.strictEqual(harness.listenerCount(), 6);
+
+      yield* updates.check("menu");
+      assert.strictEqual(loads, 2);
+      assert.strictEqual(harness.listenerCount(), 6);
+    }).pipe(Effect.provide(harness.layer), Effect.scoped);
+  });
+
   it.effect("answers a check at once when updates are off, without attaching the updater", () => {
     const harness = makeHarness({
       policy: { ...DesktopUpdatePolicy.unmanagedUpdatePolicy, mode: "off" },

@@ -1104,6 +1104,8 @@ export interface BranchNamingOptions {
 
 export const DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL = Duration.seconds(30);
 export const DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL = Duration.minutes(5);
+/** Idle time before the server releases a provider session it can restore on the next turn. */
+export const DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER = Duration.minutes(10);
 
 export const BackgroundActivityProfile = Schema.Literals([
   "balanced",
@@ -1574,6 +1576,15 @@ export const ServerSettings = Schema.Struct({
       Effect.succeed(Duration.toMillis(DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL)),
     ),
   ),
+  /**
+   * How long an idle provider session waits before it is released. Only sessions whose provider
+   * restores its conversation on the next turn use it; the rest keep 30 minutes.
+   */
+  releaseIdleAgentSessionsAfter: Schema.DurationFromMillis.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed(Duration.toMillis(DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER)),
+    ),
+  ),
   backgroundActivityProfile: BackgroundActivityProfile.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BACKGROUND_ACTIVITY_PROFILE)),
   ),
@@ -2026,6 +2037,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   automaticGitFetchInterval: Schema.optionalKey(Schema.DurationFromMillis),
   providerHealthRefreshInterval: Schema.optionalKey(Schema.DurationFromMillis),
+  releaseIdleAgentSessionsAfter: Schema.optionalKey(Schema.DurationFromMillis),
   backgroundActivityProfile: Schema.optionalKey(BackgroundActivityProfile),
   defaultTheme: Schema.optionalKey(DefaultThemePreference),
   defaultThemeSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),

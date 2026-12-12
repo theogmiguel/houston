@@ -17,6 +17,7 @@ import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPaletteShell";
 import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
 import { ThreadTagsDialogHost } from "../components/ThreadTagsDialog";
+import { WorkspaceIconDialogHost } from "../components/sidebar/workspaceIconRequest";
 import { AddProjectDialogHost } from "../components/AddProjectDialog";
 import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialogHost";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
@@ -167,6 +168,7 @@ function RootRouteBranch() {
       <>
         <CustomSnoozeDialogHost />
         <ThreadTagsDialogHost />
+        <WorkspaceIconDialogHost />
         <AddProjectDialogHost />
         <UseInAnotherAppDialogHost />
         <CommandPalette>
@@ -210,6 +212,7 @@ function RootRouteBranch() {
         <ConfirmDialogHost />
         <CustomSnoozeDialogHost />
         <ThreadTagsDialogHost />
+        <WorkspaceIconDialogHost />
         <ProjectCloneToastCoordinator />
         <AddProjectToMachineDialogHost />
         {import.meta.env.DEV && primaryEnvironmentAuthenticated ? <DevReplayHost /> : null}

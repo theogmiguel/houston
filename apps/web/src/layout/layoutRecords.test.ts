@@ -271,6 +271,33 @@ describe("layoutStateFromRecords", () => {
     expect(layoutRecordContentKey(pinned)).not.toBe(layoutRecordContentKey(record("a", 0, ["ta"])));
   });
 
+  it("keeps a workspace's icon through a round trip and counts it as content", () => {
+    const icon = { kind: "lucide", name: "rocket", color: "violet" } as const;
+    const withIcon = { ...record("a", 0, ["ta"]), icon };
+    const state = layoutStateFromRecords([withIcon], null, new Set());
+    expect(state.workspaces[0]!.icon).toEqual(icon);
+    const [back] = layoutStateToRecords(
+      state,
+      new Map([["a", { name: "Name a", createdAt: NOW }]]),
+      NOW,
+    );
+    expect(back!.icon).toEqual(icon);
+    expect(layoutRecordContentKey(back!)).toBe(layoutRecordContentKey(withIcon));
+    const recolored = { ...withIcon, icon: { ...icon, color: "teal" } } as const;
+    expect(layoutRecordContentKey(recolored)).not.toBe(layoutRecordContentKey(withIcon));
+    const emoji = { ...withIcon, icon: { kind: "emoji", emoji: "🚀" } } as const;
+    expect(layoutRecordContentKey(emoji)).not.toBe(layoutRecordContentKey(withIcon));
+    expect(layoutRecordContentKey(withIcon)).not.toBe(
+      layoutRecordContentKey(record("a", 0, ["ta"])),
+    );
+  });
+
+  it("stores a workspace without an icon with no icon key", () => {
+    const state = layoutStateFromRecords([record("a", 0, ["ta"])], null, new Set());
+    const [back] = layoutStateToRecords(state, new Map(), NOW);
+    expect(back).not.toHaveProperty("icon");
+  });
+
   it("keeps a stored empty workspace that is neither focused nor last", () => {
     const empty = { ...record("b", 1, ["tb"]), columns: [] };
     const state = layoutStateFromRecords(

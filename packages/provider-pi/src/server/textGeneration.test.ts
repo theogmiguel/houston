@@ -54,6 +54,7 @@ const makeFakePi = (
           // Outside the valid pid range, so PiRpc's process-group kill never lands.
           pid: ChildProcessSpawner.ProcessId(999_999_999),
           exitCode: Effect.never,
+          exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
           isRunning: Effect.succeed(true),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),

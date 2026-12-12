@@ -2509,6 +2509,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
   it.effect("record reads select subagents by id", () => subagentRecordsSelectById);
+  it.effect("returns a run once when its id is requested twice", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("repeated-run-id");
+      const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const { runs } = yield* store.getThreadRecords(threadId, ["runs"], {
+        runIds: [run.id, run.id],
+      });
+      assert.deepEqual(
+        runs.map((entry) => entry.id),
+        [run.id],
+      );
+    }),
+  );
   it.effect(
     "command reads skip finished leaf nodes of finished runs",
     () => commandReadsSkipSettledLeafNodes,

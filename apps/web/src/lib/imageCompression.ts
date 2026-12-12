@@ -8,6 +8,8 @@ import {
   readImageDimensions,
 } from "@houston-app/shared/imageDimensions";
 
+import { loadHeicTo } from "./heicTo";
+
 const MAX_DIMENSION = IMAGE_ATTACHMENT_MAX_EDGE;
 export const MAX_STASH_IMAGE_DATA_URL_CHARS = 1_300_000;
 /** Bound source decoding: enormous ImageBitmaps can OOM the tab before resizing. */
@@ -472,7 +474,7 @@ export async function prepareImageForAttachment(
     if (dimensionError) {
       return { ok: false, reason: dimensionError };
     }
-    const { heicTo } = await import("heic-to/csp");
+    const heicTo = await loadHeicTo();
     converted = await heicTo({ blob: file, type: "image/jpeg", quality: QUALITY_STEPS[0] });
   } catch {
     return { ok: false, reason: "unreadable" };

@@ -44,7 +44,7 @@ function memberships(
     byThread: new Map(
       rows.map(([id, workspaceId, parentThreadId]) => [
         membershipKeyOf("env-1", id),
-        { workspaceId, parentThreadId },
+        { workspaceId, parentThreadId, railPosition: null },
       ]),
     ),
     occupied: new Set(rows.map(([, workspaceId]) => workspaceId)),

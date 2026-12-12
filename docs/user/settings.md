@@ -160,6 +160,11 @@ memory, or can be set from 1 to 32; the row shows the current value and how many
 active. A message you type always starts, and so does a result delivered to a parent thread.
 See [Usage](usage.md) for the causes, release order and the Windows and WSL limits.
 
+**Release idle agent sessions after** frees an idle agent's memory after 5, 10, 30 or 60
+minutes; the row shows the current value, 10 minutes by default. The next message resumes
+the conversation where it stopped, which adds the provider's own resume time to that turn.
+Providers that cannot resume a conversation keep their session for 30 minutes regardless.
+
 **Add project base directory** is the folder the Add folder browser searches after the
 parents of registered projects. Empty means your home folder.
 

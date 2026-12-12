@@ -190,6 +190,42 @@ it.effect("names a default workspace after how many exist", () =>
   ),
 );
 
+it.effect("sets a workspace's icon, keeps it through other changes and removes it with null", () =>
+  call({}, (run) =>
+    Effect.gen(function* () {
+      const workspaceId: string = (yield* run("houston_workspace_create", { name: "Ship" }))
+        .workspaceId;
+      assert.isNull((yield* run("houston_workspace_list", {})).workspaces[1].icon);
+
+      const icon = { kind: "lucide", name: "rocket", color: "violet" };
+      assert.deepEqual((yield* run("houston_workspace_update", { workspaceId, icon })).icon, icon);
+      const renamed = yield* run("houston_workspace_update", { workspaceId, name: "Launch" });
+      assert.deepEqual(renamed.icon, icon);
+
+      const emoji = { kind: "emoji", emoji: "🚀" };
+      assert.deepEqual(
+        (yield* run("houston_workspace_update", { workspaceId, icon: emoji })).icon,
+        emoji,
+      );
+      const monogram = { kind: "monogram", text: "LA", color: "teal" };
+      assert.deepEqual(
+        (yield* run("houston_workspace_update", { workspaceId, icon: monogram })).icon,
+        monogram,
+      );
+      const tooLong = yield* run("houston_workspace_update", {
+        workspaceId,
+        icon: { kind: "monogram", text: "ABC", color: "teal" },
+      });
+      assert.include(tooLong, { kind: "limit", limit: 2, actual: 3 });
+      assert.include(tooLong.message, "ABC");
+
+      const cleared = yield* run("houston_workspace_update", { workspaceId, icon: null });
+      assert.isNull(cleared.icon);
+      assert.equal(cleared.name, "Launch");
+    }),
+  ),
+);
+
 it.effect("adding a thread to another workspace moves it instead of copying it", () =>
   call({}, (run) =>
     Effect.gen(function* () {
@@ -240,7 +276,7 @@ it.effect("names the offending value and the limit in every refusal", () =>
       assert.include(noThread.message, "gone");
 
       const empty = yield* run("houston_workspace_update", { workspaceId });
-      assert.include(empty.message, "name, hidden or pinned");
+      assert.include(empty.message, "name, hidden, pinned or icon");
       assert.include(empty.message, workspaceId);
 
       assert.deepEqual(yield* run("houston_workspace_delete", { workspaceId: DEFAULT }), {

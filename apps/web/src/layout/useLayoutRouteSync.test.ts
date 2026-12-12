@@ -23,7 +23,7 @@ const chat = (threadId: string): LayoutTabContent => ({
 
 const belongsTo = (threadId: string, workspaceId: string) =>
   setThreadMemberships(
-    [{ environmentId: "local", threadId, workspaceId, parentThreadId: null }],
+    [{ environmentId: "local", threadId, workspaceId, parentThreadId: null, railPosition: null }],
     true,
   );
 

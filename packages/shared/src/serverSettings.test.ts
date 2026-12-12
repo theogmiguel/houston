@@ -1014,6 +1014,17 @@ describe("serverSettings helpers", () => {
     );
   });
 
+  it("applies the idle agent session release time as a duration, defaulting to 10 minutes", () => {
+    expect(Duration.toMillis(DEFAULT_SERVER_SETTINGS.releaseIdleAgentSessionsAfter)).toBe(600_000);
+
+    const next = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      releaseIdleAgentSessionsAfter: Duration.minutes(5),
+    });
+
+    expect(Duration.isDuration(next.releaseIdleAgentSessionsAfter)).toBe(true);
+    expect(Duration.toMillis(next.releaseIdleAgentSessionsAfter)).toBe(300_000);
+  });
+
   it("turns legacy interval patches into custom background activity overrides", () => {
     const next = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       automaticGitFetchInterval: Duration.seconds(15),

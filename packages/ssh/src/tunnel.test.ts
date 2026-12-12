@@ -29,6 +29,10 @@ const makeSuccessfulProcess = (stdout: string) => {
     stderr: Stream.empty,
     all: stdoutStream,
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(0)), (code) => ({
+      _tag: "Exited" as const,
+      code,
+    })),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -40,17 +44,19 @@ const makeSuccessfulProcess = (stdout: string) => {
 
 const makeRunningProcess = (onKill: () => void) => {
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
+  const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
+    finish = (exitCode) => resume(Effect.succeed(exitCode));
+    return Effect.sync(() => {
+      finish = null;
+    });
+  });
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
     stdout: Stream.empty,
     stderr: Stream.empty,
     all: Stream.empty,
-    exitCode: Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
-      finish = (exitCode) => resume(Effect.succeed(exitCode));
-      return Effect.sync(() => {
-        finish = null;
-      });
-    }),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
     isRunning: Effect.succeed(true),
     kill: () =>
       Effect.sync(() => {
@@ -68,22 +74,24 @@ const makeRunningProcess = (onKill: () => void) => {
 const makeExitableProcess = () => {
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
   let exited: ChildProcessSpawner.ExitCode | null = null;
+  const exitCode = Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
+    // Like a real process, an exit that already happened is still delivered to a late watcher.
+    if (exited !== null) {
+      resume(Effect.succeed(exited));
+      return Effect.void;
+    }
+    finish = (exitCode) => resume(Effect.succeed(exitCode));
+    return Effect.sync(() => {
+      finish = null;
+    });
+  });
   const handle = ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(124),
     stdout: Stream.empty,
     stderr: Stream.empty,
     all: Stream.empty,
-    exitCode: Effect.callback<ChildProcessSpawner.ExitCode>((resume) => {
-      // Like a real process, an exit that already happened is still delivered to a late watcher.
-      if (exited !== null) {
-        resume(Effect.succeed(exited));
-        return Effect.void;
-      }
-      finish = (exitCode) => resume(Effect.succeed(exitCode));
-      return Effect.sync(() => {
-        finish = null;
-      });
-    }),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
     isRunning: Effect.succeed(true),
     kill: () => Effect.sync(() => finish?.(ChildProcessSpawner.ExitCode(143))),
     stdin: Sink.drain,

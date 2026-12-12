@@ -1,6 +1,7 @@
 // Item reads filtered by status or type name their partial index. SQLite plans without statistics,
 // so it otherwise prefers the covering timeline index, which reads every item of the thread.
 import { assert, describe, it } from "@effect/vitest";
+import { EventId, type OrchestrationV2TurnItem } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -11,6 +12,10 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { replayedTurnEvents } from "./shellReads.testkit.ts";
 
 const TIMELINE_INDEX = "houston_turn_items_timeline_idx";
+const CONVERSATION_INDEX = "houston_turn_items_conversation_idx";
+const KEPT_NODES_INDEX = "houston_nodes_kept_idx";
+const ACTIVE_ITEMS_INDEX = "orchestration_v2_projection_turn_items_active_ordinal_idx";
+const MESSAGE_ORDINAL_INDEX = "houston_turn_items_message_ordinal_idx";
 
 const layer = Layer.fresh(
   ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
@@ -110,6 +115,157 @@ describe("item reads filtered by status or type use their partial index", () => 
         "compaction",
         index,
         1,
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("the command read seeks the conversation items and the kept nodes", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const command: ProjectionStore.ProjectionRecordFilter = {
+        turnItemTypes: ["user_message", "error"],
+        messageRoles: ["user"],
+        omitSettledLeafNodes: true,
+        omitSettledSubagents: true,
+      };
+      const itemPlans = yield* plansOf(
+        "FROM orchestration_v2_projection_turn_items",
+        store.getThreadRecords(threadId, ["turnItems"], command),
+      );
+      const itemDetails = itemPlans.flat();
+      assert.isTrue(
+        itemDetails.some((detail) => detail.includes(CONVERSATION_INDEX)),
+        itemDetails.join(" | "),
+      );
+      const nodePlans = yield* plansOf(
+        "FROM orchestration_v2_projection_nodes AS node",
+        store.getThreadRecords(threadId, ["nodes"], command),
+      );
+      const nodeDetails = nodePlans.flat();
+      assert.isTrue(
+        nodeDetails.some((detail) => detail.includes(`${KEPT_NODES_INDEX} (thread_id=?)`)),
+        nodeDetails.join(" | "),
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("the message-ordinal read seeks the message index in both query forms", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      // No message filter groups every message item of the thread; a role filter looks the
+      // loaded messages up by id. Both must reach the index rather than walk the thread.
+      for (const filter of [undefined, { messageRoles: ["user" as const] }]) {
+        const plans = yield* plansOf(
+          "MIN(ordinal)",
+          store.getThreadRecords(threadId, ["messages"], filter),
+        );
+        assertSearches(
+          plans,
+          "orchestration_v2_projection_turn_items",
+          new RegExp(
+            ` INDEX ${MESSAGE_ORDINAL_INDEX} \\(thread_id=\\?${filter === undefined ? "" : " AND <expr>=\\?"}\\)`,
+          ),
+          1,
+        );
+        // The index is ordered by message id, so grouping needs no temporary sort.
+        for (const plan of plans) assert.notInclude(plan.join(" | "), "TEMP B-TREE");
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+  it.effect("a live-status item read seeks the active items, for the whole set or a subset", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const read = (statuses: ReadonlyArray<OrchestrationV2TurnItem["status"]>) =>
+        plansOf(
+          "FROM orchestration_v2_projection_turn_items",
+          store.getThreadRecords(threadId, ["turnItems"], { turnItemStatuses: statuses }),
+        );
+      for (const statuses of [["pending", "running", "waiting"], ["running"]] as const) {
+        assertSearches(
+          yield* read(statuses),
+          "orchestration_v2_projection_turn_items",
+          new RegExp(` INDEX ${ACTIVE_ITEMS_INDEX} `),
+          1,
+        );
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a status outside the active set still returns its own rows", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const all = (yield* store.getThreadRecords(threadId, ["turnItems"])).turnItems;
+      assert.isAbove(all.length, 0);
+      const target = all[0]!;
+      yield* store.apply({
+        id: EventId.make("event:status-filter:failed"),
+        type: "turn-item.updated",
+        threadId,
+        ...(target.runId === null ? {} : { runId: target.runId }),
+        ...(target.nodeId === null ? {} : { nodeId: target.nodeId }),
+        occurredAt: target.updatedAt,
+        payload: { ...target, status: "failed" },
+      });
+      const idsWhere = (status: OrchestrationV2TurnItem["status"]) =>
+        Effect.map(
+          store.getThreadRecords(threadId, ["turnItems"], { turnItemStatuses: [status] }),
+          (records) => records.turnItems.map((item) => item.id),
+        );
+      assert.deepEqual(yield* idsWhere("failed"), [target.id]);
+      assert.deepEqual(
+        yield* idsWhere("running"),
+        all.filter((item) => item.status === "running").map((item) => item.id),
+      );
+      // A mix of a live and another status keeps both: the live-status literal must not apply.
+      const updated = (yield* store.getThreadRecords(threadId, ["turnItems"])).turnItems;
+      const mixed = yield* store.getThreadRecords(threadId, ["turnItems"], {
+        turnItemStatuses: ["running", "failed"],
+      });
+      assert.include(
+        mixed.turnItems.map((item) => item.id),
+        target.id,
+      );
+      assert.deepEqual(
+        mixed.turnItems.map((item) => item.id),
+        updated
+          .filter((item) => item.status === "running" || item.status === "failed")
+          .map((item) => item.id),
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("message reads order by the first ordinal of their items", () => {
+  it.effect("a user-only read returns the user messages in the mixed read's order", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      // Move the first assistant item before every user item: with the item order reversed
+      // against createdAt, only the first ordinal can decide the message order.
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET ordinal = (SELECT MIN(ordinal) - 1 FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND type = 'user_message')
+        WHERE turn_item_id = (
+          SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND type = 'assistant_message'
+          ORDER BY ordinal LIMIT 1
+        )
+      `;
+      const mixed = (yield* store.getThreadRecords(threadId, ["messages"])).messages;
+      const user = (yield* store.getThreadRecords(threadId, ["messages"], {
+        messageRoles: ["user"],
+      })).messages;
+      assert.isAbove(user.length, 1);
+      assert.equal(mixed[0]?.role, "assistant");
+      assert.deepEqual(
+        user.map((message) => message.id),
+        mixed.filter((message) => message.role === "user").map((message) => message.id),
       );
     }).pipe(Effect.provide(layer)),
   );

@@ -40,6 +40,12 @@ function makeMockDetachedHandle(input: MockSpawnResult & { readonly onUnref?: ()
     exitCode: input.stall
       ? Effect.never
       : Effect.succeed(ChildProcessSpawner.ExitCode(input.exitCode ?? 0)),
+    exitStatus: Effect.map(
+      input.stall
+        ? Effect.never
+        : Effect.succeed(ChildProcessSpawner.ExitCode(input.exitCode ?? 0)),
+      (code) => ({ _tag: "Exited" as const, code }),
+    ),
     isRunning: Effect.succeed(true),
     kill: () => Effect.void,
     unref: Effect.sync(() => {

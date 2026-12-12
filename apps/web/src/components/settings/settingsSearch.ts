@@ -568,6 +568,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["memory pressure concurrent runs ceiling subagent delegate queue wait"],
   },
   {
+    id: "release-idle-agent-sessions",
+    title: "Release idle agent sessions after",
+    to: "/settings/threads",
+    searchTerms: ["idle timeout memory free release session resume provider process agent minutes"],
+  },
+  {
     id: "auto-resume-limited-threads",
     title: "Resume after usage limits",
     to: "/settings/threads",

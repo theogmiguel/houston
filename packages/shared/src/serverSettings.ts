@@ -522,6 +522,7 @@ export function applyServerSettingsPatch(
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
+    releaseIdleAgentSessionsAfter,
     backgroundActivityProfile,
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
@@ -785,6 +786,7 @@ export function applyServerSettingsPatch(
       : {}),
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
+    ...(releaseIdleAgentSessionsAfter !== undefined ? { releaseIdleAgentSessionsAfter } : {}),
   };
   const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
     nextWithReplacementsBase.backgroundActivity,

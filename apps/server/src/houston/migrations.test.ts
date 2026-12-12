@@ -13,7 +13,7 @@ import * as Migrator from "effect/sql/Migrator";
 
 import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { runHoustonMigrations } from "./migrations.ts";
+import { HOUSTON_BUILD_MIGRATION_IDS, runHoustonMigrations } from "./migrations.ts";
 
 const UPSTREAM_HEAD = Math.max(...migrationManifest.map(([id]) => id));
 const HOUSTON_TRACK: Array<readonly [number, string]> = [
@@ -50,6 +50,9 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [33, "ProjectRepositories"],
   [34, "TaskFolders"],
   [35, "LimitWindows"],
+  [36, "CommandReadIndexes"],
+  [37, "MessageOrdinalIndex"],
+  [38, "LayoutThreadRailPosition"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -106,6 +109,25 @@ const openThroughSqlite = (file: string) =>
   Layer.fresh(SqlitePersistence.layerFromPath(file)).pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+
+// Merged ids, frozen: a database records ids, so renumbering one reruns or skips its migration.
+const MERGED_HOUSTON_MIGRATION_IDS = [
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+  30, 31, 32, 33, 34, 35,
+];
+
+describe("Houston migration ids", () => {
+  it("keep every merged id and add new ones above the highest", () => {
+    assert.deepStrictEqual(
+      HOUSTON_BUILD_MIGRATION_IDS.slice(0, MERGED_HOUSTON_MIGRATION_IDS.length),
+      MERGED_HOUSTON_MIGRATION_IDS,
+    );
+    HOUSTON_BUILD_MIGRATION_IDS.forEach((id, index) => {
+      if (index > 0)
+        assert.isAbove(id, HOUSTON_BUILD_MIGRATION_IDS[index - 1]!, `id ${id} at ${index}`);
+    });
+  });
+});
 
 describe("the Houston track runs beside upstream's", () => {
   it.effect("a fresh database records the Houston migrations and upstream stays at its head", () =>
@@ -613,6 +635,101 @@ describe("the projection read indexes cover rows written before them", () => {
           ["archived"],
         );
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
+    ),
+  );
+});
+
+describe("the command read indexes cover rows written before them", () => {
+  const INDEXES = ["houston_nodes_kept_idx", "houston_turn_items_conversation_idx"];
+  const indexNames = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return (yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_schema
+      WHERE type = 'index' AND name IN ('houston_turn_items_conversation_idx', 'houston_nodes_kept_idx')
+      ORDER BY name
+    `).map((row) => row.name);
+  });
+
+  it.effect("a database at 35 applies 36, and an open recreates a dropped index", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        // Composed fixture: the schema and rows a build before migration 36 leaves behind.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(yield* indexNames, INDEXES);
+          yield* sql`DROP INDEX houston_turn_items_conversation_idx`;
+          yield* sql`DROP INDEX houston_nodes_kept_idx`;
+          yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 36`;
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(yield* runHoustonMigrations(), [[36, "CommandReadIndexes"]]);
+          assert.deepEqual(yield* indexNames, INDEXES);
+          // Neither index reads a payload, so a malformed one stays writable.
+          yield* sql`INSERT INTO orchestration_v2_projection_nodes
+            (node_id, thread_id, root_node_id, kind, status, payload_json)
+            VALUES ('node:malformed', 'thread:malformed', 'node:malformed', 'tool_call',
+              'completed', 'not json')`;
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+            VALUES ('item:malformed', 'thread:malformed', 1, 'user_message', 'completed', 'now',
+              'not json')`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+
+        // An open recreates a dropped index even when the migration is already recorded.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DROP INDEX houston_nodes_kept_idx`;
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+        yield* Effect.gen(function* () {
+          assert.deepEqual(yield* indexNames, INDEXES);
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+      }),
+    ),
+  );
+});
+
+describe("the message ordinal index covers rows written before it", () => {
+  const INDEX = "houston_turn_items_message_ordinal_idx";
+  const indexNames = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return (yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ${INDEX}
+    `).map((row) => row.name);
+  });
+
+  it.effect("a database without 37 applies it, and an open recreates a dropped index", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        // Composed fixture: the schema and rows a build before migration 37 leaves behind.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(yield* indexNames, [INDEX]);
+          yield* sql`DROP INDEX houston_turn_items_message_ordinal_idx`;
+          yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 37`;
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(yield* runHoustonMigrations(), [[37, "MessageOrdinalIndex"]]);
+          assert.deepEqual(yield* indexNames, [INDEX]);
+          // The index's JSON guard keeps a malformed payload writable.
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+            VALUES ('item:malformed', 'thread:malformed', 1, 'user_message', 'completed', 'now',
+              'not json')`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
+
+        // An open recreates a dropped index even when the migration is already recorded.
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DROP INDEX houston_turn_items_message_ordinal_idx`;
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+        yield* Effect.gen(function* () {
+          assert.deepEqual(yield* indexNames, [INDEX]);
+        }).pipe(Effect.provide(openThroughSqlite(file)));
+      }),
     ),
   );
 });
@@ -1149,7 +1266,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 35 and ends without the table",
+    "a file database at the main track's head applies 18 to 38 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1175,6 +1292,9 @@ describe("the grids removal migration", () => {
               [33, "ProjectRepositories"],
               [34, "TaskFolders"],
               [35, "LimitWindows"],
+              [36, "CommandReadIndexes"],
+              [37, "MessageOrdinalIndex"],
+              [38, "LayoutThreadRailPosition"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
@@ -2030,6 +2150,46 @@ describe("the deleted-thread purge migration", () => {
       `;
       assert.deepEqual(tombstone, [{ deleted_at: at }]);
       assert.deepEqual(yield* runHoustonMigrations(), []);
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the layout thread rail position migration", () => {
+  it.effect("leaves every existing membership unplaced so the visible order is kept", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Composed fixture: memberships a build before migration 38 leaves behind, without the column.
+      yield* sql`ALTER TABLE houston_layout_thread_membership DROP COLUMN rail_position`;
+      yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 38`;
+      const member = (threadId: string, workspaceId: string, parent: string | null) => sql`
+        INSERT INTO houston_layout_thread_membership
+          (environment_id, thread_id, workspace_id, parent_thread_id)
+        VALUES ('env', ${threadId}, ${workspaceId}, ${parent})
+      `;
+      yield* member("young", "a", null);
+      yield* member("old", "a", null);
+      yield* member("child", "a", "old");
+      yield* member("unknown", "a", null);
+      yield* member("other", "b", null);
+
+      assert.deepEqual(yield* runHoustonMigrations(), [[38, "LayoutThreadRailPosition"]]);
+
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly rail_position: number | null;
+      }>`
+        SELECT thread_id, rail_position FROM houston_layout_thread_membership ORDER BY thread_id
+      `;
+      assert.deepEqual(
+        rows.map((row) => [row.thread_id, row.rail_position]),
+        [
+          ["child", null],
+          ["old", null],
+          ["other", null],
+          ["unknown", null],
+          ["young", null],
+        ],
+      );
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
 });

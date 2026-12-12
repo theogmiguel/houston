@@ -730,6 +730,23 @@ const make = Effect.gen(function* () {
         Effect.as(undefined),
         Effect.catch((error) => Effect.succeed(error.message)),
       );
+      // The follower may have recorded the task's end while the stop was in
+      // flight: that result stands, and this cancel reports it as found here.
+      const current = yield* readTask(task.threadId, task.id).pipe(
+        Effect.map(({ task: currentTask }) => currentTask),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (current?.result != null) {
+        return {
+          taskId: task.id,
+          status:
+            current.status === "completed" ||
+            current.status === "failed" ||
+            current.status === "interrupted"
+              ? current.status
+              : "cancelled",
+        } satisfies OrchestratorMcpTaskCancelResult;
+      }
       const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
       yield* complete(
         task.threadId,

@@ -122,6 +122,7 @@ describe("KeepAwake.holdInhibitor", () => {
             ChildProcessSpawner.makeHandle({
               pid: ChildProcessSpawner.ProcessId(77),
               exitCode: Effect.never,
+              exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
               isRunning: Effect.succeed(true),
               kill: () => Effect.void,
               unref: Effect.succeed(Effect.void),
@@ -160,6 +161,10 @@ describe("KeepAwake.holdInhibitor", () => {
           ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(78),
             exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(3)),
+            exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(3)), (code) => ({
+              _tag: "Exited" as const,
+              code,
+            })),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),

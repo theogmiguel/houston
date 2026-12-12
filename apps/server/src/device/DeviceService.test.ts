@@ -638,6 +638,10 @@ it.effect.each([1, 9009])(
                 exitCode: Effect.succeed(
                   ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode),
                 ),
+                exitStatus: Effect.map(
+                  Effect.succeed(ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode)),
+                  (code) => ({ _tag: "Exited" as const, code }),
+                ),
                 isRunning: Effect.succeed(false),
                 kill: () => Effect.void,
                 stdin: Sink.drain,
@@ -1635,6 +1639,10 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
               stderr: Stream.empty,
               all: Stream.empty,
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: Effect.map(Effect.succeed(ChildProcessSpawner.ExitCode(0)), (code) => ({
+                _tag: "Exited" as const,
+                code,
+              })),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               stdin: Sink.drain,

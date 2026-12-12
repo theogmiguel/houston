@@ -1,93 +1,22 @@
 # Linux testbed (WSL2)
 
-Houston supports Linux and Windows. When developing on Windows, the Linux native helper
-crates never compile on the host machine — only a Linux compile catches a break there.
-`scripts/linux-vm.sh` drives a WSL2 clone from the Windows side for exactly that.
+The Linux native helper crates never compile on a Windows host; only a Linux compile catches a
+break there. `scripts/linux-vm.sh` drives a WSL2 clone for that (usage in the script header).
 
-```
-./scripts/linux-vm.sh status
-./scripts/linux-vm.sh sync [--force]
-./scripts/linux-vm.sh run '<shell command>'
-./scripts/linux-vm.sh exec <local-script.sh>
-./scripts/linux-vm.sh gate
-./scripts/linux-vm.sh build
-./scripts/linux-vm.sh wait [build|gate]
-./scripts/linux-vm.sh app
-./scripts/linux-vm.sh app-stop
-```
-
-Runs from Git Bash on the Windows host (`wsl.exe` must be on `PATH`). Distro
-name and VM-side clone path override via `LINUX_VM_DISTRO`/`LINUX_VM_REPO`
-(defaults `Ubuntu-24.04` / `$HOME/Houston`).
-
-## Safety constraints enforced by the script
-
-- **PATH.** `bash -lc` is a login shell, but Ubuntu's `~/.bashrc`
-  early-returns for non-interactive shells before reaching the cargo/pnpm
-  exports, so a naive login shell never sees either. Every remote command
-  sources `~/.cargo/env` and prepends pnpm's bin directory explicitly first.
-- **Wrong directory.** A `cd` that silently no-ops leaves later commands
-  running against the 9p-mounted `/mnt/c/...` view of the Windows tree
-  instead of the VM's own clone — every file there reads as modified over 9p
-  (false "dirty"), and a real `gate`/`build` would compile the wrong tree
-  entirely, with `target/` sitting on 9p. The shared `vmcd` helper does the
-  `cd` and then asserts the landing directory is never under `/mnt/`,
-  aborting loudly if it is.
-- **Argv corruption on multi-line/`$(...)` commands.** Passing a command as
-  an inline `wsl.exe -d "$DISTRO" -- bash -lc "$STRING"` argument corrupts
-  across the Windows→WSL hop for anything multi-line or containing command
-  substitution — a `cd` could report success and then later commands ran as
-  if it hadn't happened. Every remote command instead goes over **stdin**
-  into a file, which is then sourced — never passed as an inline argv
-  string.
-- **Detached jobs: sentinel file, never `pgrep`.** `build` runs detached via
-  a sentinel-status-file pattern (`vm_detach`/`vm_wait`). Never poll
-  `pgrep -f` for completion — a watcher whose own command line contains the
-  search pattern can match itself and wait indefinitely after the build has
-  already exited.
-- **Software rendering.** WSLg maps no GPU, so `linux-vm.sh app` launches the
-  AppImage with `--no-sandbox` and Chromium falls back to software rendering.
-  libEGL/MESA warnings in the resulting log are expected noise. Never measure
-  UI performance in this VM.
-- **Stop by recorded pid only.** `app-stop` kills only the pid `app`
-  recorded to `~/app.pid` — never by pattern (AGENTS.md, safety boundary 1).
-
-## `sync --force`
-
-`sync` pulls from GitHub; the VM cannot see uncommitted Windows-side work, so
-push first. Plain `sync` refuses on a dirty VM clone rather than discarding
-it. `sync --force` runs `git checkout -- .` on the VM clone before pulling —
-it discards whatever is sitting there uncommitted, on the VM only.
-
-## `gate`
-
-Runs, sequentially (no two cargo workloads concurrently — AGENTS.md's rule extends
-across the VM boundary too):
-`native` (the Houston 1 cleanup crate and the Linux capture helpers, `cargo test` shielded
-under `oom-shield.sh`) and the `check-dev-channel` and `check-comment-hygiene` safety scripts.
-
-`gate` runs only a subset of CI's safety scripts. Passing it does not establish
-that the complete CI gate passes. Use the full safety-script list in the
-[development runbook](development.md) before integration or a release.
-
-`set -uo pipefail`, not `-e`: every step runs regardless of earlier
-failures, so one `gate` run reports everything wrong instead of stopping at
-the first `FAIL`.
-
-## VM prerequisites
-
-- **Node/toolchain**: needs the Node version in the root `package.json` and pnpm 12.14.0.
-  Confirm via `linux-vm.sh status`, which prints `cargo`/`pnpm`/`node` resolution.
-- **Secret Service / gnome-keyring**: host keychain tests need a Secret Service. Inside
-  the VM or CI, `dbus-run-session` with `gnome-keyring-daemon --unlock` is safe; on a desktop
-  host use `scripts/with-test-keyring.sh` (see the development runbook's full gate
-  commands). Order matters: the shield (`oom-shield.sh`, needs the **real** session bus via
-  `systemd-run --user`) wraps `dbus-run-session` (which replaces the bus with a private one),
-  never the reverse — the reverse cannot reach the user manager.
-
-## `app` / `app-stop`
-
-`app` runs the built AppImage and proves it boots: only actually running it proves that.
-It records the pid to `~/app.pid` and reports whether the process is alive after a short
-wait. The window surfaces on the Windows desktop through WSLg (not visible to
-`wmctrl`/`xwininfo`). `app-stop` kills only that recorded pid.
+- `bash -lc` is not enough: Ubuntu's `~/.bashrc` early-returns for non-interactive shells before
+  the cargo and pnpm exports.
+- Multi-line or `$(...)` commands passed as an inline argv string corrupt across the Windows to
+  WSL hop, and a `cd` can report success while later commands run as if it had not. Commands go
+  over stdin into a file that is sourced.
+- WSLg maps no GPU, so `app` runs the AppImage with `--no-sandbox` on software rendering.
+  libEGL/MESA warnings are expected noise. Never measure UI performance in this VM.
+- `sync` pulls from GitHub; the VM cannot see uncommitted Windows-side work, so push first.
+  `sync --force` discards uncommitted changes in the VM clone.
+- `gate` runs only a subset of CI's safety scripts. Passing it does not establish that the
+  complete CI gate passes; use the safety scripts in `.github/workflows/ci.yml`'s `static` job
+  before integration or a release.
+- Host keychain tests: the shield (`oom-shield.sh`, which needs the real session bus via
+  `systemd-run --user`) wraps `dbus-run-session`, which replaces the bus with a private one.
+  The reverse order cannot reach the user manager.
+- The `app` window surfaces on the Windows desktop through WSLg and is not visible to
+  `wmctrl` or `xwininfo`.

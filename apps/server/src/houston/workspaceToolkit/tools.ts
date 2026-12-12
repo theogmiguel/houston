@@ -9,6 +9,7 @@ import {
 import {
   HOUSTON_LAYOUT_WORKSPACE_LIMITS,
   HoustonLayoutWorkspaceError,
+  HoustonLayoutWorkspaceIcon,
 } from "@houston-app/contracts/houston/layoutWorkspaces";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
@@ -41,6 +42,7 @@ export const WorkspaceFields = {
   name: Schema.String,
   pinned: Schema.Boolean,
   hidden: Schema.Boolean,
+  icon: Schema.NullOr(HoustonLayoutWorkspaceIcon),
 };
 /** A workspace with the ids of the threads whose chat is open in it, in column, pane and tab order. */
 export const Workspace = Schema.Struct({
@@ -84,12 +86,19 @@ const WorkspaceCreateTool = Tool.make("houston_workspace_create", {
 
 const WorkspaceUpdateTool = Tool.make("houston_workspace_update", {
   ...shared,
-  description: "Rename, hide or pin a workspace. Omitted fields are unchanged.",
+  description:
+    "Rename, hide or pin a workspace, or set its sidebar icon. Omitted fields are unchanged.",
   parameters: Schema.Struct({
     workspaceId,
     name: Schema.optional(name),
     hidden: Schema.optional(Schema.Boolean),
     pinned: Schema.optional(Schema.Boolean),
+    icon: Schema.optional(
+      Schema.NullOr(HoustonLayoutWorkspaceIcon).annotate({
+        description:
+          "`lucide` (kebab-case name, e.g. `git-branch`), `emoji`, or `monogram` (up to 2 characters). Pick a color the other workspaces do not use. null removes it.",
+      }),
+    ),
   }),
   success: Workspace,
 })

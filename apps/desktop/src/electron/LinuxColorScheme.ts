@@ -33,11 +33,14 @@ const settingsCall = (dbus: DBus, member: "ReadOne" | "Read") =>
 /**
  * Follows the desktop color scheme through the XDG settings portal. Without a session bus or
  * portal it reports nothing, so Chromium's own resolution stays in charge. The D-Bus client is
- * loaded here, after the call returns, so no other platform evaluates it.
+ * loaded here, after the call returns, so no other platform evaluates it. A client that fails to
+ * load is a broken install rather than a missing portal, so it goes to `onLoadError`.
  */
 export function watchLinuxColorScheme(
   onChange: (scheme: LinuxColorScheme) => void,
+  onLoadError: (cause: unknown) => void,
   connect: (dbus: DBus) => MessageBus = (dbus) => dbus.sessionBus(),
+  load: () => Promise<DBus> = () => import("dbus-next"),
 ) {
   let closed = false;
   let changed = false;
@@ -45,8 +48,11 @@ export function watchLinuxColorScheme(
   const ignore = () => undefined;
 
   const ready = (async () => {
-    const dbus = await import("dbus-next");
-    if (closed) return;
+    const dbus = await load().catch((cause: unknown) => {
+      onLoadError(cause);
+      return undefined;
+    });
+    if (dbus === undefined || closed) return;
     const report = (value: unknown) => {
       if (!closed) onChange(decodeColorScheme(dbus, value));
     };

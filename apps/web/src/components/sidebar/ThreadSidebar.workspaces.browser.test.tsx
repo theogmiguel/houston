@@ -150,6 +150,7 @@ function group(
         previousWorkspaceId={overrides.previousWorkspaceId ?? null}
         nextWorkspaceId={overrides.nextWorkspaceId ?? null}
         hiddenWorkspaces={[]}
+        moveTargetsSignature=""
         focusedThreadKey={overrides.focusedThreadKey ?? null}
         providerEntriesByEnvironment={new Map()}
         projectTitleOf={(value) => (value.projectId === "project-2" ? "notes" : "Houston")}

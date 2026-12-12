@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Captures the renderer screens the style guide embeds, from a running dev server on the
- * Replay (dev) provider. Usage: node scripts/capture-styleguide.mjs --base-url <url> --pair-url <url> [--out <dir>]
+ * Captures the renderer's main screens from a running dev server on the Replay (dev) provider.
+ * Usage: node scripts/capture-styleguide.mjs --base-url <url> --pair-url <url> --out <dir>
  * Capture from a fresh state directory when the images must match across runs.
  */
 import * as NodeFSP from "node:fs/promises";
@@ -57,7 +57,7 @@ const { values: options } = NodeUtil.parseArgs({
     "base-url": { type: "string" },
     "pair-url": { type: "string" },
     "storage-state": { type: "string" },
-    out: { type: "string", default: "docs/internals/styleguide" },
+    out: { type: "string" },
     themes: { type: "string", default: "light,dark" },
     only: { type: "string" },
     width: { type: "string" },
@@ -67,6 +67,12 @@ const { values: options } = NodeUtil.parseArgs({
 
 if (!options["base-url"]) {
   console.error("--base-url is required, for example http://localhost:5842");
+  process.exit(1);
+}
+if (!options.out) {
+  console.error(
+    "--out is required: a directory outside the repository, for example /tmp/houston-screens",
+  );
   process.exit(1);
 }
 

@@ -211,6 +211,32 @@ const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupErr
 const fatalStartupCause = <E>(stage: string, cause: Cause.Cause<E>) =>
   handleFatalStartupError(stage, Cause.pretty(cause)).pipe(Effect.andThen(Effect.failCause(cause)));
 
+export interface PrimaryLaunchSteps<R = never> {
+  readonly showConnectingSplash: Effect.Effect<unknown, never, R>;
+  readonly publishStarting: Effect.Effect<unknown, never, R>;
+  readonly createMainWindow: Effect.Effect<unknown, never, R>;
+  readonly startBackend: Effect.Effect<unknown, never, R>;
+  readonly startActivation: Effect.Effect<unknown, never, R>;
+  readonly reconcileWsl: Effect.Effect<unknown, never, R>;
+}
+
+/**
+ * Opens the connecting window before the primary backend starts, so the renderer
+ * loads while the server boots. The renderer tolerates a server that appears later:
+ * "starting" is published before the window exists, so its first read never says
+ * that no server is running.
+ */
+export const runPrimaryLaunch = Effect.fn("desktop.app.runPrimaryLaunch")(function* <R>(
+  steps: PrimaryLaunchSteps<R>,
+): Effect.fn.Return<void, never, R> {
+  yield* steps.showConnectingSplash;
+  yield* steps.publishStarting;
+  yield* steps.createMainWindow;
+  yield* steps.startBackend;
+  yield* steps.startActivation;
+  yield* steps.reconcileWsl;
+});
+
 const stopAllPoolInstances = Effect.fn("desktop.app.stopAllPoolInstances")(
   function* (): Effect.fn.Return<void, never, DesktopBackendPool.DesktopBackendPool> {
     const pool = yield* DesktopBackendPool.DesktopBackendPool;
@@ -302,22 +328,32 @@ const bootstrap = Effect.gen(function* () {
   }
 
   if (!(yield* Ref.get(state.quitting))) {
-    if (settings.wslOnly === true && settings.wslBackendEnabled === true) {
-      yield* desktopWindow.showConnectingSplash;
-    }
-    // The renderer reads the status from its first call: a cold launch must not
-    // answer "no server" while the server is still starting.
-    yield* (yield* DesktopServerStatus.DesktopServerStatus).starting({
-      baseDir: environment.baseDir,
-      logPath: DesktopBackendPool.primaryServerLogFilePath(environment),
+    yield* runPrimaryLaunch({
+      showConnectingSplash: desktopWindow.showConnectingSplash({
+        wsl: settings.wslOnly === true && settings.wslBackendEnabled === true,
+      }),
+      // The renderer reads the status from its first call: a cold launch must not
+      // answer "no server" while the server is still starting.
+      publishStarting: (yield* DesktopServerStatus.DesktopServerStatus).starting({
+        baseDir: environment.baseDir,
+        logPath: DesktopBackendPool.primaryServerLogFilePath(environment),
+      }),
+      createMainWindow: desktopWindow.createMainEarly.pipe(
+        Effect.catch((error) =>
+          logStartupError("failed to open the main window before the server", { error }),
+        ),
+      ),
+      startBackend: primaryBackend.start.pipe(
+        Effect.andThen(logBootstrapInfo("bootstrap backend start requested")),
+      ),
+      startActivation: appActivation.start.pipe(
+        Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),
+        Effect.catch((error) =>
+          logStartupError("desktop app control socket unavailable", { error }),
+        ),
+      ),
+      reconcileWsl: Effect.forkScoped(wslBackend.reconcile),
     });
-    yield* primaryBackend.start;
-    yield* logBootstrapInfo("bootstrap backend start requested");
-    yield* appActivation.start.pipe(
-      Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),
-      Effect.catch((error) => logStartupError("desktop app control socket unavailable", { error })),
-    );
-    yield* Effect.forkScoped(wslBackend.reconcile);
   }
 }).pipe(Effect.withSpan("desktop.bootstrap"));
 

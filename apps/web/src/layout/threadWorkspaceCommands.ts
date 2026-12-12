@@ -87,6 +87,8 @@ export async function moveThreadToWorkspaceOnServer(input: {
   readonly workspaceId: string;
   readonly paneId?: string | null;
   readonly index?: number | null;
+  /** Where the thread sits among the target workspace's rail rows; absent appends it. */
+  readonly railIndex?: number | null;
 }): Promise<HoustonLayoutThreadMoveResult> {
   const environmentId = environmentOrThrow("move a thread to a workspace");
   // Edits still waiting in this window go first, so the server moves tabs from the layout it shows.
@@ -100,6 +102,29 @@ export async function moveThreadToWorkspaceOnServer(input: {
       workspaceId: input.workspaceId,
       ...(paneId === null ? {} : { paneId }),
       ...(input.index === null || input.index === undefined ? {} : { index: input.index }),
+      ...(input.railIndex === null || input.railIndex === undefined
+        ? {}
+        : { railIndex: input.railIndex }),
+    },
+  });
+  if (result._tag === "Success") return result.value;
+  throw failureMessage(result.cause);
+}
+
+/** Stores the order of a workspace's rail rows: every top-level thread of it, once, in the new
+ * order. Rejects with the server's refusal, which names the offending threads. */
+export async function reorderWorkspaceThreadsOnServer(input: {
+  readonly workspaceId: string;
+  readonly threads: ReadonlyArray<ThreadRef>;
+}): Promise<ReadonlyArray<HoustonLayoutThreadMembership>> {
+  const environmentId = environmentOrThrow("reorder a workspace's threads");
+  const first = input.threads[0];
+  const result = await layoutWorkspacesEnvironment.reorderThreads.run(appAtomRegistry, {
+    environmentId,
+    input: {
+      environmentId: first?.environmentId ?? environmentId,
+      workspaceId: input.workspaceId,
+      threadIds: input.threads.map((thread) => thread.threadId),
     },
   });
   if (result._tag === "Success") return result.value;

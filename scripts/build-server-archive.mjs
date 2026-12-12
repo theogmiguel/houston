@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { copyServerRuntime } from "./lib/server-runtime-exclusions.ts";
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SUPPORTED = { linux: ["x64", "arm64"], darwin: ["x64", "arm64"] };
 // The deploy installs the server's production closure without the workspace-only
@@ -91,9 +93,12 @@ try {
     { cwd: ROOT, stdio: "inherit" },
   );
   if (deploy.status !== 0) throw new Error(`pnpm deploy exited with ${deploy.status}.`);
-  cpSync(join(deployed, "node_modules"), join(content, "node_modules"), {
-    recursive: true,
-    verbatimSymlinks: true,
+  // The deploy closure carries every platform's prebuilds and each package's
+  // development files; stage only what this target can load.
+  copyServerRuntime({
+    sourceDir: join(deployed, "node_modules"),
+    destinationDir: join(content, "node_modules"),
+    target: { platform, arch },
   });
 
   mkdirSync(outputDir, { recursive: true });

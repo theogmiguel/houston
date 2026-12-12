@@ -1,9 +1,7 @@
-import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@houston-app/shared/fileLinks";
+import { fileLinkLabel } from "@houston-app/shared/fileLinks";
 import {
   isWindowsDrivePathHref,
   normalizeMarkdownLinkDestination,
-  extractInlineCodeSpans,
-  extractMarkdownLinkHrefs,
   inlineCodeFilePathCandidate,
 } from "@houston-app/shared/markdownLinks";
 import { taskListMarkerOffset } from "@houston-app/shared/markdownTaskList";
@@ -67,7 +65,6 @@ import { mediaUrlReference } from "@houston-app/client-runtime/media-reference";
 import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@houston-app/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
-import { FinishedTextCache } from "./chat/finishedTextCache";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -99,10 +96,7 @@ import { AssistantCitationCard } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { mathKind } from "@houston-app/shared/markdownMath";
 import remarkMath from "remark-math";
-import {
-  artifactTemplateFromHastProperties,
-  renderCodexInlineDirectivesAsMarkdown,
-} from "@houston-app/shared/codexMarkdownDirectives";
+import { artifactTemplateFromHastProperties } from "@houston-app/shared/codexMarkdownDirectives";
 import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
 import { MarkdownMath } from "./chat/MarkdownMath";
 import {
@@ -111,6 +105,12 @@ import {
 } from "./chat/ExpandedImagePreview";
 import { ExpandedImageDialog } from "./chat/ExpandedImageDialog";
 import { markdownImageGallery } from "./chat/markdownImageGallery";
+import {
+  fileLinkSourcesKey,
+  normalizeMarkdownLinkHrefKey,
+  resolveFileLinkSources,
+  rewriteFileUriHref,
+} from "./chat/markdownFileLinks";
 import { type MediaActionSource } from "./media/MediaActions";
 import { resolveProtocolRelativeMediaUrl } from "./media/mediaContent";
 import {
@@ -139,7 +139,6 @@ import { chatMarkdownClipboardPayload } from "../markdown-clipboard";
 import {
   resolveInlineCodeFileLinkMeta,
   resolveMarkdownFileLinkMeta,
-  rewriteMarkdownFileUriHref,
   type MarkdownFileLinkMeta,
 } from "../markdown-links";
 import {
@@ -193,7 +192,12 @@ import { resolveLinkTarget } from "../browser/browserLinkTarget";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
-import { headingIdsMayCollide, splitMarkdownBlocks } from "./chat/markdownStreamBlocks";
+import {
+  headingIdsMayCollide,
+  nextStreamedMarkdownDisplay,
+  streamedMarkdownDisplay,
+  type StreamedMarkdownState,
+} from "./chat/markdownStreamBlocks";
 import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
@@ -223,7 +227,6 @@ import {
 } from "./chat/MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./chat/markdownActionFailure";
 
-const FILE_SCHEME = /^file:/i;
 const PULL_REQUEST_COPY_PATTERN = /\/commit\/([0-9a-f]{7,40})$/iu;
 const COPY_MARKDOWN_PATTERN = /[\\[\]]/g;
 const QUERY_OR_FRAGMENT = /[?#]/;
@@ -332,8 +335,6 @@ function CodexArtifactTemplateCard(props: {
   );
 }
 
-const WINDOWS_DRIVE_PATH_REGEX = /^[A-Za-z]:[\\/]/;
-
 function orderedListGutterStyle(
   itemCount: number,
   start: unknown,
@@ -382,20 +383,6 @@ const GITHUB_ALERT_PRESENTATIONS: Record<
     titleClassName: "text-error-foreground",
   },
 };
-
-function rewriteFileUriHref(href: string): string | null {
-  // Browsers parse some scheme-like text (`d:alert(1)`) as a `file:` URL on
-  // Windows, so only destinations authored as file URLs are rewritten.
-  return FILE_SCHEME.test(href) ? rewriteMarkdownFileUriHref(href) : null;
-}
-
-function normalizeMarkdownLinkHrefKey(href: string): string {
-  const normalizedHref = normalizeMarkdownLinkDestination(href);
-  const rewrittenHref = rewriteFileUriHref(normalizedHref) ?? normalizedHref;
-  return WINDOWS_DRIVE_PATH_REGEX.test(rewrittenHref)
-    ? rewrittenHref.replaceAll("\\", "/")
-    : rewrittenHref;
-}
 
 // Heading ids are added after sanitizing, which would prefix them a second time.
 const CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS = [
@@ -457,138 +444,6 @@ const markdownServerConfigFieldsAtom = Atom.family((environmentId: EnvironmentId
   }).pipe(Atom.withLabel("markdown-server-config-fields")),
 );
 
-interface FileLinkSources {
-  readonly hrefs: ReadonlyArray<string>;
-  readonly spans: ReadonlyArray<string>;
-}
-
-function scanFileLinkSources(
-  text: string,
-  cwd: string | undefined,
-  imageBaseDir: string | undefined,
-): FileLinkSources {
-  const hrefs = extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(text))
-    .filter((href) => !parseComposerContextHref(href))
-    .map(normalizeMarkdownLinkHrefKey)
-    .filter((href) => resolveMarkdownFileLinkMeta(href, cwd, imageBaseDir ?? cwd));
-  const spans = extractInlineCodeSpans(text).filter((span) =>
-    resolveInlineCodeFileLinkMeta(span, cwd, imageBaseDir ?? cwd),
-  );
-  return { hrefs, spans };
-}
-
-function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
-  const cached = cache.get(key);
-  if (cached !== undefined) {
-    cache.delete(key);
-    cache.set(key, cached);
-  }
-  return cached;
-}
-
-function lruSet<V>(cache: Map<string, V>, key: string, value: V, limit: number): V {
-  cache.set(key, value);
-  if (cache.size > limit) cache.delete(cache.keys().next().value!);
-  return value;
-}
-
-// Finished messages and their blocks, one entry each: a long thread's mounted messages at a hundred
-// blocks or more apiece fit. An entry keeps its whole text alive, so the texts are bounded too:
-// 4 MiB is about two million characters, more than a long thread's finished text.
-const FINISHED_SOURCES_LIMIT = 4096;
-const FINISHED_SOURCES_MAX_BYTES = 4 * 1024 * 1024;
-const finishedSources = new FinishedTextCache<{
-  readonly cwd: string | undefined;
-  readonly imageBaseDir: string | undefined;
-  readonly sources: FileLinkSources;
-}>(FINISHED_SOURCES_LIMIT, FINISHED_SOURCES_MAX_BYTES);
-
-function finishedFileLinkSources(
-  text: string,
-  cwd: string | undefined,
-  imageBaseDir: string | undefined,
-): FileLinkSources {
-  const cached = finishedSources.get(text);
-  if (cached !== undefined && cached.cwd === cwd && cached.imageBaseDir === imageBaseDir) {
-    return cached.sources;
-  }
-  const sources = scanFileLinkSources(text, cwd, imageBaseDir);
-  finishedSources.set(text, { cwd, imageBaseDir, sources });
-  return sources;
-}
-
-// A split message's links are found per block too, so a streamed tick scans only the growing last
-// block. Finished text, whole or a block, is scanned once.
-function fileLinkSourcesKey(
-  text: string,
-  isStreaming: boolean,
-  blocks: ReadonlyArray<string> | null,
-  cwd: string | undefined,
-  imageBaseDir: string | undefined,
-): string {
-  const parts =
-    blocks === null
-      ? [
-          isStreaming
-            ? scanFileLinkSources(text, cwd, imageBaseDir)
-            : finishedFileLinkSources(text, cwd, imageBaseDir),
-        ]
-      : blocks.map((block, index) =>
-          isStreaming && index === blocks.length - 1
-            ? scanFileLinkSources(block, cwd, imageBaseDir)
-            : finishedFileLinkSources(block, cwd, imageBaseDir),
-        );
-  const hrefs = new Set(parts.flatMap((part) => part.hrefs));
-  const spans = new Set(parts.flatMap((part) => part.spans));
-  return JSON.stringify([[...hrefs], [...spans]]);
-}
-
-type ResolvedFileLinkSources = ReturnType<typeof resolveFileLinkSourcesUncached>;
-
-// Read-only maps shared by every message with the same links; a mounted thread's distinct sets fit.
-const RESOLVED_SOURCES_LIMIT = 256;
-const resolvedSources = new Map<string, ResolvedFileLinkSources>();
-
-function resolveFileLinkSources(
-  key: string,
-  cwd: string | undefined,
-  imageBaseDir: string | undefined,
-): ResolvedFileLinkSources {
-  const cacheKey = `${cwd}\u0000${imageBaseDir}\u0000${key}`;
-  return (
-    lruGet(resolvedSources, cacheKey) ??
-    lruSet(
-      resolvedSources,
-      cacheKey,
-      resolveFileLinkSourcesUncached(key, cwd, imageBaseDir),
-      RESOLVED_SOURCES_LIMIT,
-    )
-  );
-}
-
-function resolveFileLinkSourcesUncached(
-  key: string,
-  cwd: string | undefined,
-  imageBaseDir: string | undefined,
-) {
-  const [hrefs, spans] = JSON.parse(key) as [string[], string[]];
-  const markdownFileLinkMetaByHref = new Map<string, MarkdownFileLinkMeta>();
-  for (const href of hrefs) {
-    const meta = resolveMarkdownFileLinkMeta(href, cwd, imageBaseDir ?? cwd);
-    if (meta) markdownFileLinkMetaByHref.set(href, meta);
-  }
-  const inlineCodeFileLinkMetaByText = new Map<string, MarkdownFileLinkMeta>();
-  for (const span of spans) {
-    const meta = resolveInlineCodeFileLinkMeta(span, cwd, imageBaseDir ?? cwd);
-    if (meta) inlineCodeFileLinkMetaByText.set(span, meta);
-  }
-  const fileLinkParentSuffixByPath = buildFileLinkParentSuffixByPath([
-    ...[...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath),
-    ...[...inlineCodeFileLinkMetaByText.values()].map((meta) => meta.filePath),
-  ]);
-  return { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath };
-}
-
 function useChatMarkdownState({
   text,
   inline = false,
@@ -608,8 +463,11 @@ function useChatMarkdownState({
   headingLevelOffset = 0,
   sourceControlMedia = false,
   sourceControlMediaRepository,
-  blocks = null,
-}: ChatMarkdownProps & { readonly blocks?: ReadonlyArray<string> | null }) {
+  displayedBlocks = null,
+}: ChatMarkdownProps & {
+  /** The split of `text` when the caller already has it; null scans the whole text. */
+  readonly displayedBlocks?: readonly string[] | null;
+}) {
   const resolvedTheme = useRenderedAppearance();
   const markdownRef = useRef<HTMLElement>(null);
   const mediaRequestId = useRef(0);
@@ -785,9 +643,10 @@ function useChatMarkdownState({
   const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
   // Keyed by the file links found, not the text, so streamed text that adds none keeps the
-  // renderer context, and every block reading it, unchanged.
+  // renderer context, and every block reading it, unchanged. A delta inside a long committed block
+  // leaves the displayed text alone, so it also reuses this key and the maps resolved from it.
   // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
-  const fileLinksKey = `${fileLinkSourcesKey(text, isStreaming, blocks, cwd, imageBaseDir)}`;
+  const fileLinksKey = `${fileLinkSourcesKey(text, isStreaming, cwd, imageBaseDir, displayedBlocks)}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
     resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir);
   const resolveThreadPullRequest = (
@@ -1882,21 +1741,38 @@ function ChatMarkdown({
   ...props
 }: ChatMarkdownProps) {
   // Streamed and finished text render as the same blocks, so an update or the turn's end
-  // re-renders only the last one. Offsets for task edits need the whole text.
-  const splitBlocks =
+  // re-renders only the last one. Offsets for task edits need the whole text. A long last block
+  // advances in committed chunks, so the stream does not parse it again on every delta.
+  const isStreaming = props.isStreaming === true;
+  const streamedDisplay =
     !inline &&
     extraRemarkPlugins.length === 0 &&
     !props.onTaskListChange &&
-    (props.isStreaming === true || !headingIdsMayCollide(text))
-      ? splitMarkdownBlocks(text, parseRawHtml)
+    (isStreaming || !headingIdsMayCollide(text))
+      ? streamedMarkdownDisplay(text, isStreaming, parseRawHtml)
       : null;
+  // A source that only appends never retracts text already shown; a rewrite or the end resets.
+  // The shown text is state from the previous render, stored only when it changes, so a delta
+  // that leaves it alone adds no render.
+  const [streamedShown, setStreamedShown] = useState<StreamedMarkdownState | null>(null);
+  const streamStep = nextStreamedMarkdownDisplay(streamedShown, text, isStreaming, streamedDisplay);
+  if (streamStep.state?.text !== streamedShown?.text) {
+    setStreamedShown(streamStep.state);
+  }
+  const displayed = streamStep.display;
+  const displayedText = displayed?.text ?? text;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
-    useChatMarkdownState({ text, inline, blocks: splitBlocks, ...props });
+    useChatMarkdownState({
+      text: displayedText,
+      displayedBlocks: displayed?.blocks ?? null,
+      inline,
+      ...props,
+    });
   const incrementalParsing =
     props.isStreaming === true &&
-    splitBlocks === null &&
+    displayed?.blocks == null &&
     extraRemarkPlugins.length === 0 &&
-    CODE_FENCE_OPENING.test(text);
+    CODE_FENCE_OPENING.test(displayedText);
   const Root = inline ? "span" : "div";
   const bindMarkdownRef = (node: HTMLElement | null) => {
     markdownRef.current = node;
@@ -1916,7 +1792,7 @@ function ChatMarkdown({
   const remarkPlugins = incrementalParsing
     ? [...sharedRemarkPlugins, ...extraRemarkPlugins, createIncrementalMarkdownPlugin()]
     : withExtraPlugins(sharedRemarkPlugins, extraRemarkPlugins);
-  const blocks = splitBlocks ?? [text];
+  const blocks = displayed?.blocks ?? [displayedText];
 
   return (
     <Root

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { beginLift, moveLift, settleLift, workspaceHeadingFinder } from "../../threads/dragLift";
 import { suppressTextSelection } from "../../lib/suppressTextSelection";
 
 export type WorkspaceDropSide = "before" | "after";
@@ -16,13 +17,16 @@ const DRAG_THRESHOLD_PX = 6;
 
 /** Marks a rail group that can be reordered. */
 export const WORKSPACE_REORDER_ATTRIBUTE = "data-workspace-reorder";
+/** Marks the gap a drag opens where the workspace will land; over it the target stays as it is. */
+export const WORKSPACE_GAP_ATTRIBUTE = "data-workspace-gap";
 
 function targetUnderPointer(
   x: number,
   y: number,
   draggedKey: string,
-): { key: string; side: WorkspaceDropSide } | null {
+): { key: string; side: WorkspaceDropSide } | "gap" | null {
   for (const element of document.elementsFromPoint(x, y)) {
+    if (element.closest(`[${WORKSPACE_GAP_ATTRIBUTE}]`) !== null) return "gap";
     const section = element.closest<HTMLElement>(`[${WORKSPACE_REORDER_ATTRIBUTE}]`);
     if (section === null) continue;
     const key = section.dataset.workspaceKey;
@@ -73,13 +77,17 @@ export function useWorkspaceReorderDrag(
         }
         dragging = true;
         releaseSelection = suppressTextSelection(document.documentElement);
+        beginLift(workspaceHeadingFinder(workspaceKey), { x: startX, y: startY });
       }
       moveEvent.preventDefault();
+      moveLift({ x: moveEvent.clientX, y: moveEvent.clientY });
       const hit = targetUnderPointer(moveEvent.clientX, moveEvent.clientY, workspaceKey);
+      if (hit === "gap" && published) return;
+      const found = hit === "gap" ? null : hit;
       const next: WorkspaceReorderDrag = {
         draggedKey: workspaceKey,
-        targetKey: hit?.key ?? null,
-        side: hit?.side ?? "before",
+        targetKey: found?.key ?? null,
+        side: found?.side ?? "before",
       };
       if (published && next.targetKey === current.targetKey && next.side === current.side) return;
       published = true;
@@ -106,6 +114,8 @@ export function useWorkspaceReorderDrag(
       if (commit && current.targetKey !== null) {
         stableDrop(workspaceKey, current.targetKey, current.side);
       }
+      // The heading lands where its workspace is now: the new place after a drop, the old after a cancel.
+      settleLift(workspaceHeadingFinder(workspaceKey), "land");
     };
     const up = (upEvent: PointerEvent) => {
       if (upEvent.pointerId === pointerId) finish(true);

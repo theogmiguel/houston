@@ -73,8 +73,11 @@ export function useThreadActionMenu(input: {
   readonly onWakeThread?: (() => void) | undefined;
   /** The rail's project filter for this thread's project; absent hides Filter by project. */
   readonly projectFilter?:
-    | { readonly label: string; readonly isActive: boolean; readonly onToggle: () => void }
-    | null
+    | (() => {
+        readonly label: string;
+        readonly isActive: boolean;
+        readonly onToggle: () => void;
+      } | null)
     | undefined;
 }) {
   const t = translateCurrent;
@@ -126,6 +129,8 @@ export function useThreadActionMenu(input: {
     const workspaceTags = [
       ...new Set([...threadTags, ...readThreadShells().flatMap((shell) => shell.tags ?? [])]),
     ].toSorted((left, right) => left.localeCompare(right));
+    // Read at open time: the rail's filter changes without every row repainting.
+    const projectFilter = input.projectFilter?.() ?? null;
     const items = buildThreadActionMenuItems({
       translate: t,
       canOperate:
@@ -135,9 +140,9 @@ export function useThreadActionMenu(input: {
       canStartBranchThread: handleNewThread !== undefined,
       branch: thread?.branch ?? null,
       projectFilter:
-        input.projectFilter == null
+        projectFilter == null
           ? null
-          : { label: input.projectFilter.label, isActive: input.projectFilter.isActive },
+          : { label: projectFilter.label, isActive: projectFilter.isActive },
       isSettled: thread !== null && supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread?.autoSettleDisabledAt == null,
       tags: threadTags,
@@ -229,7 +234,7 @@ export function useThreadActionMenu(input: {
         else onFind(threadRef);
         return;
       case "filter-by-project":
-        input.projectFilter?.onToggle();
+        projectFilter?.onToggle();
         return;
       case "project-settings":
         await openThreadProjectSettings(threadRef);

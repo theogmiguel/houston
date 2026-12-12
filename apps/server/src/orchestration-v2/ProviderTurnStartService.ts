@@ -65,6 +65,7 @@ import {
   pendingRestartCancelledBackgroundWork,
   restartCancelledBackgroundWorkNote,
 } from "./RestartBackgroundNote.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -151,6 +152,13 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
     readonly willRetry?: boolean;
+  }) => Effect.Effect<void, ProviderTurnStartError>;
+  /** Ends a run still `starting` once no attempt is left to start it. */
+  readonly failStartingRun: (input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly attempts: number;
+    readonly cause: unknown;
   }) => Effect.Effect<void, ProviderTurnStartError>;
 }
 
@@ -366,6 +374,142 @@ export const layer: Layer.Layer<
       };
     };
 
+    /** Settles a run that never reached its provider, unless something else moved it first. */
+    const settleRunBeforeStart = Effect.fn("orchestrationV2.providerTurnStart.settleBeforeStart")(
+      function* (input: {
+        readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "turnItems">;
+        readonly run: OrchestrationV2Run;
+        readonly attempt: OrchestrationV2RunAttempt;
+        readonly rootNode: OrchestrationV2ExecutionNode;
+        readonly signal: string;
+        readonly status: "completed" | "failed";
+        readonly now: DateTime.Utc;
+        readonly startedAt?: DateTime.Utc;
+        readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
+        readonly itemProviderThreadId: OrchestrationV2Run["providerThreadId"];
+        readonly item:
+          | Pick<Extract<OrchestrationV2TurnItem, { type: "error" }>, "type" | "title" | "failure">
+          | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
+              "type" | "title" | "input" | "output" | "exitCode"
+            >;
+        readonly providerThreadUpdates?: ReadonlyArray<OrchestrationV2ProviderThread>;
+      }) {
+        const { projection, run, attempt, rootNode, now, status } = input;
+        const runId = run.id;
+        const started = input.startedAt === undefined ? {} : { startedAt: input.startedAt };
+        const item: OrchestrationV2TurnItem = {
+          id: idAllocator.derive.runSignalTurnItem({ runId, signal: input.signal }),
+          threadId: projection.thread.id,
+          runId,
+          nodeId: rootNode.id,
+          providerThreadId: input.itemProviderThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal:
+            Math.max(
+              0,
+              ...projection.turnItems
+                .filter((item) => item.runId === runId)
+                .map((item) => item.ordinal),
+            ) + 1,
+          status,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          ...input.item,
+        };
+        const eventPayloads = [
+          { type: "turn-item.updated", payload: item },
+          { type: "run.updated", payload: { ...run, status, ...started, completedAt: now } },
+          {
+            type: "run-attempt.updated",
+            payload: { ...attempt, status, ...started, completedAt: now },
+          },
+          { type: "node.updated", payload: { ...rootNode, status, ...started, completedAt: now } },
+          ...(input.providerThreadUpdates ?? []).map((payload) => ({
+            type: "provider-thread.updated" as const,
+            payload,
+          })),
+        ] as const;
+        const events = yield* Effect.forEach(eventPayloads, (event) =>
+          Effect.gen(function* () {
+            return {
+              ...event,
+              id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+              threadId: projection.thread.id,
+              runId,
+              nodeId: rootNode.id,
+              providerInstanceId: input.providerInstanceId,
+              occurredAt: now,
+            } satisfies OrchestrationV2DomainEvent;
+          }),
+        );
+        yield* eventSink.writeIfRunCurrent({
+          threadId: projection.thread.id,
+          runId,
+          activeAttemptId: attempt.id,
+          expectedStatus: "starting",
+          events,
+        });
+      },
+    );
+
+    const failStartingRun = Effect.fn("ProviderTurnStartService.failStartingRun")(
+      function* (input: Parameters<ProviderTurnStartServiceV2Shape["failStartingRun"]>[0]) {
+        const projection = yield* projectionStore.getTurnStartContext(input.threadId, input.runId);
+        const run = projection.runs.find((candidate) => candidate.id === input.runId);
+        if (run?.status !== "starting") return;
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === run.activeAttemptId,
+        );
+        const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
+        if (attempt === undefined || rootNode === undefined) {
+          yield* Effect.logWarning("Cannot end a run with no attempt or root node", {
+            runId: run.id,
+          });
+          return;
+        }
+        const reason =
+          knownProviderFailureMessage(input.cause) ??
+          userFacingDispatchErrorMessage(input.cause) ??
+          "check the server logs for the reason.";
+        const now = yield* DateTime.now;
+        yield* settleRunBeforeStart({
+          projection,
+          run,
+          attempt,
+          rootNode,
+          signal: "turn-start-gave-up",
+          status: "failed",
+          now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: run.providerThreadId,
+          item: {
+            type: "error",
+            title: "Turn failed to start",
+            failure: makeProviderFailure({
+              cause: input.cause,
+              message: `Houston gave up starting this turn after ${input.attempts} attempts: ${reason}`,
+              class: "unknown",
+            }),
+          },
+          // A steering restart leaves its provider thread active for a turn that never started.
+          providerThreadUpdates: projection.providerThreads.flatMap((thread) =>
+            thread.status === "active" && thread.lastRunOrdinal === run.ordinal
+              ? [{ ...thread, status: "idle" as const, updatedAt: now }]
+              : [],
+          ),
+        });
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.mapError((cause) => new ProviderTurnStartError({ runId: input.runId, cause })),
+          TraceContext.withTraceContext({ threadId: input.threadId, runId: input.runId }),
+        ),
+    );
+
     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (input: {
       readonly threadId: ThreadId;
       readonly runId: RunId;
@@ -452,91 +596,7 @@ export const layer: Layer.Layer<
           cause: `Run ${runId} is missing its execution projection state.`,
         });
       }
-      const settleRunBeforeStart = Effect.fn("orchestrationV2.providerTurnStart.settleBeforeStart")(
-        function* (input: {
-          readonly signal: string;
-          readonly status: "completed" | "failed";
-          readonly now: DateTime.Utc;
-          readonly startedAt?: DateTime.Utc;
-          readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
-          readonly itemProviderThreadId: OrchestrationV2ProviderThread["id"];
-          readonly item:
-            | Pick<
-                Extract<OrchestrationV2TurnItem, { type: "error" }>,
-                "type" | "title" | "failure"
-              >
-            | Pick<
-                Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
-                "type" | "title" | "input" | "output" | "exitCode"
-              >;
-          readonly providerThreadUpdate?: OrchestrationV2ProviderThread;
-        }) {
-          const { now, status } = input;
-          const started = input.startedAt === undefined ? {} : { startedAt: input.startedAt };
-          const item: OrchestrationV2TurnItem = {
-            id: idAllocator.derive.runSignalTurnItem({ runId, signal: input.signal }),
-            threadId: projection.thread.id,
-            runId,
-            nodeId: rootNode.id,
-            providerThreadId: input.itemProviderThreadId,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal:
-              Math.max(
-                0,
-                ...projection.turnItems
-                  .filter((item) => item.runId === runId)
-                  .map((item) => item.ordinal),
-              ) + 1,
-            status,
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            ...input.item,
-          };
-          const eventPayloads = [
-            { type: "turn-item.updated", payload: item },
-            { type: "run.updated", payload: { ...run, status, ...started, completedAt: now } },
-            {
-              type: "run-attempt.updated",
-              payload: { ...attempt, status, ...started, completedAt: now },
-            },
-            {
-              type: "node.updated",
-              payload: { ...rootNode, status, ...started, completedAt: now },
-            },
-            ...(input.providerThreadUpdate === undefined
-              ? []
-              : [
-                  {
-                    type: "provider-thread.updated" as const,
-                    payload: input.providerThreadUpdate,
-                  },
-                ]),
-          ] as const;
-          const events = yield* Effect.forEach(eventPayloads, (event) =>
-            Effect.gen(function* () {
-              return {
-                ...event,
-                id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
-                threadId: projection.thread.id,
-                runId,
-                nodeId: rootNode.id,
-                providerInstanceId: input.providerInstanceId,
-                occurredAt: now,
-              } satisfies OrchestrationV2DomainEvent;
-            }),
-          );
-          yield* eventSink.writeIfRunCurrent({
-            threadId: projection.thread.id,
-            runId,
-            activeAttemptId: attempt.id,
-            expectedStatus: "starting",
-            events,
-          });
-        },
-      );
+      const startingRun = { projection, run, attempt, rootNode };
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -546,6 +606,7 @@ export const layer: Layer.Layer<
         }) {
           const nestedCause = "cause" in failed.error ? failed.error.cause : undefined;
           yield* settleRunBeforeStart({
+            ...startingRun,
             signal: failed.signal,
             status: "failed",
             now: yield* DateTime.now,
@@ -623,6 +684,7 @@ export const layer: Layer.Layer<
               : undefined;
           const status = failure === undefined ? "completed" : "failed";
           yield* settleRunBeforeStart({
+            ...startingRun,
             signal: isEmptyCompaction ? "empty-compaction" : "provider-sign-out",
             status,
             now,
@@ -645,11 +707,13 @@ export const layer: Layer.Layer<
                     output: "Provider signed out",
                     exitCode: 0,
                   },
-            providerThreadUpdate: {
-              ...providerThread,
-              status: providerThread.nativeThreadRef === null ? "not_loaded" : "idle",
-              updatedAt: now,
-            },
+            providerThreadUpdates: [
+              {
+                ...providerThread,
+                status: providerThread.nativeThreadRef === null ? "not_loaded" : "idle",
+                updatedAt: now,
+              },
+            ],
           });
           return;
         }
@@ -1752,6 +1816,7 @@ export const layer: Layer.Layer<
     });
 
     return ProviderTurnStartServiceV2.of({
+      failStartingRun,
       start: Effect.fn("ProviderTurnStartService.start")(
         function* (input) {
           // Storage cleanup removes worktrees under the same lease. Only startup

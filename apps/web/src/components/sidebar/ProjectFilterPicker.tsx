@@ -26,11 +26,14 @@ export const ProjectFilterContext = createContext<
   ((workspace: { environmentId: string; projectId: string }) => ThreadProjectFilter | null) | null
 >(null);
 
-export function useThreadProjectFilter(workspace: {
-  environmentId: string;
-  projectId: string;
-}): ThreadProjectFilter | null {
-  return useContext(ProjectFilterContext)?.(workspace) ?? null;
+/**
+ * The rail's filter lookup without evaluating it: a row reads the filter for its project only
+ * when its menu opens, so a changed filter does not repaint every row.
+ */
+export function useProjectFilterLookup():
+  | ((workspace: { environmentId: string; projectId: string }) => ThreadProjectFilter | null)
+  | null {
+  return useContext(ProjectFilterContext);
 }
 
 /**

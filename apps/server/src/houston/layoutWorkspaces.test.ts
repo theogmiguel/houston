@@ -739,3 +739,191 @@ describe("a stored layout from before Usage left the page kinds", () => {
     }).pipe(Effect.provide(layer)),
   );
 });
+
+describe("thread rail order", () => {
+  const positionsIn = (workspaceId: string) =>
+    Effect.gen(function* () {
+      const service = yield* HoustonLayoutWorkspaces.HoustonLayoutWorkspaceService;
+      const rows = (yield* service.memberships).filter((row) => row.workspaceId === workspaceId);
+      return rows
+        .filter((row) => row.parentThreadId === null)
+        .toSorted((left, right) => (left.railPosition ?? 99) - (right.railPosition ?? 99))
+        .map((row) => [row.threadId, row.railPosition] as const);
+    });
+
+  // A workspace "rail" holding threads t1..t3 in that order, plus a second workspace "other".
+  const seed = Effect.gen(function* () {
+    const service = yield* HoustonLayoutWorkspaces.HoustonLayoutWorkspaceService;
+    yield* create(record("rail"));
+    yield* create(record("other"));
+    for (const threadId of ["t1", "t2", "t3"]) {
+      yield* service.assignThread({ environmentId: "env", threadId, workspaceId: "rail" });
+    }
+    yield* service.reorderThreads({
+      environmentId: "env",
+      workspaceId: "rail",
+      threadIds: ["t1", "t2", "t3"],
+    });
+    return service;
+  });
+
+  it.effect("reorderThreads numbers the threads 0..n-1 in the given order", () =>
+    Effect.gen(function* () {
+      const service = yield* seed;
+      const result = yield* service.reorderThreads({
+        environmentId: "env",
+        workspaceId: "rail",
+        threadIds: ["t3", "t1", "t2"],
+      });
+      assert.deepEqual(
+        result.map((row) => [row.threadId, row.railPosition]),
+        [
+          ["t3", 0],
+          ["t1", 1],
+          ["t2", 2],
+        ],
+      );
+      assert.deepEqual(yield* positionsIn("rail"), [
+        ["t3", 0],
+        ["t1", 1],
+        ["t2", 2],
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("reorderThreads leaves subagent children out of the list", () =>
+    Effect.gen(function* () {
+      const service = yield* seed;
+      yield* service.assignCreated({
+        environmentId: "env",
+        threadId: "child",
+        parentThreadId: "t1",
+        follows: true,
+      });
+      yield* service.reorderThreads({
+        environmentId: "env",
+        workspaceId: "rail",
+        threadIds: ["t2", "t1", "t3"],
+      });
+      const child = (yield* service.memberships).find((row) => row.threadId === "child");
+      assert.equal(child?.railPosition, null);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("reorderThreads refuses a list that does not match the workspace's threads", () =>
+    Effect.gen(function* () {
+      const service = yield* seed;
+      const refused = (threadIds: ReadonlyArray<string>) =>
+        failure(service.reorderThreads({ environmentId: "env", workspaceId: "rail", threadIds }));
+      const unknown = yield* refused(["t1", "t2", "ghost"]);
+      assert.equal(unknown.kind, "invalid");
+      assert.include(unknown.message, "'ghost'");
+      assert.include(unknown.message, "omitted: 't3'");
+      const repeated = yield* refused(["t1", "t1", "t2", "t3"]);
+      assert.include(repeated.message, "listed more than once: 't1'");
+      const missing = yield* refused(["t1"]);
+      assert.include(missing.message, "omitted: 't2', 't3'");
+      assert.include(missing.message, "must list every top-level thread of the workspace once");
+      const elsewhere = yield* failure(
+        service.reorderThreads({ environmentId: "env", workspaceId: "nope", threadIds: [] }),
+      );
+      assert.equal(elsewhere.kind, "not_found");
+      // Nothing was written by the refusals.
+      assert.deepEqual(yield* positionsIn("rail"), [
+        ["t1", 0],
+        ["t2", 1],
+        ["t3", 2],
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("reorderThreads refuses a list past the limit and names it", () =>
+    Effect.gen(function* () {
+      const service = yield* seed;
+      const threadIds = Array.from(
+        { length: LIMITS.threadsPerReorder + 1 },
+        (_, index) => `thread-${index}`,
+      );
+      const refused = yield* failure(
+        service.reorderThreads({ environmentId: "env", workspaceId: "rail", threadIds }),
+      );
+      assert.equal(refused.kind, "limit");
+      assert.equal(refused.operation, "houston.layoutWorkspaces.reorderThreads");
+      assert.equal(refused.limit, LIMITS.threadsPerReorder);
+      assert.equal(refused.actual, LIMITS.threadsPerReorder + 1);
+      assert.include(refused.message, String(LIMITS.threadsPerReorder));
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("moveThread with railIndex inserts at that place and renumbers the target", () =>
+    Effect.gen(function* () {
+      const service = yield* seed;
+      yield* service.assignThread({ environmentId: "env", threadId: "m", workspaceId: "other" });
+      const moved = yield* service.moveThread({
+        environmentId: "env",
+        threadId: "m",
+        workspaceId: "rail",
+        railIndex: 1,
+      });
+      assert.equal(moved.membership.railPosition, 1);
+      assert.deepEqual(yield* positionsIn("rail"), [
+        ["t1", 0],
+        ["m", 1],
+        ["t2", 2],
+        ["t3", 3],
+      ]);
+      // An index past the end lands last.
+      yield* service.moveThread({
+        environmentId: "env",
+        threadId: "t1",
+        workspaceId: "rail",
+        railIndex: 99,
+      });
+      assert.deepEqual(yield* positionsIn("rail"), [
+        ["m", 0],
+        ["t2", 1],
+        ["t3", 2],
+        ["t1", 3],
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("moveThread without railIndex appends and leaves the other positions alone", () =>
+    Effect.gen(function* () {
+      const service = yield* seed;
+      yield* service.assignThread({ environmentId: "env", threadId: "m", workspaceId: "other" });
+      const moved = yield* service.moveThread({
+        environmentId: "env",
+        threadId: "m",
+        workspaceId: "rail",
+      });
+      assert.equal(moved.membership.railPosition, 3);
+      assert.deepEqual(yield* positionsIn("rail"), [
+        ["t1", 0],
+        ["t2", 1],
+        ["t3", 2],
+        ["m", 3],
+      ]);
+      // Moving within the workspace without an index keeps the thread's place.
+      yield* service.moveThread({ environmentId: "env", threadId: "t1", workspaceId: "rail" });
+      assert.deepEqual(yield* positionsIn("rail"), [
+        ["t1", 0],
+        ["t2", 1],
+        ["t3", 2],
+        ["m", 3],
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a thread moved into a workspace with no placed threads stays unplaced", () =>
+    Effect.gen(function* () {
+      const service = yield* seed;
+      const moved = yield* service.moveThread({
+        environmentId: "env",
+        threadId: "t1",
+        workspaceId: "other",
+      });
+      assert.equal(moved.membership.railPosition, null);
+    }).pipe(Effect.provide(layer)),
+  );
+});

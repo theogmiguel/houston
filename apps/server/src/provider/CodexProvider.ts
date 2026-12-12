@@ -34,12 +34,13 @@ import {
   createModelCapabilities,
   formatCodexModelName,
 } from "@houston-app/shared/model";
-import { resolveSpawnCommand } from "@houston-app/shared/shell";
+import { isCommandAvailable, resolveSpawnCommand } from "@houston-app/shared/shell";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
 import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
   DEFAULT_TIMEOUT_MS,
+  isCommandMissingCause,
   providerModelsFromSettings,
   spawnAndCollect,
   type ServerProviderDraft,
@@ -56,6 +57,11 @@ import * as HostProcess from "@houston-app/shared/HostProcess";
 import packageJson from "../../package.json" with { type: "json" };
 const isCodexAppServerSpawnError = Schema.is(CodexErrors.CodexAppServerSpawnError);
 const RATE_LIMITS_PROBE_TIMEOUT_MS = 3_000;
+
+// Binary paths whose last probe found no executable. A failed spawn is recorded as an error, so
+// while a path is listed the interval check looks the command up instead and spawns again only
+// once it resolves. Only a not-found failure lists a path: EAGAIN or EMFILE say nothing about it.
+const missingCodexBinaries = new Set<string>();
 
 type CodexRateLimitsProbe =
   | {
@@ -777,6 +783,33 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     });
   }
 
+  const missingMessage =
+    `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
+    (codexSettings.binaryPath === "codex"
+      ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
+      : " Make sure the configured executable exists and can be run.");
+  const missingSnapshot = () =>
+    buildServerProvider({
+      presentation: CODEX_PRESENTATION,
+      enabled: codexSettings.enabled,
+      checkedAt,
+      models: emptyModels,
+      skills: [],
+      probe: {
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unknown" },
+        message: missingMessage,
+      },
+    });
+  if (
+    missingCodexBinaries.has(codexSettings.binaryPath) &&
+    !(yield* isCommandAvailable(codexSettings.binaryPath, { env: resolvedEnvironment }))
+  ) {
+    return missingSnapshot();
+  }
+
   const probeResult = yield* probe({
     binaryPath: codexSettings.binaryPath,
     homePath: codexSettings.homePath,
@@ -794,6 +827,11 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   if (Result.isFailure(probeResult)) {
     const error = probeResult.failure;
     const installed = !isCodexAppServerSpawnError(error);
+    if (isCodexAppServerSpawnError(error) && isCommandMissingCause(error.cause)) {
+      missingCodexBinaries.add(codexSettings.binaryPath);
+    } else {
+      missingCodexBinaries.delete(codexSettings.binaryPath);
+    }
     const version = installed
       ? yield* probeCodexCliVersion({
           binaryPath: codexSettings.binaryPath,
@@ -815,10 +853,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
         auth: { status: "unknown" },
         message: installed
           ? `Codex app-server provider probe failed: ${error.message}.`
-          : `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
-            (codexSettings.binaryPath === "codex"
-              ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
-              : " Make sure the configured executable exists and can be run."),
+          : missingMessage,
       },
     });
   }
@@ -840,6 +875,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     });
   }
 
+  missingCodexBinaries.delete(codexSettings.binaryPath);
   const snapshot = probeResult.success.value;
   const accountStatus = managedAuth
     ? { status: "ready" as const, auth: managedAuth, message: undefined }

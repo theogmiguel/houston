@@ -2,6 +2,8 @@ import { IDLE_COMPACTION_TEXT } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { DEFERRED_WORK_ITEM_TYPES } from "../orchestration-v2/threadHistoryPaging.ts";
+
 // Read models over upstream's projection tables, kept by triggers inside the writing statement, so
 // every writer maintains them and no upstream column or writer changes. Payload keys are read only
 // from valid JSON, so a malformed payload stays writable.
@@ -360,6 +362,56 @@ const TURN_START_READ_INDEXES: ReadonlyArray<ReadIndex> = [
   ],
 ];
 
+// The types whose payloads dominate a long thread. The conversation index leaves them out, so a
+// command read that asks only for other types seeks its rows instead of reading every tool call.
+// Spelled literally: a partial index matches only a query that repeats its WHERE terms, and a
+// bound parameter is not a term.
+export const conversationIndexExcludedTypes = `(${DEFERRED_WORK_ITEM_TYPES.map(
+  (type) => `'${type}'`,
+).join(", ")})`;
+
+// The settled leaf test shared by the kept-node index and the command read's node query: a
+// finished tool, assistant or reasoning node. A caller keeps one when its run is still active.
+export const settledLeafNodeSql = (prefix = "") =>
+  `(${prefix}kind IN ('tool_call', 'assistant_message', 'reasoning')
+    AND ${prefix}status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+    AND ${prefix}run_id IS NOT NULL)`;
+
+// Migration 36: the command read's two seeks. Both are partial, so they hold only the rows the
+// read keeps and leave the plans of the window, shell, recovery and turn-start reads alone.
+const COMMAND_READ_INDEXES: ReadonlyArray<ReadIndex> = [
+  [
+    "houston_turn_items_conversation_idx",
+    "orchestration_v2_projection_turn_items(thread_id, ordinal, type, run_id)",
+    `type NOT IN ${conversationIndexExcludedTypes}`,
+  ],
+  [
+    "houston_nodes_kept_idx",
+    "orchestration_v2_projection_nodes(thread_id)",
+    `${settledLeafNodeSql()} = 0`,
+  ],
+];
+
+// A message's first ordinal is the smallest ordinal of its user or assistant items. The read
+// groups by this expression and the index stores it, and a partial index serves only a query that
+// repeats its terms, so both spell it from here.
+export const turnItemMessageIdSql = `json_extract(payload_json, '$.messageId')`;
+
+// The items that carry a message id, and the guard that keeps a malformed payload out of the
+// index instead of failing its write.
+export const messageOrdinalIndexWhereSql = `type IN ('user_message', 'assistant_message')
+  AND json_valid(payload_json)`;
+
+// Migration 37: the message-ordinal read's seek. Partial, so it holds only message items and
+// leaves the plans of the window, shell, recovery and turn-start reads alone.
+const MESSAGE_ORDINAL_INDEXES: ReadonlyArray<ReadIndex> = [
+  [
+    "houston_turn_items_message_ordinal_idx",
+    `orchestration_v2_projection_turn_items(thread_id, ${turnItemMessageIdSql}, ordinal)`,
+    messageOrdinalIndexWhereSql,
+  ],
+];
+
 const createReadIndexes = Effect.fn("createHoustonReadIndexes")(function* (
   indexes: ReadonlyArray<ReadIndex>,
 ) {
@@ -375,6 +427,12 @@ export const createProjectionReadIndexes = createReadIndexes(BOOT_READ_INDEXES);
 
 /** Houston migration 16: the timeline page's covering index. */
 export const createTimelineReadIndexes = createReadIndexes(TIMELINE_READ_INDEXES);
+
+/** Houston migration 36: the command read's conversation and kept-node indexes. */
+export const createCommandReadIndexes = createReadIndexes(COMMAND_READ_INDEXES);
+
+/** Houston migration 37: the message-ordinal read's index. */
+export const createMessageOrdinalIndexes = createReadIndexes(MESSAGE_ORDINAL_INDEXES);
 
 // The read models' own tables and indexes, created if missing by the migration and at every open.
 const READ_MODEL_TABLES: ReadonlyArray<readonly [name: string, ddl: ReadonlyArray<string>]> = [
@@ -442,6 +500,8 @@ export const ensureHoustonReadModels = Effect.fn("ensureHoustonReadModels")(func
         ...SHELL_READ_INDEXES,
         ...TIMELINE_READ_INDEXES,
         ...TURN_START_READ_INDEXES,
+        ...COMMAND_READ_INDEXES,
+        ...MESSAGE_ORDINAL_INDEXES,
       ]);
       if (complete) return false;
       yield* createTriggers();

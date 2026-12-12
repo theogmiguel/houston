@@ -71,7 +71,8 @@ export function PullRequestThreadDialog({
       ? null
       : vcsEnvironment.status({
           environmentId,
-          input: { cwd },
+          // Only the source-control provider presentation is read, a local read.
+          input: { cwd, includeRemote: false },
         }),
   );
   const sourceControlPresentation = getSourceControlPresentation(gitStatus?.sourceControlProvider);

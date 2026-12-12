@@ -7,6 +7,7 @@ import {
   type WorktreeSubmodules,
 } from "@houston-app/contracts";
 import { CheckIcon, ChevronRightIcon, LayersIcon } from "lucide-react";
+import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 
 import { cn } from "../../lib/utils";
@@ -81,6 +82,11 @@ function formatValue(key: keyof ServerSettings, value: unknown): string {
     return value === "" ? "Empty" : value;
   }
   if (Array.isArray(value)) return `${value.length} ${value.length === 1 ? "item" : "items"}`;
+  if (Duration.isDuration(value)) {
+    const minutes = Math.round(Duration.toMillis(value) / 60_000);
+    if (minutes >= 1) return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+    return `${Math.round(Duration.toMillis(value) / 1000)} seconds`;
+  }
   if (typeof value === "object") {
     if (key === "backgroundActivity" && "profile" in value && typeof value.profile === "string") {
       return BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile] ?? value.profile;

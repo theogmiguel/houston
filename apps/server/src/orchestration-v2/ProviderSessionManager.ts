@@ -2,6 +2,7 @@ import { AgentScope } from "@houston-app/shared/AgentScope";
 import * as KeyedLock from "@houston-app/shared/KeyedLock";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import {
+  DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER,
   isOrchestrationV2WorkActive,
   ModelSelection,
   OrchestrationV2DomainEvent,
@@ -81,6 +82,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { HoustonReadOnlyThreads, mayHoldHoustonTools } from "../houston/sideThreads.ts";
 
+/** A session whose provider cannot restore its conversation after a restart stays alive this long. */
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
@@ -377,7 +379,10 @@ type ProviderSessionEventSignal =
     };
 
 export interface ProviderSessionManagerV2LayerOptions {
+  /** Test override: the idle time for a session whose provider cannot resume it. */
   readonly idleTimeoutMs?: number;
+  /** Test override: the idle time for a session whose provider resumes it on the next turn. */
+  readonly resumableIdleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly configureMcp?: boolean;
 }
@@ -716,6 +721,33 @@ export const layerWithOptions = (
         readonly threadId: ThreadId;
       }) => `${input.providerSessionId}\u0000${input.threadId}`;
       const idleTimeoutMs = Math.max(1, options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
+      const resumableIdleTimeoutOverrideMs =
+        options.resumableIdleTimeoutMs === undefined
+          ? undefined
+          : Math.max(1, options.resumableIdleTimeoutMs);
+      /** Read at each idle window, so a change to the setting applies to the next one. */
+      const configuredResumableIdleTimeoutMs = Option.isNone(serverSettings)
+        ? Effect.succeed(Duration.toMillis(DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER))
+        : serverSettings.value.getSettings.pipe(
+            Effect.map((settings) =>
+              Math.max(1, Duration.toMillis(settings.releaseIdleAgentSessionsAfter)),
+            ),
+            Effect.orElseSucceed(() =>
+              Duration.toMillis(DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER),
+            ),
+          );
+      /**
+       * A provider that restores its conversation on the next turn is released after the setting's
+       * idle time; one that cannot keeps the long default so its conversation stays alive.
+       */
+      const idleTimeoutForSession = (
+        runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      ): Effect.Effect<number> =>
+        runtime.canResumeAfterRestart === true
+          ? resumableIdleTimeoutOverrideMs === undefined
+            ? configuredResumableIdleTimeoutMs
+            : Effect.succeed(resumableIdleTimeoutOverrideMs)
+          : Effect.succeed(idleTimeoutMs);
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
@@ -1605,7 +1637,8 @@ export const layerWithOptions = (
                 pinnedForMs: now - pinnedSinceMs,
               });
               // Recheck on this fiber; scheduleIdleReleaseInternal would interrupt it and self-deadlock.
-              yield* Effect.sleep(Duration.millis(idleTimeoutMs));
+              const retryTimeoutMs = yield* idleTimeoutForSession(probedRuntime);
+              yield* Effect.sleep(Duration.millis(retryTimeoutMs));
               return yield* releaseIfStillIdle(input);
             }
             yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
@@ -1662,7 +1695,8 @@ export const layerWithOptions = (
 
         yield* cancelIdleFiber(entry.idleFiber);
         const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutMs)).pipe(
+        const releaseTimeoutMs = yield* idleTimeoutForSession(entry.runtime);
+        const idleFiber = yield* Effect.sleep(Duration.millis(releaseTimeoutMs)).pipe(
           Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
           TraceContext.withoutTurnContext,
           Effect.forkIn(layerScope),

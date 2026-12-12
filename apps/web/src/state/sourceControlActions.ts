@@ -186,7 +186,8 @@ export function useVcsPullAction(scope: SourceControlActionScope) {
     scope.environmentId !== null && scope.cwd !== null
       ? vcsEnvironment.status({
           environmentId: scope.environmentId,
-          input: { cwd: scope.cwd },
+          // Only the refresh handle is used, on success; the data is never read here.
+          input: { cwd: scope.cwd, includeRemote: false },
         })
       : null,
   );
@@ -225,7 +226,8 @@ export function useGitStackedAction(scope: SourceControlActionScope) {
     scope.environmentId !== null && scope.cwd !== null
       ? vcsEnvironment.status({
           environmentId: scope.environmentId,
-          input: { cwd: scope.cwd },
+          // Only the refresh handle is used, on success; the data is never read here.
+          input: { cwd: scope.cwd, includeRemote: false },
         })
       : null,
   );
@@ -263,7 +265,8 @@ export function useSourceControlPublishRepositoryAction(scope: SourceControlActi
     scope.environmentId !== null && scope.cwd !== null
       ? vcsEnvironment.status({
           environmentId: scope.environmentId,
-          input: { cwd: scope.cwd },
+          // Only the refresh handle is used, on success; the data is never read here.
+          input: { cwd: scope.cwd, includeRemote: false },
         })
       : null,
   );

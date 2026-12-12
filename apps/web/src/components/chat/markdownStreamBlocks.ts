@@ -137,6 +137,58 @@ export function splitMarkdownBlocks(text: string, rawHtml = true): string[] | nu
   return blocks;
 }
 
+// A growing block is parsed whole on each commit, so its cost grows with the text already shown.
+// Short blocks keep up with every delta; a longer one advances in steps, near 1 KB at the end,
+// which bounds the parse work without letting the display lag behind the stream by much.
+const STREAM_BLOCK_SMOOTH_LENGTH = 512;
+const STREAM_BLOCK_FINE_STEP = 256;
+const STREAM_BLOCK_COARSE_STEP = 1024;
+const STREAM_BLOCK_COARSE_FROM = 2048;
+
+export function displayedBlockLength(length: number): number {
+  if (length <= STREAM_BLOCK_SMOOTH_LENGTH) return length;
+  if (length <= STREAM_BLOCK_COARSE_FROM) {
+    return length - ((length - STREAM_BLOCK_SMOOTH_LENGTH) % STREAM_BLOCK_FINE_STEP);
+  }
+  return length - ((length - STREAM_BLOCK_COARSE_FROM) % STREAM_BLOCK_COARSE_STEP);
+}
+
+// A chunk can fall between the two code units of a surrogate pair; show that character next time
+// instead of rendering half of it.
+function safeSliceEnd(text: string, end: number): number {
+  const before = text.charCodeAt(end - 1);
+  const after = text.charCodeAt(end);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff ? end - 1 : end;
+}
+
+export interface StreamedMarkdownDisplay {
+  /** The prefix of the source to render; the source itself once the stream ends. */
+  readonly text: string;
+  /** The split of `text`, or null when the text must render whole, as the caller decided. */
+  readonly blocks: string[] | null;
+}
+
+// While a reply streams, its last block is parsed again on every commit. The displayed text stops
+// at the last block boundary and, inside a long last block, at the next chunk; the rest arrives on
+// the following commit, and the end of the stream always renders the exact text.
+export function streamedMarkdownDisplay(
+  text: string,
+  isStreaming: boolean,
+  rawHtml = true,
+): StreamedMarkdownDisplay {
+  const blocks = splitMarkdownBlocks(text, rawHtml);
+  if (!isStreaming || blocks === null) return { text, blocks };
+  const last = blocks[blocks.length - 1]!;
+  const shownLength = displayedBlockLength(last.length);
+  if (shownLength === last.length) return { text, blocks };
+  const blockStart = text.length - last.length;
+  const shownEnd = safeSliceEnd(text, blockStart + shownLength);
+  const shownText = text.slice(0, shownEnd);
+  const shownBlocks = blocks.slice(0, -1);
+  shownBlocks.push(shownText.slice(blockStart));
+  return { text: shownText, blocks: shownBlocks };
+}
+
 const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const ATX_HEADING = /^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*#{1,6}(?:[ \t]+(.*))?$/;
 // Heading text whose rendered words can differ from its source: links, entities, escapes, HTML, math.
@@ -174,4 +226,43 @@ export function headingIdsMayCollide(text: string): boolean {
     seen.add(key);
   }
   return false;
+}
+
+/** The last display a streaming message showed, kept to stop it retracting. */
+export interface StreamedMarkdownState {
+  readonly source: string;
+  readonly text: string;
+  readonly blocks: string[] | null;
+}
+
+export interface StreamedMarkdownStep {
+  readonly display: StreamedMarkdownDisplay | null;
+  readonly state: StreamedMarkdownState | null;
+}
+
+// An append-extending source can make the display shorter: an HTML-in-code-span scan that flips
+// from unpaired to paired switches the last block from whole to truncated, and a chunk boundary
+// can back off a surrogate pair. Keep what was already shown while the source only grows; a
+// rewrite or the stream's end drops it, so the final render is the exact one-shot parse.
+export function nextStreamedMarkdownDisplay(
+  previous: StreamedMarkdownState | null,
+  source: string,
+  isStreaming: boolean,
+  displayed: StreamedMarkdownDisplay | null,
+): StreamedMarkdownStep {
+  if (!isStreaming) return { display: displayed, state: null };
+  if (displayed === null) return { display: null, state: null };
+  if (previous !== null && source.startsWith(previous.source) && source.startsWith(previous.text)) {
+    if (displayed.text.length < previous.text.length) {
+      return { display: { text: previous.text, blocks: previous.blocks }, state: previous };
+    }
+    // Keep the blocks' identity while the shown text is unchanged, so the link key stays memoized.
+    if (displayed.text === previous.text) {
+      return {
+        display: { text: previous.text, blocks: previous.blocks },
+        state: { source, text: previous.text, blocks: previous.blocks },
+      };
+    }
+  }
+  return { display: displayed, state: { source, text: displayed.text, blocks: displayed.blocks } };
 }

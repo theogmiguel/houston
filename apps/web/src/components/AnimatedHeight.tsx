@@ -6,9 +6,16 @@ const HEIGHT_TRANSITION_FALLBACK_MS = 250;
 export function AnimatedHeight({
   children,
   holdHeight = false,
+  layoutOnly = false,
 }: {
   readonly children: ReactNode;
   readonly holdHeight?: boolean;
+  /**
+   * Measure the content's own layout height, not its scrollable overflow. Rows that slide with a
+   * transform widen the overflow while they move, and no resize follows when they settle, so a
+   * height read mid-slide would stay too tall.
+   */
+  readonly layoutOnly?: boolean;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const [heightState, setHeightState] = useState<{
@@ -40,7 +47,11 @@ export function AnimatedHeight({
     let secondFrameId: number | null = null;
 
     const updateHeight = () => {
-      const nextHeight = Math.ceil(element.scrollHeight || element.getBoundingClientRect().height);
+      const nextHeight = Math.ceil(
+        layoutOnly
+          ? element.getBoundingClientRect().height
+          : element.scrollHeight || element.getBoundingClientRect().height,
+      );
       setHeightState((currentState) => {
         if (currentState.height === nextHeight) return currentState;
         return {
@@ -78,7 +89,7 @@ export function AnimatedHeight({
       stopObserving();
       cancelPendingFrames();
     };
-  }, [holdHeight]);
+  }, [holdHeight, layoutOnly]);
 
   return (
     <div

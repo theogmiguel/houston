@@ -2,6 +2,7 @@
  * environments; cameraWidth keeps long strips from reflowing. */
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import type { ScopedThreadRef } from "@houston-app/contracts";
+import type { HoustonLayoutWorkspaceIcon } from "@houston-app/contracts/houston/layoutWorkspaces";
 
 import type { ThreadRouteTarget } from "../threadRoutes";
 import type { LayoutNewTabPosition, LayoutWhenNoRoom } from "./layoutBehavior";
@@ -105,11 +106,28 @@ export interface LayoutWorkspace {
   pinnedAt?: string | null;
   /** The sidebar lists a hidden workspace only in its hidden-workspaces menu. Absent: shown. */
   hidden?: boolean;
+  /** The sidebar's icon for this workspace, which also colors its guide line. Absent: none. */
+  icon?: HoustonLayoutWorkspaceIcon;
   /**
    * True for a workspace the server already stores or the user created explicitly. An empty one
    * stays in the layout instead of being dropped as the trailing placeholder.
    */
   keepWhenEmpty?: boolean;
+}
+
+/** A workspace icon's identity, the same whatever order its fields arrived in. Null: no icon. */
+export function workspaceIconKey(
+  icon: HoustonLayoutWorkspaceIcon | null | undefined,
+): string | null {
+  if (!icon) return null;
+  switch (icon.kind) {
+    case "lucide":
+      return `lucide:${icon.color}:${icon.name}`;
+    case "emoji":
+      return `emoji:${icon.emoji}`;
+    case "monogram":
+      return `monogram:${icon.color}:${icon.text}`;
+  }
 }
 
 export interface LayoutState {

@@ -50,20 +50,25 @@ export interface ThreadDetailsUsageInput {
   readonly providers: readonly ServerProvider[];
   readonly sources: UsageLimitSourceSnapshots;
   readonly contextWindow: ContextWindowSnapshot | null;
+  /** Which rows the Usage, Context and Memory items turn on. */
+  readonly showLimits?: boolean;
+  readonly showContext?: boolean;
   /** Set only while the Memory item is visible, so no sampler runs for a hidden row. */
   readonly memory?: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
 }
 
 /**
- * The selected provider's limit windows and the thread's context window.
+ * The selected provider's limit windows, the thread's context window and its memory use, each behind its own item.
  * Every row reads as room left, so a longer bar always means more headroom.
  */
 export function ThreadDetailsUsage({
   providerInstanceId,
   providers,
   sources,
-  contextWindow,
+  contextWindow: contextWindowSnapshot,
   memory,
+  showLimits = true,
+  showContext = true,
 }: ThreadDetailsUsageInput) {
   const t = useT();
   const nowMinute = useNowMinute();
@@ -74,9 +79,11 @@ export function ThreadDetailsUsage({
       : null;
   // Only this instance's data: the report keeps one instance per login, and any other entry may be
   // a different login or workspace, so fall back to the instance's own snapshot.
-  const limits =
-    report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
-    providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits;
+  const limits = showLimits
+    ? (report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
+      providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits)
+    : undefined;
+  const contextWindow = showContext ? contextWindowSnapshot : null;
   const notice = limits ? limitsNotice(limits) : null;
   if (!limits && !contextWindow && !memory) return null;
 

@@ -111,7 +111,8 @@ function RepositoryChangeSection({
   const statusQuery = useEnvironmentQuery(
     vcsEnvironment.status({
       environmentId,
-      input: { cwd: repository.root },
+      // The group shows branch and working-tree/branch totals, both local reads.
+      input: { cwd: repository.root, includeRemote: false },
     }),
   );
   const previewQuery = useEnvironmentQuery(
@@ -207,7 +208,10 @@ function RepositoryReadError({
 }) {
   const refreshStatus = useAtomCommand(vcsEnvironment.refreshStatus, { reportFailure: false });
   const statusQuery = useEnvironmentQuery(
-    vcsEnvironment.status({ environmentId, input: { cwd: repository.root } }),
+    vcsEnvironment.status({
+      environmentId,
+      input: { cwd: repository.root, includeRemote: false },
+    }),
   );
   return (
     <div data-repository-changes="">

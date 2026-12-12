@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { ProjectIconOverride } from "../project.ts";
 
 /** The bounds a layout workspace is checked against; a refusal names the bound and the value. */
 export const HOUSTON_LAYOUT_WORKSPACE_LIMITS = {
@@ -14,6 +15,8 @@ export const HOUSTON_LAYOUT_WORKSPACE_LIMITS = {
   tabsPerPane: 50,
   /** Caps a workspace's stored size independently of how its tabs are spread over panes. */
   tabsPerWorkspace: 200,
+  /** Bounds one thread-order request; well above the threads a person keeps in one workspace. */
+  threadsPerReorder: 2000,
   /** The ids a layout mints: workspace, column, pane, tab, draft and launcher. */
   idChars: 128,
   /**
@@ -23,6 +26,8 @@ export const HOUSTON_LAYOUT_WORKSPACE_LIMITS = {
   surfaceIdChars: 4160,
   /** The longest href a page tab keeps; matches the usual URL length ceiling of browsers. */
   hrefChars: 2048,
+  /** A monogram fills a 16px tile; a third character no longer reads at that size. */
+  monogramGraphemes: 2,
 } as const;
 
 const Id = Schema.String.check(
@@ -247,6 +252,13 @@ export const findLayoutViolation = (layout: LayoutShape): HoustonLayoutViolation
 };
 
 /**
+ * A workspace's sidebar icon, shaped like a project's: a Lucide icon in a color, an emoji, or a
+ * monogram of up to `monogramGraphemes` characters in a color. The server counts the characters.
+ */
+export const HoustonLayoutWorkspaceIcon = ProjectIconOverride;
+export type HoustonLayoutWorkspaceIcon = typeof HoustonLayoutWorkspaceIcon.Type;
+
+/**
  * One workspace as stored. On-screen focus, camera width and ghost tabs stay with the client; the
  * server keeps the last reported focus as the default workspace for threads created without a parent.
  */
@@ -260,6 +272,8 @@ export const HoustonLayoutWorkspaceRecord = Schema.Struct({
   ),
   pinnedAt: Schema.NullOr(IsoDateTime),
   hidden: Schema.Boolean,
+  /** Absent: the sidebar draws the workspace without an icon and with a neutral guide line. */
+  icon: Schema.optional(HoustonLayoutWorkspaceIcon),
   createdAt: IsoDateTime,
   /** Counts the saves of this workspace; the first is 1. A put's revision and time are set by the server. */
   revision: NonNegativeInt,
@@ -323,6 +337,19 @@ export const HoustonLayoutWorkspaceReorderInput = Schema.Struct({
 export type HoustonLayoutWorkspaceReorderInput = typeof HoustonLayoutWorkspaceReorderInput.Type;
 
 /**
+ * Every top-level thread of the workspace, once, in the new rail order. Subagent children follow
+ * their parent and are not listed.
+ */
+export const HoustonLayoutThreadReorderInput = Schema.Struct({
+  environmentId: Id,
+  workspaceId: Id,
+  threadIds: Schema.Array(ThreadIdText).check(
+    Schema.isMaxLength(HOUSTON_LAYOUT_WORKSPACE_LIMITS.threadsPerReorder),
+  ),
+});
+export type HoustonLayoutThreadReorderInput = typeof HoustonLayoutThreadReorderInput.Type;
+
+/**
  * Deleting a workspace is refused while a live thread belongs to it; the caller deletes those
  * threads first. Chat tabs of other content move to the first remaining workspace.
  */
@@ -341,8 +368,14 @@ export const HoustonLayoutThreadMembership = Schema.Struct({
   threadId: ThreadIdText,
   workspaceId: Id,
   parentThreadId: Schema.NullOr(ThreadIdText),
+  /** The thread's place among its workspace's rail rows, from 0; null until it has been placed. */
+  railPosition: Schema.NullOr(NonNegativeInt),
 });
 export type HoustonLayoutThreadMembership = typeof HoustonLayoutThreadMembership.Type;
+
+/** The workspace's memberships after the reorder, in rail order. */
+export const HoustonLayoutThreadMembershipList = Schema.Array(HoustonLayoutThreadMembership);
+export type HoustonLayoutThreadMembershipList = typeof HoustonLayoutThreadMembershipList.Type;
 
 /** Records the workspace a new thread belongs to; a thread that already has one keeps it. */
 export const HoustonLayoutThreadAssignInput = Schema.Struct({
@@ -362,6 +395,8 @@ export const HoustonLayoutThreadMoveInput = Schema.Struct({
   workspaceId: Id,
   paneId: Schema.optional(Id),
   index: Schema.optional(NonNegativeInt),
+  /** The thread's place among the target workspace's rail rows; absent appends it. */
+  railIndex: Schema.optional(NonNegativeInt),
 });
 export type HoustonLayoutThreadMoveInput = typeof HoustonLayoutThreadMoveInput.Type;
 

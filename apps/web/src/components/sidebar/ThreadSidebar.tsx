@@ -17,7 +17,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { openThreadInLayout } from "../../threads/openThreadInLayout";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -26,7 +26,10 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { openAddProjectDialog } from "../AddProjectDialog";
 import { requestCustomSnooze } from "../CustomSnoozeDialog";
 import { isDesktopHost } from "../../env";
-import { DEFAULT_SIDEBAR_GRID_THREAD_SORT_ORDER } from "@houston-app/contracts/settings";
+import {
+  DEFAULT_SIDEBAR_GRID_THREAD_SORT_ORDER,
+  type SidebarGridThreadSortOrder,
+} from "@houston-app/contracts/settings";
 import {
   selectFocusedLayoutGhostId,
   selectFocusedTab,
@@ -34,10 +37,16 @@ import {
 } from "../../layout/layoutModel";
 import { chatTargetThreadRef } from "../../layout/layoutThreadRef";
 import { runInNewLayoutTab, useLayoutStore } from "../../layout/layoutStore";
-import { useThreadMembershipStore } from "../../layout/threadMembership";
+import {
+  applyOptimisticMemberships,
+  threadRefOfMembershipKey as threadRefOfKey,
+  useThreadMembershipStore,
+  type ThreadMembershipEntry,
+} from "../../layout/threadMembership";
 import {
   deleteLayoutWorkspaceAction,
   hideLayoutWorkspaceAction,
+  setLayoutWorkspaceIconAction,
   pinLayoutWorkspaceAction,
   renameLayoutWorkspaceAction,
   reorderLayoutWorkspaceAction,
@@ -52,10 +61,12 @@ import {
 import { useLayoutTabLabel } from "../../layout/useLayoutTabLabel";
 import { nextRailTargetIndex } from "../../threads/rail";
 import {
-  dragSourceWorkspaceId,
   isTabDragSource,
   useThreadDragSource,
+  type ThreadDragPoint,
   type ThreadDragSource,
+  type ThreadDropTarget,
+  useThreadDragState,
   useThreadDropTarget,
   useThreadDropZone,
   type WorkspaceDragSource,
@@ -108,9 +119,23 @@ import { hiddenWorkspaceIdFromAction, workspaceHeadingMenuItems } from "./worksp
 import {
   buildSidebarWorkspaceSections,
   createSidebarRowOrderMemory,
+  slotUnderSort,
   type SidebarWorkspaceSection,
 } from "./sidebarWorkspaceSections";
-import { moveThreadToWorkspaceWithFeedback } from "./workspaceMoveFeedback";
+import { dragSourceThreadKey, resolveRailTarget } from "./railTarget";
+import {
+  RAIL_ROW_ATTRIBUTE,
+  RAIL_ROW_PINNED_ATTRIBUTE,
+  planRailDrop,
+  railItemsWithGap,
+} from "../../threads/railDrop";
+import { isLifted, liftedCardHeight } from "../../threads/dragLift";
+import { useListFlip } from "../../motion/listFlip";
+import {
+  moveThreadToWorkspaceWithFeedback,
+  reorderThreadsWithFeedback,
+  type RailPlacement,
+} from "./workspaceMoveFeedback";
 import { planForeignThreadAssignments } from "./foreignThreadMembership";
 import { assignThreadWorkspace } from "../../layout/threadWorkspaceCommands";
 import { layoutEnvironmentId } from "../../layout/layoutSyncRuntime";
@@ -123,6 +148,7 @@ import { useNeedsYouAnswer } from "./needsYouAnswer";
 import type { NeedsYouEntry } from "./needsYouSection";
 import { buildNeedsYouEntries, isNeedsYouThread } from "./needsYouSection";
 import {
+  WORKSPACE_GAP_ATTRIBUTE,
   WORKSPACE_REORDER_ATTRIBUTE,
   useWorkspaceReorderDrag,
   type WorkspaceReorderDrag,
@@ -155,6 +181,7 @@ import { cn } from "../../lib/utils";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { isAppModalPage } from "./mainAppLocation";
@@ -171,6 +198,8 @@ import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
 import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
+import { WorkspaceBranch, WorkspaceIconGlyph } from "../ui/workspace-icon";
+import { requestWorkspaceIcon } from "./workspaceIconRequest";
 import type { ThreadActionMenuWorkspaceInput } from "../../hooks/useThreadActionMenu";
 import {
   SIDEBAR_EMPTY_ACTION_CLS,
@@ -185,10 +214,12 @@ import {
   SIDEBAR_GROUP_HEADING_CLS,
   SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS,
   SIDEBAR_GROUP_RENAME_MESSAGE_CLS,
-  SIDEBAR_GROUP_HEADING_DROP_CLS,
-  SIDEBAR_GROUP_SECTION_DROP_CLS,
+  SIDEBAR_GROUP_CLOSED_CLS,
+  SIDEBAR_GROUP_GAP_CLS,
   SIDEBAR_GROUP_HEADING_ROW_CLS,
   SIDEBAR_GROUP_LABEL_BUTTON_CLS,
+  SIDEBAR_EMPTY_DROP_CLS,
+  SIDEBAR_EMPTY_DROP_TARGET_CLS,
   SIDEBAR_NEEDS_YOU_DOT_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_GLYPH_CLS,
@@ -233,6 +264,11 @@ type DraggedThread = WorkspaceDragSource;
 
 function explain(title: string, description: string): void {
   toastManager.add(stackedThreadToast({ type: "error", title, description }));
+}
+
+/** The rail's stable key for a thread, environment-scoped. */
+function threadKeyOf(thread: { environmentId: string; id: string }): string {
+  return scopedThreadKey(scopeThreadRef(thread.environmentId as never, thread.id as never));
 }
 
 export function ThreadSidebar({
@@ -304,7 +340,9 @@ export function ThreadSidebar({
   useDragAutoScroll(railRef);
 
   const actions = useThreadActions();
-  const handleNewThread = useNewThreadHandler();
+  const latestNewThread = useNewThreadHandler();
+  // Rows keep their first handler closures, so the rail re-points them at current state.
+  const handleNewThread = useStableCallback(latestNewThread);
   // Each foreign thread is asked for once; a refused ask is retried on the next load, not in a loop.
   const askedForeignThreads = useRef(new Set<string>());
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- threads of other environments are hosted outside the layout server, so the window reports their workspace to it
@@ -324,7 +362,7 @@ export function ThreadSidebar({
       });
     }
   }, [threads, memberships, layout]);
-  const deleteWorkspaceAndThreads = async (section: SidebarWorkspaceSection) => {
+  const deleteWorkspaceAndThreads = useStableCallback(async (section: SidebarWorkspaceSection) => {
     const plan = planWorkspaceDeletion({
       workspaceId: section.workspaceId,
       memberships,
@@ -364,65 +402,72 @@ export function ThreadSidebar({
       new Set(plan.threads.map(threadKeyOf)),
     );
     if (refusal !== null) explain(t("Could not delete workspace"), refusal);
-  };
+  });
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
 
-  const openThread = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => {
-    // Opening a thread ends a multi-selection; its rows may be on other panes now.
-    if (selection.selectedThreadKeys.size > 0) setSelection(clearThreadSelection());
-    void openThreadInLayout(
-      {
-        navigate: (options) => navigate(options),
-        pathname: () => router.state.location.pathname,
-      },
-      scopeThreadRef(thread.environmentId, thread.id),
-    );
-  };
+  const openThread = useStableCallback(
+    (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => {
+      // Opening a thread ends a multi-selection; its rows may be on other panes now.
+      if (selection.selectedThreadKeys.size > 0) setSelection(clearThreadSelection());
+      void openThreadInLayout(
+        {
+          navigate: (options) => navigate(options),
+          pathname: () => router.state.location.pathname,
+        },
+        scopeThreadRef(thread.environmentId, thread.id),
+      );
+    },
+  );
 
   // A row click on the thread its focused ghost tab already shows says "this one": keep the tab.
-  const openThreadFromRow = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => {
-    const store = useLayoutStore.getState();
-    const ghostId = selectFocusedLayoutGhostId(store.layout, {
-      kind: "chat",
-      target: { kind: "server", threadRef: scopeThreadRef(thread.environmentId, thread.id) },
-    });
-    if (ghostId !== null) store.keepTab(ghostId);
-    openThread(thread);
-  };
+  const openThreadFromRow = useStableCallback(
+    (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => {
+      const store = useLayoutStore.getState();
+      const ghostId = selectFocusedLayoutGhostId(store.layout, {
+        kind: "chat",
+        target: { kind: "server", threadRef: scopeThreadRef(thread.environmentId, thread.id) },
+      });
+      if (ghostId !== null) store.keepTab(ghostId);
+      openThread(thread);
+    },
+  );
 
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentMachines = useEnvironmentMachines();
   // A selection made under one filter can hold threads the next filter hides.
-  const changeProjectFilter = (keys: string[]) => {
+  const changeProjectFilter = useStableCallback((keys: string[]) => {
     setSelection(clearThreadSelection());
     setStoredFilterKeys(keys);
-  };
+  });
   const openProjectSettings = (group: SidebarProjectSnapshot) => {
     void navigate({
       to: "/settings/projects",
       search: { project: group.projectKey, machine: undefined },
     });
   };
-  const threadProjectFilter = (workspace: { environmentId: string; projectId: string }) => {
-    const group = openProjectGroups.find((candidate) =>
-      groupContainsWorkspace(candidate, workspace),
-    );
-    if (group === undefined) return null;
-    const isActive = filterKeys.includes(group.projectKey);
-    return {
-      label: group.displayName,
-      isActive,
-      onToggle: () => changeProjectFilter(isActive ? [] : [group.projectKey]),
-    };
-  };
+  // Read when a row's menu opens; the value is not evaluated while the rail paints.
+  const threadProjectFilter = useStableCallback(
+    (workspace: { environmentId: string; projectId: string }) => {
+      const group = openProjectGroups.find((candidate) =>
+        groupContainsWorkspace(candidate, workspace),
+      );
+      if (group === undefined) return null;
+      const isActive = filterKeys.includes(group.projectKey);
+      return {
+        label: group.displayName,
+        isActive,
+        onToggle: () => changeProjectFilter(isActive ? [] : [group.projectKey]),
+      };
+    },
+  );
 
   const threadById = new Map<string, EnvironmentThreadShell>(
     threads.map((thread) => [thread.id, thread] as const),
   );
-  const threadKeyOf = (thread: { environmentId: string; id: string }) =>
-    scopedThreadKey(scopeThreadRef(thread.environmentId as never, thread.id as never));
+  const threadOf = useStableCallback((threadId: string) => threadById.get(threadId));
+  const railOrder: RailOrder = { sort: threadSort, threadOf };
 
   // The thread behind the focused tab: its chat, or the thread a surface tab belongs to.
   const focusedContent = selectFocusedTab(layout)?.content;
@@ -444,7 +489,7 @@ export function ThreadSidebar({
     (routeShell?.environmentId === routeRef?.environmentId ? routeShell : undefined);
   useRevealOpenThread(railRef, revealShell === undefined ? null : threadKeyOf(revealShell));
 
-  const openNewThreadInWorkspace = (workspaceId: string) => {
+  const openNewThreadInWorkspace = useStableCallback((workspaceId: string) => {
     const focusedDraftThread =
       focusedContent?.kind === "chat" && focusedContent.target.kind === "draft"
         ? useComposerDraftStore.getState().getDraftSession(focusedContent.target.draftId)
@@ -481,7 +526,7 @@ export function ThreadSidebar({
       },
       { workspaceId },
     );
-  };
+  });
 
   // Opening a thread the filter hides (history, a link, the palette) widens the filter once, so
   // the row the user navigated to is on the rail.
@@ -506,8 +551,11 @@ export function ThreadSidebar({
   const projectKeys = new Set(
     projects.map((project) => projectKeyOf(project.environmentId, project.id)),
   );
+  // Titles come from every known project, not the filtered subset: a row only shows for a
+  // project the filter keeps, and allProjects keeps its identity between shell updates, so
+  // the row's title function stays stable and an unchanged workspace does not repaint.
   const projectTitles = new Map(
-    projects.map((project) => [projectKeyOf(project.environmentId, project.id), project.title]),
+    allProjects.map((project) => [projectKeyOf(project.environmentId, project.id), project.title]),
   );
   const projectTitleOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "projectId">) =>
     projectTitles.get(projectKeyOf(thread.environmentId, thread.projectId)) ??
@@ -526,7 +574,9 @@ export function ThreadSidebar({
 
   const query = search.trim();
   const searching = query.length > 0;
-  const sectionInput = {
+  // Everything the rail can reach, whatever it draws now: keyboard traversal, attention and
+  // jump hints follow the rows, not the search or the Needs you lift.
+  const everything = buildSidebarWorkspaceSections({
     layout,
     memberships,
     threads,
@@ -535,16 +585,18 @@ export function ThreadSidebar({
     projectKeys,
     resolveWorkspaceTitle,
     rowOrder,
-  } as const;
-  // Everything the rail can reach, whatever it draws now: keyboard traversal, attention and
-  // jump hints follow the rows, not the search or the Needs you lift.
-  const everything = buildSidebarWorkspaceSections({
-    ...sectionInput,
     query: "",
     excludedThreadIds: undefined,
   });
   const { sections, hiddenSections } = buildSidebarWorkspaceSections({
-    ...sectionInput,
+    layout,
+    memberships,
+    threads,
+    threadSort,
+    nowIso,
+    projectKeys,
+    resolveWorkspaceTitle,
+    rowOrder,
     query,
     excludedThreadIds: showNeedsYou ? needsYouThreadIds : undefined,
   });
@@ -597,42 +649,44 @@ export function ThreadSidebar({
     }));
   };
 
-  const closeThreads = (threadsToClose: ReadonlyArray<EnvironmentThreadShell>) => {
-    removeFromSelection(threadsToClose);
-    const closedIds = new Set<string>(threadsToClose.map((thread) => thread.id));
-    if (currentFocus !== null && closedIds.has(currentFocus.threadId)) {
-      // Closing the open thread moves to the next row of its workspace.
-      const section = everything.sections.find((candidate) =>
-        candidate.threads.some((thread) => thread.id === currentFocus.threadId),
-      );
-      const next = section?.threads.find((thread) => !closedIds.has(thread.id));
-      if (next !== undefined) openThread(next);
-    }
-    for (const thread of threadsToClose) {
-      void actions.closeThread(scopeThreadRef(thread.environmentId, thread.id));
-    }
-  };
-
-  const holdThreads = (
-    threadsToHold: ReadonlyArray<EnvironmentThreadShell>,
-    snoozedUntil: string,
-  ) => {
-    removeFromSelection(threadsToHold);
-    for (const thread of threadsToHold) {
-      void (async () => {
-        const result = await actions.snoozeThread(
-          scopeThreadRef(thread.environmentId, thread.id),
-          snoozedUntil,
+  const closeThreads = useStableCallback(
+    (threadsToClose: ReadonlyArray<EnvironmentThreadShell>) => {
+      removeFromSelection(threadsToClose);
+      const closedIds = new Set<string>(threadsToClose.map((thread) => thread.id));
+      if (currentFocus !== null && closedIds.has(currentFocus.threadId)) {
+        // Closing the open thread moves to the next row of its workspace.
+        const section = everything.sections.find((candidate) =>
+          candidate.threads.some((thread) => thread.id === currentFocus.threadId),
         );
-        reportFailure(t("Failed to hold thread"), result);
-      })();
-    }
-  };
+        const next = section?.threads.find((thread) => !closedIds.has(thread.id));
+        if (next !== undefined) openThread(next);
+      }
+      for (const thread of threadsToClose) {
+        void actions.closeThread(scopeThreadRef(thread.environmentId, thread.id));
+      }
+    },
+  );
 
-  const pickHoldTime = async (): Promise<Pick<SnoozePreset, "snoozedUntil"> | null> =>
-    requestCustomSnooze();
+  const holdThreads = useStableCallback(
+    (threadsToHold: ReadonlyArray<EnvironmentThreadShell>, snoozedUntil: string) => {
+      removeFromSelection(threadsToHold);
+      for (const thread of threadsToHold) {
+        void (async () => {
+          const result = await actions.snoozeThread(
+            scopeThreadRef(thread.environmentId, thread.id),
+            snoozedUntil,
+          );
+          reportFailure(t("Failed to hold thread"), result);
+        })();
+      }
+    },
+  );
 
-  const renameThread = (thread: EnvironmentThreadShell, title: string) => {
+  const pickHoldTime = useStableCallback(
+    async (): Promise<Pick<SnoozePreset, "snoozedUntil"> | null> => requestCustomSnooze(),
+  );
+
+  const renameThread = useStableCallback((thread: EnvironmentThreadShell, title: string) => {
     if (title.length === 0 || title === thread.title) return;
     void (async () => {
       const result = await updateThreadMetadata({
@@ -641,9 +695,9 @@ export function ThreadSidebar({
       });
       reportFailure(t("Failed to rename thread"), result);
     })();
-  };
+  });
 
-  const setAutoClose = (thread: EnvironmentThreadShell, enabled: boolean) => {
+  const setAutoClose = useStableCallback((thread: EnvironmentThreadShell, enabled: boolean) => {
     void (async () => {
       const result = await actions.setThreadAutoSettle(
         scopeThreadRef(thread.environmentId, thread.id),
@@ -651,7 +705,7 @@ export function ThreadSidebar({
       );
       reportFailure(t("Failed to change auto-close"), result);
     })();
-  };
+  });
 
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- keeps the module-level settle-and-advance registry pointing at the mounted rail
   useEffect(
@@ -748,20 +802,19 @@ export function ThreadSidebar({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   });
 
-  const selectThread = (
-    thread: EnvironmentThreadShell,
-    input: { shiftKey: boolean; toggleKey: boolean },
-  ) => {
-    const key = threadKeyOf(thread);
-    setSelection((current) =>
-      updateThreadSelection(current, {
-        orderedKeys: orderedThreadKeys,
-        clickedKey: key,
-        shiftKey: input.shiftKey,
-        toggleKey: input.toggleKey,
-      }),
-    );
-  };
+  const selectThread = useStableCallback(
+    (thread: EnvironmentThreadShell, input: { shiftKey: boolean; toggleKey: boolean }) => {
+      const key = threadKeyOf(thread);
+      setSelection((current) =>
+        updateThreadSelection(current, {
+          orderedKeys: orderedThreadKeys,
+          clickedKey: key,
+          shiftKey: input.shiftKey,
+          toggleKey: input.toggleKey,
+        }),
+      );
+    },
+  );
 
   const selectedThreads = threads.filter((thread) =>
     selection.selectedThreadKeys.has(threadKeyOf(thread)),
@@ -774,6 +827,11 @@ export function ThreadSidebar({
     onHold: holdThreads,
     onDone: () => setSelection(clearThreadSelection()),
   });
+  // Stable while the selection stands, so a rail update does not repaint every row through it.
+  const openBulkMenuAt = useStableCallback((position: { x: number; y: number }) => {
+    void openBulkMenu(position);
+  });
+  const bulkMenuContext = selection.selectedThreadKeys.size > 1 ? openBulkMenuAt : null;
 
   const selectedHoldEnvironmentId = selectedThreads[0]?.environmentId ?? null;
   const selectionPresets =
@@ -785,19 +843,19 @@ export function ThreadSidebar({
           selectedHoldEnvironmentId,
         );
 
-  const wakeShelfThread = (thread: EnvironmentThreadShell, open = true) => {
+  const wakeShelfThread = useStableCallback((thread: EnvironmentThreadShell, open = true) => {
     void (async () => {
       const result = await actions.unsnoozeThread(scopeThreadRef(thread.environmentId, thread.id));
       if (!reportFailure(t("Failed to bring thread back"), result) && open) openThread(thread);
     })();
-  };
+  });
 
-  const reopenShelfThread = (thread: EnvironmentThreadShell, open = true) => {
+  const reopenShelfThread = useStableCallback((thread: EnvironmentThreadShell, open = true) => {
     void (async () => {
       const result = await actions.unsettleThread(scopeThreadRef(thread.environmentId, thread.id));
       if (!reportFailure(t("Failed to reopen thread"), result) && open) openThread(thread);
     })();
-  };
+  });
 
   // A shelf row dropped into the rail returns to its workspace without moving the user.
   const returnShelfThreadFromDrag = (source: ThreadDragSource) => {
@@ -809,47 +867,140 @@ export function ThreadSidebar({
     return action !== null;
   };
 
-  // The server moves the thread, its children and their tabs in one step but does not move the
-  // user; the toast offers the workspace and the way back.
-  const moveThreadToWorkspace = (
-    thread: { environmentId: string; id: string; title: string | null },
-    target: string | "new-workspace",
-  ) => {
-    const current = memberships.byThread.get(threadKeyOf(thread))?.workspaceId;
-    if (target === current) return;
-    void moveThreadToWorkspaceWithFeedback({
-      thread: { environmentId: thread.environmentId, threadId: thread.id },
-      threadTitle: thread.title,
-      target:
-        target === "new-workspace"
-          ? "new-workspace"
-          : { workspaceId: target, name: workspaceNames.get(target) ?? "" },
-      nameOf: (workspaceId) => workspaceNames.get(workspaceId) ?? "",
-      onOpenTarget: (workspaceId) => useLayoutStore.getState().focusWorkspace(workspaceId),
+  // Shows the thread in its new workspace at once, at the slot the drop chose, and returns what
+  // the move needs to store that slot. Under a time sort the sort places the row, so there is no
+  // slot to store.
+  const placeArrivingThread = (
+    key: string,
+    workspaceId: string,
+    index: number,
+  ): RailPlacement | undefined => {
+    const arriving = memberships.byThread.get(key);
+    const entryIn = (railPosition: number | null): ThreadMembershipEntry => ({
+      parentThreadId: arriving?.parentThreadId ?? null,
+      workspaceId,
+      railPosition,
+    });
+    if (threadSort !== "grid") {
+      return {
+        prepare: null,
+        railIndex: null,
+        rollback: applyOptimisticMemberships([{ key, entry: entryIn(null) }]),
+      };
+    }
+    const plan = planRailDrop({
+      sourceKey: key,
+      sameWorkspace: false,
+      index,
+      ...railContextOf(workspaceId),
+    });
+    if (plan === null) return undefined;
+    return {
+      prepare: plan.prepare === null ? null : plan.prepare.map(threadRefOfKey),
+      railIndex: plan.railIndex,
+      rollback: applyOptimisticMemberships(optimisticOrder(workspaceId, plan.order)),
+    };
+  };
+  // The workspace's top-level threads and the rows its rail draws, for planning a drop.
+  const railContextOf = (workspaceId: string) => ({
+    members: [...memberships.byThread]
+      .filter(([, entry]) => entry.workspaceId === workspaceId && entry.parentThreadId === null)
+      .map(([memberKey, entry]) => ({ key: memberKey, railPosition: entry.railPosition })),
+    previousShown: (
+      sections.find((candidate) => candidate.workspaceId === workspaceId)?.threads ?? []
+    ).map(threadKeyOf),
+  });
+  const optimisticOrder = (workspaceId: string, order: ReadonlyArray<string>) =>
+    order.map((memberKey, railPosition) => ({
+      key: memberKey,
+      entry: {
+        parentThreadId: memberships.byThread.get(memberKey)?.parentThreadId ?? null,
+        workspaceId,
+        railPosition,
+      },
+    }));
+  // A drop on the thread's own workspace under the grid sort stores the new row order.
+  const reorderInWorkspace = (key: string, workspaceId: string, index: number) => {
+    const plan = planRailDrop({
+      sourceKey: key,
+      sameWorkspace: true,
+      index,
+      ...railContextOf(workspaceId),
+    });
+    if (plan === null) return;
+    void reorderThreadsWithFeedback({
+      workspaceId,
+      order: plan.order.map(threadRefOfKey),
+      rollback: applyOptimisticMemberships(optimisticOrder(workspaceId, plan.order)),
     });
   };
+  // The server moves the thread, its children and their tabs in one step but does not move the
+  // user; the toast offers the workspace and the way back.
+  const moveThreadToWorkspace = useStableCallback(
+    (
+      thread: { environmentId: string; id: string; title: string | null },
+      target: string | "new-workspace",
+      placement?: { readonly index: number },
+    ) => {
+      const current = memberships.byThread.get(threadKeyOf(thread))?.workspaceId;
+      if (target === current) return;
+      const rail =
+        placement === undefined || target === "new-workspace"
+          ? undefined
+          : placeArrivingThread(threadKeyOf(thread), target, placement.index);
+      void moveThreadToWorkspaceWithFeedback({
+        thread: { environmentId: thread.environmentId, threadId: thread.id },
+        threadTitle: thread.title,
+        target:
+          target === "new-workspace"
+            ? "new-workspace"
+            : { workspaceId: target, name: workspaceNames.get(target) ?? "" },
+        nameOf: (workspaceId) => workspaceNames.get(workspaceId) ?? "",
+        onOpenTarget: (workspaceId) => useLayoutStore.getState().focusWorkspace(workspaceId),
+        ...(rail === undefined ? {} : { rail }),
+      });
+    },
+  );
   // A drop calls the move the thread menu calls; a tab without a server thread moves as a tab.
-  const dropOnWorkspace = (source: DraggedThread, targetWorkspaceId: string) => {
-    if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
-    const operation = resolveWorkspaceDrop(source, targetWorkspaceId);
-    if (operation.kind === "move-thread") {
-      const shell = threadById.get(operation.thread.threadId);
-      moveThreadToWorkspace(
-        shell ?? {
-          environmentId: operation.thread.environmentId,
-          id: operation.thread.threadId,
-          title: operation.title,
-        },
-        operation.target,
-      );
-    } else if (operation.kind === "move-tab") {
-      try {
-        moveTabToWorkspaceDrop(operation.tabId, operation.target);
-      } catch (error) {
-        explain("Cannot move this tab", error instanceof Error ? error.message : String(error));
+  const dropOnWorkspace = useStableCallback(
+    (source: DraggedThread, targetWorkspaceId: string, placement?: { readonly index: number }) => {
+      if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
+      const sourceKey = dragSourceThreadKey(source);
+      if (
+        placement !== undefined &&
+        sourceKey !== null &&
+        threadSort === "grid" &&
+        memberships.byThread.get(sourceKey)?.workspaceId === targetWorkspaceId
+      ) {
+        reorderInWorkspace(sourceKey, targetWorkspaceId, placement.index);
+        return;
       }
-    }
-  };
+      const operation = resolveWorkspaceDrop(source, targetWorkspaceId);
+      if (operation.kind === "move-thread") {
+        const shell = threadById.get(operation.thread.threadId);
+        moveThreadToWorkspace(
+          shell ?? {
+            environmentId: operation.thread.environmentId,
+            id: operation.thread.threadId,
+            title: operation.title,
+          },
+          operation.target,
+          placement,
+        );
+      } else if (operation.kind === "move-tab") {
+        try {
+          moveTabToWorkspaceDrop(operation.tabId, operation.target);
+        } catch (error) {
+          explain("Cannot move this tab", error instanceof Error ? error.message : String(error));
+        }
+      }
+    },
+  );
+  // Every row's move menu lists `everything.sections`, so a workspace added, renamed or deleted
+  // elsewhere changes the menu of every group, not just the one that changed. The groups compare
+  // this signature to notice that without repainting on an unchanged list (see
+  // `sameWorkspaceGroupProps`).
+  const moveTargetsSignature = workspaceMoveTargetsSignature(everything.sections);
   const workspaceMoveFor = (
     thread: EnvironmentThreadShell,
   ): ThreadActionMenuWorkspaceInput | undefined => {
@@ -874,7 +1025,7 @@ export function ThreadSidebar({
   const searchMatchThreads = sections.flatMap((section) => section.threads);
 
   // A press-and-sweep across Close, Reopen or Wake buttons applies that action to every row swept.
-  const rowSweep: RowActionSweep = (event, action, threadKey) =>
+  const rowSweep: RowActionSweep = useStableCallback((event, action, threadKey) =>
     beginRowActionSweep(event, {
       action,
       threadKey,
@@ -886,7 +1037,8 @@ export function ThreadSidebar({
         else if (swept === "reopen") for (const thread of targets) reopenShelfThread(thread, false);
         else for (const thread of targets) wakeShelfThread(thread, false);
       },
-    });
+    }),
+  );
   const matchesQuery = (thread: EnvironmentThreadShell) =>
     thread.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()) ||
     (thread.branch?.toLocaleLowerCase().includes(query.toLocaleLowerCase()) ?? false) ||
@@ -959,6 +1111,17 @@ export function ThreadSidebar({
     reorderLayoutWorkspaceAction(draggedId, targetId, side),
   );
 
+  // While a workspace heading is lifted, a gap opens before or after the group the pointer is on.
+  const sectionsRef = useRef<HTMLDivElement | null>(null);
+  useListFlip(sectionsRef, "data-workspace-key");
+  const groupsWithGap = sections.flatMap((section, index) => {
+    const entry = { section, index };
+    if (reorder.drag === null || reorder.drag.targetKey !== section.workspaceId || !isLifted()) {
+      return [entry];
+    }
+    return reorder.drag.side === "before" ? ["gap" as const, entry] : [entry, "gap" as const];
+  });
+
   const startCreatingWorkspace = () => {
     const refusal = startNewWorkspaceAction();
     if (refusal !== null) explain(t("Cannot create a workspace"), refusal);
@@ -977,6 +1140,7 @@ export function ThreadSidebar({
       previousWorkspaceId={sections[index - 1]?.workspaceId ?? null}
       nextWorkspaceId={sections[index + 1]?.workspaceId ?? null}
       hiddenWorkspaces={hiddenSections}
+      moveTargetsSignature={moveTargetsSignature}
       focusedThreadKey={focusedThreadKey}
       providerEntriesByEnvironment={providerEntriesByEnvironment}
       projectTitleOf={projectTitleOf}
@@ -998,6 +1162,7 @@ export function ThreadSidebar({
       workspaceMoveFor={workspaceMoveFor}
       handleNewThread={handleNewThread}
       onDeleteWorkspace={(target) => void deleteWorkspaceAndThreads(target)}
+      railOrder={railOrder}
     />
   );
 
@@ -1006,13 +1171,7 @@ export function ThreadSidebar({
       <SidebarSearchHighlightContext.Provider value={highlightedSearchKey}>
         <RowActionSweepContext.Provider value={rowSweep}>
           <ThreadJumpHintContext.Provider value={jumpHints}>
-            <ThreadBulkMenuContext.Provider
-              value={
-                selection.selectedThreadKeys.size > 1
-                  ? (position) => void openBulkMenu(position)
-                  : null
-              }
-            >
+            <ThreadBulkMenuContext.Provider value={bulkMenuContext}>
               <ThreadContextDragGhost />
               {isPage ? null : <SidebarChromeHeader isDesktopHost={isDesktopHost} />}
               {isPage ? null : (
@@ -1168,8 +1327,20 @@ export function ThreadSidebar({
                       ) : null
                     }
                   />
-                  <div className="flex flex-col gap-px">
-                    {sections.map(renderGroup)}
+                  <div ref={sectionsRef} className="flex flex-col gap-px">
+                    {groupsWithGap.map((item) =>
+                      item === "gap" ? (
+                        <div
+                          key="workspace-gap"
+                          aria-hidden
+                          {...{ [WORKSPACE_GAP_ATTRIBUTE]: "" }}
+                          className={SIDEBAR_GROUP_GAP_CLS}
+                          style={{ height: liftedCardHeight() ?? WORKSPACE_GAP_DEFAULT_PX }}
+                        />
+                      ) : (
+                        renderGroup(item.section, item.index)
+                      ),
+                    )}
                     {searching ? <SidebarContentResults results={contentResults} /> : null}
                     {searching &&
                     sections.length === 0 &&
@@ -1647,7 +1818,7 @@ export function SidebarNeedsYouSection({
                 onOpen={
                   entry.group === "back"
                     ? () => onOpenThread(thread)
-                    : () => setOpenThreadKey(open ? null : key)
+                    : () => setOpenThreadKey((current) => (current === key ? null : key))
                 }
                 onOpenThread={() => onOpenThread(thread)}
                 onSelect={(input) => onSelectThread(thread, input)}
@@ -1679,8 +1850,80 @@ function NeedsYouAnswerRow({ entry }: { entry: NeedsYouEntry }) {
   return <NeedsYouAnswerBlock key={needsYouAnswerKey(answer)} view={answer} />;
 }
 
+interface SidebarWorkspaceGroupProps {
+  section: SidebarWorkspaceSection;
+  query: string;
+  /** Whether the layout's focus is in this workspace. */
+  open: boolean;
+  /** The workspace was just created and its heading asks for a name; Escape takes it back. */
+  naming?: boolean;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+  previousWorkspaceId: string | null;
+  nextWorkspaceId: string | null;
+  hiddenWorkspaces: ReadonlyArray<SidebarWorkspaceSection>;
+  /**
+   * The visible workspaces, by id and name, as a value two renders can compare: the rows' move
+   * menus list them, so any of them changing must repaint this group.
+   */
+  moveTargetsSignature: string;
+  focusedThreadKey: string | null;
+  providerEntriesByEnvironment: ReadonlyMap<string, ReadonlyMap<string, SidebarProviderEntry>>;
+  projectTitleOf: (thread: EnvironmentThreadShell) => string;
+  nowIso: string;
+  selection: ThreadSelection;
+  runningSubagents: ReadonlyMap<string, number>;
+  dragging: ThreadDragSource | null;
+  reorder: {
+    drag: WorkspaceReorderDrag | null;
+    begin: (event: React.PointerEvent<HTMLElement>, workspaceKey: string) => void;
+  };
+  onOpenThread: (thread: EnvironmentThreadShell) => void;
+  onSelectThread: (
+    thread: EnvironmentThreadShell,
+    input: { shiftKey: boolean; toggleKey: boolean },
+  ) => void;
+  onCloseThread: (thread: EnvironmentThreadShell) => void;
+  onHoldThread: (
+    thread: EnvironmentThreadShell,
+    preset: Pick<SnoozePreset, "snoozedUntil">,
+  ) => void;
+  onPickHoldTime: () => Promise<Pick<SnoozePreset, "snoozedUntil"> | null>;
+  /** `placement` names the slot among the target's rows when the drop chose one. */
+  onDropOnWorkspace: (
+    source: DraggedThread,
+    targetWorkspaceId: string,
+    placement?: { readonly index: number },
+  ) => void;
+  onCreateWorkspace: () => void;
+  /** Opens a ready draft thread in this workspace. */
+  onCreateThread: (workspaceId: string) => void;
+  onRenameThread: (thread: EnvironmentThreadShell, title: string) => void;
+  onSetAutoClose: (thread: EnvironmentThreadShell, enabled: boolean) => void;
+  workspaceMoveFor: (thread: EnvironmentThreadShell) => ThreadActionMenuWorkspaceInput | undefined;
+  handleNewThread?: NewThreadHandler | undefined;
+  /** Deletes the workspace and its threads after asking; absent, the menu item does nothing. */
+  onDeleteWorkspace?: ((section: SidebarWorkspaceSection) => void) | undefined;
+  /**
+   * The sort the rows follow and how to find a thread by id; absent, rows are not reordered by
+   * hand and a drop lands where the workspace puts it.
+   */
+  railOrder?: RailOrder | undefined;
+}
+
+export interface RailOrder {
+  readonly sort: SidebarGridThreadSortOrder;
+  readonly threadOf: (threadId: string) => EnvironmentThreadShell | undefined;
+}
+
+/** The height of the gap a drag opens when the dragged card's own height is unknown, a typical two-line card. */
+const RAIL_GAP_DEFAULT_PX = 52;
+
+/** The height of the gap a workspace drag opens when the lifted heading's own height is unknown: a 24px heading row. */
+const WORKSPACE_GAP_DEFAULT_PX = 24;
+
 /** One layout workspace: its heading, then the threads whose chat tab it holds. */
-export function SidebarWorkspaceGroup({
+function SidebarWorkspaceGroupRow({
   section,
   query,
   open,
@@ -1710,78 +1953,66 @@ export function SidebarWorkspaceGroup({
   workspaceMoveFor,
   handleNewThread,
   onDeleteWorkspace,
+  railOrder,
   naming = false,
-}: {
-  section: SidebarWorkspaceSection;
-  query: string;
-  /** Whether the layout's focus is in this workspace. */
-  open: boolean;
-  /** The workspace was just created and its heading asks for a name; Escape takes it back. */
-  naming?: boolean;
-  collapsed: boolean;
-  onToggleCollapsed: () => void;
-  previousWorkspaceId: string | null;
-  nextWorkspaceId: string | null;
-  hiddenWorkspaces: ReadonlyArray<SidebarWorkspaceSection>;
-  focusedThreadKey: string | null;
-  providerEntriesByEnvironment: ReadonlyMap<string, ReadonlyMap<string, SidebarProviderEntry>>;
-  projectTitleOf: (thread: EnvironmentThreadShell) => string;
-  nowIso: string;
-  selection: ThreadSelection;
-  runningSubagents: ReadonlyMap<string, number>;
-  dragging: ThreadDragSource | null;
-  reorder: {
-    drag: WorkspaceReorderDrag | null;
-    begin: (event: React.PointerEvent<HTMLElement>, workspaceKey: string) => void;
-  };
-  onOpenThread: (thread: EnvironmentThreadShell) => void;
-  onSelectThread: (
-    thread: EnvironmentThreadShell,
-    input: { shiftKey: boolean; toggleKey: boolean },
-  ) => void;
-  onCloseThread: (thread: EnvironmentThreadShell) => void;
-  onHoldThread: (
-    thread: EnvironmentThreadShell,
-    preset: Pick<SnoozePreset, "snoozedUntil">,
-  ) => void;
-  onPickHoldTime: () => Promise<Pick<SnoozePreset, "snoozedUntil"> | null>;
-  onDropOnWorkspace: (source: DraggedThread, targetWorkspaceId: string) => void;
-  onCreateWorkspace: () => void;
-  /** Opens a ready draft thread in this workspace. */
-  onCreateThread: (workspaceId: string) => void;
-  onRenameThread: (thread: EnvironmentThreadShell, title: string) => void;
-  onSetAutoClose: (thread: EnvironmentThreadShell, enabled: boolean) => void;
-  workspaceMoveFor: (thread: EnvironmentThreadShell) => ThreadActionMenuWorkspaceInput | undefined;
-  handleNewThread?: NewThreadHandler | undefined;
-  /** Deletes the workspace and its threads after asking; absent, the menu item does nothing. */
-  onDeleteWorkspace?: ((section: SidebarWorkspaceSection) => void) | undefined;
-}) {
+}: SidebarWorkspaceGroupProps) {
   const t = useT();
   const { workspaceId, name: workspaceName, threads } = section;
   const [renamingByUser, setRenaming] = useState(false);
   const renaming = renamingByUser || naming;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const newThreadShortcut = shortcutLabelForCommand(keybindings, "chat.new");
-  const dropTarget = useThreadDropTarget();
+  const dragState = useThreadDragState();
+  const dropTarget = dragState?.target ?? null;
   const isDropTarget = dropTarget?.kind === "workspace" && dropTarget.workspaceId === workspaceId;
   const headingHovered = isDropTarget && dropTarget.heading === true;
   const sectionRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLDivElement | null>(null);
-  // A workspace takes a drop from anywhere in its section, collapsed or not, unless the dragged
-  // thing already sits in it: that drop would change nothing, so it is no target at all.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  // A workspace takes a drop from anywhere in its section, collapsed or not. Under the grid sort
+  // that includes its own threads, which the drop reorders; otherwise a drop on the workspace the
+  // dragged thing already sits in would change nothing, so it is no target at all.
+  const resolveDropTarget = useStableCallback(
+    (point: ThreadDragPoint, source: WorkspaceDragSource, heading?: boolean) => {
+      const key = dragSourceThreadKey(source);
+      const sourceThread =
+        railOrder === undefined || key === null
+          ? undefined
+          : railOrder.threadOf(isTabDragSource(source) ? source.thread!.threadId : source.threadId);
+      return resolveRailTarget({
+        workspaceId,
+        point,
+        source,
+        list: collapsed ? null : listRef.current,
+        rowKeys: threads.map((thread) =>
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        ),
+        reorderable: railOrder?.sort === "grid",
+        heading: heading === true,
+        sourcePinned: (sourceThread?.pinnedAt ?? null) !== null,
+        slotUnderSort: () =>
+          railOrder === undefined || sourceThread === undefined
+            ? undefined
+            : slotUnderSort(threads, sourceThread, railOrder.sort, () => null),
+      });
+    },
+  );
+  const dropOnThisWorkspace = useStableCallback(
+    (source: WorkspaceDragSource, target: ThreadDropTarget) => {
+      const index = target.kind === "workspace" ? target.index : undefined;
+      if (index === undefined) onDropOnWorkspace(source, workspaceId);
+      else onDropOnWorkspace(source, workspaceId, { index });
+    },
+  );
   useThreadDropZone(
     sectionRef,
-    (_point, source) =>
-      dragSourceWorkspaceId(source) === workspaceId ? null : { kind: "workspace", workspaceId },
-    (source) => onDropOnWorkspace(source, workspaceId),
+    (point, source) => resolveDropTarget(point, source),
+    dropOnThisWorkspace,
   );
   useThreadDropZone(
     headerRef,
-    (_point, source) =>
-      dragSourceWorkspaceId(source) === workspaceId
-        ? null
-        : { kind: "workspace", workspaceId, heading: true },
-    (source) => onDropOnWorkspace(source, workspaceId),
+    (point, source) => resolveDropTarget(point, source, true),
+    dropOnThisWorkspace,
   );
   // Resting on a heading shows that workspace, so the drop can name one of its panes.
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- a timer that lasts as long as the hover
@@ -1793,8 +2024,8 @@ export function SidebarWorkspaceGroup({
     );
     return () => window.clearTimeout(timer);
   }, [headingHovered, open, workspaceId]);
-  const reorderHighlight =
-    !renaming && reorder.drag !== null && reorder.drag.targetKey === workspaceId;
+  // The group whose heading is lifted closes up; the gap it left is drawn by the rail.
+  const groupClosed = reorder.drag?.draggedKey === workspaceId && isLifted();
   const reorderTarget =
     reorder.drag !== null && reorder.drag.targetKey === workspaceId ? reorder.drag.side : null;
   const revealedThread = collapsed
@@ -1804,6 +2035,23 @@ export function SidebarWorkspaceGroup({
       )
     : undefined;
   const shownThreads = revealedThread === undefined ? (collapsed ? [] : threads) : [revealedThread];
+  // The thread being dragged leaves its slot while its card is lifted, and the workspace the drop
+  // would land in opens a gap where the thread will go.
+  const draggedKey = dragState === null ? null : dragSourceThreadKey(dragState.source);
+  const liftedKey = draggedKey !== null && isLifted() ? draggedKey : null;
+  const gapIndex =
+    !collapsed && dropTarget?.kind === "workspace" && isDropTarget
+      ? (dropTarget.index ?? null)
+      : null;
+  const railItems = railItemsWithGap(
+    shownThreads.map((thread) => ({
+      thread,
+      key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+    })),
+    draggedKey,
+    gapIndex,
+  );
+  useListFlip(listRef, RAIL_ROW_ATTRIBUTE);
   const readyThreads = threads.filter(
     (thread) => resolveThreadRowState(thread, nowIso) === "ready",
   );
@@ -1879,6 +2127,11 @@ export function SidebarWorkspaceGroup({
       case "rename":
         startRenaming();
         return;
+      case "icon": {
+        const choice = await requestWorkspaceIcon(section.icon ?? null, workspaceName);
+        if (choice !== null) setLayoutWorkspaceIconAction(workspaceId, choice.icon);
+        return;
+      }
       case "toggle-pin":
         pinLayoutWorkspaceAction(workspaceId, !section.pinned);
         return;
@@ -1913,7 +2166,7 @@ export function SidebarWorkspaceGroup({
   return (
     <div
       ref={sectionRef}
-      className={cn("mt-0.5 flex flex-col", isDropTarget && SIDEBAR_GROUP_SECTION_DROP_CLS)}
+      className={cn("mt-0.5 flex flex-col", groupClosed && SIDEBAR_GROUP_CLOSED_CLS)}
       data-workspace-key={workspaceId}
       data-drop-over={isDropTarget || undefined}
       {...{ [WORKSPACE_REORDER_ATTRIBUTE]: "" }}
@@ -1926,7 +2179,6 @@ export function SidebarWorkspaceGroup({
         className={cn(
           SIDEBAR_GROUP_HEADING_ROW_CLS,
           renaming && SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS,
-          reorderHighlight && SIDEBAR_GROUP_HEADING_DROP_CLS,
         )}
         onPointerDown={(event) => {
           if (renaming) return;
@@ -2019,6 +2271,11 @@ export function SidebarWorkspaceGroup({
                   />
                 }
               >
+                {section.icon ? (
+                  <span data-workspace-icon="" className="inline-grid shrink-0 place-items-center">
+                    <WorkspaceIconGlyph icon={section.icon} className="size-3.5" />
+                  </span>
+                ) : null}
                 <span data-workspace-name="" className={sidebarGroupNameCls(open)}>
                   <HighlightedText text={workspaceName} query={query} />
                 </span>
@@ -2092,52 +2349,100 @@ export function SidebarWorkspaceGroup({
           </span>
         )}
       </div>
-      <AnimatedHeight>
-        {threads.length === 0 && section.empty && !collapsed ? (
+      <AnimatedHeight layoutOnly>
+        {threads.length === 0 && section.empty && !collapsed && gapIndex === null ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
-            <div className="flex items-center gap-2 px-2 text-xs text-secondary-label">
-              <span className="min-w-0 flex-1 truncate">{t("No threads yet")}</span>
-              <button type="button" onClick={createThread} className={SIDEBAR_EMPTY_ACTION_CLS}>
-                New thread
-              </button>
-            </div>
+            <WorkspaceBranch last onScreen={open} icon={section.icon}>
+              <div
+                className={cn(
+                  "flex items-center gap-2 px-2 text-xs text-secondary-label",
+                  dragState !== null && SIDEBAR_EMPTY_DROP_CLS,
+                  isDropTarget && SIDEBAR_EMPTY_DROP_TARGET_CLS,
+                )}
+              >
+                <span data-workspace-empty-label="" className="min-w-0 flex-1 truncate">
+                  {t("No threads yet")}
+                </span>
+                <button type="button" onClick={createThread} className={SIDEBAR_EMPTY_ACTION_CLS}>
+                  New thread
+                </button>
+              </div>
+            </WorkspaceBranch>
           </div>
-        ) : shownThreads.length === 0 ? null : (
-          <div data-workspace-guide="" className={SIDEBAR_GROUP_THREADS_CLS}>
-            {shownThreads.map((thread) => {
-              const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+        ) : shownThreads.length === 0 && gapIndex === null ? null : (
+          <div data-workspace-guide="" ref={listRef} className={SIDEBAR_GROUP_THREADS_CLS}>
+            {railItems.map((item, index) => {
+              const last = index === railItems.length - 1;
+              if (item === "gap") {
+                // The slot is empty space the rows slide apart to make. Only an empty workspace
+                // has nothing to slide, so its slot gets an outline to show where the thread lands.
+                const emptyWorkspace = shownThreads.length === 0;
+                return (
+                  <WorkspaceBranch
+                    key="rail-gap"
+                    last={last}
+                    onScreen={open}
+                    icon={section.icon}
+                    data-rail-gap=""
+                  >
+                    <div
+                      aria-hidden
+                      className={
+                        emptyWorkspace
+                          ? cn(SIDEBAR_EMPTY_DROP_CLS, SIDEBAR_EMPTY_DROP_TARGET_CLS)
+                          : ""
+                      }
+                      style={{ height: liftedCardHeight() ?? RAIL_GAP_DEFAULT_PX }}
+                    />
+                  </WorkspaceBranch>
+                );
+              }
+              const { thread, key } = item;
               return (
-                <ThreadCard
+                <WorkspaceBranch
                   key={thread.id}
-                  workspaceId={workspaceId}
-                  thread={thread}
-                  query={query}
-                  providerEntries={
-                    providerEntriesByEnvironment.get(thread.environmentId) ?? EMPTY_PROVIDER_ENTRIES
-                  }
-                  nowIso={nowIso}
-                  focused={open && focusedThreadKey === key}
-                  selected={selection.selectedThreadKeys.has(key)}
-                  dragging={dragging?.threadId === thread.id}
-                  runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
-                  projectTitle={projectTitleOf(thread)}
-                  timeLabel={
-                    thread.settledOverride === "settled"
-                      ? closedAgeLabel(thread, Date.parse(nowIso))
-                      : null
-                  }
-                  treeParent={workspaceRowId(workspaceId)}
-                  onOpen={() => onOpenThread(thread)}
-                  onSelect={(input) => onSelectThread(thread, input)}
-                  onClose={() => onCloseThread(thread)}
-                  onHold={(preset) => onHoldThread(thread, preset)}
-                  onPickHoldTime={onPickHoldTime}
-                  onRename={(title) => onRenameThread(thread, title)}
-                  onSetAutoClose={(enabled) => onSetAutoClose(thread, enabled)}
-                  onDropOnThread={(source) => onDropOnWorkspace(source, workspaceId)}
-                  workspaceMove={workspaceMoveFor(thread)}
-                  handleNewThread={handleNewThread}
-                />
+                  last={last}
+                  onScreen={open}
+                  icon={section.icon}
+                  closed={key === liftedKey}
+                  {...{ [RAIL_ROW_ATTRIBUTE]: key }}
+                  {...((thread.pinnedAt ?? null) === null
+                    ? {}
+                    : { [RAIL_ROW_PINNED_ATTRIBUTE]: "" })}
+                >
+                  <ThreadCard
+                    workspaceId={workspaceId}
+                    thread={thread}
+                    query={query}
+                    providerEntries={
+                      providerEntriesByEnvironment.get(thread.environmentId) ??
+                      EMPTY_PROVIDER_ENTRIES
+                    }
+                    nowIso={nowIso}
+                    focused={open && focusedThreadKey === key}
+                    selected={selection.selectedThreadKeys.has(key)}
+                    dragging={dragging?.threadId === thread.id}
+                    runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
+                    projectTitle={projectTitleOf(thread)}
+                    timeLabel={
+                      thread.settledOverride === "settled"
+                        ? closedAgeLabel(thread, Date.parse(nowIso))
+                        : null
+                    }
+                    treeParent={workspaceRowId(workspaceId)}
+                    onOpen={() => onOpenThread(thread)}
+                    onSelect={(input) => onSelectThread(thread, input)}
+                    onClose={() => onCloseThread(thread)}
+                    onHold={(preset) => onHoldThread(thread, preset)}
+                    onPickHoldTime={onPickHoldTime}
+                    onRename={(title) => onRenameThread(thread, title)}
+                    onSetAutoClose={(enabled) => onSetAutoClose(thread, enabled)}
+                    onDropOnThread={dropOnThisWorkspace}
+                    resolveDropTarget={resolveDropTarget}
+                    workspaceMove={workspaceMoveFor(thread)}
+                    handleNewThread={handleNewThread}
+                  />
+                </WorkspaceBranch>
               );
             })}
           </div>
@@ -2146,3 +2451,98 @@ export function SidebarWorkspaceGroup({
     </div>
   );
 }
+
+function sameThreadRowList(
+  previous: ReadonlyArray<EnvironmentThreadShell>,
+  next: ReadonlyArray<EnvironmentThreadShell>,
+): boolean {
+  return (
+    previous === next ||
+    (previous.length === next.length && previous.every((t, i) => t === next[i]))
+  );
+}
+
+function sameWorkspaceSection(
+  previous: SidebarWorkspaceSection,
+  next: SidebarWorkspaceSection,
+): boolean {
+  return (
+    previous.workspaceId === next.workspaceId &&
+    previous.name === next.name &&
+    previous.pinned === next.pinned &&
+    previous.hidden === next.hidden &&
+    previous.empty === next.empty &&
+    sameThreadRowList(previous.threads, next.threads) &&
+    sameThreadRowList(previous.needsYouThreads, next.needsYouThreads)
+  );
+}
+
+function sameHiddenWorkspaces(
+  previous: ReadonlyArray<SidebarWorkspaceSection>,
+  next: ReadonlyArray<SidebarWorkspaceSection>,
+): boolean {
+  return (
+    previous === next ||
+    (previous.length === next.length &&
+      previous.every(
+        (section, index) =>
+          section.workspaceId === next[index]?.workspaceId && section.name === next[index]?.name,
+      ))
+  );
+}
+
+function sameSubagentCounts(
+  previous: ReadonlyMap<string, number>,
+  next: ReadonlyMap<string, number>,
+): boolean {
+  if (previous === next) return true;
+  if (previous.size !== next.size) return false;
+  for (const [key, count] of next) if (previous.get(key) !== count) return false;
+  return true;
+}
+
+/**
+ * The workspaces a row's "Move to workspace" menu offers, as one comparable value: a workspace
+ * added, renamed or deleted elsewhere changes this string, while a store update that leaves
+ * them alone does not. Ids and names only, since those are all the menu draws.
+ */
+function workspaceMoveTargetsSignature(sections: ReadonlyArray<SidebarWorkspaceSection>): string {
+  return JSON.stringify(sections.map((section) => [section.workspaceId, section.name]));
+}
+
+/**
+ * A group repaints only when its workspace, its rows or its state change. Handlers are left
+ * out: they capture stable rail callbacks and the workspace, and every change that would make
+ * them stale is one of the compared values.
+ */
+function sameWorkspaceGroupProps(
+  previous: SidebarWorkspaceGroupProps,
+  next: SidebarWorkspaceGroupProps,
+): boolean {
+  return (
+    sameWorkspaceSection(previous.section, next.section) &&
+    previous.query === next.query &&
+    previous.open === next.open &&
+    previous.naming === next.naming &&
+    previous.collapsed === next.collapsed &&
+    previous.previousWorkspaceId === next.previousWorkspaceId &&
+    previous.nextWorkspaceId === next.nextWorkspaceId &&
+    sameHiddenWorkspaces(previous.hiddenWorkspaces, next.hiddenWorkspaces) &&
+    previous.moveTargetsSignature === next.moveTargetsSignature &&
+    previous.focusedThreadKey === next.focusedThreadKey &&
+    previous.providerEntriesByEnvironment === next.providerEntriesByEnvironment &&
+    previous.projectTitleOf === next.projectTitleOf &&
+    previous.nowIso === next.nowIso &&
+    previous.selection === next.selection &&
+    sameSubagentCounts(previous.runningSubagents, next.runningSubagents) &&
+    previous.dragging === next.dragging &&
+    previous.reorder.drag === next.reorder.drag &&
+    previous.handleNewThread === next.handleNewThread &&
+    previous.railOrder?.sort === next.railOrder?.sort
+  );
+}
+
+export const SidebarWorkspaceGroup = memo(SidebarWorkspaceGroupRow, sameWorkspaceGroupProps);
+// The render counter names components by this, and the group is still "SidebarWorkspaceGroup"
+// to the rail.
+(SidebarWorkspaceGroupRow as { displayName?: string }).displayName = "SidebarWorkspaceGroup";

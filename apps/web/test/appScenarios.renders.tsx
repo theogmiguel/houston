@@ -29,6 +29,7 @@ import {
   userItem,
   type FakeDriver,
 } from "./fakeEnvironment";
+import { loadEmptyLayout } from "./loadedLayout";
 import { commitsSoFar, startCounting, stopCounting, type RenderReport } from "./renderCounter";
 import { act, fakeTimers, render } from "./render";
 
@@ -70,6 +71,9 @@ const [WARM, A, B, LIVE] = THREADS.map((thread) => thread.id) as [
 const SIDE_CHAT = { ...threadWithHistory("thread-side", HISTORY_TURNS), sideChatOf: WARM };
 
 installFakeEnvironment([...THREADS, SIDE_CHAT]);
+// The fake environment answers no layout stream (see loadedLayout.ts), so AppRoot's
+// sidebar would otherwise stay on its loading state and never show these threads.
+loadEmptyLayout();
 // Desktop-sized, so the sidebar, composer and right panel lay out as they do in the app.
 await page.viewport(1400, 900);
 // A returning user: the first-run gate would otherwise wait on onboarding evidence.

@@ -5,7 +5,10 @@ import {
   type OrchestratorMcpThreadStatus,
   type ThreadId,
 } from "@houston-app/contracts";
-import type { HoustonLayoutWorkspaceRecord } from "@houston-app/contracts/houston/layoutWorkspaces";
+import type {
+  HoustonLayoutWorkspaceIcon,
+  HoustonLayoutWorkspaceRecord,
+} from "@houston-app/contracts/houston/layoutWorkspaces";
 import * as Effect from "effect/Effect";
 
 import { readCaller, threadNotFound, unavailable } from "../../mcp/threadAccess.ts";
@@ -24,6 +27,7 @@ export const view = (workspace: HoustonLayoutWorkspaceRecord) => ({
   name: workspace.name,
   pinned: workspace.pinnedAt !== null,
   hidden: workspace.hidden,
+  icon: workspace.icon ?? null,
 });
 
 export const summary = (workspace: HoustonLayoutWorkspaceRecord) => ({
@@ -72,19 +76,25 @@ export const update = Effect.fn("HoustonWorkspaceToolkit.update")(function* (inp
   readonly name?: string | undefined;
   readonly hidden?: boolean | undefined;
   readonly pinned?: boolean | undefined;
+  readonly icon?: HoustonLayoutWorkspaceIcon | null | undefined;
 }) {
   yield* access;
-  if (input.name === undefined && input.hidden === undefined && input.pinned === undefined) {
+  if (
+    input.name === undefined &&
+    input.hidden === undefined &&
+    input.pinned === undefined &&
+    input.icon === undefined
+  ) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
-      message: `Pass at least one of name, hidden or pinned to change workspace ${input.workspaceId}.`,
+      message: `Pass at least one of name, hidden, pinned or icon to change workspace ${input.workspaceId}.`,
     });
   }
   const now = yield* nowIso;
   return summary(
     yield* modifyWorkspace("houston.layoutWorkspaces.update", input.workspaceId, (workspace) =>
       Effect.succeed({
-        ...workspace,
+        ...withIcon(workspace, input.icon),
         name: input.name ?? workspace.name,
         hidden: input.hidden ?? workspace.hidden,
         pinnedAt:
@@ -97,6 +107,16 @@ export const update = Effect.fn("HoustonWorkspaceToolkit.update")(function* (inp
     ),
   );
 });
+
+// An omitted icon keeps the stored one; null removes it, so the record drops the key.
+const withIcon = (
+  workspace: HoustonLayoutWorkspaceRecord,
+  icon: HoustonLayoutWorkspaceIcon | null | undefined,
+): HoustonLayoutWorkspaceRecord => {
+  if (icon === undefined) return workspace;
+  const { icon: _previous, ...rest } = workspace;
+  return icon === null ? rest : { ...rest, icon };
+};
 
 export const reorder = Effect.fn("HoustonWorkspaceToolkit.reorder")(function* (input: {
   readonly workspaceIds: ReadonlyArray<string>;

@@ -12,6 +12,12 @@ import {
   assistantCitationNavigation,
 } from "./assistantCitationNavigation";
 
+// Unit tests run in Node, where TanStack Router 1.171 treats the router as a
+// server router and `navigate` becomes a no-op. These tests exercise client
+// navigation, so declare a client router and give it the one window field it
+// reads (`window.origin`) at construction.
+(globalThis as { window?: { origin: string } }).window ??= { origin: "http://localhost" };
+
 const citation: AssistantCitation = {
   version: 1,
   environmentId: EnvironmentId.make("environment-one"),
@@ -30,6 +36,7 @@ function createCitationRouter(initialEntry = "/environment-one/thread-one") {
   return createRouter({
     routeTree: root.addChildren([thread]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
+    isServer: false,
   });
 }
 

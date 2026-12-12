@@ -15,7 +15,7 @@ continue when the window closes, and agents can delegate work to other threads t
 server's orchestration tools.
 
 [Download Houston](https://github.com/theogmiguel/houston/releases) ·
-[Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
+[Documentation](docs/README.md) · [Contributing](#contributing)
 
 ## Why Houston
 
@@ -71,8 +71,6 @@ local state and the orchestration tools; agent status comes from each provider's
 stream. Closing the window removes the client; it does not stop the server or its agent runs.
 Quitting Houston stops the server it started.
 
-The architecture is documented in [`docs/internals/overview.md`](docs/internals/overview.md).
-
 ## Privacy and updates
 
 Houston is local by default, not offline. Agent CLIs, Git and GitHub operations, browser and MCP
@@ -97,8 +95,8 @@ release or the current source.
 
 ## Contributing
 
-Contributions are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening an issue or
-pull request. Feature proposals belong in the
+Contributions are welcome. [`AGENTS.md`](AGENTS.md) holds the rules no check enforces; CI
+enforces the rest. Feature proposals belong in the
 [Ideas discussion](https://github.com/theogmiguel/houston/discussions/categories/ideas).
 
 ## License
