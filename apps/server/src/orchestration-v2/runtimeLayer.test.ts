@@ -1,6 +1,6 @@
 import { SourceControlProviderKind } from "@houston-app/contracts";
 import { PullRequestProviderError } from "@houston-app/source-control-core/server/PullRequestProvider";
-import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@houston-app/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@houston-app/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
