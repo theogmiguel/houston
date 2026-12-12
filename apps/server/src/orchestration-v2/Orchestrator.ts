@@ -11468,6 +11468,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
           }
         }
+        const author = asyncAnswerAuthor(command);
         const answer = {
           type: "message.dispatch" as const,
           commandId: command.commandId,
@@ -11475,9 +11476,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: [],
-          ...asyncAnswerAuthor(command),
+          ...author,
           dispatchMode,
-          startOrigin: "user" as const,
+          // Only the user's answer is a user start; an agent's or a server's is automatic work.
+          startOrigin: startOriginForMessage(author),
         };
         yield* dispatchMessage(answer, events, effects);
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));

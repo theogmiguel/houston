@@ -2744,6 +2744,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             child.childThreadId,
           )).runs.find((run) => run.userMessageId === MessageId.make(`async-answer:${requestId}`));
           assert.isDefined(answerRun?.delegatedTaskId);
+          // Only the user's answer is a user start; an agent's or a server's is automatic work.
+          assert.equal(answerRun?.startOrigin, answeredBy === "user" ? "user" : "automatic");
           const answerMessage = (yield* orchestrator.getThreadProjection(
             child.childThreadId,
           )).messages.find((message) => message.id === answerRun?.userMessageId);
