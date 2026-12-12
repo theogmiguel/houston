@@ -21,7 +21,7 @@ it.effect("allocates compact monotonic UUIDv7 event ids across contexts", () =>
     yield* TestClock.adjust("1 millis");
     const third = yield* ids.allocate.event({ threadId: ThreadId.make("thread:a") });
 
-    assert.match(first, EVENT_UUID_V7);
+    for (const id of [first, second, third]) assert.match(id, EVENT_UUID_V7);
     assert.isTrue(first < second && second < third);
   }).pipe(Effect.provide(IdAllocator.layer)),
 );
