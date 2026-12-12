@@ -10,6 +10,8 @@ const KEPT_ENV = new Set([
   "HOUSTON_TRANSFER_BUDGET_RESULT_PATH",
   // Opt-in: points the HtmlRender tests at a headless browser, which they skip without.
   "HOUSTON_TEST_HEADLESS_SHELL",
+  // Stream-event benchmark size: read once at module load, not a provider credential.
+  "HOUSTON_PERF_EVENTS",
 ]);
 
 if (process.env.HOUSTON_TEST_KEEP_PROVIDER_ENV !== "1") {
