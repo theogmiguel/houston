@@ -279,6 +279,50 @@ describe("server ownership", () => {
         ),
       );
     });
+
+    it.effect("checks ownership asynchronously and treats ENOTDIR as a lost lock", () => {
+      const messages: unknown[] = [];
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel !== "Warn") messages.push(message);
+      });
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "houston-owner-async-" });
+        const statePath = path.join(root, "server-runtime.json");
+        const lockPath = path.join(root, "server-owner.sqlite");
+        yield* ServerOwnership.acquireServerOwnership(statePath);
+        const seen: string[] = [];
+        const original = NodeFS.promises.stat;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            NodeFS.promises.stat = (async (...args: unknown[]) => {
+              if (String(args[0]) === lockPath) {
+                seen.push(lockPath);
+                throw Object.assign(new Error("not a directory"), { code: "ENOTDIR" });
+              }
+              return (original as (...called: unknown[]) => Promise<unknown>)(...args);
+            }) as typeof original;
+          }),
+          () =>
+            Effect.sync(() => {
+              NodeFS.promises.stat = original;
+            }),
+        );
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.yieldNow;
+        assert.deepEqual(seen, [lockPath]);
+        assert.deepEqual(messages, [
+          [
+            `Server ownership lock at ${lockPath} was deleted or replaced. Another server may now share this Houston home. Stop any other server using this home, then restart this server. Do not delete server-owner.sqlite while a server is running.`,
+          ],
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(layerOwnership, Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      );
+    });
   });
 
   it.effect("refuses beside a live pre-lock server and ignores a stale record", () =>
