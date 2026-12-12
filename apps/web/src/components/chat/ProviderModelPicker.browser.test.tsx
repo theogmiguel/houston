@@ -850,6 +850,66 @@ describe("Ultracode in the picker's footer", () => {
   });
 });
 
+it("names each instance's account beside its label in the picker", async () => {
+  const withAccount: ServerProvider = {
+    ...provider,
+    auth: { ...provider.auth, email: "dev@example.com" },
+    account: {
+      id: "opaque-digest",
+      email: "dev@example.com",
+      plan: "Max",
+      organization: "Acme",
+    },
+  };
+  await using _screen = await render(
+    <TooltipProvider delay={0}>
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={CLAUDE}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={deriveProviderInstanceEntries([withAccount])}
+        keybindings={compileResolvedKeybindingsConfig([])}
+        modelOptionsByInstance={new Map([[CLAUDE, withAccount.models]])}
+        isComposerOwned
+        onInstanceModelChange={() => {}}
+      />
+    </TooltipProvider>,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: /Opus 5\.5/ }).click();
+  await expect
+    .element(page.getByRole("button", { name: /Claude · dev@example\.com/ }))
+    .toBeVisible();
+  // The opaque id is for comparison, never for display.
+  expect(document.body.textContent).not.toContain("opaque-digest");
+});
+
+it("states an unknown account for an instance that stores none", async () => {
+  await using _screen = await render(
+    <TooltipProvider delay={0}>
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={CLAUDE}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={entries}
+        keybindings={compileResolvedKeybindingsConfig([])}
+        modelOptionsByInstance={new Map([[CLAUDE, provider.models]])}
+        isComposerOwned
+        onInstanceModelChange={() => {}}
+      />
+    </TooltipProvider>,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: /Opus 5\.5/ }).click();
+  await expect
+    .element(page.getByRole("button", { name: /Claude · Account unknown/ }))
+    .toBeVisible();
+});
+
 it("sizes the options band to its rows", async () => {
   await using _screen = await render(
     <TooltipProvider delay={0}>

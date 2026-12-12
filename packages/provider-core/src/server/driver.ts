@@ -6,12 +6,15 @@ import type {
   AcpRegistryOperationError,
   AcpRegistrySetProviderInput,
   ProviderDriverKind,
+  ProviderInstanceEnvironment,
   ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
   ProviderRuntimeModeLimit,
   ServerProvider,
+  ServerProviderAuth,
   ServerProviderWorkspaceSnapshot,
 } from "@houston-app/contracts";
+import type { ProviderAccountIdentity } from "@houston-app/contracts/houston/providerAccount";
 import type * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -128,6 +131,13 @@ export interface ProviderDriverCreateInput<Config> {
   readonly config: Config;
 }
 
+/** What a driver's account reader may look at: the probe's auth snapshot and the instance's own inputs. */
+export interface ProviderDriverAccountInput<Config> {
+  readonly auth: ServerProviderAuth;
+  readonly config: Config;
+  readonly environment: ProviderInstanceEnvironment;
+}
+
 /** create calls with different instanceId/config must share no mutable state. */
 export interface ProviderDriver<Config, R = never, UsageR = never> {
   readonly driverKind: ProviderDriverKind;
@@ -139,6 +149,13 @@ export interface ProviderDriver<Config, R = never, UsageR = never> {
   readonly create: (
     input: ProviderDriverCreateInput<Config>,
   ) => Effect.Effect<ProviderInstance, ProviderDriverError, R | Scope.Scope>;
+  /**
+   * Houston: the account behind this instance, read from the provider's own local files. It never
+   * performs network I/O, never logs identity material, and maps every failure to undefined.
+   */
+  readonly readAccount?: (
+    input: ProviderDriverAccountInput<Config>,
+  ) => Effect.Effect<ProviderAccountIdentity | undefined, never, R>;
   readonly usage?: ProviderUsageReader<Config, UsageR>;
 }
 

@@ -103,7 +103,7 @@ function toTitleCaseWords(value: string): string {
   return parts.join(" ");
 }
 
-function claudeSubscriptionLabel(subscriptionType: string | undefined): string | undefined {
+export function claudeSubscriptionLabel(subscriptionType: string | undefined): string | undefined {
   const normalized = subscriptionType?.toLowerCase().replace(TITLE_WORD_SEPARATOR, "");
   if (!normalized) return undefined;
 

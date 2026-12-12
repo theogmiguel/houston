@@ -23,6 +23,10 @@
       "types": "./src/houston/providerReadiness.ts",
       "import": "./src/houston/providerReadiness.ts"
     },
+    "./houston/providerAccount": {
+      "types": "./src/houston/providerAccount.ts",
+      "import": "./src/houston/providerAccount.ts"
+    },
     "./houston/reviewState": {
       "types": "./src/houston/reviewState.ts",
       "import": "./src/houston/reviewState.ts"

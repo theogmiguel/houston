@@ -1,0 +1,35 @@
+import * as Schema from "effect/Schema";
+
+import { TrimmedNonEmptyString } from "../baseSchemas.ts";
+
+/**
+ * The account a provider instance is signed into. Houston derives it from the instance's own
+ * local files; `id` is an opaque server-computed digest, never the provider's raw account uuid
+ * or the email, so it is safe to compare and to send to clients.
+ */
+export const ServerProviderAccount = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  email: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(320))),
+  plan: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  organization: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+});
+export type ServerProviderAccount = typeof ServerProviderAccount.Type;
+
+/** What a driver's local reader returns: the account with its id already made opaque. */
+export type ProviderAccountIdentity = ServerProviderAccount;
+
+/**
+ * The account named in one line: its email, then its plan and organization when the provider
+ * records them. Nothing to show is stated, never guessed.
+ */
+export function providerAccountLabel(account: ServerProviderAccount | undefined): string {
+  if (account === undefined) return "Account unknown";
+  const email = account.email?.trim();
+  const details = [account.plan?.trim(), account.organization?.trim()].filter(
+    (value): value is string => value !== undefined && value.length > 0,
+  );
+  if (email !== undefined && email.length > 0) {
+    return details.length === 0 ? email : `${email} · ${details.join(" · ")}`;
+  }
+  return details.length === 0 ? "Account unknown" : details.join(" · ");
+}

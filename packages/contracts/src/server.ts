@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
 import { InferenceServerId } from "./houston/inference.ts";
+import { ServerProviderAccount } from "./houston/providerAccount.ts";
 import { ProviderReadiness } from "./houston/providerReadiness.ts";
 import {
   type EnvironmentMachineKind,
@@ -289,6 +290,8 @@ export const ServerProvider = Schema.Struct({
   installedVersion: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   status: ServerProviderState,
   auth: ServerProviderAuth,
+  // Houston: the account behind this instance, derived from its local files; never cached.
+  account: Schema.optionalKey(ServerProviderAccount),
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),
   availability: Schema.optional(ServerProviderAvailability),

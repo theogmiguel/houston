@@ -133,10 +133,11 @@ const serverConfig: ServerConfig = {
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
 };
 
-const mutableProvider = (
-  serverConfig.providers as unknown as Array<{ models: ServerProvider["models"] }>
-)[0]!;
+// The served config is a snapshot object; tests swap the default provider's fields between runs.
+type MutableProvider = { -readonly [Key in keyof ServerProvider]: ServerProvider[Key] };
+const mutableProvider = (serverConfig.providers as unknown as Array<MutableProvider>)[0]!;
 const defaultProviderModels = [...mutableProvider.models];
+const defaultProviderAuth = mutableProvider.auth;
 
 const project: OrchestrationProjectShell = {
   id: PROJECT_ID,
@@ -991,6 +992,10 @@ export function installFakeEnvironment(
       readonly buckets: ReadonlyArray<UsageBucket>;
       readonly sources?: ReadonlyArray<UsageSource>;
     };
+    /** The default provider's auth snapshot; the fake provider is signed in with no account. */
+    readonly providerAuth?: ServerProvider["auth"];
+    /** The default provider's account; absent means the instance stores no readable account. */
+    readonly providerAccount?: ServerProvider["account"];
   } = {},
 ): Disposable {
   threads = fixtures;
@@ -1007,6 +1012,12 @@ export function installFakeEnvironment(
   usageFixture = options.usage ?? null;
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
+  mutableProvider.auth = options.providerAuth ?? defaultProviderAuth;
+  if (options.providerAccount === undefined) {
+    delete mutableProvider.account;
+  } else {
+    mutableProvider.account = options.providerAccount;
+  }
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);

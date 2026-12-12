@@ -181,10 +181,13 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const isSelected = props.selectedInstanceId === entry.instanceId;
             const isHovered = hoveredInstanceId === entry.instanceId;
             const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
-            const label =
+            // The account rides beside the instance name: two instances of one driver differ by it.
+            const accountLabel = entry.snapshot.account?.email?.trim() ?? "Account unknown";
+            const label = `${
               entry.snapshot.inference === "local"
                 ? `${entry.displayName} · Local`
-                : entry.displayName;
+                : entry.displayName
+            } · ${accountLabel}`;
             const reason =
               unavailableInstanceReason(entry, timestampFormat) ??
               (isContextDisabled ? "Unavailable in this thread" : null);
@@ -247,7 +250,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                       className={MODEL_PICKER_SIDEBAR_NAME_TEXT_CLS}
                       data-model-picker-provider-name="true"
                     >
-                      {entry.displayName}
+                      {label}
                     </span>
                     {reason !== null ? (
                       <small
