@@ -214,19 +214,123 @@ describe("sidebar tree: guides and alignment", () => {
   it("hangs a workspace's cards from a guide line under the chevron's centre", async () => {
     await page.viewport(1440, 900);
     await using screen = await render(
-      tree([{ value: section("w1", [thread("a")]), overrides: { open: true } }]),
+      tree([{ value: section("w1", [thread("a"), thread("b")]), overrides: { open: true } }]),
     );
     const cards = cardsOf(screen.container, "w1")!;
-    expect(getComputedStyle(cards).borderLeftWidth).toBe("1px");
+    const [first, last] = screen.container.querySelectorAll<HTMLElement>("[data-workspace-rail]");
     const chevron = workspaceRow(screen.container, "w1").querySelector<HTMLElement>(
       "[data-workspace-chevron-box]",
     )!;
     const chevronCentre = rect(chevron).left + rect(chevron).width / 2;
     // The 1px line ends on the chevron's centre.
-    expect(rect(cards).left + 1).toBeCloseTo(chevronCentre, 0);
+    expect(rect(first!).left + 1).toBeCloseTo(chevronCentre, 0);
+    expect(rect(first!).left).toBeCloseTo(rect(cards).left, 0);
     const card = screen.container.querySelector<HTMLElement>("[data-thread-key]")!;
     expect(rect(card).left - rect(cards).left).toBeCloseTo(7, 0);
     expect(rect(card).height).toBe(76);
+    // The line starts under the heading and runs unbroken into the next card's branch.
+    expect(rect(first!).top).toBeCloseTo(rect(cards).top, 0);
+    expect(rect(last!).top).toBeLessThanOrEqual(rect(first!).bottom);
+    // Only the last card's branch ends the line.
+    expect(first!.children).toHaveLength(2);
+    expect(last!.children).toHaveLength(1);
+  });
+
+  it("bends each branch into the middle of its card, on the default layout's title line", async () => {
+    await page.viewport(1440, 900);
+    await using screen = await render(
+      tree([{ value: section("w1", [thread("a"), thread("b")]), overrides: { open: true } }]),
+    );
+    for (const title of ["a", "b"]) {
+      const card = screen.container.querySelector<HTMLElement>(`[data-thread-key$="${title}"]`)!;
+      const branch = card.closest<HTMLElement>("[data-workspace-branch]")!;
+      const elbow = branch.querySelector<HTMLElement>("[data-workspace-elbow]")!;
+      const titleText = [...card.querySelectorAll<HTMLElement>("button")].find(
+        (button) => button.textContent === title,
+      )!;
+      const titleMiddle = rect(titleText).top + rect(titleText).height / 2;
+      expect(Math.abs(rect(elbow).bottom - titleMiddle)).toBeLessThanOrEqual(1.5);
+      expect(rect(elbow).bottom).toBeCloseTo(rect(card).top + rect(card).height / 2, 0);
+      expect(rect(elbow).right).toBeCloseTo(rect(card).left, 0);
+    }
+  });
+
+  it("draws a placeholder icon for a Lucide name this build does not have", async () => {
+    await page.viewport(1440, 900);
+    await using screen = await render(
+      tree([
+        {
+          value: section("made-up", [thread("a")], {
+            icon: { kind: "lucide", name: "not-a-real-icon", color: "red" },
+          }),
+        },
+      ]),
+    );
+    await expect
+      .poll(() =>
+        screen.container.querySelector(`[data-workspace-key="made-up"] [data-workspace-icon] svg`),
+      )
+      .not.toBeNull();
+  });
+
+  it("draws a monogram in its color and an emoji with a neutral guide line", async () => {
+    await page.viewport(1440, 900);
+    await using screen = await render(
+      tree([
+        {
+          value: section("mono", [thread("a")], {
+            icon: { kind: "monogram", text: "CD", color: "amber" },
+          }),
+        },
+        { value: section("emoji", [thread("b")], { icon: { kind: "emoji", emoji: "🚀" } }) },
+      ]),
+    );
+    const within = (id: string, selector: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-workspace-key="${id}"] ${selector}`)!;
+    expect(within("mono", "[data-workspace-icon] text").textContent).toBe("CD");
+    expect(within("mono", "[data-workspace-rail]").className).toContain("--workspace-amber");
+    expect(within("emoji", "[data-workspace-icon]").textContent).toBe("🚀");
+    expect(within("emoji", "[data-workspace-rail]").className).toContain("text-sidebar-foreground");
+  });
+
+  it("draws the guide line neutral without an icon and in the icon's color with one", async () => {
+    await page.viewport(1440, 900);
+    await using screen = await render(
+      tree([
+        { value: section("plain", [thread("a")]), overrides: { open: true } },
+        {
+          value: section("colored", [thread("b")], {
+            icon: { kind: "lucide", name: "rocket", color: "violet" },
+          }),
+        },
+      ]),
+    );
+    const railOf = (id: string) =>
+      screen.container.querySelector<HTMLElement>(
+        `[data-workspace-key="${id}"] [data-workspace-rail]`,
+      )!;
+    expect(railOf("plain").className).toContain("text-sidebar-foreground");
+    expect(railOf("plain").className).toContain("opacity-40");
+    expect(railOf("colored").className).toContain("--workspace-violet");
+    expect(railOf("colored").className).toContain("opacity-45");
+    expect(getComputedStyle(railOf("colored")).color).not.toBe(
+      getComputedStyle(railOf("plain")).color,
+    );
+    const icon = screen.container.querySelector(
+      `[data-workspace-key="colored"] [data-workspace-icon] svg`,
+    );
+    await expect
+      .poll(
+        () =>
+          icon ??
+          screen.container.querySelector(
+            `[data-workspace-key="colored"] [data-workspace-icon] svg`,
+          ),
+      )
+      .not.toBeNull();
+    expect(
+      screen.container.querySelector(`[data-workspace-key="plain"] [data-workspace-icon]`),
+    ).toBeNull();
   });
 
   it("keeps a card's right edge on the heading row's, at every rail width", async () => {

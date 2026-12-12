@@ -190,6 +190,7 @@ function seedRows(): Disposable {
       threadId: (thread as { id: string }).id,
       workspaceId,
       parentThreadId: null,
+      railPosition: null,
     })),
     true,
   );

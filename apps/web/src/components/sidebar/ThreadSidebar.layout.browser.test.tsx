@@ -36,7 +36,17 @@ import { TooltipProvider } from "../ui/tooltip";
 import { ThreadSidebar } from "./ThreadSidebar";
 
 const moves = vi.hoisted(() => ({
-  calls: [] as Array<{ thread: { threadId: string }; workspaceId: string }>,
+  calls: [] as Array<{
+    thread: { threadId: string };
+    workspaceId: string;
+    railIndex?: number | null;
+  }>,
+  /** The workspaces whose rows were numbered before a move. */
+  reorders: [] as string[],
+  /** The full row order each reorder stored, as thread ids. */
+  orders: [] as string[][],
+  /** The next server call of this kind is refused, as the server would refuse it. */
+  refuse: null as "reorder" | "move" | null,
   created: 0,
 }));
 
@@ -72,11 +82,22 @@ vi.mock(import("../../layout/threadWorkspaceCommands"), async (original) => ({
     moves.created += 1;
     return { id: "ws-new", name: "Workspace 9" };
   }) as never,
+  reorderWorkspaceThreadsOnServer: (async (input: {
+    workspaceId: string;
+    threads: Array<{ threadId: string }>;
+  }) => {
+    moves.reorders.push(input.workspaceId);
+    moves.orders.push(input.threads.map((thread) => thread.threadId));
+    if (moves.refuse === "reorder") throw new Error("The server refused the new order");
+    return [];
+  }) as never,
   moveThreadToWorkspaceOnServer: (async (input: {
     thread: { threadId: string };
     workspaceId: string;
+    railIndex?: number | null;
   }) => {
     moves.calls.push(input);
+    if (moves.refuse === "move") throw new Error("The server refused the move");
     return {
       membership: { ...input.thread, workspaceId: input.workspaceId, parentThreadId: null },
       previous: { workspaceId: null, paneId: null, index: null },
@@ -274,6 +295,9 @@ function seed(
   localStorage.clear();
   fixtures.threads = threads;
   moves.calls = [];
+  moves.reorders = [];
+  moves.orders = [];
+  moves.refuse = null;
   moves.created = 0;
   openedThreads.refs = [];
   openedThreads.result = null;
@@ -288,6 +312,7 @@ function seed(
         entry.chats.map((threadId) => ({
           environmentId: "env-1",
           threadId,
+          railPosition: null,
           workspaceId: idOfWorkspace(entry.name),
           parentThreadId: null,
         })),
@@ -295,6 +320,7 @@ function seed(
       ...members.map(([threadId, name]) => ({
         environmentId: "env-1",
         threadId,
+        railPosition: null,
         workspaceId: idOfWorkspace(name),
         parentThreadId: null,
       })),
@@ -552,7 +578,11 @@ describe("ThreadSidebar workspaces", () => {
       thread: { threadId: "t1" },
       workspaceId: before.workspaces[1]!.id,
     });
+    // The target's threads had no stored order, so it was numbered before the thread joined it.
+    expect(moves.reorders).toEqual([before.workspaces[1]!.id]);
     expect(useLayoutStore.getState().layout.focusedWorkspaceId).toBe(focusedBefore);
+    // The lifted card has finished settling, so it cannot reach into the next test's rail.
+    await vi.waitFor(() => expect(document.querySelector("[data-thread-drag-lift]")).toBeNull());
   });
 
   it("creates a workspace in place under a default name, opens its name for editing, then opens a draft", async () => {
@@ -820,6 +850,192 @@ describe("ThreadSidebar workspaces", () => {
 
 /** The list's own bottom padding (`pb-10` plus the content's `pb-6`) the zone stops short of. */
 const BLANK_ZONE_BOTTOM_PADDING_PX = 64;
+
+function firePointer(type: string, point: { x: number; y: number }) {
+  window.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      button: 0,
+      clientX: point.x,
+      clientY: point.y,
+    }),
+  );
+}
+
+/** A point in the upper or lower half of a thread's row, measured where it is drawn now. */
+function rowHalf(container: HTMLElement, threadId: string, half: "upper" | "lower") {
+  const rect = container
+    .querySelector<HTMLElement>(`[data-thread-key="env-1:${threadId}"]`)!
+    .getBoundingClientRect();
+  return {
+    x: rect.left + rect.width / 2,
+    y: half === "upper" ? rect.top + 4 : rect.bottom - 4,
+  };
+}
+
+/**
+ * Lifts a row, then drops it where `to` points. The target is measured after the lift, because
+ * the lifted row's own slot closes as soon as the drag starts.
+ */
+async function dragRow(
+  container: HTMLElement,
+  from: { workspaceId: string; threadId: string },
+  to: (container: HTMLElement) => { x: number; y: number },
+) {
+  const source = { ...from, environmentId: "env-1", projectId: "project-1" };
+  await act(() => beginThreadDragAt(source, { x: 900, y: 900 }, 1));
+  const point = to(container);
+  await act(() => firePointer("pointermove", point));
+  await act(() => firePointer("pointerup", point));
+}
+
+/**
+ * What under the rail's workspaces moves or animates right now: a transform, a transition of
+ * position or size, or a running animation. Colour and opacity hover fades are not motion, and
+ * reduced motion leaves them alone, so they are not reported.
+ */
+function animatingIn(container: HTMLElement): string[] {
+  const MOVING_PROPERTY = /transform|translate|top|height|\ball\b/;
+  return [...container.querySelectorAll<HTMLElement>("[data-workspace-key] *")].flatMap(
+    (element) => {
+      const style = getComputedStyle(element);
+      const name = element.dataset.threadKey ?? element.tagName;
+      return [
+        ...(style.transform === "none" ? [] : [`${name} transform=${style.transform}`]),
+        ...(parseFloat(style.transitionDuration) > 0 &&
+        MOVING_PROPERTY.test(style.transitionProperty)
+          ? [`${name} transition=${style.transitionProperty}`]
+          : []),
+        ...(element.getAnimations().length > 0 ? [`${name} animations`] : []),
+      ];
+    },
+  );
+}
+
+describe("ThreadSidebar manual order", () => {
+  const threeRows = () => [liveThread("t1"), liveThread("t2"), liveThread("t3")];
+
+  it("drops a row lower in its own workspace at once, and stores the whole new order", async () => {
+    using _seed = seed([{ name: "Order", chats: ["t1", "t2", "t3"] }], threeRows());
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() => expect(rowsIn(screen.container, "Order")).toEqual(["t1", "t2", "t3"]));
+    const workspaceId = useLayoutStore.getState().layout.workspaces[0]!.id;
+
+    await dragRow(screen.container, { workspaceId, threadId: "t1" }, (c) =>
+      rowHalf(c, "t3", "lower"),
+    );
+
+    expect(rowsIn(screen.container, "Order")).toEqual(["t2", "t3", "t1"]);
+    await vi.waitFor(() => expect(moves.orders).toEqual([["t2", "t3", "t1"]]));
+    expect(moves.calls).toEqual([]);
+  });
+
+  it("drops a row onto another workspace at the slot under the pointer, and shows it there at once", async () => {
+    using _seed = seed(
+      [
+        { name: "From", chats: ["t1", "t2"] },
+        { name: "To", chats: ["t3", "t4"] },
+      ],
+      [liveThread("t1"), liveThread("t2"), liveThread("t3"), liveThread("t4")],
+    );
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() => expect(rowsIn(screen.container, "To")).toEqual(["t3", "t4"]));
+    const [from, to] = useLayoutStore.getState().layout.workspaces;
+
+    await dragRow(screen.container, { workspaceId: from!.id, threadId: "t1" }, (c) =>
+      rowHalf(c, "t4", "upper"),
+    );
+
+    expect(rowsIn(screen.container, "To")).toEqual(["t3", "t1", "t4"]);
+    expect(rowsIn(screen.container, "From")).toEqual(["t2"]);
+    await vi.waitFor(() => expect(moves.calls).toHaveLength(1));
+    expect(moves.calls[0]).toMatchObject({
+      thread: { threadId: "t1" },
+      workspaceId: to!.id,
+      railIndex: 1,
+    });
+  });
+
+  it("puts the rows back and names the refusal when the server refuses a new order", async () => {
+    using _seed = seed([{ name: "Order", chats: ["t1", "t2", "t3"] }], threeRows());
+    const toasts = vi.spyOn(toastManager, "add");
+    moves.refuse = "reorder";
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() => expect(rowsIn(screen.container, "Order")).toEqual(["t1", "t2", "t3"]));
+    const workspaceId = useLayoutStore.getState().layout.workspaces[0]!.id;
+
+    await dragRow(screen.container, { workspaceId, threadId: "t1" }, (c) =>
+      rowHalf(c, "t3", "lower"),
+    );
+
+    await vi.waitFor(() => expect(rowsIn(screen.container, "Order")).toEqual(["t1", "t2", "t3"]));
+    expect(moves.orders).toEqual([["t2", "t3", "t1"]]);
+    expect(toasts).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        title: "Cannot reorder this thread",
+        description: "The server refused the new order",
+      }),
+    );
+  });
+
+  it("puts a thread back in its workspace and names the refusal when the server refuses the move", async () => {
+    using _seed = seed(
+      [
+        { name: "From", chats: ["t1", "t2"] },
+        { name: "To", chats: ["t3", "t4"] },
+      ],
+      [liveThread("t1"), liveThread("t2"), liveThread("t3"), liveThread("t4")],
+    );
+    const toasts = vi.spyOn(toastManager, "add");
+    moves.refuse = "move";
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() => expect(rowsIn(screen.container, "To")).toEqual(["t3", "t4"]));
+    const [from] = useLayoutStore.getState().layout.workspaces;
+
+    await dragRow(screen.container, { workspaceId: from!.id, threadId: "t1" }, (c) =>
+      rowHalf(c, "t4", "upper"),
+    );
+
+    await vi.waitFor(() =>
+      expect(toasts).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Cannot move this thread",
+          description: "The server refused the move",
+        }),
+      ),
+    );
+    expect(rowsIn(screen.container, "From")).toEqual(["t1", "t2"]);
+    expect(rowsIn(screen.container, "To")).toEqual(["t3", "t4"]);
+  });
+
+  it("with animations off, the order changes and no row moves or animates, during the drag or after the drop", async () => {
+    using _seed = seed([{ name: "Order", chats: ["t1", "t2", "t3"] }], threeRows());
+    using _motion = { [Symbol.dispose]: () => configureMotion({ off: false }) };
+    configureMotion({ off: true });
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() => expect(rowsIn(screen.container, "Order")).toEqual(["t1", "t2", "t3"]));
+    const workspaceId = useLayoutStore.getState().layout.workspaces[0]!.id;
+
+    await act(() =>
+      beginThreadDragAt(
+        { workspaceId, threadId: "t1", environmentId: "env-1", projectId: "project-1" },
+        { x: 900, y: 900 },
+        1,
+      ),
+    );
+    await act(() => firePointer("pointermove", rowHalf(screen.container, "t3", "lower")));
+    expect(animatingIn(screen.container)).toEqual([]);
+
+    await act(() => firePointer("pointerup", rowHalf(screen.container, "t3", "lower")));
+    expect(rowsIn(screen.container, "Order")).toEqual(["t2", "t3", "t1"]);
+    expect(document.querySelector("[data-thread-drag-lift]")).toBeNull();
+    expect(animatingIn(screen.container)).toEqual([]);
+  });
+});
 
 describe("ThreadSidebar move to workspace", () => {
   const inList = () =>

@@ -79,7 +79,10 @@ function membershipsOf(
   layout: LayoutState,
   extra: Readonly<Record<string, string>> = {},
 ): ThreadMembershipState {
-  const byThread = new Map<string, { workspaceId: string; parentThreadId: string | null }>();
+  const byThread = new Map<
+    string,
+    { workspaceId: string; parentThreadId: string | null; railPosition: number | null }
+  >();
   for (const workspace of layout.workspaces) {
     for (const column of workspace.columns) {
       for (const pane of column.panes) {
@@ -89,6 +92,7 @@ function membershipsOf(
           byThread.set(membershipKeyOf(ref.environmentId, ref.threadId), {
             workspaceId: workspace.id,
             parentThreadId: null,
+            railPosition: null,
           });
         }
       }
@@ -99,6 +103,7 @@ function membershipsOf(
     byThread.set(membershipKeyOf(environmentId, threadId), {
       workspaceId: workspace?.id ?? name,
       parentThreadId: null,
+      railPosition: null,
     });
   }
   return { loaded: true, byThread, occupied: new Set() };
@@ -407,6 +412,57 @@ describe("buildSidebarWorkspaceSections", () => {
     expect(
       ids(build({ ...base, threadSort: "updated_at", layout, threads }).sections[0]!.threads),
     ).toEqual(["pinned", "new", "old"]);
+  });
+
+  describe("manual rail order", () => {
+    const threads = [thread("a"), thread("b"), thread("c"), thread("d")].map((row, index) => ({
+      ...row,
+      updatedAt: `2026-01-0${index + 1}T00:00:00.000Z`,
+    })) as EnvironmentThreadShell[];
+    const layout = layoutOf([["W", ["a", "b", "c", "d"]]]);
+    const withPositions = (positions: Readonly<Record<string, number>>): ThreadMembershipState => {
+      const placed = membershipsOf(layout);
+      const byThread = new Map(placed.byThread);
+      for (const [id, railPosition] of Object.entries(positions)) {
+        const key = membershipKeyOf(environmentId, id);
+        byThread.set(key, { ...byThread.get(key)!, railPosition });
+      }
+      return { ...placed, byThread };
+    };
+
+    it("sorts the grid order by rail position and puts unplaced rows last in their own order", () => {
+      const memberships = withPositions({ d: 0, b: 1 });
+      expect(ids(build({ ...base, layout, threads, memberships }).sections[0]!.threads)).toEqual([
+        "d",
+        "b",
+        "a",
+        "c",
+      ]);
+    });
+
+    it("keeps pinned threads first", () => {
+      const pinned = threads.map((row) =>
+        row.id === "c" ? ({ ...row, pinnedAt: NOW } as EnvironmentThreadShell) : row,
+      );
+      const memberships = withPositions({ d: 0, b: 1, a: 2, c: 3 });
+      expect(
+        ids(build({ ...base, layout, threads: pinned, memberships }).sections[0]!.threads),
+      ).toEqual(["c", "d", "b", "a"]);
+    });
+
+    it("leaves the time orders alone", () => {
+      const memberships = withPositions({ d: 0, b: 1, a: 2, c: 3 });
+      for (const threadSort of ["updated_at", "created_at"] as const) {
+        expect(
+          ids(build({ ...base, threadSort, layout, threads, memberships }).sections[0]!.threads),
+        ).toEqual(
+          ids(
+            build({ ...base, threadSort, layout, threads, memberships: membershipsOf(layout) })
+              .sections[0]!.threads,
+          ),
+        );
+      }
+    });
   });
 
   describe("search", () => {

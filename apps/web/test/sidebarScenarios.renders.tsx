@@ -144,6 +144,7 @@ function seedLayout() {
         threadId: thread.id,
         workspaceId: `rail-w${Math.floor(index / ROWS_PER_WORKSPACE)}`,
         parentThreadId: null,
+        railPosition: null,
       };
     }),
     true,

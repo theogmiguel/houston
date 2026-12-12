@@ -257,7 +257,7 @@ it("offers a new thread in a workspace that has none", async () => {
     const empty = document.querySelector<HTMLElement>("[data-workspace-empty]")!;
     expect(empty.textContent).toContain("No threads yet");
     expect(
-      Math.round(rectOf(empty.querySelector("span")!).left),
+      Math.round(rectOf(empty.querySelector("[data-workspace-empty-label]")!).left),
       "empty line gutter",
     ).toBeGreaterThanOrEqual(16);
     const action = empty.querySelector<HTMLElement>("button")!;

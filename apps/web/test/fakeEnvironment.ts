@@ -957,6 +957,7 @@ export function fakeThreadMemberships(
       threadId: thread.id,
       workspaceId,
       parentThreadId: thread.subagentOf ?? null,
+      railPosition: null,
     }));
 }
 

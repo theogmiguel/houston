@@ -253,6 +253,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.houstonLayoutWorkspacesSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonLayoutWorkspacesPut]: AuthOrchestrationOperateScope,
   [WS_METHODS.houstonLayoutWorkspacesReorder]: AuthOrchestrationOperateScope,
+  [WS_METHODS.houstonLayoutWorkspacesReorderThreads]: AuthOrchestrationOperateScope,
   [WS_METHODS.houstonLayoutWorkspacesDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.houstonLayoutWorkspacesAssignThread]: AuthOrchestrationOperateScope,
   [WS_METHODS.houstonLayoutWorkspacesMoveThread]: AuthOrchestrationOperateScope,

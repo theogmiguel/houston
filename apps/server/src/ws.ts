@@ -3686,6 +3686,8 @@ export const layerWsRpc = (
         [WS_METHODS.houstonLayoutWorkspacesPut]: (input) => houstonLayoutWorkspaces.put(input),
         [WS_METHODS.houstonLayoutWorkspacesReorder]: (input) =>
           houstonLayoutWorkspaces.reorder(input),
+        [WS_METHODS.houstonLayoutWorkspacesReorderThreads]: (input) =>
+          houstonLayoutWorkspaces.reorderThreads(input),
         [WS_METHODS.houstonLayoutWorkspacesDelete]: (input) =>
           houstonLayoutWorkspaces.delete(input),
         [WS_METHODS.houstonLayoutWorkspacesSubscribe]: () => houstonLayoutWorkspaces.subscribe,

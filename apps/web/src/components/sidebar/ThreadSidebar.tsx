@@ -26,7 +26,10 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { openAddProjectDialog } from "../AddProjectDialog";
 import { requestCustomSnooze } from "../CustomSnoozeDialog";
 import { isDesktopHost } from "../../env";
-import { DEFAULT_SIDEBAR_GRID_THREAD_SORT_ORDER } from "@houston-app/contracts/settings";
+import {
+  DEFAULT_SIDEBAR_GRID_THREAD_SORT_ORDER,
+  type SidebarGridThreadSortOrder,
+} from "@houston-app/contracts/settings";
 import {
   selectFocusedLayoutGhostId,
   selectFocusedTab,
@@ -34,10 +37,16 @@ import {
 } from "../../layout/layoutModel";
 import { chatTargetThreadRef } from "../../layout/layoutThreadRef";
 import { runInNewLayoutTab, useLayoutStore } from "../../layout/layoutStore";
-import { useThreadMembershipStore } from "../../layout/threadMembership";
+import {
+  applyOptimisticMemberships,
+  threadRefOfMembershipKey as threadRefOfKey,
+  useThreadMembershipStore,
+  type ThreadMembershipEntry,
+} from "../../layout/threadMembership";
 import {
   deleteLayoutWorkspaceAction,
   hideLayoutWorkspaceAction,
+  setLayoutWorkspaceIconAction,
   pinLayoutWorkspaceAction,
   renameLayoutWorkspaceAction,
   reorderLayoutWorkspaceAction,
@@ -52,10 +61,12 @@ import {
 import { useLayoutTabLabel } from "../../layout/useLayoutTabLabel";
 import { nextRailTargetIndex } from "../../threads/rail";
 import {
-  dragSourceWorkspaceId,
   isTabDragSource,
   useThreadDragSource,
+  type ThreadDragPoint,
   type ThreadDragSource,
+  type ThreadDropTarget,
+  useThreadDragState,
   useThreadDropTarget,
   useThreadDropZone,
   type WorkspaceDragSource,
@@ -108,9 +119,23 @@ import { hiddenWorkspaceIdFromAction, workspaceHeadingMenuItems } from "./worksp
 import {
   buildSidebarWorkspaceSections,
   createSidebarRowOrderMemory,
+  slotUnderSort,
   type SidebarWorkspaceSection,
 } from "./sidebarWorkspaceSections";
-import { moveThreadToWorkspaceWithFeedback } from "./workspaceMoveFeedback";
+import { dragSourceThreadKey, resolveRailTarget } from "./railTarget";
+import {
+  RAIL_ROW_ATTRIBUTE,
+  RAIL_ROW_PINNED_ATTRIBUTE,
+  planRailDrop,
+  railItemsWithGap,
+} from "../../threads/railDrop";
+import { isLifted, liftedCardHeight } from "../../threads/dragLift";
+import { useListFlip } from "../../motion/listFlip";
+import {
+  moveThreadToWorkspaceWithFeedback,
+  reorderThreadsWithFeedback,
+  type RailPlacement,
+} from "./workspaceMoveFeedback";
 import { planForeignThreadAssignments } from "./foreignThreadMembership";
 import { assignThreadWorkspace } from "../../layout/threadWorkspaceCommands";
 import { layoutEnvironmentId } from "../../layout/layoutSyncRuntime";
@@ -123,6 +148,7 @@ import { useNeedsYouAnswer } from "./needsYouAnswer";
 import type { NeedsYouEntry } from "./needsYouSection";
 import { buildNeedsYouEntries, isNeedsYouThread } from "./needsYouSection";
 import {
+  WORKSPACE_GAP_ATTRIBUTE,
   WORKSPACE_REORDER_ATTRIBUTE,
   useWorkspaceReorderDrag,
   type WorkspaceReorderDrag,
@@ -172,6 +198,8 @@ import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
 import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
+import { WorkspaceBranch, WorkspaceIconGlyph } from "../ui/workspace-icon";
+import { requestWorkspaceIcon } from "./workspaceIconRequest";
 import type { ThreadActionMenuWorkspaceInput } from "../../hooks/useThreadActionMenu";
 import {
   SIDEBAR_EMPTY_ACTION_CLS,
@@ -186,10 +214,12 @@ import {
   SIDEBAR_GROUP_HEADING_CLS,
   SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS,
   SIDEBAR_GROUP_RENAME_MESSAGE_CLS,
-  SIDEBAR_GROUP_HEADING_DROP_CLS,
-  SIDEBAR_GROUP_SECTION_DROP_CLS,
+  SIDEBAR_GROUP_CLOSED_CLS,
+  SIDEBAR_GROUP_GAP_CLS,
   SIDEBAR_GROUP_HEADING_ROW_CLS,
   SIDEBAR_GROUP_LABEL_BUTTON_CLS,
+  SIDEBAR_EMPTY_DROP_CLS,
+  SIDEBAR_EMPTY_DROP_TARGET_CLS,
   SIDEBAR_NEEDS_YOU_DOT_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_CLS,
   SIDEBAR_NEEDS_YOU_HEADING_GLYPH_CLS,
@@ -436,6 +466,8 @@ export function ThreadSidebar({
   const threadById = new Map<string, EnvironmentThreadShell>(
     threads.map((thread) => [thread.id, thread] as const),
   );
+  const threadOf = useStableCallback((threadId: string) => threadById.get(threadId));
+  const railOrder: RailOrder = { sort: threadSort, threadOf };
 
   // The thread behind the focused tab: its chat, or the thread a surface tab belongs to.
   const focusedContent = selectFocusedTab(layout)?.content;
@@ -835,15 +867,87 @@ export function ThreadSidebar({
     return action !== null;
   };
 
+  // Shows the thread in its new workspace at once, at the slot the drop chose, and returns what
+  // the move needs to store that slot. Under a time sort the sort places the row, so there is no
+  // slot to store.
+  const placeArrivingThread = (
+    key: string,
+    workspaceId: string,
+    index: number,
+  ): RailPlacement | undefined => {
+    const arriving = memberships.byThread.get(key);
+    const entryIn = (railPosition: number | null): ThreadMembershipEntry => ({
+      parentThreadId: arriving?.parentThreadId ?? null,
+      workspaceId,
+      railPosition,
+    });
+    if (threadSort !== "grid") {
+      return {
+        prepare: null,
+        railIndex: null,
+        rollback: applyOptimisticMemberships([{ key, entry: entryIn(null) }]),
+      };
+    }
+    const plan = planRailDrop({
+      sourceKey: key,
+      sameWorkspace: false,
+      index,
+      ...railContextOf(workspaceId),
+    });
+    if (plan === null) return undefined;
+    return {
+      prepare: plan.prepare === null ? null : plan.prepare.map(threadRefOfKey),
+      railIndex: plan.railIndex,
+      rollback: applyOptimisticMemberships(optimisticOrder(workspaceId, plan.order)),
+    };
+  };
+  // The workspace's top-level threads and the rows its rail draws, for planning a drop.
+  const railContextOf = (workspaceId: string) => ({
+    members: [...memberships.byThread]
+      .filter(([, entry]) => entry.workspaceId === workspaceId && entry.parentThreadId === null)
+      .map(([memberKey, entry]) => ({ key: memberKey, railPosition: entry.railPosition })),
+    previousShown: (
+      sections.find((candidate) => candidate.workspaceId === workspaceId)?.threads ?? []
+    ).map(threadKeyOf),
+  });
+  const optimisticOrder = (workspaceId: string, order: ReadonlyArray<string>) =>
+    order.map((memberKey, railPosition) => ({
+      key: memberKey,
+      entry: {
+        parentThreadId: memberships.byThread.get(memberKey)?.parentThreadId ?? null,
+        workspaceId,
+        railPosition,
+      },
+    }));
+  // A drop on the thread's own workspace under the grid sort stores the new row order.
+  const reorderInWorkspace = (key: string, workspaceId: string, index: number) => {
+    const plan = planRailDrop({
+      sourceKey: key,
+      sameWorkspace: true,
+      index,
+      ...railContextOf(workspaceId),
+    });
+    if (plan === null) return;
+    void reorderThreadsWithFeedback({
+      workspaceId,
+      order: plan.order.map(threadRefOfKey),
+      rollback: applyOptimisticMemberships(optimisticOrder(workspaceId, plan.order)),
+    });
+  };
   // The server moves the thread, its children and their tabs in one step but does not move the
   // user; the toast offers the workspace and the way back.
   const moveThreadToWorkspace = useStableCallback(
     (
       thread: { environmentId: string; id: string; title: string | null },
       target: string | "new-workspace",
+      placement?: { readonly index: number },
     ) => {
       const current = memberships.byThread.get(threadKeyOf(thread))?.workspaceId;
       if (target === current) return;
+      const rail =
+        placement === undefined || target === "new-workspace"
+          ? undefined
+          : placeArrivingThread(threadKeyOf(thread), target, placement.index);
       void moveThreadToWorkspaceWithFeedback({
         thread: { environmentId: thread.environmentId, threadId: thread.id },
         threadTitle: thread.title,
@@ -853,31 +957,45 @@ export function ThreadSidebar({
             : { workspaceId: target, name: workspaceNames.get(target) ?? "" },
         nameOf: (workspaceId) => workspaceNames.get(workspaceId) ?? "",
         onOpenTarget: (workspaceId) => useLayoutStore.getState().focusWorkspace(workspaceId),
+        ...(rail === undefined ? {} : { rail }),
       });
     },
   );
   // A drop calls the move the thread menu calls; a tab without a server thread moves as a tab.
-  const dropOnWorkspace = useStableCallback((source: DraggedThread, targetWorkspaceId: string) => {
-    if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
-    const operation = resolveWorkspaceDrop(source, targetWorkspaceId);
-    if (operation.kind === "move-thread") {
-      const shell = threadById.get(operation.thread.threadId);
-      moveThreadToWorkspace(
-        shell ?? {
-          environmentId: operation.thread.environmentId,
-          id: operation.thread.threadId,
-          title: operation.title,
-        },
-        operation.target,
-      );
-    } else if (operation.kind === "move-tab") {
-      try {
-        moveTabToWorkspaceDrop(operation.tabId, operation.target);
-      } catch (error) {
-        explain("Cannot move this tab", error instanceof Error ? error.message : String(error));
+  const dropOnWorkspace = useStableCallback(
+    (source: DraggedThread, targetWorkspaceId: string, placement?: { readonly index: number }) => {
+      if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
+      const sourceKey = dragSourceThreadKey(source);
+      if (
+        placement !== undefined &&
+        sourceKey !== null &&
+        threadSort === "grid" &&
+        memberships.byThread.get(sourceKey)?.workspaceId === targetWorkspaceId
+      ) {
+        reorderInWorkspace(sourceKey, targetWorkspaceId, placement.index);
+        return;
       }
-    }
-  });
+      const operation = resolveWorkspaceDrop(source, targetWorkspaceId);
+      if (operation.kind === "move-thread") {
+        const shell = threadById.get(operation.thread.threadId);
+        moveThreadToWorkspace(
+          shell ?? {
+            environmentId: operation.thread.environmentId,
+            id: operation.thread.threadId,
+            title: operation.title,
+          },
+          operation.target,
+          placement,
+        );
+      } else if (operation.kind === "move-tab") {
+        try {
+          moveTabToWorkspaceDrop(operation.tabId, operation.target);
+        } catch (error) {
+          explain("Cannot move this tab", error instanceof Error ? error.message : String(error));
+        }
+      }
+    },
+  );
   // Every row's move menu lists `everything.sections`, so a workspace added, renamed or deleted
   // elsewhere changes the menu of every group, not just the one that changed. The groups compare
   // this signature to notice that without repainting on an unchanged list (see
@@ -993,6 +1111,17 @@ export function ThreadSidebar({
     reorderLayoutWorkspaceAction(draggedId, targetId, side),
   );
 
+  // While a workspace heading is lifted, a gap opens before or after the group the pointer is on.
+  const sectionsRef = useRef<HTMLDivElement | null>(null);
+  useListFlip(sectionsRef, "data-workspace-key");
+  const groupsWithGap = sections.flatMap((section, index) => {
+    const entry = { section, index };
+    if (reorder.drag === null || reorder.drag.targetKey !== section.workspaceId || !isLifted()) {
+      return [entry];
+    }
+    return reorder.drag.side === "before" ? ["gap" as const, entry] : [entry, "gap" as const];
+  });
+
   const startCreatingWorkspace = () => {
     const refusal = startNewWorkspaceAction();
     if (refusal !== null) explain(t("Cannot create a workspace"), refusal);
@@ -1033,6 +1162,7 @@ export function ThreadSidebar({
       workspaceMoveFor={workspaceMoveFor}
       handleNewThread={handleNewThread}
       onDeleteWorkspace={(target) => void deleteWorkspaceAndThreads(target)}
+      railOrder={railOrder}
     />
   );
 
@@ -1197,8 +1327,20 @@ export function ThreadSidebar({
                       ) : null
                     }
                   />
-                  <div className="flex flex-col gap-px">
-                    {sections.map(renderGroup)}
+                  <div ref={sectionsRef} className="flex flex-col gap-px">
+                    {groupsWithGap.map((item) =>
+                      item === "gap" ? (
+                        <div
+                          key="workspace-gap"
+                          aria-hidden
+                          {...{ [WORKSPACE_GAP_ATTRIBUTE]: "" }}
+                          className={SIDEBAR_GROUP_GAP_CLS}
+                          style={{ height: liftedCardHeight() ?? WORKSPACE_GAP_DEFAULT_PX }}
+                        />
+                      ) : (
+                        renderGroup(item.section, item.index)
+                      ),
+                    )}
                     {searching ? <SidebarContentResults results={contentResults} /> : null}
                     {searching &&
                     sections.length === 0 &&
@@ -1747,7 +1889,12 @@ interface SidebarWorkspaceGroupProps {
     preset: Pick<SnoozePreset, "snoozedUntil">,
   ) => void;
   onPickHoldTime: () => Promise<Pick<SnoozePreset, "snoozedUntil"> | null>;
-  onDropOnWorkspace: (source: DraggedThread, targetWorkspaceId: string) => void;
+  /** `placement` names the slot among the target's rows when the drop chose one. */
+  onDropOnWorkspace: (
+    source: DraggedThread,
+    targetWorkspaceId: string,
+    placement?: { readonly index: number },
+  ) => void;
   onCreateWorkspace: () => void;
   /** Opens a ready draft thread in this workspace. */
   onCreateThread: (workspaceId: string) => void;
@@ -1757,7 +1904,23 @@ interface SidebarWorkspaceGroupProps {
   handleNewThread?: NewThreadHandler | undefined;
   /** Deletes the workspace and its threads after asking; absent, the menu item does nothing. */
   onDeleteWorkspace?: ((section: SidebarWorkspaceSection) => void) | undefined;
+  /**
+   * The sort the rows follow and how to find a thread by id; absent, rows are not reordered by
+   * hand and a drop lands where the workspace puts it.
+   */
+  railOrder?: RailOrder | undefined;
 }
+
+export interface RailOrder {
+  readonly sort: SidebarGridThreadSortOrder;
+  readonly threadOf: (threadId: string) => EnvironmentThreadShell | undefined;
+}
+
+/** The height of the gap a drag opens when the dragged card's own height is unknown, a typical two-line card. */
+const RAIL_GAP_DEFAULT_PX = 52;
+
+/** The height of the gap a workspace drag opens when the lifted heading's own height is unknown: a 24px heading row. */
+const WORKSPACE_GAP_DEFAULT_PX = 24;
 
 /** One layout workspace: its heading, then the threads whose chat tab it holds. */
 function SidebarWorkspaceGroupRow({
@@ -1790,6 +1953,7 @@ function SidebarWorkspaceGroupRow({
   workspaceMoveFor,
   handleNewThread,
   onDeleteWorkspace,
+  railOrder,
   naming = false,
 }: SidebarWorkspaceGroupProps) {
   const t = useT();
@@ -1798,26 +1962,57 @@ function SidebarWorkspaceGroupRow({
   const renaming = renamingByUser || naming;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const newThreadShortcut = shortcutLabelForCommand(keybindings, "chat.new");
-  const dropTarget = useThreadDropTarget();
+  const dragState = useThreadDragState();
+  const dropTarget = dragState?.target ?? null;
   const isDropTarget = dropTarget?.kind === "workspace" && dropTarget.workspaceId === workspaceId;
   const headingHovered = isDropTarget && dropTarget.heading === true;
   const sectionRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLDivElement | null>(null);
-  // A workspace takes a drop from anywhere in its section, collapsed or not, unless the dragged
-  // thing already sits in it: that drop would change nothing, so it is no target at all.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  // A workspace takes a drop from anywhere in its section, collapsed or not. Under the grid sort
+  // that includes its own threads, which the drop reorders; otherwise a drop on the workspace the
+  // dragged thing already sits in would change nothing, so it is no target at all.
+  const resolveDropTarget = useStableCallback(
+    (point: ThreadDragPoint, source: WorkspaceDragSource, heading?: boolean) => {
+      const key = dragSourceThreadKey(source);
+      const sourceThread =
+        railOrder === undefined || key === null
+          ? undefined
+          : railOrder.threadOf(isTabDragSource(source) ? source.thread!.threadId : source.threadId);
+      return resolveRailTarget({
+        workspaceId,
+        point,
+        source,
+        list: collapsed ? null : listRef.current,
+        rowKeys: threads.map((thread) =>
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        ),
+        reorderable: railOrder?.sort === "grid",
+        heading: heading === true,
+        sourcePinned: (sourceThread?.pinnedAt ?? null) !== null,
+        slotUnderSort: () =>
+          railOrder === undefined || sourceThread === undefined
+            ? undefined
+            : slotUnderSort(threads, sourceThread, railOrder.sort, () => null),
+      });
+    },
+  );
+  const dropOnThisWorkspace = useStableCallback(
+    (source: WorkspaceDragSource, target: ThreadDropTarget) => {
+      const index = target.kind === "workspace" ? target.index : undefined;
+      if (index === undefined) onDropOnWorkspace(source, workspaceId);
+      else onDropOnWorkspace(source, workspaceId, { index });
+    },
+  );
   useThreadDropZone(
     sectionRef,
-    (_point, source) =>
-      dragSourceWorkspaceId(source) === workspaceId ? null : { kind: "workspace", workspaceId },
-    (source) => onDropOnWorkspace(source, workspaceId),
+    (point, source) => resolveDropTarget(point, source),
+    dropOnThisWorkspace,
   );
   useThreadDropZone(
     headerRef,
-    (_point, source) =>
-      dragSourceWorkspaceId(source) === workspaceId
-        ? null
-        : { kind: "workspace", workspaceId, heading: true },
-    (source) => onDropOnWorkspace(source, workspaceId),
+    (point, source) => resolveDropTarget(point, source, true),
+    dropOnThisWorkspace,
   );
   // Resting on a heading shows that workspace, so the drop can name one of its panes.
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- a timer that lasts as long as the hover
@@ -1829,8 +2024,8 @@ function SidebarWorkspaceGroupRow({
     );
     return () => window.clearTimeout(timer);
   }, [headingHovered, open, workspaceId]);
-  const reorderHighlight =
-    !renaming && reorder.drag !== null && reorder.drag.targetKey === workspaceId;
+  // The group whose heading is lifted closes up; the gap it left is drawn by the rail.
+  const groupClosed = reorder.drag?.draggedKey === workspaceId && isLifted();
   const reorderTarget =
     reorder.drag !== null && reorder.drag.targetKey === workspaceId ? reorder.drag.side : null;
   const revealedThread = collapsed
@@ -1840,6 +2035,23 @@ function SidebarWorkspaceGroupRow({
       )
     : undefined;
   const shownThreads = revealedThread === undefined ? (collapsed ? [] : threads) : [revealedThread];
+  // The thread being dragged leaves its slot while its card is lifted, and the workspace the drop
+  // would land in opens a gap where the thread will go.
+  const draggedKey = dragState === null ? null : dragSourceThreadKey(dragState.source);
+  const liftedKey = draggedKey !== null && isLifted() ? draggedKey : null;
+  const gapIndex =
+    !collapsed && dropTarget?.kind === "workspace" && isDropTarget
+      ? (dropTarget.index ?? null)
+      : null;
+  const railItems = railItemsWithGap(
+    shownThreads.map((thread) => ({
+      thread,
+      key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+    })),
+    draggedKey,
+    gapIndex,
+  );
+  useListFlip(listRef, RAIL_ROW_ATTRIBUTE);
   const readyThreads = threads.filter(
     (thread) => resolveThreadRowState(thread, nowIso) === "ready",
   );
@@ -1915,6 +2127,11 @@ function SidebarWorkspaceGroupRow({
       case "rename":
         startRenaming();
         return;
+      case "icon": {
+        const choice = await requestWorkspaceIcon(section.icon ?? null, workspaceName);
+        if (choice !== null) setLayoutWorkspaceIconAction(workspaceId, choice.icon);
+        return;
+      }
       case "toggle-pin":
         pinLayoutWorkspaceAction(workspaceId, !section.pinned);
         return;
@@ -1949,7 +2166,7 @@ function SidebarWorkspaceGroupRow({
   return (
     <div
       ref={sectionRef}
-      className={cn("mt-0.5 flex flex-col", isDropTarget && SIDEBAR_GROUP_SECTION_DROP_CLS)}
+      className={cn("mt-0.5 flex flex-col", groupClosed && SIDEBAR_GROUP_CLOSED_CLS)}
       data-workspace-key={workspaceId}
       data-drop-over={isDropTarget || undefined}
       {...{ [WORKSPACE_REORDER_ATTRIBUTE]: "" }}
@@ -1962,7 +2179,6 @@ function SidebarWorkspaceGroupRow({
         className={cn(
           SIDEBAR_GROUP_HEADING_ROW_CLS,
           renaming && SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS,
-          reorderHighlight && SIDEBAR_GROUP_HEADING_DROP_CLS,
         )}
         onPointerDown={(event) => {
           if (renaming) return;
@@ -2055,6 +2271,11 @@ function SidebarWorkspaceGroupRow({
                   />
                 }
               >
+                {section.icon ? (
+                  <span data-workspace-icon="" className="inline-grid shrink-0 place-items-center">
+                    <WorkspaceIconGlyph icon={section.icon} className="size-3.5" />
+                  </span>
+                ) : null}
                 <span data-workspace-name="" className={sidebarGroupNameCls(open)}>
                   <HighlightedText text={workspaceName} query={query} />
                 </span>
@@ -2128,52 +2349,100 @@ function SidebarWorkspaceGroupRow({
           </span>
         )}
       </div>
-      <AnimatedHeight>
-        {threads.length === 0 && section.empty && !collapsed ? (
+      <AnimatedHeight layoutOnly>
+        {threads.length === 0 && section.empty && !collapsed && gapIndex === null ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
-            <div className="flex items-center gap-2 px-2 text-xs text-secondary-label">
-              <span className="min-w-0 flex-1 truncate">{t("No threads yet")}</span>
-              <button type="button" onClick={createThread} className={SIDEBAR_EMPTY_ACTION_CLS}>
-                New thread
-              </button>
-            </div>
+            <WorkspaceBranch last onScreen={open} icon={section.icon}>
+              <div
+                className={cn(
+                  "flex items-center gap-2 px-2 text-xs text-secondary-label",
+                  dragState !== null && SIDEBAR_EMPTY_DROP_CLS,
+                  isDropTarget && SIDEBAR_EMPTY_DROP_TARGET_CLS,
+                )}
+              >
+                <span data-workspace-empty-label="" className="min-w-0 flex-1 truncate">
+                  {t("No threads yet")}
+                </span>
+                <button type="button" onClick={createThread} className={SIDEBAR_EMPTY_ACTION_CLS}>
+                  New thread
+                </button>
+              </div>
+            </WorkspaceBranch>
           </div>
-        ) : shownThreads.length === 0 ? null : (
-          <div data-workspace-guide="" className={SIDEBAR_GROUP_THREADS_CLS}>
-            {shownThreads.map((thread) => {
-              const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+        ) : shownThreads.length === 0 && gapIndex === null ? null : (
+          <div data-workspace-guide="" ref={listRef} className={SIDEBAR_GROUP_THREADS_CLS}>
+            {railItems.map((item, index) => {
+              const last = index === railItems.length - 1;
+              if (item === "gap") {
+                // The slot is empty space the rows slide apart to make. Only an empty workspace
+                // has nothing to slide, so its slot gets an outline to show where the thread lands.
+                const emptyWorkspace = shownThreads.length === 0;
+                return (
+                  <WorkspaceBranch
+                    key="rail-gap"
+                    last={last}
+                    onScreen={open}
+                    icon={section.icon}
+                    data-rail-gap=""
+                  >
+                    <div
+                      aria-hidden
+                      className={
+                        emptyWorkspace
+                          ? cn(SIDEBAR_EMPTY_DROP_CLS, SIDEBAR_EMPTY_DROP_TARGET_CLS)
+                          : ""
+                      }
+                      style={{ height: liftedCardHeight() ?? RAIL_GAP_DEFAULT_PX }}
+                    />
+                  </WorkspaceBranch>
+                );
+              }
+              const { thread, key } = item;
               return (
-                <ThreadCard
+                <WorkspaceBranch
                   key={thread.id}
-                  workspaceId={workspaceId}
-                  thread={thread}
-                  query={query}
-                  providerEntries={
-                    providerEntriesByEnvironment.get(thread.environmentId) ?? EMPTY_PROVIDER_ENTRIES
-                  }
-                  nowIso={nowIso}
-                  focused={open && focusedThreadKey === key}
-                  selected={selection.selectedThreadKeys.has(key)}
-                  dragging={dragging?.threadId === thread.id}
-                  runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
-                  projectTitle={projectTitleOf(thread)}
-                  timeLabel={
-                    thread.settledOverride === "settled"
-                      ? closedAgeLabel(thread, Date.parse(nowIso))
-                      : null
-                  }
-                  treeParent={workspaceRowId(workspaceId)}
-                  onOpen={() => onOpenThread(thread)}
-                  onSelect={(input) => onSelectThread(thread, input)}
-                  onClose={() => onCloseThread(thread)}
-                  onHold={(preset) => onHoldThread(thread, preset)}
-                  onPickHoldTime={onPickHoldTime}
-                  onRename={(title) => onRenameThread(thread, title)}
-                  onSetAutoClose={(enabled) => onSetAutoClose(thread, enabled)}
-                  onDropOnThread={(source) => onDropOnWorkspace(source, workspaceId)}
-                  workspaceMove={workspaceMoveFor(thread)}
-                  handleNewThread={handleNewThread}
-                />
+                  last={last}
+                  onScreen={open}
+                  icon={section.icon}
+                  closed={key === liftedKey}
+                  {...{ [RAIL_ROW_ATTRIBUTE]: key }}
+                  {...((thread.pinnedAt ?? null) === null
+                    ? {}
+                    : { [RAIL_ROW_PINNED_ATTRIBUTE]: "" })}
+                >
+                  <ThreadCard
+                    workspaceId={workspaceId}
+                    thread={thread}
+                    query={query}
+                    providerEntries={
+                      providerEntriesByEnvironment.get(thread.environmentId) ??
+                      EMPTY_PROVIDER_ENTRIES
+                    }
+                    nowIso={nowIso}
+                    focused={open && focusedThreadKey === key}
+                    selected={selection.selectedThreadKeys.has(key)}
+                    dragging={dragging?.threadId === thread.id}
+                    runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
+                    projectTitle={projectTitleOf(thread)}
+                    timeLabel={
+                      thread.settledOverride === "settled"
+                        ? closedAgeLabel(thread, Date.parse(nowIso))
+                        : null
+                    }
+                    treeParent={workspaceRowId(workspaceId)}
+                    onOpen={() => onOpenThread(thread)}
+                    onSelect={(input) => onSelectThread(thread, input)}
+                    onClose={() => onCloseThread(thread)}
+                    onHold={(preset) => onHoldThread(thread, preset)}
+                    onPickHoldTime={onPickHoldTime}
+                    onRename={(title) => onRenameThread(thread, title)}
+                    onSetAutoClose={(enabled) => onSetAutoClose(thread, enabled)}
+                    onDropOnThread={dropOnThisWorkspace}
+                    resolveDropTarget={resolveDropTarget}
+                    workspaceMove={workspaceMoveFor(thread)}
+                    handleNewThread={handleNewThread}
+                  />
+                </WorkspaceBranch>
               );
             })}
           </div>
@@ -2268,7 +2537,8 @@ function sameWorkspaceGroupProps(
     sameSubagentCounts(previous.runningSubagents, next.runningSubagents) &&
     previous.dragging === next.dragging &&
     previous.reorder.drag === next.reorder.drag &&
-    previous.handleNewThread === next.handleNewThread
+    previous.handleNewThread === next.handleNewThread &&
+    previous.railOrder?.sort === next.railOrder?.sort
   );
 }
 

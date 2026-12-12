@@ -31,11 +31,8 @@ export const SIDEBAR_GROUP_HEADING_CLS =
 export const SIDEBAR_GROUP_HEADING_ROW_CLS =
   "group/workspace relative mx-1 flex h-6 items-center rounded-lg transition-colors duration-(--motion-feedback) ease-standard hover:bg-sidebar-row-hover";
 
-export const SIDEBAR_GROUP_HEADING_DROP_CLS =
-  "bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
-
-/** A workspace section a drag can drop on: the pane drop zones' fill and ring around the whole section. */
-export const SIDEBAR_GROUP_SECTION_DROP_CLS =
+/** The new-workspace area's fill and ring while a drag is over it. */
+const SIDEBAR_NEW_WORKSPACE_DROP_CLS =
   "rounded-lg bg-(--accent-muted) ring-1 ring-(--accent-ink) ring-inset";
 
 /**
@@ -60,7 +57,7 @@ export function SidebarNewWorkspaceDropArea({
       className={cn(
         "mx-1 mt-0.5 flex flex-1 items-center justify-center text-xs text-secondary-label",
         dragging && "min-h-24",
-        over && SIDEBAR_GROUP_SECTION_DROP_CLS,
+        over && SIDEBAR_NEW_WORKSPACE_DROP_CLS,
       )}
     >
       {over ? "New workspace" : null}
@@ -94,12 +91,13 @@ export const SIDEBAR_ROW_ACTIONS_CLS =
   "absolute inset-y-0 right-0.75 flex shrink-0 items-center gap-0.5";
 
 /**
- * A workspace's thread cards, with 4px between cards. On desktop they hang from a guide line
- * that drops from the centre of the heading's chevron (22px in), and sit 6px to its right; a
- * phone keeps them 4px inside the rail, in line with the heading.
+ * A workspace's thread cards, with 4px between cards. On desktop each card hangs from a guide
+ * line that drops from the centre of the heading's chevron (22px in), and sits 7px to its right;
+ * `WorkspaceBranch` draws the line. A phone keeps them 4px inside the rail, in line with the
+ * heading.
  */
 export const SIDEBAR_GROUP_THREADS_CLS =
-  "flex flex-col gap-1 px-1 pt-0.5 pb-1 sm:ml-5.5 sm:border-l sm:border-border sm:pl-1.5";
+  "flex flex-col gap-1 px-1 pt-0.5 pb-1 sm:ml-5.5 sm:pl-1.75";
 
 /** A workspace's name, in primary ink while the workspace is on screen. */
 export function sidebarGroupNameCls(onScreen: boolean): string {
@@ -340,6 +338,34 @@ export function sidebarThreadRowCls(state: {
     SIDEBAR_ROW_SURFACE_CLS[surface],
   );
 }
+
+/** The fixed frame that carries the lifted copy; its transform follows the pointer. */
+export const SIDEBAR_RAIL_LIFT_FRAME_CLS = "pointer-events-none fixed top-0 left-0 z-[95]";
+
+/**
+ * The copy of a rail card that follows the pointer during a drag: raised and a touch larger. Over
+ * the panes (`data-lift-mode="chip"`) it shrinks away and the tab-chip ghost takes over.
+ */
+export const SIDEBAR_RAIL_LIFT_CLS =
+  "origin-center scale-[1.02] rounded-(--r-group) bg-(--raised) shadow-(--shadow-2) transition-[opacity,transform] duration-(--motion-feedback) ease-standard data-[lift-mode=chip]:scale-90 data-[lift-mode=chip]:opacity-0";
+
+/** A rail row whose card is lifted: its slot closes (the list's gap closes with it). */
+export const SIDEBAR_RAIL_ROW_CLOSED_CLS = "invisible -mb-1 h-0 overflow-hidden";
+
+/**
+ * The row of an empty workspace while a drag is on: a dashed outline, one row tall, because no
+ * sliding row marks where the thread would land. The drop target adds a faint primary tint and a
+ * stronger border.
+ */
+export const SIDEBAR_EMPTY_DROP_CLS =
+  "rounded-(--r-group) border border-dashed border-sidebar-foreground/25";
+export const SIDEBAR_EMPTY_DROP_TARGET_CLS = "border-(--accent-ink)/55 bg-(--accent-muted)/30";
+
+/** A workspace group whose heading is lifted: the group closes up while the heading is away. */
+export const SIDEBAR_GROUP_CLOSED_CLS = "invisible -mt-0.5 -mb-px h-0 overflow-hidden";
+
+/** The gap a workspace drag opens between groups: unfilled, as tall as the lifted heading. */
+export const SIDEBAR_GROUP_GAP_CLS = "mx-1";
 
 /** A text button on a row's hover actions (Close, Wake, Reopen). */
 export const SIDEBAR_THREAD_TEXT_ACTION_CLS =

@@ -15,6 +15,7 @@ describe("workspaceHeadingMenuItems", () => {
     expect(workspaceHeadingMenuItems(base).map((item) => item.id)).toEqual([
       "new-thread",
       "rename",
+      "icon",
       "toggle-pin",
       "move-up",
       "move-down",

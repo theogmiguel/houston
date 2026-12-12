@@ -1487,6 +1487,50 @@ body {
   --sidebar-control-surface: var(--card);
 }
 
+/* Workspace icon colors. The user picks one per workspace, so they name hues, not roles, and
+   no theme remaps them. */
+:root {
+  --workspace-gray: var(--color-gray-600);
+  --workspace-red: var(--color-red-600);
+  --workspace-orange: var(--color-orange-600);
+  --workspace-amber: var(--color-amber-600);
+  --workspace-yellow: var(--color-yellow-600);
+  --workspace-lime: var(--color-lime-600);
+  --workspace-green: var(--color-green-600);
+  --workspace-emerald: var(--color-emerald-600);
+  --workspace-teal: var(--color-teal-600);
+  --workspace-cyan: var(--color-cyan-600);
+  --workspace-sky: var(--color-sky-600);
+  --workspace-blue: var(--color-blue-600);
+  --workspace-indigo: var(--color-indigo-600);
+  --workspace-violet: var(--color-violet-600);
+  --workspace-purple: var(--color-purple-600);
+  --workspace-fuchsia: var(--color-fuchsia-600);
+  --workspace-pink: var(--color-pink-600);
+  --workspace-rose: var(--color-rose-600);
+}
+
+.dark {
+  --workspace-gray: var(--color-gray-400);
+  --workspace-red: var(--color-red-400);
+  --workspace-orange: var(--color-orange-400);
+  --workspace-amber: var(--color-amber-400);
+  --workspace-yellow: var(--color-yellow-400);
+  --workspace-lime: var(--color-lime-400);
+  --workspace-green: var(--color-green-400);
+  --workspace-emerald: var(--color-emerald-400);
+  --workspace-teal: var(--color-teal-400);
+  --workspace-cyan: var(--color-cyan-400);
+  --workspace-sky: var(--color-sky-400);
+  --workspace-blue: var(--color-blue-400);
+  --workspace-indigo: var(--color-indigo-400);
+  --workspace-violet: var(--color-violet-400);
+  --workspace-purple: var(--color-purple-400);
+  --workspace-fuchsia: var(--color-fuchsia-400);
+  --workspace-pink: var(--color-pink-400);
+  --workspace-rose: var(--color-rose-400);
+}
+
 /* The sidebar is Houston's rail: one tonal step above the canvas, no second
    palette. These repeat the root roles so portaled sheets and settings
    navigation that mount outside `[data-theme]` keep the rail's ink. */

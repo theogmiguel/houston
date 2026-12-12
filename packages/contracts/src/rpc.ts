@@ -349,8 +349,10 @@ import {
   HoustonLayoutFocusInput,
   HoustonLayoutThreadAssignInput,
   HoustonLayoutThreadMembership,
+  HoustonLayoutThreadMembershipList,
   HoustonLayoutThreadMoveInput,
   HoustonLayoutThreadMoveResult,
+  HoustonLayoutThreadReorderInput,
   HoustonLayoutWorkspaceDeleteInput,
   HoustonLayoutWorkspaceDeleteResult,
   HoustonLayoutWorkspaceEmptyInput,
@@ -764,6 +766,7 @@ export const WS_METHODS = {
   houstonLayoutWorkspacesList: "houston.layoutWorkspaces.list",
   houstonLayoutWorkspacesPut: "houston.layoutWorkspaces.put",
   houstonLayoutWorkspacesReorder: "houston.layoutWorkspaces.reorder",
+  houstonLayoutWorkspacesReorderThreads: "houston.layoutWorkspaces.reorderThreads",
   houstonLayoutWorkspacesDelete: "houston.layoutWorkspaces.delete",
   houstonLayoutWorkspacesSubscribe: "houston.layoutWorkspaces.subscribe",
   houstonLayoutWorkspacesAssignThread: "houston.layoutWorkspaces.assignThread",
@@ -2477,6 +2480,15 @@ const WsHoustonLayoutWorkspacesReorderRpc = Rpc.make(WS_METHODS.houstonLayoutWor
   error: HoustonLayoutWorkspacesRpcError,
 });
 
+const WsHoustonLayoutWorkspacesReorderThreadsRpc = Rpc.make(
+  WS_METHODS.houstonLayoutWorkspacesReorderThreads,
+  {
+    payload: HoustonLayoutThreadReorderInput,
+    success: HoustonLayoutThreadMembershipList,
+    error: HoustonLayoutWorkspacesRpcError,
+  },
+);
+
 const WsHoustonLayoutWorkspacesDeleteRpc = Rpc.make(WS_METHODS.houstonLayoutWorkspacesDelete, {
   payload: HoustonLayoutWorkspaceDeleteInput,
   success: HoustonLayoutWorkspaceDeleteResult,
@@ -3447,6 +3459,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonLayoutWorkspacesListRpc,
   WsHoustonLayoutWorkspacesPutRpc,
   WsHoustonLayoutWorkspacesReorderRpc,
+  WsHoustonLayoutWorkspacesReorderThreadsRpc,
   WsHoustonLayoutWorkspacesDeleteRpc,
   WsHoustonLayoutWorkspacesSubscribeRpc,
   WsHoustonLayoutWorkspacesAssignThreadRpc,
