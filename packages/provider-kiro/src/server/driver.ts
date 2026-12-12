@@ -30,6 +30,8 @@ import {
   checkKiroProviderStatus,
   kiroDefaultModelId,
 } from "./status.ts";
+import { readKiroAccountIdentity } from "./KiroAccountIdentity.ts";
+import { withProviderAccount } from "@houston-app/provider-core/server/providerAccount";
 
 const DRIVER_KIND = ProviderDriverKind.make("kiro");
 const decodeKiroSettings = Schema.decodeSync(KiroSettings);
@@ -72,6 +74,9 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
   },
   configSchema: KiroSettings,
   defaultConfig: (): KiroSettings => decodeKiroSettings({}),
+  readAccount: Effect.fn("KiroDriver.readAccount")(({ auth }) =>
+    Effect.succeed(readKiroAccountIdentity({ auth })),
+  ),
   create: Effect.fn("KiroDriver.create")(function* ({
     instanceId,
     displayName,
@@ -111,7 +116,10 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
       initialSnapshot: (settings) =>
         buildInitialKiroProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider: checkKiroProviderStatus(effectiveConfig, processEnv).pipe(
-        Effect.map(stampIdentity),
+        Effect.map((snapshot) => {
+          const stamped = stampIdentity(snapshot);
+          return withProviderAccount(stamped, readKiroAccountIdentity({ auth: stamped.auth }));
+        }),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(SecureRandom.SecureRandom, crypto),
       ),

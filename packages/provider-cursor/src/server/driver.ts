@@ -39,6 +39,8 @@ import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
 import * as CursorKeychain from "./CursorKeychain.ts";
 import * as CursorUsageAccounts from "./CursorUsageAccounts.ts";
+import { readCursorAccountIdentity } from "./CursorAccountIdentity.ts";
+import { withProviderAccount } from "@houston-app/provider-core/server/providerAccount";
 
 const decodeCursorSettings = Schema.decodeSync(CursorSettings);
 const isSdkRunnerError = Schema.is(CursorAgentSdk.CursorAgentSdkRunnerError);
@@ -71,6 +73,7 @@ export const CursorDriver: ProviderDriver<
   },
   configSchema: CursorSettings,
   defaultConfig: (): CursorSettings => decodeCursorSettings({}),
+  readAccount: ({ auth }) => Effect.succeed(readCursorAccountIdentity({ auth })),
   usage: {
     kind: "scan",
     provider: "cursor",
@@ -248,7 +251,10 @@ export const CursorDriver: ProviderDriver<
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(CursorKeychain.CursorKeychain, keychain),
-      Effect.map(stampSnapshot),
+      Effect.map((provider) => {
+        const stamped = stampSnapshot(provider);
+        return withProviderAccount(stamped, readCursorAccountIdentity({ auth: stamped.auth }));
+      }),
       Effect.tap((provider) =>
         Effect.sync(() => {
           // A failed check lists only custom models, so keep the last loaded catalog.

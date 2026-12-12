@@ -34,6 +34,8 @@ import {
 } from "@houston-app/provider-core/server/driver";
 import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@houston-app/provider-core/server/instanceIdentity";
+import { withProviderAccount } from "@houston-app/provider-core/server/providerAccount";
+import { codexAccountIdentityFromIdToken } from "../../houston/providerAccount/CodexAccountIdentity.ts";
 import { HttpClient } from "effect/http";
 const DRIVER = ProviderDriverKind.make("codex");
 
@@ -167,42 +169,50 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
             Effect.provideService(HttpClient.HttpClient, http),
           );
-          return { ...draft, models };
+          // The managed profile's id token names the same ChatGPT account a file-based home does.
+          const account = codexAccountIdentityFromIdToken(
+            credentials.idToken,
+            saved.value.email ?? undefined,
+          );
+          return { draft: { ...draft, models }, account };
         }),
       ),
-      Effect.map((draft) =>
-        stamp(
-          withCodexGatewayStatus(
-            {
-              ...draft,
-              auth: managedAuth,
-              version: draft.version ?? executable.value.version,
-              usageLimits,
-              models: draft.models.map((model) => ({
-                ...model,
-                ...(model.capabilities
+      Effect.map(({ draft, account }) =>
+        withProviderAccount(
+          stamp(
+            withCodexGatewayStatus(
+              {
+                ...draft,
+                auth: managedAuth,
+                version: draft.version ?? executable.value.version,
+                usageLimits,
+                models: draft.models.map((model) => ({
+                  ...model,
+                  ...(model.capabilities
+                    ? {
+                        capabilities: {
+                          ...model.capabilities,
+                          optionDescriptors: (model.capabilities.optionDescriptors ?? []).filter(
+                            (option) => option.id !== "serviceTier",
+                          ),
+                        },
+                      }
+                    : {}),
+                })),
+                setup,
+                runtimePaths,
+                ...(draft.slashCommands
                   ? {
-                      capabilities: {
-                        ...model.capabilities,
-                        optionDescriptors: (model.capabilities.optionDescriptors ?? []).filter(
-                          (option) => option.id !== "serviceTier",
-                        ),
-                      },
+                      slashCommands: draft.slashCommands.filter(
+                        (command) => command.name !== "feedback",
+                      ),
                     }
                   : {}),
-              })),
-              setup,
-              runtimePaths,
-              ...(draft.slashCommands
-                ? {
-                    slashCommands: draft.slashCommands.filter(
-                      (command) => command.name !== "feedback",
-                    ),
-                  }
-                : {}),
-            },
-            gatewayResolution,
+              },
+              gatewayResolution,
+            ),
           ),
+          account,
         ),
       ),
       Effect.catch(() =>
