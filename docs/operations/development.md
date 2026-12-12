@@ -70,7 +70,7 @@ alongside any timed figure, and do not freeze figures taken on a loaded machine 
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Launch profiler        | `node scripts/profile-startup.mjs`                                                                                             | Server spawn to runtime record to HTTP answer; with a built desktop host, the cold-start split (window, first paint, composer, server ready). `--idle` samples idle CPU/RSS. |
 | Render report          | `node scripts/render-metrics.ts`                                                                                               | React commits and component renders per scenario in `apps/web/test/*.renders.tsx`.                                                                                           |
-| Stream-event benchmark | `HOUSTON_PERF_EVENTS=2000 pnpm --filter @houston-app/cli exec vp test run src/orchestration-v2/StreamEventPerformance.test.ts` | Microseconds and transactions per `message.updated` event through the store, projection and wire encode.                                                                     |
+| Stream-event benchmark | `HOUSTON_PERF_EVENTS=2000 pnpm --filter @houston-app/cli exec vp test run src/orchestration-v2/StreamEventPerformance.test.ts` | Microseconds and transactions per `message.updated` event through the store, projection and wire encode over an in-memory SQLite database (no disk sync).                    |
 | Streaming markdown     | `pnpm bench:markdown --runs 10 --out DIR`                                                                                      | Total and last-delta milliseconds for many paragraphs, one paragraph and a long table; a failed browser start is retried once.                                               |
 
 The launch profiler needs a built server (`pnpm build`) for its server phases. The desktop
@@ -80,16 +80,28 @@ opens a window on the live display. The host writes startup marks only when
 `HOUSTON_STARTUP_PROFILE_DIR` is set, and the marks stay on the machine.
 
 **Platforms.** The render report, the stream-event benchmark and the streaming-markdown
-benchmark run on Linux and Windows. The launch profiler's `--server-only` mode runs on
-both; its desktop cold-start and `--idle` modes read `/proc` and are Linux-only — on other
-platforms they refuse by name and point at `--server-only`.
+benchmark run on Linux and Windows. The render report and the markdown runner spawn
+`pnpm.cmd` through a shell on Windows (mirroring `scripts/check-changed.ts`); the render
+report rejects a `--file` value containing shell metacharacters there instead of quoting
+it. The launch profiler's `--server-only` mode runs on both (on Windows its children are
+not detached, run hidden, and the tree is ended with `taskkill /T /F /PID` by the spawned
+child's own PID); its desktop cold-start and `--idle` modes read `/proc` and are Linux-only
+— on other platforms they refuse by name and point at `--server-only`. `--electron-only`
+skips the server scenarios and measures only the desktop cold start.
 
-**Isolation.** The profiler points `HOUSTON_HOME`, `HOME` and the XDG directories at a
-temporary directory and never reads `~/.houston` or the release channel. It signals only
-the processes it spawned itself, by those children's own PIDs, never a process found by
-name or pattern. Reports go to stdout, a temporary directory, or the file or directory
-named with `--json`, `--out` or `--out DIR`. On a machine without a display, use
-`--server-only`.
+**Isolation.** Every profiler mode (server, `--idle` and desktop) points `HOUSTON_HOME`,
+`HOME` and the XDG directories — and, on Windows, `USERPROFILE`, `APPDATA` and
+`LOCALAPPDATA` — at directories under the run's own temporary root, and never reads
+`~/.houston` or the release channel. A first-launch run gets a fresh root per run, so its
+server compile cache (under `XDG_CACHE_HOME`) is cold; relaunch runs reuse one warm root.
+The desktop host is launched with `--password-store=basic`, without the session-bus address
+and with `XDG_RUNTIME_DIR` inside the temporary root, so it never reaches the host keyring
+or Secret Service, and the keyring round trip is not part of the measured startup. The
+profiler signals only the processes it spawned itself, by those children's own PIDs, never
+a process found by name or pattern; on SIGINT/SIGTERM it stops the tracked children,
+removes the temporary roots and exits 130. Reports go to stdout, a temporary directory, or
+the file or directory named with `--json`, `--out` or `--out DIR`. On a machine without a
+display, use `--server-only`.
 
 The markdown runner raises Vitest's iframe startup window to 180 s and retries a failed
 start once. `HOUSTON_PERF_EVENTS` is kept by the test-environment sanitizer in

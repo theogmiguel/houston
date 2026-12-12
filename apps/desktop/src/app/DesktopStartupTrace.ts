@@ -6,15 +6,18 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 const directory = process.env.HOUSTON_STARTUP_PROFILE_DIR?.trim();
+const traceDirectory = directory !== undefined && directory.length > 0 ? directory : undefined;
 
-export const startupTraceEnabled = directory !== undefined && directory.length > 0;
+export const startupTraceEnabled = traceDirectory !== undefined;
 const traceFile =
-  directory === undefined ? undefined : NodePath.join(directory, `desktop-${process.pid}.jsonl`);
+  traceDirectory === undefined
+    ? undefined
+    : NodePath.join(traceDirectory, `desktop-${process.pid}.jsonl`);
 
 export function markStartup(name: string, detail?: Record<string, unknown>): void {
-  if (directory === undefined || traceFile === undefined) return;
+  if (!startupTraceEnabled || traceDirectory === undefined || traceFile === undefined) return;
   try {
-    NodeFS.mkdirSync(directory, { recursive: true });
+    NodeFS.mkdirSync(traceDirectory, { recursive: true });
     NodeFS.appendFileSync(
       traceFile,
       `${JSON.stringify({

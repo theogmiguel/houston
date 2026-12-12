@@ -41,7 +41,20 @@ const cleanup = () => NodeFS.rmSync(reportDir, { force: true, recursive: true })
 process.on("exit", cleanup);
 
 // oxlint-disable-next-line houston/no-global-process-runtime -- Standalone Node script has no Effect runtime.
-const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const isWindows = process.platform === "win32";
+const pnpm = isWindows ? "pnpm.cmd" : "pnpm";
+// On Windows the suite runs through a shell (see the `shell` option below, mirroring
+// check-changed.ts), so a `--file` value must be a plain path: reject shell metacharacters
+// instead of quoting, which would change what the suite receives per shell.
+if (isWindows) {
+  for (const file of files) {
+    if (/[^\w./\\-]/u.test(file)) {
+      fail(
+        `--file value "${file}" contains characters that are unsafe in a Windows shell command; pass a plain test file path`,
+      );
+    }
+  }
+}
 const result = NodeChildProcess.spawnSync(
   pnpm,
   [
@@ -60,6 +73,7 @@ const result = NodeChildProcess.spawnSync(
   {
     cwd: repoRoot,
     env: { ...process.env, HOUSTON_RENDER_REPORT_DIR: reportDir },
+    shell: isWindows,
     stdio: "inherit",
   },
 );

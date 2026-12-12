@@ -42,7 +42,8 @@ const START_FAILURE =
   /did not become ready|did not acknowledge the "prepare" message|Failed to connect to the browser session|Failed to (?:fetch|import) (?:test file|dynamically imported module)/u;
 const TEST_FILE = "src/components/chat/ChatMarkdown.streaming.browser.test.tsx";
 // oxlint-disable-next-line houston/no-global-process-runtime -- Standalone Node script has no Effect runtime.
-const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const isWindows = process.platform === "win32";
+const pnpm = isWindows ? "pnpm.cmd" : "pnpm";
 
 if (outDir !== undefined) NodeFS.mkdirSync(NodePath.resolve(outDir), { recursive: true });
 
@@ -68,6 +69,9 @@ function runOnce(run, attempt) {
       env: { ...process.env, VITEST_BROWSER_IFRAME_TIMEOUT: String(IFRAME_TIMEOUT_MS) },
       encoding: "utf8",
       maxBuffer: 32 * 1024 * 1024,
+      // Arguments are fixed strings; the shell is only how Windows launches pnpm.cmd
+      // (mirrors check-changed.ts).
+      shell: isWindows,
     },
   );
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;

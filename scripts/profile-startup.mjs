@@ -25,7 +25,18 @@ const flagValue = (name) => {
   return index === -1 ? undefined : args[index + 1];
 };
 const has = (name) => args.includes(`--${name}`);
-const runs = Math.max(1, Number(flagValue("runs") ?? "5"));
+// A non-numeric value must fail naming the input; Number(...) alone would yield NaN
+// and silently run zero iterations.
+function numericFlag(name, fallback) {
+  if (!has(name)) return fallback;
+  const raw = flagValue(name);
+  const value = raw === undefined ? Number.NaN : Number(raw);
+  if (raw === undefined || !Number.isInteger(value) || value < 1) {
+    console.error(`profile-startup: --${name} expects a positive whole number, got "${raw ?? ""}"`);
+    process.exit(1);
+  }
+  return value;
+}
 const jsonOut = flagValue("json");
 const serverOnly = has("server-only");
 const electronOnly = has("electron-only");
@@ -41,14 +52,17 @@ if (has("help")) {
       "",
       "server needs `pnpm build`; the desktop needs the Electron runtime, a display, and",
       "opens a window on it. The desktop and --idle modes are Linux-only and refuse by name",
-      "elsewhere; --server-only runs on Windows too. HOUSTON_HOME/HOME/XDG dirs are temporary;",
-      "~/.houston is untouched, and only processes this script spawned are ever signalled.",
+      "elsewhere; --server-only runs on Windows too. HOUSTON_HOME/HOME/XDG dirs (and, on Windows,",
+      "USERPROFILE/APPDATA/LOCALAPPDATA) are temporary under each run's temp root, the desktop",
+      "host gets --password-store=basic so the host keyring is never reached, ~/.houston is",
+      "untouched, and only processes this script spawned are ever signalled.",
     ].join("\n"),
   );
   process.exit(0);
 }
 const idleMode = has("idle");
-const idleSeconds = Math.max(1, Number(flagValue("idle-seconds") ?? "600"));
+const runs = numericFlag("runs", 5);
+const idleSeconds = numericFlag("idle-seconds", 600);
 
 const electronAvailable = () => {
   if (platform !== "linux") {
@@ -82,9 +96,55 @@ const electronAvailable = () => {
   }
 };
 
+// Children and temp roots this script created, so a SIGINT/SIGTERM can stop exactly
+// those (by their own PIDs) and remove the roots before exiting 130.
+const trackedChildren = new Set();
+const trackedRoots = new Set();
+
+function trackChild(child) {
+  trackedChildren.add(child);
+  child.once("close", () => trackedChildren.delete(child));
+  return child;
+}
+
+function removeTempRoot(root) {
+  trackedRoots.delete(root);
+  NodeFS.rmSync(root, { force: true, recursive: true });
+}
+
 function tempRoot(label) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), `houston-startup-${label}-`));
+  trackedRoots.add(root);
   return root;
+}
+
+// One isolated home for every spawn mode: HOME and the XDG dirs under the run's temp
+// root, plus USERPROFILE/APPDATA/LOCALAPPDATA on Windows, so nothing lands in the real
+// home and a fresh first-launch directory is also compile-cache-cold (the server's
+// compile cache lives under XDG_CACHE_HOME).
+function isolatedEnv(baseDir, extra = {}) {
+  const home = NodePath.join(baseDir, "home");
+  const config = NodePath.join(baseDir, "config");
+  const cache = NodePath.join(baseDir, "cache");
+  const data = NodePath.join(baseDir, "data");
+  const directories = [home, config, cache, data];
+  let windowsProfile = {};
+  if (platform === "win32") {
+    const appData = NodePath.join(home, "AppData", "Roaming");
+    const localAppData = NodePath.join(home, "AppData", "Local");
+    directories.push(appData, localAppData);
+    windowsProfile = { USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData };
+  }
+  for (const directory of directories) NodeFS.mkdirSync(directory, { recursive: true });
+  return {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: config,
+    XDG_CACHE_HOME: cache,
+    XDG_DATA_HOME: data,
+    ...windowsProfile,
+    ...extra,
+  };
 }
 
 function freePort() {
@@ -140,15 +200,19 @@ async function waitFor(predicate, timeoutMs, intervalMs = 10) {
 
 function killTree(child, signal) {
   // Only ever signals the process this script spawned itself, never a PID picked
-  // by name or pattern. On Windows there is no process-group kill, so signal the
-  // child directly.
+  // by name or pattern. On Windows there is no process-group kill, so end the whole
+  // tree by the spawned child's own PID; taskkill /F ends it outright, for either
+  // signal level stopChild asks for.
   if (child.pid === undefined) return;
   if (platform === "win32") {
     try {
-      child.kill(signal);
+      NodeChildProcess.spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+        windowsHide: true,
+      });
     } catch {
       // Already gone.
     }
+    void signal;
     return;
   }
   try {
@@ -188,25 +252,49 @@ async function stopChild(child) {
   }
 }
 
+let stoppingForSignal = false;
+// Ctrl+C must not strand the detached children or the temp roots: stop every tracked
+// child by its PID, remove every tracked root, then exit 130 (128 + SIGINT).
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    if (stoppingForSignal) return;
+    stoppingForSignal = true;
+    void (async () => {
+      for (const child of Array.from(trackedChildren)) {
+        try {
+          killTree(child, "SIGTERM");
+        } catch {
+          // Already gone.
+        }
+      }
+      await Promise.allSettled(Array.from(trackedChildren, (child) => stopChild(child)));
+      for (const root of Array.from(trackedRoots)) removeTempRoot(root);
+      process.exit(130);
+    })();
+  });
+}
+
 async function measureServerRun({ baseDir }) {
   const port = await freePort();
   const runtimePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
   const lines = [];
   const load = readLoad();
   const startedAt = Date.now();
-  const child = NodeChildProcess.spawn(process.execPath, [serverEntry, "serve"], {
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      HOUSTON_HOME: baseDir,
-      HOUSTON_PORT: String(port),
-      HOUSTON_NO_BROWSER: "1",
-      HOUSTON_LOG_LEVEL: "Error",
-      HOUSTON_TRACE_TIMING_ENABLED: "0",
-    },
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = trackChild(
+    NodeChildProcess.spawn(process.execPath, [serverEntry, "serve"], {
+      cwd: repoRoot,
+      env: isolatedEnv(baseDir, {
+        HOUSTON_HOME: baseDir,
+        HOUSTON_PORT: String(port),
+        HOUSTON_NO_BROWSER: "1",
+        HOUSTON_LOG_LEVEL: "Error",
+        HOUSTON_TRACE_TIMING_ENABLED: "0",
+      }),
+      detached: platform !== "win32",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
   collectOutput(child, lines);
 
   try {
@@ -277,23 +365,17 @@ function seedReturningUser(baseDir) {
 async function measureDesktopRun({ baseDir, index, waitForComposer }) {
   const electron = electronAvailable();
   if (!electron.ok) throw new Error(electron.reason);
-  const home = NodePath.join(baseDir, "home");
-  const config = NodePath.join(baseDir, "config");
-  const cache = NodePath.join(baseDir, "cache");
-  const data = NodePath.join(baseDir, "data");
   const marks = NodePath.join(baseDir, `marks-${index}`);
-  for (const directory of [home, config, cache, data, marks]) {
-    NodeFS.mkdirSync(directory, { recursive: true });
-  }
+  NodeFS.mkdirSync(marks, { recursive: true });
+  // Host keyring untouched: --password-store=basic below, no session-bus address,
+  // and XDG_RUNTIME_DIR inside the temp root, so the host bus is unreachable.
+  const runtimeDir = NodePath.join(baseDir, "runtime");
+  NodeFS.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
   const load = readLoad();
   const lines = [];
-  const childEnv = {
-    ...process.env,
-    HOME: home,
-    XDG_CONFIG_HOME: config,
-    XDG_CACHE_HOME: cache,
-    XDG_DATA_HOME: data,
+  const childEnv = isolatedEnv(baseDir, {
+    XDG_RUNTIME_DIR: runtimeDir,
     HOUSTON_HOME: NodePath.join(baseDir, "houston"),
     HOUSTON_CHANNEL: "perf-profile",
     HOUSTON_STARTUP_PROFILE_DIR: marks,
@@ -305,16 +387,20 @@ async function measureDesktopRun({ baseDir, index, waitForComposer }) {
     ...(waitForComposer || index === "warmup"
       ? { HOUSTON_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "1" }
       : {}),
-  };
+  });
   // This profiler may itself run inside Electron (the installed app's pane).
   delete childEnv.ELECTRON_RUN_AS_NODE;
   delete childEnv.HOUSTON_SESSION;
-  const child = NodeChildProcess.spawn(electron.electronPath, [desktopEntry], {
-    cwd: desktopDir,
-    env: childEnv,
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  delete childEnv.DBUS_SESSION_BUS_ADDRESS;
+  const child = trackChild(
+    NodeChildProcess.spawn(electron.electronPath, [desktopEntry, "--password-store=basic"], {
+      cwd: desktopDir,
+      env: childEnv,
+      detached: platform !== "win32",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
   collectOutput(child, lines);
 
   try {
@@ -444,7 +530,7 @@ async function runServerScenario() {
         }
       }
     } finally {
-      NodeFS.rmSync(root, { force: true, recursive: true });
+      removeTempRoot(root);
     }
     scenarios[scenario] = { ...finishAggregate(values, failures), load: summarizeLoads(loads) };
   }
@@ -490,7 +576,7 @@ async function runDesktopScenario() {
         }
       }
     } finally {
-      NodeFS.rmSync(root, { force: true, recursive: true });
+      removeTempRoot(root);
     }
     scenarios[scenario] = {
       ...finishAggregate(values, failures),
@@ -570,19 +656,21 @@ async function runIdleScenario(seconds) {
   const baseDir = NodePath.join(root, "houston");
   const lines = [];
   const load = readLoad();
-  const child = NodeChildProcess.spawn(process.execPath, [serverEntry, "serve"], {
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      HOUSTON_HOME: baseDir,
-      HOUSTON_PORT: String(await freePort()),
-      HOUSTON_NO_BROWSER: "1",
-      HOUSTON_LOG_LEVEL: "Error",
-      HOUSTON_TRACE_TIMING_ENABLED: "0",
-    },
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = trackChild(
+    NodeChildProcess.spawn(process.execPath, [serverEntry, "serve"], {
+      cwd: repoRoot,
+      env: isolatedEnv(baseDir, {
+        HOUSTON_HOME: baseDir,
+        HOUSTON_PORT: String(await freePort()),
+        HOUSTON_NO_BROWSER: "1",
+        HOUSTON_LOG_LEVEL: "Error",
+        HOUSTON_TRACE_TIMING_ENABLED: "0",
+      }),
+      detached: platform !== "win32",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
   collectOutput(child, lines);
   const runtimePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
   try {
@@ -652,7 +740,7 @@ async function runIdleScenario(seconds) {
     return summary;
   } finally {
     await stopChild(child);
-    NodeFS.rmSync(root, { force: true, recursive: true });
+    removeTempRoot(root);
   }
 }
 

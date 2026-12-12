@@ -29,8 +29,11 @@ const CASES: ReadonlyArray<Case> = [
     key: "B",
     name: "B-one-paragraph",
     start: "A single unbroken paragraph that keeps growing",
+    // Sized so the final delta crosses a throttled display step (the shown prefix
+    // advances 768 -> 1024 chars on it); otherwise `last_delta_ms` would time a
+    // rerender in which the displayed text did not change.
     delta: (index) =>
-      ` with more words for step ${index}${index === DELTAS - 1 ? ` ${LAST_WORD("B")}` : ""}`,
+      ` with more words for step ${index} and a few more words${index === DELTAS - 1 ? ` ${LAST_WORD("B")}` : ""}`,
   },
   {
     key: "C",
