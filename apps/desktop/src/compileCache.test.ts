@@ -7,6 +7,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   cacheKey,
+  enablePreparedServerCache,
   resolvePreparedServerCacheLayout,
   seedPreparedCache,
 } from "../../../scripts/lib/server-compile-cache.ts";
@@ -151,6 +152,24 @@ describe("seedPreparedCache manifest modules", () => {
       assert.isFalse(unknown.seeded);
     } finally {
       NodeFS.rmSync(unknown.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("enablePreparedServerCache", () => {
+  it("falls back exactly as today when an unpacked layout ships no cache", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-no-cache-"));
+    try {
+      const resources = NodePath.join(root, "resources");
+      const entry = NodePath.join(resources, "app/apps/server/dist/bin.mjs");
+      NodeFS.mkdirSync(NodePath.dirname(entry), { recursive: true });
+      NodeFS.writeFileSync(entry, "");
+      const cacheRoot = NodePath.join(root, "cache");
+      assert.isFalse(enablePreparedServerCache(entry, cacheRoot));
+      // No server directory, so no links: the caller keeps its plain cache.
+      assert.isFalse(NodeFS.existsSync(NodePath.join(cacheRoot, "server")));
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
 });

@@ -17,6 +17,19 @@ const GENERATOR_BUNDLE = "app/apps/desktop/dist-electron/serverCompileCache.cjs"
 const ARCH_NAMES = ["ia32", "x64", "armv7l", "arm64", "universal"];
 const ENTRY_MODULE = /^app\/apps\/server\/dist\/[^/\\]+\.mjs$/;
 const ENTRY_FILE = /^[a-f0-9]{8}$/;
+// Generation compiles the whole server graph in well under a minute; five minutes
+// bounds a hung module without failing a slow CI runner.
+const GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** The deb installs the cache root-owned, so every shipped file must be world-readable. */
+function assertWorldReadable(path) {
+  const mode = NodeFS.statSync(path).mode & 0o777;
+  if ((mode & 0o004) === 0) {
+    throw new Error(
+      `[after-pack] ${path}: mode 0${mode.toString(8).padStart(3, "0")}, expected world-readable (0644)`,
+    );
+  }
+}
 
 /** Where electron-builder puts the packaged resources for a Linux target. */
 function resolveLinuxResources(appOutDir) {
@@ -116,7 +129,9 @@ function readServerCompileCacheManifest(resources) {
         `[after-pack] ${path}: entry ${entry.module} names missing file ${entry.file}`,
       );
     }
+    assertWorldReadable(NodePath.join(directory, entry.file));
   }
+  assertWorldReadable(path);
   return manifest;
 }
 
@@ -146,7 +161,13 @@ function generateServerCompileCache(input) {
     const result = spawn(command.executable, command.args, {
       env: command.env,
       stdio: "inherit",
+      timeout: GENERATION_TIMEOUT_MS,
     });
+    if (result.error?.code === "ETIMEDOUT") {
+      throw new Error(
+        `[after-pack] server compile cache generation timed out after ${GENERATION_TIMEOUT_MS / 60000} minutes`,
+      );
+    }
     if (result.error !== undefined) {
       throw new Error(
         `[after-pack] cannot run ${command.executable} on this host: ${result.error.message}`,
@@ -182,6 +203,7 @@ module.exports = {
   afterPack,
   assertRunnableTarget,
   generateServerCompileCache,
+  GENERATION_TIMEOUT_MS,
   readServerCompileCacheManifest,
   resolveLinuxResources,
   resolvePackagedExecutable,

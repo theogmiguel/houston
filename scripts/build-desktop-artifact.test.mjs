@@ -571,12 +571,12 @@ NodeTest.test(
       };
       verifyPackagedOutput(options, buildDir);
 
-      const manifest = NodePath.join(
-        root,
-        "out/linux-unpacked/resources",
-        SERVER_COMPILE_CACHE_DIR,
-        "manifest.json",
-      );
+      const cache = NodePath.join(root, "out/linux-unpacked/resources", SERVER_COMPILE_CACHE_DIR);
+      NodeFS.chmodSync(NodePath.join(cache, "abcdef12"), 0o600);
+      NodeAssert.throws(() => verifyPackagedOutput(options, buildDir), /abcdef12 has mode 0600/);
+      NodeFS.chmodSync(NodePath.join(cache, "abcdef12"), 0o644);
+
+      const manifest = NodePath.join(cache, "manifest.json");
       NodeFS.writeFileSync(manifest, JSON.stringify({ format: 1, runtime: "r", entries: [] }));
       NodeAssert.throws(() => verifyPackagedOutput(options, buildDir), /has no entries/);
 

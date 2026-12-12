@@ -153,14 +153,20 @@ export async function generatePreparedServerCache(resourcesInput: string): Promi
     .flatMap((file) => {
       const key = cacheKey(active, NodePath.join(dist, file));
       if (!NodeFS.existsSync(NodePath.join(active, key))) return [];
-      NodeFS.copyFileSync(NodePath.join(active, key), NodePath.join(prepared, key));
+      const destination = NodePath.join(prepared, key);
+      NodeFS.copyFileSync(NodePath.join(active, key), destination);
+      // Node writes cache entries 0600; the deb installs them root-owned, so an
+      // installed user could not read them. World-readable is what makes them usable.
+      NodeFS.chmodSync(destination, 0o644);
       return [{ module: `${archive}/apps/server/dist/${file}`, file: key }];
     });
   if (!entries.some((entry) => entry.module.endsWith(`/${cli}`)))
     throw new Error("Packaged engine cache key format is unsupported");
+  const manifest = NodePath.join(prepared, "manifest.json");
   NodeFS.writeFileSync(
-    NodePath.join(prepared, "manifest.json"),
+    manifest,
     JSON.stringify({ format: 1, runtime: runtimeIdentity(), entries }),
   );
+  NodeFS.chmodSync(manifest, 0o644);
   NodeFS.rmSync(active, { recursive: true });
 }

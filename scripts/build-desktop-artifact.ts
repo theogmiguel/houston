@@ -1111,6 +1111,22 @@ export function verifyPackagedOutput(
     if (!Array.isArray(manifest.entries) || manifest.entries.length === 0) {
       throw new Error(`The Linux package's server compile cache has no entries: ${manifestPath}.`);
     }
+    // The deb installs these root-owned: a non-world-readable entry is unusable to the user.
+    for (const entry of manifest.entries as Array<{ file?: unknown }>) {
+      if (typeof entry.file !== "string") continue;
+      const entryPath = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR, entry.file);
+      let mode: number;
+      try {
+        mode = NodeFS.statSync(entryPath).mode & 0o777;
+      } catch {
+        throw new Error(`The Linux package's server compile cache entry is missing: ${entryPath}.`);
+      }
+      if ((mode & 0o004) === 0) {
+        throw new Error(
+          `The Linux package's server compile cache entry ${entryPath} has mode 0${mode.toString(8).padStart(3, "0")}, expected world-readable (0644).`,
+        );
+      }
+    }
   }
 }
 

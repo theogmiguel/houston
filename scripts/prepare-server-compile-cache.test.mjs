@@ -10,6 +10,7 @@ const require = NodeModule.createRequire(import.meta.url);
 const {
   assertRunnableTarget,
   generateServerCompileCache,
+  GENERATION_TIMEOUT_MS,
   readServerCompileCacheManifest,
   resolveLinuxResources,
   resolvePackagedExecutable,
@@ -145,6 +146,16 @@ NodeTest.test("the manifest reader names the offending value", () => {
     {
       write: (fixture) => {
         fixture.manifest([ENTRY]);
+        NodeFS.chmodSync(
+          NodePath.join(fixture.resources, "server-compile-cache", ENTRY.file),
+          0o600,
+        );
+      },
+      error: /abcdef12: mode 0600, expected world-readable/,
+    },
+    {
+      write: (fixture) => {
+        fixture.manifest([ENTRY]);
         const path = NodePath.join(fixture.resources, "server-compile-cache", "manifest.json");
         NodeFS.writeFileSync(path, JSON.stringify({ format: 2, runtime: "x", entries: [ENTRY] }));
       },
@@ -179,6 +190,7 @@ NodeTest.test("generation spawns once and returns the validated manifest", () =>
     NodeAssert.equal(calls.length, 1);
     NodeAssert.equal(calls[0].executable, "/opt/Houston/houston");
     NodeAssert.equal(calls[0].options.env.ELECTRON_RUN_AS_NODE, "1");
+    NodeAssert.equal(calls[0].options.timeout, GENERATION_TIMEOUT_MS);
     NodeAssert.equal(manifest.entries.length, 1);
   } finally {
     NodeFS.rmSync(fixture.root, { recursive: true, force: true });
@@ -209,6 +221,20 @@ NodeTest.test(
             spawnSync: () => ({ status: 0 }),
           }),
         /cannot read .*manifest\.json/,
+      );
+      NodeAssert.throws(
+        () =>
+          generateServerCompileCache({
+            resources: fixture.resources,
+            executable: "/opt/Houston/houston",
+            env: {},
+            spawnSync: () => ({
+              status: null,
+              signal: "SIGTERM",
+              error: Object.assign(new Error("spawnSync houston ETIMEDOUT"), { code: "ETIMEDOUT" }),
+            }),
+          }),
+        /generation timed out after 5 minutes/,
       );
       NodeAssert.throws(
         () =>
