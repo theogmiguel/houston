@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Runtime from "effect/Runtime";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -210,9 +211,21 @@ describe("server ownership", () => {
     ] as const)("monitors ownership after %s", (operation) => {
       const messages: unknown[] = [];
       const warnings: unknown[] = [];
-      const logger = Logger.make(({ message, logLevel }) =>
-        (logLevel === "Warn" ? warnings : messages).push(message),
-      );
+      // The logger and the stat wrapper run outside the Effect generator, so they report
+      // milestones through queues the generator creates and then awaits.
+      const signals: {
+        messages?: Queue.Queue<void>;
+        warnings?: Queue.Queue<void>;
+      } = {};
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel === "Warn") {
+          warnings.push(message);
+          if (signals.warnings !== undefined) Queue.offerUnsafe(signals.warnings, undefined);
+        } else {
+          messages.push(message);
+          if (signals.messages !== undefined) Queue.offerUnsafe(signals.messages, undefined);
+        }
+      });
       return Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -237,7 +250,39 @@ describe("server ownership", () => {
             (spy) => Effect.sync(() => spy.mockRestore()),
           );
         }
+        const messagesQueue = yield* Queue.unbounded<void>();
+        const warningsQueue = yield* Queue.unbounded<void>();
+        const statsQueue = yield* Queue.unbounded<void>();
+        signals.messages = messagesQueue;
+        signals.warnings = warningsQueue;
         yield* ServerOwnership.acquireServerOwnership(statePath);
+        // The check stats on the libuv thread pool, so TestClock.adjust can return before it
+        // settles. Signal each settled lock-path stat and await it before asserting.
+        const originalStat = NodeFS.promises.stat;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            NodeFS.promises.stat = (async (...args: unknown[]) => {
+              try {
+                return await (originalStat as (...called: unknown[]) => Promise<unknown>)(...args);
+              } finally {
+                const options = args[1] as { bigint?: boolean } | undefined;
+                if (String(args[0]) === lockPath && options?.bigint === true) {
+                  Queue.offerUnsafe(statsQueue, undefined);
+                }
+              }
+            }) as typeof originalStat;
+          }),
+          () =>
+            Effect.sync(() => {
+              NodeFS.promises.stat = originalStat;
+            }),
+        );
+        const awaitSignal = (queue: Queue.Queue<void>, label: string) =>
+          TestClock.withLive(Queue.take(queue).pipe(Effect.timeoutOption("1 second"))).pipe(
+            Effect.flatMap((taken) =>
+              Option.isSome(taken) ? Effect.yieldNow : Effect.die(`${label} did not settle`),
+            ),
+          );
         if (operation === "unlink") {
           yield* fs.remove(lockPath);
         } else if (operation === "replace") {
@@ -249,10 +294,12 @@ describe("server ownership", () => {
           yield* TestClock.adjust("15 seconds").pipe(
             Effect.ensuring(fs.chmod(root, 0o700).pipe(Effect.orDie)),
           );
+          yield* awaitSignal(warningsQueue, "the ownership warning");
           assert.deepEqual(warnings, [
             [`Cannot check server ownership lock at ${lockPath} (EACCES).`],
           ]);
           yield* TestClock.adjust("5 seconds");
+          yield* awaitSignal(statsQueue, "the ownership check");
           assert.deepEqual(messages, []);
           yield* fs.remove(lockPath);
         }
@@ -265,12 +312,17 @@ describe("server ownership", () => {
                   `Server ownership lock at ${lockPath} was deleted or replaced. Another server may now share this Houston home. Stop any other server using this home, then restart this server. Do not delete server-owner.sqlite while a server is running.`,
                 ],
               ];
+        yield* operation === "unchanged"
+          ? awaitSignal(statsQueue, "the ownership check")
+          : awaitSignal(messagesQueue, "the ownership report");
         assert.deepEqual(messages, expected);
         if (operation !== "unchanged") {
           yield* fs.remove(`${lockPath}-journal`, { force: true });
           yield* Effect.scoped(ServerOwnership.acquireServerOwnership(statePath));
         }
         yield* TestClock.adjust("15 seconds");
+        // Only the first acquisition's monitor outlives the scoped re-acquisition above.
+        if (operation === "unchanged") yield* awaitSignal(statsQueue, "the ownership check");
         assert.deepEqual(messages, expected);
         assert.lengthOf(warnings, operation === "stat error" ? 1 : 0);
       }).pipe(
@@ -279,6 +331,50 @@ describe("server ownership", () => {
         ),
       );
     });
+  });
+
+  it.effect("checks ownership asynchronously and treats ENOTDIR as a lost lock", () => {
+    const messages: unknown[] = [];
+    const logger = Logger.make(({ message, logLevel }) => {
+      if (logLevel !== "Warn") messages.push(message);
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "houston-owner-async-" });
+      const statePath = path.join(root, "server-runtime.json");
+      const lockPath = path.join(root, "server-owner.sqlite");
+      yield* ServerOwnership.acquireServerOwnership(statePath);
+      const seen: string[] = [];
+      const original = NodeFS.promises.stat;
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          NodeFS.promises.stat = (async (...args: unknown[]) => {
+            if (String(args[0]) === lockPath) {
+              seen.push(lockPath);
+              throw Object.assign(new Error("not a directory"), { code: "ENOTDIR" });
+            }
+            return (original as (...called: unknown[]) => Promise<unknown>)(...args);
+          }) as typeof original;
+        }),
+        () =>
+          Effect.sync(() => {
+            NodeFS.promises.stat = original;
+          }),
+      );
+      yield* TestClock.adjust("5 seconds");
+      yield* Effect.yieldNow;
+      assert.deepEqual(seen, [lockPath]);
+      assert.deepEqual(messages, [
+        [
+          `Server ownership lock at ${lockPath} was deleted or replaced. Another server may now share this Houston home. Stop any other server using this home, then restart this server. Do not delete server-owner.sqlite while a server is running.`,
+        ],
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(layerOwnership, Logger.layer([logger], { mergeWithExisting: false })),
+      ),
+    );
   });
 
   it.effect("refuses beside a live pre-lock server and ignores a stale record", () =>
