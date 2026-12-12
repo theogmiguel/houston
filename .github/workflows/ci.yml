@@ -1,6 +1,6 @@
 name: CI
 
-# The single gate for pull requests and pushes to main and v2. Heavy jobs read
+# The single gate for pull requests, merge-queue groups and pushes to main and v2. Heavy jobs read
 # their runner from repository variables (CI_RUNNER_*), so switching to a
 # faster provider is a repository-variable change rather than a workflow edit.
 on:
@@ -9,12 +9,17 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, v2]
+  # Merge-queue runs: the queue awaits the required checks on its temporary
+  # merge commit, so ci-gate must report for merge_group events too.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 # A superseded PR run is wasted minutes, so cancel it. A push run may be the
-# source a release is cut from, so key it by SHA and never cancel it.
+# source a release is cut from, and a merge-group run is awaited by the merge
+# queue, so key both by SHA and never cancel them.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-push-{0}', github.sha) }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || github.event_name == 'merge_group' && format('ci-merge-group-{0}', github.sha) || format('ci-push-{0}', github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -50,8 +55,24 @@ jobs:
         id: changes
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
+            # The depth-2 checkout may not carry the base commit when the
+            # queue groups several PRs; fetch the two SHAs, and fail closed
+            # to --all if either is still unavailable.
+            if ! git rev-parse --verify --quiet "$MERGE_GROUP_BASE_SHA^{commit}" >/dev/null \
+              || ! git rev-parse --verify --quiet "$MERGE_GROUP_HEAD_SHA^{commit}" >/dev/null; then
+              git fetch --no-tags --filter=blob:none origin "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA" || true
+            fi
+            if git rev-parse --verify --quiet "$MERGE_GROUP_BASE_SHA^{commit}" >/dev/null \
+              && git rev-parse --verify --quiet "$MERGE_GROUP_HEAD_SHA^{commit}" >/dev/null; then
+              git diff --name-only "$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA" | node scripts/ci/changes.mjs >> "$GITHUB_OUTPUT"
+            else
+              node scripts/ci/changes.mjs --all >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             node scripts/ci/changes.mjs --all >> "$GITHUB_OUTPUT"
           else
             git diff --name-only HEAD^1 HEAD | node scripts/ci/changes.mjs >> "$GITHUB_OUTPUT"
@@ -83,7 +104,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             range=(HEAD^1 HEAD)
-          elif [ "$EVENT_NAME" = "push" ] && git rev-parse --verify --quiet HEAD^ >/dev/null; then
+          elif { [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "merge_group" ]; } && git rev-parse --verify --quiet HEAD^ >/dev/null; then
             range=(HEAD^ HEAD)
           else
             echo "static: no changed-file range on $EVENT_NAME; skipping the changed-file checks"
@@ -393,14 +414,15 @@ jobs:
             echo "| ${{ github.job }} | $elapsed |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Native jobs run only when their own paths change on a PR. Pushes and manual
-  # dispatches always exercise them. The host is TypeScript now;
+  # Native jobs run only when their own paths change on a PR or in a merge
+  # group. Pushes and manual dispatches always exercise them.
   # Rust covers the v1 cleanup helper and the Linux capture helpers.
   native-linux:
     needs: changes
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.draft != true && needs.changes.outputs.native == 'true')
+      (github.event_name != 'pull_request' && github.event_name != 'merge_group') ||
+      (needs.changes.outputs.native == 'true' &&
+      (github.event_name == 'merge_group' || github.event.pull_request.draft != true))
     runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-24.04' }}
     # A cold build of the three small crates; measured well under the budget.
     timeout-minutes: 45

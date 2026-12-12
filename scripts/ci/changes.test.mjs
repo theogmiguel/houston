@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 
 import { decide, formatOutputs, OUTPUTS } from "./changes.mjs";
 
@@ -90,6 +93,37 @@ NodeTest.test("Windows-style separators classify the same way", () => {
   const outputs = decide(["apps\\server\\src\\server.ts"]);
   NodeAssert.equal(outputs.server, true);
   NodeAssert.equal(outputs.native, false);
+});
+
+NodeTest.test("a merge_group event classifies its stdin diff, other events fail closed", () => {
+  const script = NodePath.join(
+    NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
+    "changes.mjs",
+  );
+  const run = (eventName) => {
+    const result = NodeChildProcess.spawnSync(process.execPath, [script], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: eventName },
+      input: "docs/operations/release.md\n",
+    });
+    NodeAssert.equal(result.status, 0, result.stderr);
+    return Object.fromEntries(
+      result.stdout
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
+    );
+  };
+  // The merge-group diff is fed on stdin like a PR diff, so docs-only holds.
+  NodeAssert.equal(run("merge_group").docs_only, "true");
+  NodeAssert.equal(run("pull_request").docs_only, "true");
+  // Push and unknown events never classify stdin: every job runs.
+  for (const eventName of ["push", "workflow_dispatch", "something_else"]) {
+    const outputs = run(eventName);
+    NodeAssert.equal(outputs.docs_only, "false", eventName);
+    NodeAssert.equal(outputs.server, "true", eventName);
+    NodeAssert.equal(outputs.web, "true", eventName);
+  }
 });
 
 NodeTest.test("outputs render as GitHub step output lines", () => {

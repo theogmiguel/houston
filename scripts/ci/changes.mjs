@@ -115,7 +115,11 @@ export function formatOutputs(outputs) {
 function main() {
   const args = new Set(process.argv.slice(2));
   const eventName = process.env.GITHUB_EVENT_NAME ?? "";
-  if (args.has("--all") || (eventName.length > 0 && eventName !== "pull_request")) {
+  // Only events whose workflow feeds a real diff on stdin may classify it.
+  // A merge group diffs its base..head SHAs, like a PR diffs HEAD^1..HEAD;
+  // every other named event (push, dispatch, unknown) fails closed to ALL.
+  const diffEvents = new Set(["pull_request", "merge_group"]);
+  if (args.has("--all") || (eventName.length > 0 && !diffEvents.has(eventName))) {
     process.stdout.write(formatOutputs(ALL));
     return;
   }
