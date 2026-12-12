@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import { isAllowedPreviewPermission } from "./PreviewPermissions.ts";
 
 const PREVIEW_PARTITION_PREFIX = "persist:houston-preview-";
 /** Ephemeral partitions omit persist: but retain a product prefix so the webview gate recognizes them. */
@@ -17,19 +18,6 @@ const PREVIEW_EPHEMERAL_PARTITION_PREFIX = "houston-preview-ephemeral-";
 const PROFILE_PARTITION_MARKER = "profile-";
 
 export type BrowserSessionPartitionNamespace = "profile";
-
-// Electron's clipboard API uses clipboard-sanitized-write and checks both permission handlers.
-const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
-  "clipboard-sanitized-write",
-  "geolocation",
-  // DesktopWindow confines HTML fullscreen to the guest's webview.
-  "fullscreen",
-  "pointerLock",
-  // Loopback requests already succeed in Electron 44; permission-aware sign-in widgets query first.
-  "loopback-network",
-  // Deny local-fonts to untrusted previews: it exposes installed-font fingerprints and file bytes.
-  // Deny notifications: pages could impersonate Houston; app notifications use the default session.
-]);
 
 const NEVER_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
   "about:",
@@ -334,13 +322,13 @@ export const make = Effect.gen(function* BrowserSessionMake() {
                 );
                 return;
               }
-              callback(ALLOWED_PREVIEW_PERMISSIONS.has(permission));
+              callback(isAllowedPreviewPermission(permission));
             },
           );
           browserSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) =>
             permission === "clipboard-read"
               ? clipboardReadDecisions.get(permissionOrigin(requestingOrigin) ?? "") === true
-              : ALLOWED_PREVIEW_PERMISSIONS.has(permission),
+              : isAllowedPreviewPermission(permission),
           );
           const next = new Map(sessions);
           next.set(partition, browserSession);
