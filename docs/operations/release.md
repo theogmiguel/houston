@@ -78,7 +78,9 @@ None of these live in the tree; a fresh clone does not carry them.
 - **Branch protection on `main`**: require a pull request and the single status check `ci-gate`
   (jobs skipped by the path filter count as a pass). Give deploy keys the ruleset bypass; do not
   give users one. **Cut release** authenticates with the sole write-enabled deploy key and is the
-  only path around the PR rule.
+  only path around the PR rule. CI also triggers on `merge_group` (`checks_requested`), so once a
+  merge queue is enabled on `main`, `ci-gate` reports on queue runs, keyed by their merge commit
+  SHA and never cancelled.
 - **The `stable-release` environment**: create it under Settings ▸ Environments with a required
   reviewer. Until it exists the promote workflow runs unprotected; the reviewer is the only thing
   between a smoke-tested draft and the public.
