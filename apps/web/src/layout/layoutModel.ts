@@ -1278,6 +1278,11 @@ function companionRunEnd(workspace: LayoutWorkspace, columnIndex: number): numbe
   return end;
 }
 
+/** The column index right after `columnIndex` and the side panes of the chats in it. */
+export function layoutColumnAfterCompanions(workspace: LayoutWorkspace, columnIndex: number) {
+  return companionRunEnd(workspace, columnIndex) + 1;
+}
+
 function splitPaneWithTab(
   state: LayoutState,
   paneId: string,
@@ -1538,23 +1543,44 @@ export function showLayoutContent(state: LayoutState, content: LayoutTabContent)
 }
 
 /**
- * The chats an open swapped on screen: in a pane of the focused workspace that showed `from` and
- * now shows `to`. A chat still showing in another pane, or moving there, is no swap.
+ * The chat each pane of the focused workspace shows, by pane id. A surface tab beside its own
+ * chat tab in one pane is that chat still showing; `threadOf` names the thread behind a chat, so
+ * a draft's surfaces count too.
+ */
+export function layoutShownChats(
+  state: LayoutState,
+  threadOf: (target: ThreadRouteTarget) => ScopedThreadRef | null = (target) =>
+    target.kind === "server" ? target.threadRef : null,
+): Map<string, Extract<LayoutTabContent, { kind: "chat" }>> {
+  return new Map(
+    selectFocusedWorkspace(state).columns.flatMap((column) =>
+      column.panes.flatMap((pane) => {
+        const tab = pane.tabs.find((candidate) => candidate.id === pane.activeTabId);
+        if (tab?.content.kind === "chat") return [[pane.id, tab.content] as const];
+        if (tab?.content.kind !== "surface") return [];
+        const surfaceKey = scopedThreadKey(tab.content.threadRef);
+        const chat = pane.tabs.find((candidate) => {
+          if (candidate.content.kind !== "chat") return false;
+          const threadRef = threadOf(candidate.content.target);
+          return threadRef !== null && scopedThreadKey(threadRef) === surfaceKey;
+        });
+        return chat?.content.kind === "chat" ? [[pane.id, chat.content] as const] : [];
+      }),
+    ),
+  );
+}
+
+/**
+ * The chats a layout change swapped on screen: in a pane of the focused workspace that showed `from`
+ * and now shows `to`. A chat still showing in another pane, or moving there, is no swap.
  */
 export function layoutChatSwaps(
   before: LayoutState,
   after: LayoutState,
+  threadOf?: (target: ThreadRouteTarget) => ScopedThreadRef | null,
 ): Array<{ from: ThreadRouteTarget; to: ThreadRouteTarget }> {
   if (before.focusedWorkspaceId !== after.focusedWorkspaceId) return [];
-  const shownChats = (state: LayoutState) =>
-    new Map(
-      selectFocusedWorkspace(state).columns.flatMap((column) =>
-        column.panes.flatMap((pane) => {
-          const tab = pane.tabs.find((candidate) => candidate.id === pane.activeTabId);
-          return tab?.content.kind === "chat" ? [[pane.id, tab.content] as const] : [];
-        }),
-      ),
-    );
+  const shownChats = (state: LayoutState) => layoutShownChats(state, threadOf);
   const was = shownChats(before);
   const now = shownChats(after);
   const keys = (shown: typeof was) =>
