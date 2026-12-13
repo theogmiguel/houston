@@ -5,7 +5,11 @@ import * as Schema from "effect/Schema";
 
 import { parseTimeOfDay } from "../scheduledTasks/Schedule.ts";
 import { checkOptions, durationOf } from "./options.ts";
-import type { Issue, PullRequest } from "./WorkflowForge.ts";
+import type {
+  Issue,
+  PullRequest,
+  WebhookRequestView,
+} from "../houston/workflows/untrustedSchemas.ts";
 
 /** The time a scheduled run was due, which is not the time it started. */
 export const Tick = Schema.Struct({ scheduledAt: Schema.String });
@@ -35,7 +39,7 @@ export interface ScheduleTrigger {
 export interface WebhookTrigger {
   readonly kind: "webhook";
   readonly name: string;
-  readonly key: ((request: WebhookRequest) => string | undefined) | undefined;
+  readonly key: ((request: WebhookRequestView) => string | undefined) | undefined;
 }
 /** New issues or pull requests of a project, which the engine looks for by itself. */
 export interface OpenedTrigger {
@@ -125,8 +129,8 @@ export const daily = (
  */
 export const webhook = (
   name: string,
-  options?: { readonly key?: (request: WebhookRequest) => string | undefined },
-): Trigger<WebhookRequest> => {
+  options?: { readonly key?: (request: WebhookRequestView) => string | undefined },
+): Trigger<WebhookRequestView> => {
   checkOptions(`webhook("${name}")`, options, ["key"]);
   return { kind: "webhook", name, key: options?.key };
 };

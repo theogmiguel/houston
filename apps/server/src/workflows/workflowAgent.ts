@@ -1,4 +1,10 @@
 // The steps that involve someone else: an agent that returns data, and a person who answers.
+import {
+  forBrief,
+  forTitle,
+  isUntrusted,
+  type Untrusted,
+} from "../houston/workflows/untrusted.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -40,9 +46,10 @@ export interface AgentThread {
 const CORRECTIONS = 2;
 
 export interface AgentOptions<A, I> extends AgentLaunch {
-  readonly brief: string;
+  /** Untrusted words in it are quoted and attributed, as `Houston.untrusted` would. */
+  readonly brief: string | Untrusted;
   /** The new thread's title. `<workflow>: <step>` by default. */
-  readonly title?: string;
+  readonly title?: string | Untrusted;
   readonly returns?: Schema.Codec<A, I>;
   readonly model?: AgentModel;
   readonly project?: string;
@@ -246,7 +253,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       .start({
         key: `${run.runId}/${name}/${key}`,
         origin: { runId: run.runId, workflow: run.workflow, step: name },
-        title: options.title ?? `${run.workflow}: ${name}`,
+        title: forTitle(options.title ?? `${run.workflow}: ${name}`),
         // Only the step's own `thread` is refused them; a correction on the thread it made is not.
         launch: thread === undefined || thread === options.thread ? launch : undefined,
         prompt,
@@ -370,7 +377,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       AgentTurn,
       Effect.andThen(
         run.store.stepStarted(run.runId, name, "agent"),
-        start(`${round}`, options.brief, options.thread),
+        start(`${round}`, forBrief(options.brief), options.thread),
       ),
     );
     // Counted from the step's first turn, so corrections do not buy more time.
@@ -520,13 +527,21 @@ export type AskChoice<Value extends string = string> = {
   readonly requireReason?: boolean;
 };
 
+/** A choice as a file writes it: its description may be untrusted words, quoted on the way in. */
+export type AskChoiceInput<Value extends string = string> = Omit<AskChoice<Value>, "description"> & {
+  readonly description?: string | Untrusted;
+};
+
 /** Something to look at before answering, shown on the question. */
 export type AskLink = {
   readonly label: string;
   readonly url: string;
 };
 
-type ChoiceValue<C> = C extends string ? C : C extends AskChoice<infer Value> ? Value : never;
+/** A link as a file writes it: its label may be untrusted words, quoted on the way in. */
+export type AskLinkInput = Omit<AskLink, "label"> & { readonly label: string | Untrusted };
+
+type ChoiceValue<C> = C extends string ? C : C extends AskChoiceInput<infer Value> ? Value : never;
 
 /** What a person answered, and who and when as the server saw it. */
 export type AskAnswer<Choice extends string> = {
@@ -561,7 +576,7 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
   const { value, description, requireReason } = choice as Record<string, unknown>;
   if (
     typeof value !== "string" ||
-    (description !== undefined && typeof description !== "string") ||
+    (description !== undefined && typeof description !== "string" && !isUntrusted(description)) ||
     (requireReason !== undefined && typeof requireReason !== "boolean")
   ) {
     throw new Error(
@@ -570,7 +585,9 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
   }
   return {
     value,
-    ...(description === undefined || description.trim() === "" ? {} : { description }),
+    ...(description === undefined || `${description}`.trim() === ""
+      ? {}
+      : { description: forTitle(description) }),
     ...(requireReason === true ? { requireReason } : {}),
   };
 };
@@ -579,9 +596,13 @@ const readLink = (name: string, link: unknown): AskLink => {
   if (typeof link === "object" && link !== null) {
     checkOptions(`ask("${name}")'s link`, link, ASK_LINK_OPTIONS);
     const { label, url } = link as Record<string, unknown>;
-    if (typeof label === "string" && label.trim() !== "" && typeof url === "string") {
+    if (
+      (typeof label === "string" || isUntrusted(label)) &&
+      forTitle(label).trim() !== "" &&
+      typeof url === "string"
+    ) {
       const protocol = URL.parse(url)?.protocol;
-      if (protocol === "https:" || protocol === "http:") return { label, url };
+      if (protocol === "https:" || protocol === "http:") return { label: forTitle(label), url };
     }
   }
   throw new Error(`ask("${name}")'s links are \`{ label, url }\`, each with an http or https url.`);
@@ -592,14 +613,14 @@ const readLink = (name: string, link: unknown): AskLink => {
  * is the same facts as the title, for whatever lays the question out. `kind` is one of the
  * workflow's `asks`, which lists filter by; any other kind is asked the same and listed as Other.
  */
-export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
+export const ask = <const Choices extends ReadonlyArray<string | AskChoiceInput>>(
   name: string,
   options: {
-    readonly title: string;
+    readonly title: string | Untrusted;
     readonly choices: Choices;
     readonly kind?: string;
     readonly data?: Schema.Json;
-    readonly links?: ReadonlyArray<AskLink>;
+    readonly links?: ReadonlyArray<AskLinkInput>;
     readonly timeout?: Parameters<typeof waitAs>[2]["timeout"];
   },
 ): Effect.Effect<Option.Option<AskAnswer<ChoiceValue<Choices[number]>>>, never, InRun> =>
@@ -637,7 +658,7 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
         returns: returns as unknown as Schema.Codec<AskAnswer<ChoiceValue<Choices[number]>>>,
         timeout: options.timeout,
         request: {
-          title: options.title,
+          title: forTitle(options.title),
           // Plain values, so a client that knows no `choiceDetails` still offers every choice.
           choices: values,
           ...(described.length === 0 ? {} : { choiceDetails: described }),

@@ -82,6 +82,7 @@ import {
   WorkflowRunNotFoundError,
   Workflows,
 } from "./Workflows.ts";
+import { withUntrusted } from "../houston/workflows/untrusted.ts";
 import { WorkflowHookTokens } from "../houston/workflows/hookTokens.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@houston-app/shared/observability";
@@ -735,7 +736,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         hook !== undefined && (yield* verifyHook(delivery.hookId, delivery.token));
       if (!known) return Option.none();
       const authored = yield* Effect.try({
-        try: () => hook.trigger.key?.(delivery.request),
+        try: () => hook.trigger.key?.(withUntrusted("webhook request", delivery.request)),
         catch: (error) =>
           new WorkflowInputError({
             problem: `The key of hook ${hook.name} could not be read from the request: ${text(error)}`,

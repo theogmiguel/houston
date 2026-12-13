@@ -20,7 +20,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
-import { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
+import {
+  Issue as IssueView,
+  PullRequest as PullRequestView,
+  WebhookRequestView,
+} from "../houston/workflows/untrustedSchemas.ts";
+import { daily, every, Tick, webhook } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
 import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
 import {
@@ -755,16 +760,17 @@ const triggered = [
     "inbound",
     {
       version: 1,
-      payload: WebhookRequest,
+      payload: WebhookRequestView,
       triggers: [
         webhook("push", {
           key: (request) =>
             request.headers["x-delivery"] ??
-            (JSON.parse(request.body) as { readonly delivery?: string }).delivery,
+            (JSON.parse(request.body.raw) as { readonly delivery?: string }).delivery,
         }),
       ],
     },
-    (request) => (request.body === "ping" ? skip("only a ping") : Effect.succeed(request.body)),
+    (request) =>
+      request.body.raw === "ping" ? skip("only a ping") : Effect.succeed(request.body.raw),
   ),
 ];
 
@@ -903,7 +909,7 @@ const triage = workflow(
   "triage",
   {
     version: 1,
-    payload: Issue,
+    payload: IssueView,
     returns: Schema.String,
     triggers: [issues.opened({ project: PROJECT, labels: ["bug"] })],
   },
@@ -2450,7 +2456,10 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
         assert.deepStrictEqual(others, []);
         const done = yield* workflows.waitFor(run!.runId, status("completed"));
         assert.equal(done.result, "#2");
-        assert.deepStrictEqual(forge.comments, ["2: Looking at Issue 2."]);
+        // The title is the tracker's words, so a template carries it as an attributed block.
+        assert.equal(forge.comments.length, 1);
+        assert.include(forge.comments[0], "2: Looking at ");
+        assert.include(forge.comments[0], "<<<HOUSTON-UNTRUSTED from issue title>>>\nIssue 2\n");
         // The issue that started the run is the one its step commented on.
         assert.deepStrictEqual(
           (yield* workflows.get(run!.runId)).references.map(
@@ -2617,7 +2626,7 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
       "review",
       {
         version: 1,
-        payload: PullRequest,
+        payload: PullRequestView,
         returns: Schema.Number,
         triggers: [pullRequests.opened({ project: PROJECT })],
       },
@@ -2747,7 +2756,7 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
   Effect.gen(function* () {
     const definition = workflow(
       "skip-issue",
-      { version: 1, payload: Issue, triggers: [issues.opened({ project: PROJECT })] },
+      { version: 1, payload: IssueView, triggers: [issues.opened({ project: PROJECT })] },
       (issue) =>
         Effect.gen(function* () {
           yield* step("comment", { returns: Schema.Void }, issues.comment(issue, "Checking."));

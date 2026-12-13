@@ -1,5 +1,6 @@
 // The author-facing primitives. A workflow body is replayed after a restart, so anything that
 // touches the world goes through `step`; these are all a body may use.
+import { forTitle, isUntrusted, type Untrusted } from "../houston/workflows/untrusted.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -784,11 +785,11 @@ export const skip = (reason: string): Effect.Effect<never, WorkflowStop> =>
 
 /** Name the run in lists. Defaults to the workflow's name and the run's key. */
 export const title = (
-  value: string,
+  value: string | Untrusted,
   ...rest: ReadonlyArray<never>
 ): Effect.Effect<void, never, InRun> => {
   // Files are not type-checked, so `title("name", text)` would title the run "name".
-  if (typeof value !== "string" || rest.length > 0) {
+  if ((typeof value !== "string" && !isUntrusted(value)) || rest.length > 0) {
     throw new Error("title takes only the text, as in title(`Release ${name}`), and no step name.");
   }
   return Effect.flatMap(RunContext, (current) => {
@@ -797,7 +798,7 @@ export const title = (
     while (current.names.has(`title/${n}`)) n++;
     const name = `title/${n}`;
     return Effect.flatMap(claim(name), (run) =>
-      Activity.make({ name, execute: run.store.runTitle(run.runId, value) }),
+      Activity.make({ name, execute: run.store.runTitle(run.runId, forTitle(value)) }),
     );
   }).pipe(Effect.orDie);
 };

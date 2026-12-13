@@ -52,3 +52,115 @@ export const quoteUntrusted = (source: string, text: string): string =>
     defang(boundText(text)),
     "<<<HOUSTON-UNTRUSTED-END>>>",
   ].join("\n");
+
+const INLINE_LIMIT = 120;
+const escapeForPattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// The label line goes with the block: one line has room for one attribution, not two.
+const FENCED_BLOCK = new RegExp(
+  `(?:${escapeForPattern(HOUSTON_ISSUE_UNTRUSTED_LABEL)}\\n)?<<<HOUSTON-UNTRUSTED from ([^\\n]*?)>>>\\n([\\s\\S]*?)\\n<<<HOUSTON-UNTRUSTED-END>>>`,
+  "g",
+);
+
+/**
+ * Words a tracker's author or a webhook's sender wrote. It is not a string on purpose: put in a
+ * template or a sum it becomes the bounded, attributed, fenced block `quoteUntrusted` makes, so
+ * a brief, a question or a title built from it can never carry the words as the file's own. The
+ * words themselves are `raw`, which a file reaches for by name when it must parse them.
+ */
+export class Untrusted {
+  readonly #source: string;
+  readonly #raw: string;
+  constructor(source: string, raw: string) {
+    this.#source = source;
+    this.#raw = raw;
+  }
+  /** Where the words came from, for the label of the block. */
+  get source(): string {
+    return this.#source;
+  }
+  /** The words as written, unbounded and unfenced: whatever is done with them is the file's doing. */
+  get raw(): string {
+    return this.#raw;
+  }
+  toString(): string {
+    return quoteUntrusted(this.#source, this.#raw);
+  }
+  toJSON(): string {
+    return this.toString();
+  }
+  [Symbol.toPrimitive](): string {
+    return this.toString();
+  }
+}
+
+export const isUntrusted = (value: unknown): value is Untrusted => value instanceof Untrusted;
+
+/** The free-text fields of an issue, a pull request or a request: prose, never an identifier. */
+const TEXT_FIELDS: ReadonlySet<string> = new Set(["title", "body", "detail", "query"]);
+
+/** `A` with its prose fields as `Untrusted`, however deep. */
+export type WithUntrusted<A> = A extends string
+  ? A
+  : A extends ReadonlyArray<infer Item>
+    ? ReadonlyArray<WithUntrusted<Item>>
+    : A extends object
+      ? {
+          readonly [Key in keyof A]: Key extends "title" | "body" | "detail" | "query"
+            ? A[Key] extends string
+              ? Untrusted
+              : A[Key] extends string | null
+                ? Untrusted | null
+                : A[Key] extends string | undefined
+                  ? Untrusted | undefined
+                  : WithUntrusted<A[Key]>
+            : WithUntrusted<A[Key]>;
+        }
+      : A;
+
+const mapText = (
+  value: unknown,
+  wrap: (key: string, text: string) => unknown,
+  key?: string,
+): unknown => {
+  if (typeof value === "string") return key !== undefined && TEXT_FIELDS.has(key) ? wrap(key, value) : value;
+  if (Array.isArray(value)) return value.map((item) => mapText(item, wrap, key));
+  if (value !== null && typeof value === "object" && !isUntrusted(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, field]) => [name, mapText(field, wrap, name)]),
+    );
+  }
+  return value;
+};
+
+/** `value` with every prose field wrapped, labelled `<what> <field>` as `what` and the field say. */
+export const withUntrusted = <A>(what: string, value: A): WithUntrusted<A> =>
+  mapText(value, (key, text) => new Untrusted(`${what} ${key}`, text)) as WithUntrusted<A>;
+
+/** The inverse of `withUntrusted`: what the encoded form of a value holds. */
+export const withoutUntrusted = (value: unknown): unknown => {
+  if (isUntrusted(value)) return value.raw;
+  if (Array.isArray(value)) return value.map(withoutUntrusted);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, field]) => [name, withoutUntrusted(field)]),
+    );
+  }
+  return value;
+};
+
+/**
+ * `text` for a place that shows one line (a title, a label): each fenced block becomes the
+ * attributed words cut short, so the line still says whose they are.
+ */
+export const inlineUntrusted = (text: string): string =>
+  text.replace(FENCED_BLOCK, (_block, source: string, words: string) => {
+    const line = words.replace(/\s+/g, " ").trim();
+    const cut = line.length > INLINE_LIMIT ? `${line.slice(0, INLINE_LIMIT)}…` : line;
+    return `[untrusted, ${source}: ${cut}]`;
+  });
+
+/** Text a file puts into a brief: a block made of `Untrusted` words stays the block it is. */
+export const forBrief = (value: string | Untrusted): string => `${value}`;
+
+/** Text a file puts into a title or a label: one line, untrusted words attributed. */
+export const forTitle = (value: string | Untrusted): string => inlineUntrusted(`${value}`);
