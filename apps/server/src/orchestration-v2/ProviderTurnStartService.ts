@@ -58,6 +58,7 @@ import {
   makeProviderFailure,
 } from "@houston-app/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import * as TurnStartReads from "./TurnStartReads.ts";
 import * as TraceContext from "../houston/observability/TraceContext.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import {
@@ -533,56 +534,30 @@ export const layer: Layer.Layer<
       const checkpointScope = projection.checkpointScopes.find(
         (candidate) => candidate.id === rootNode?.checkpointScopeId,
       );
-      // Older versions also stored subagent replies as history handoffs. Their
-      // queued completion messages carry the results without a history budget.
-      const subagentResultTransfers = new Set(
-        projection.contextTransfers
-          .filter((transfer) => transfer.type === "subagent_result")
-          .map((transfer) => transfer.id),
+      const subagentResultTransfers = TurnStartReads.subagentResultTransferIdsOf(
+        projection.contextTransfers,
       );
-      const isPendingForRun = (handoff: OrchestrationV2ContextHandoff, anyProviderThread = false) =>
-        handoff.status === "ready" &&
-        (handoff.targetRunId === run.id ||
-          ((anyProviderThread || handoff.toProviderThreadId === run.providerThreadId) &&
-            projection.runs.some(
-              (source) =>
-                source.id === handoff.targetRunId &&
-                (source.status === "failed" ||
-                  source.status === "interrupted" ||
-                  source.status === "cancelled" ||
-                  (source.status === "completed" &&
-                    handoff.delivery === undefined &&
-                    // Compaction and /goal turns defer history to the next turn.
-                    projection.messages.some(
-                      (message) =>
-                        message.id === source.userMessageId &&
-                        (isCompactionCommandMessage(message) || parseGoalCommand(message) !== null),
-                    ))),
-            )));
-      const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
-        projection.thread.lineage.sideChat === true &&
-        ContextHandoffService.isSideChatContextHandoff(handoff);
-      const handoffs = projection.contextHandoffs.filter(
-        (handoff) =>
-          !isSideChatHandoff(handoff) &&
-          (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
-          isPendingForRun(handoff),
-      );
+      const handoffs = TurnStartReads.handoffsToDeliver({
+        handoffs: projection.contextHandoffs,
+        subagentResultTransferIds: subagentResultTransfers,
+        run,
+        runs: projection.runs,
+        messages: projection.messages,
+        thread: projection.thread,
+      });
       // Carried forward until a provider turn accepts it, also after a provider switch.
-      const sideChatHandoff = projection.contextHandoffs.find(
-        (handoff) =>
-          isSideChatHandoff(handoff) &&
-          handoff.delivery === undefined &&
-          isPendingForRun(handoff, true),
-      );
-      const nativeForkTransfer = projection.contextTransfers.find(
-        (transfer) =>
-          transfer.type === "fork" &&
-          transfer.targetThreadId === input.threadId &&
-          transfer.targetRunId === run.id &&
-          transfer.status === "pending" &&
-          transfer.resolution === null,
-      );
+      const sideChatHandoff = TurnStartReads.sideChatHandoffFor({
+        handoffs: projection.contextHandoffs,
+        run,
+        runs: projection.runs,
+        messages: projection.messages,
+        thread: projection.thread,
+      });
+      const nativeForkTransfer = TurnStartReads.nativeForkTransferFor({
+        transfers: projection.contextTransfers,
+        threadId: input.threadId,
+        runId: run.id,
+      });
       if (
         rootNode === undefined ||
         attempt === undefined ||
@@ -1000,19 +975,13 @@ export const layer: Layer.Layer<
           previousUsage,
           knownModelWindow,
         });
-        const settledHandoffs = projection.contextHandoffs.filter(
-          (handoff) =>
-            handoff.toProviderThreadId === providerThread.id &&
-            handoff.delivery?.nativeThreadId === loadedProviderThread.nativeThreadRef?.nativeId &&
-            handoff.delivery?.status !== "pending",
-        );
-        const deliveredItemIds = new Set(
-          settledHandoffs.flatMap((handoff) => handoff.delivery?.itemIds ?? []),
-        );
-        const coveredItemIds = new Set([
-          ...deliveredItemIds,
-          ...settledHandoffs.flatMap((handoff) => handoff.delivery?.omittedItemIds ?? []),
-        ]);
+        const settledHandoffs = TurnStartReads.settledHandoffsFor({
+          handoffs: projection.contextHandoffs,
+          providerThreadId: providerThread.id,
+          nativeThreadId: loadedProviderThread.nativeThreadRef?.nativeId,
+        });
+        const deliveredItemIds = TurnStartReads.deliveredItemIdsOf(settledHandoffs);
+        const coveredItemIds = TurnStartReads.coveredItemIdsOf(settledHandoffs);
         const deliveredAttemptIds = new Set(
           projection.providerTurns.map((turn) => turn.runAttemptId),
         );
@@ -1342,12 +1311,11 @@ export const layer: Layer.Layer<
             }),
           );
         }
-        const uncertainDelivery = projection.contextHandoffs.some(
-          (handoff) =>
-            handoff.toProviderThreadId === providerThread.id &&
-            handoff.delivery?.nativeThreadId === providerThread.nativeThreadRef?.nativeId &&
-            handoff.delivery?.status === "pending",
-        );
+        const uncertainDelivery = TurnStartReads.uncertainDeliveryFor({
+          handoffs: projection.contextHandoffs,
+          providerThreadId: providerThread.id,
+          nativeThreadId: providerThread.nativeThreadRef?.nativeId,
+        });
         const resumed = yield* Effect.result(
           uncertainDelivery
             ? Effect.fail(
@@ -1643,9 +1611,7 @@ export const layer: Layer.Layer<
       if (!runningWrite.committed) {
         return;
       }
-      const routableSubagents = projection.subagents.filter((subagent) =>
-        RunExecutionService.canRouteRelatedSubagent(subagent.status),
-      );
+      const routableSubagents = projection.subagents.filter(TurnStartReads.isRoutableSubagent);
       const persistHandoff = Effect.fn("ProviderTurnStartService.persist")(function* (
         handoff: OrchestrationV2ContextHandoff,
       ) {
@@ -1775,12 +1741,8 @@ export const layer: Layer.Layer<
         attempt: runningAttempt,
         attemptId: attempt.id,
         loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
-        relatedThreadIds: routableSubagents.flatMap((subagent) =>
-          subagent.childThreadId === null ? [] : [subagent.childThreadId],
-        ),
-        relatedProviderThreadIds: routableSubagents.flatMap((subagent) =>
-          subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
-        ),
+        relatedThreadIds: TurnStartReads.relatedThreadIdsOf(routableSubagents),
+        relatedProviderThreadIds: TurnStartReads.relatedProviderThreadIdsOf(routableSubagents),
         providerTurnOrdinal:
           Math.max(
             0,
