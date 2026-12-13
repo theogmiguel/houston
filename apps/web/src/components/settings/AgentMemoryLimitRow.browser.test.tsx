@@ -70,6 +70,21 @@ describe("AgentMemoryLimitRow", () => {
     expect(view.container.textContent).toContain("A change applies to the next launch.");
   });
 
+  it("claims swap is held off only while the limit applies", async () => {
+    await page.viewport(1100, 400);
+    const cases = [
+      ["auto", undefined, true],
+      ["auto", { state: "enforced" }, true],
+      ["off", { state: "enforced" }, false],
+      ["auto", { state: "not-enforced", reason: "windows" }, false],
+    ] as const;
+    for (const [limit, status, shown] of cases) {
+      reset(limit, status);
+      await using view = await render(<AgentMemoryLimitRow />);
+      expect(view.container.textContent?.includes("Agent memory is never swapped.")).toBe(shown);
+    }
+  });
+
   it("sends the chosen GiB value through the settings update", async () => {
     await page.viewport(1100, 400);
     reset("auto");

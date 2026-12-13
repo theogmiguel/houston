@@ -1622,7 +1622,7 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
   readonly extendEnv?: boolean | undefined;
   readonly threadId?: string | undefined;
   /** One app-server serves every thread of an instance unless it is linked to an inference server. */
-  readonly servesMultipleThreads?: boolean | undefined;
+  readonly servesMultipleThreads: boolean;
 }) {
   const launch = yield* (yield* AgentScope).wrap({
     command: input.command,
@@ -1765,6 +1765,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           ],
           env: environment,
           threadId: input.threadId,
+          servesMultipleThreads: input.servesMultipleThreads,
         }).pipe(Effect.provideService(AgentScope, agentScope));
         const handle = yield* spawner.spawn(command).pipe(
           Effect.provideService(Scope.Scope, scope),

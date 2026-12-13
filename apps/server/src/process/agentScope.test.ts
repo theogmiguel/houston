@@ -8,15 +8,30 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { AgentScope } from "@houston-app/shared/AgentScope";
 import * as HostProcess from "@houston-app/shared/HostProcess";
+import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
+import * as ProviderEventLoggers from "@houston-app/provider-core/server/ProviderEventLoggers";
+import {
+  CodexSettings,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { afterEach, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import {
+  CodexAppServerClientFactory,
+  layerAppServerClientFactory,
+  makeCodexAppServerSpawnCommand,
+} from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
   classifyMemoryKill,
@@ -32,6 +47,7 @@ import {
 } from "./agentScope.ts";
 
 const GiB = 1024 ** 3;
+const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 // The slice limits come from total RAM; tests set it instead of reading the host's.
 const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3 }));
 vi.mock("node:os", async (importOriginal) => ({
@@ -113,6 +129,17 @@ describe("classifyMemoryKill", () => {
     expect(
       classifyMemoryKill({ launch: "limited", limitBytes: limit, memoryPeak: limit }),
     ).toBeUndefined();
+  });
+
+  it("keeps a non-OOM end unclassified when the setting is off", () => {
+    // A failed turn that simply ended is not an OOM just because no ceiling applied.
+    expect(classifyMemoryKill({ launch: "unbounded" })).toBeUndefined();
+    expect(
+      classifyMemoryKill({ launch: "unbounded", memoryPeak: limit, localOomKills: 0 }),
+    ).toBeUndefined();
+    expect(classifyMemoryKill({ launch: "unbounded", unitOomKilled: true })).toEqual({
+      kind: "unbounded",
+    });
   });
 
   it("counts a reset counter from zero and an unreadable one as unchanged", () => {
@@ -224,6 +251,7 @@ const withFakeSystemd = <A, E>(
     memoryController = true,
     cgroupV1 = false,
     userManager = true,
+    showState,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
@@ -234,6 +262,8 @@ const withFakeSystemd = <A, E>(
     readonly cgroupV1?: boolean;
     /** False answers the systemd-run probes like a host with no systemd user manager. */
     readonly userManager?: boolean;
+    /** Rewrites a unit's shown state, so a test can change it between two reads. */
+    readonly showState?: (unit: string, state: FakeUnit | undefined) => FakeUnit | undefined;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -304,7 +334,8 @@ const withFakeSystemd = <A, E>(
           }
           if (verb === "reset-failed") units.delete(unit);
           if (verb !== "show") return output("");
-          const state = units.get(unit);
+          const shown = units.get(unit);
+          const state = showState === undefined ? shown : showState(unit, shown);
           return output(
             state === undefined
               ? "LoadState=not-found\nActiveState=inactive\nResult=success\nMainPID=0\n"
@@ -438,6 +469,23 @@ const launchCodex = (
       return command;
     }),
   );
+
+/** A process handle for factory tests that only read the spawned command. */
+const inertChildProcessHandle = () =>
+  ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitStatus: Effect.succeed({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) }),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    unref: Effect.succeed(Effect.void),
+    stdin: Sink.drain,
+    stdout: Stream.empty,
+    stderr: Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
 
 describe("AgentScope service", () => {
   it.effect("labels a thread from its newest scope until its next session clears it", () =>
@@ -724,26 +772,30 @@ describe("AgentScope service", () => {
     );
   });
 
-  linuxTest("gives each agent launch shape the limit through wrap's default", () => {
-    memory.total = 16 * GiB;
-    const shapes: ReadonlyArray<Parameters<Effect.Success<typeof make>["wrap"]>[0]> = [
-      { command: "agent", args: [], name: "claude", threadId: "a" },
-      { command: "agent", args: [], name: "acp", threadId: "b" },
-      { command: "agent", args: [], name: "muse", threadId: "c" },
-      { command: "agent", args: [], name: "pi", threadId: "d" },
-      { command: "agent", args: [], name: "codex", threadId: "e", shared: true },
-    ];
-    return withFakeSystemd(({ scope }) =>
-      Effect.forEach(
-        shapes,
-        (input) =>
-          Effect.gen(function* () {
-            const launch = yield* scope.wrap(input);
-            expect(launch.args).toContain(`--property=MemoryMax=${8 * GiB}`);
-            expect(launch.args).toContain("--property=MemorySwapMax=0");
-          }),
-        { discard: true },
-      ),
+  linuxTest("does not re-apply a throttle the kernel rounded to a page", () => {
+    memory.total = 16 * GiB + 1234;
+    return withFakeSystemd(({ scope, calls, procRoot, cgroupRoot, units }) =>
+      Effect.gen(function* () {
+        writeMeminfo(procRoot, 2 * 1024 ** 2);
+        yield* scope.setMemoryLimit("off");
+        units.set("app-houston-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/app-houston-agents.slice",
+        });
+        const slice = NodePath.join(cgroupRoot, "app-houston-agents.slice");
+        NodeFS.mkdirSync(slice, { recursive: true });
+        // The kernel stores byte limits page-granular, so the live value is the target rounded.
+        NodeFS.writeFileSync(
+          NodePath.join(slice, "memory.high"),
+          String(Math.floor((10 * GiB + 1234) / 4096) * 4096),
+        );
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "b" });
+        expect(memoryLimitsOf(calls)).toEqual([
+          [`MemoryHigh=${10 * GiB + 1234}`, `MemoryMax=${12 * GiB + 1234}`],
+        ]);
+      }),
     );
   });
 
@@ -762,6 +814,72 @@ describe("AgentScope service", () => {
       }),
     );
   });
+
+  linuxTest(
+    "the real Codex factory exempts a shared app-server and limits a per-thread one",
+    () => {
+      memory.total = 16 * GiB;
+      const settings = decodeCodexSettings({ binaryPath: "agent" });
+      return withFakeSystemd(({ scope, cgroupRoot }) =>
+        Effect.gen(function* () {
+          const spawned: Array<ChildProcess.StandardCommand> = [];
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.sync(() => {
+              assert(ChildProcess.isStandardCommand(command));
+              spawned.push(command);
+              return inertChildProcessHandle();
+            }),
+          );
+          const factoryLayer = layerAppServerClientFactory.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Layer.succeed(
+                  ProviderEventLoggers.ProviderEventLoggers,
+                  ProviderEventLoggers.NoOpProviderEventLoggers,
+                ),
+                Layer.succeed(AgentScope, scope),
+              ),
+            ),
+          );
+          const open = (servesMultipleThreads: boolean) =>
+            Effect.gen(function* () {
+              const factory = yield* CodexAppServerClientFactory;
+              return yield* factory.open({
+                instanceId: ProviderInstanceId.make("instance-codex-factory"),
+                threadId: ThreadId.make("thread-codex-factory"),
+                providerSessionId: ProviderSessionId.make("session-codex-factory"),
+                runtimePolicy: {
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  cwd: process.cwd(),
+                } satisfies ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+                settings,
+                environment: { PATH: NodePath.dirname(cgroupRoot) },
+                servesMultipleThreads,
+              });
+            }).pipe(Effect.provide(factoryLayer), Effect.scoped);
+
+          yield* open(true);
+          const shared = spawned[0];
+          assert(shared !== undefined);
+          // Scoped, so the absence below is the exemption and not a failed lookup.
+          expect(shared.args).toContain("--property=OOMPolicy=continue");
+          expect(shared.args.some((arg) => String(arg).startsWith("--property=MemoryMax="))).toBe(
+            false,
+          );
+          expect(shared.args).not.toContain("--property=MemorySwapMax=0");
+
+          yield* open(false);
+          const perThread = spawned[1];
+          assert(perThread !== undefined);
+          expect(perThread.args.some((arg) => String(arg).startsWith("--unit="))).toBe(true);
+          expect(perThread.args).toContain(`--property=MemoryMax=${8 * GiB}`);
+          expect(perThread.args).toContain("--property=MemorySwapMax=0");
+        }),
+      );
+    },
+  );
 
   it.effect("returns the command unchanged on Windows", () =>
     Effect.gen(function* () {
@@ -955,6 +1073,58 @@ describe("AgentScope service", () => {
         units.set(unit, { activeState: "failed", result: "oom-kill" });
         expect(yield* scope.oomKilled("a")).toEqual({ kind: "unbounded" });
       }),
+    );
+  });
+
+  linuxTest("does not label a plain failed turn as an OOM when the agent limit is off", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units }) =>
+      Effect.gen(function* () {
+        yield* scope.setMemoryLimit("off");
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        units.set(unitOf(agent), { activeState: "failed", result: "exit-code" });
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
+      }),
+    );
+  });
+
+  it.live("keeps a local OOM captured while stopping after its cgroup is gone", () => {
+    memory.total = 16 * GiB;
+    let unit = "";
+    let cgroupRoot = "";
+    let units: Map<string, FakeUnit> = new Map();
+    let shows = 0;
+    return withFakeSystemd(
+      ({ scope, units: fakeUnits, cgroupRoot: root }) =>
+        Effect.gen(function* () {
+          cgroupRoot = root;
+          units = fakeUnits;
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          unit = unitOf(agent);
+          writeScopeEvents(cgroupRoot, `/${unit}`, { localOom: 1 });
+          units.set(unit, {
+            activeState: "deactivating",
+            result: "success",
+            controlGroup: `/${unit}`,
+          });
+          // The first poll captures the counter while the cgroup exists, then the second
+          // read finds the cgroup gone and the unit failed without an OOM result.
+          expect(yield* scope.oomKilled("a")).toEqual({
+            kind: "agent-limit",
+            limitBytes: 8 * GiB,
+          });
+        }),
+      {
+        showState: (shown, state) => {
+          if (shown !== unit || state === undefined) return state;
+          shows += 1;
+          if (shows === 1) return state;
+          NodeFS.rmSync(NodePath.join(cgroupRoot, unit), { recursive: true, force: true });
+          const failed = { activeState: "failed", result: "exit-code" };
+          units.set(unit, failed);
+          return failed;
+        },
+      },
     );
   });
 

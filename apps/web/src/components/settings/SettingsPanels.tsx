@@ -1474,9 +1474,8 @@ export function AgentMemoryLimitRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { environment } = useSettingsScope();
-  const statusText = agentMemoryLimitStatusText(
-    environment?.serverConfig?.agentMemoryStatus?.limit,
-  );
+  const limitStatus = environment?.serverConfig?.agentMemoryStatus?.limit;
+  const statusText = agentMemoryLimitStatusText(limitStatus);
   const value = settings.agentMemoryLimit;
   const presets = AGENT_MEMORY_LIMIT_PRESETS as ReadonlyArray<number>;
   const options =
@@ -1489,9 +1488,12 @@ export function AgentMemoryLimitRow() {
       serverScoped
       {...searchableSetting("agent-memory-limit")}
       settingKeys={["agentMemoryLimit"]}
-      description={`Stops an agent that reaches its own memory limit; other agents and the server keep working. Agent memory is never swapped.${
-        statusText === undefined ? "" : ` ${statusText}.`
-      } A change applies to the next launch.`}
+      description={`Stops an agent that reaches its own memory limit; other agents and the server keep working.${
+        // Swap is only held off for an enforced, non-off limit.
+        value !== "off" && limitStatus?.state !== "not-enforced"
+          ? " Agent memory is never swapped."
+          : ""
+      }${statusText === undefined ? "" : ` ${statusText}.`} A change applies to the next launch.`}
       control={
         <Select
           value={String(value)}

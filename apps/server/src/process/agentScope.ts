@@ -71,6 +71,21 @@ function meminfoHasSwap(meminfo: string): boolean {
   return match === null || Number(match[1]) > 0;
 }
 
+const PAGE_SIZE = 4096;
+
+/**
+ * cgroup byte limits are page-granular, so the kernel's read-back may differ from the
+ * target by a page. Comparing the strings would re-apply the same value on every launch.
+ */
+function sameMemoryHigh(target: string, live: string | undefined): boolean {
+  if (live === undefined) return false;
+  if (target === live) return true;
+  const targetBytes = Number(target);
+  const liveBytes = Number(live);
+  if (!Number.isSafeInteger(targetBytes) || !Number.isSafeInteger(liveBytes)) return false;
+  return Math.abs(targetBytes - liveBytes) <= PAGE_SIZE;
+}
+
 export interface ScopeState {
   readonly loadState: string;
   readonly activeState: string;
@@ -155,9 +170,9 @@ export interface MemoryKillEvidence {
  * hierarchical counter to agree. Undefined keeps the provider's own failure text.
  */
 export function classifyMemoryKill(evidence: MemoryKillEvidence): AgentMemoryKill | undefined {
-  if (evidence.launch === "unbounded") return { kind: "unbounded" };
   const oomEvidence = evidence.unitOomKilled === true || (evidence.localOomKills ?? 0) > 0;
   if (!oomEvidence) return undefined;
+  if (evidence.launch === "unbounded") return { kind: "unbounded" };
   if (evidence.launch === "limited") {
     const limitBytes = evidence.limitBytes ?? 0;
     if ((evidence.localOomKills ?? 0) > 0) return { kind: "agent-limit", limitBytes };
@@ -640,7 +655,7 @@ export const make = Effect.gen(function* () {
             const target = properties.join(" ");
             const liveHigh = yield* readLiveSliceMemoryHigh(systemctl);
             if (target === appliedLimits && liveHigh === undefined) return limits;
-            if (target === appliedLimits && liveHigh === high) return limits;
+            if (target === appliedLimits && sameMemoryHigh(high, liveHigh)) return limits;
             const applied = yield* setProperties(AGENT_SLICE, properties, target !== failedLimits);
             if (!applied) {
               failedLimits = target;
@@ -914,7 +929,7 @@ export const make = Effect.gen(function* () {
     return killed._tag === "Some" && killed.value.code === 0;
   });
 
-  const clear: AgentScopeShape["clear"] = Effect.fn("AgentScope.clear")(function* (threadId) {
+  const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
     if (!scopeByThread.has(threadId)) return;
     const scope = yield* systemd;
     if (scope !== undefined) {
