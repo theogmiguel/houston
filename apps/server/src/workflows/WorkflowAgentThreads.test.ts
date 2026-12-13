@@ -391,31 +391,36 @@ const adapterOf = (instanceId: string, capabilities: unknown) =>
     getCapabilities: () => Effect.succeed(capabilities),
   }) as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
 
-const codexProvider = provider({ instanceId: ProviderInstanceId.make("codex"), driver: "codex" as never });
+const codexProvider = provider({
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: "codex" as never,
+});
 
-it.effect("a read-only step marks its thread before the launch, so the first turn is read-only", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    let markedAtLaunch: ReadonlyArray<unknown> | undefined;
-    const there = server({
-      sql,
-      providers: [codexProvider],
-      launch: Effect.gen(function* () {
-        markedAtLaunch = yield* Effect.orDie(
-          sql`SELECT thread_id, run_id FROM workflow_read_only_threads`,
-        );
-        return yield* new ThreadLaunch.ThreadLaunchError({
-          operation: "create-thread",
-          commandId: CommandId.make("c1"),
-          projectId: PROJECT,
-          cause: "stop here",
-        });
-      }),
-    });
-    yield* withAgents(there, (agents) => agents.start(readOnlyStart())).pipe(Effect.flip);
-    assert.lengthOf(markedAtLaunch ?? [], 1);
-    assert.equal((markedAtLaunch?.[0] as { run_id: string }).run_id, "run-1");
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+it.effect(
+  "a read-only step marks its thread before the launch, so the first turn is read-only",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      let markedAtLaunch: ReadonlyArray<unknown> | undefined;
+      const there = server({
+        sql,
+        providers: [codexProvider],
+        launch: Effect.gen(function* () {
+          markedAtLaunch = yield* Effect.orDie(
+            sql`SELECT thread_id, run_id FROM workflow_read_only_threads`,
+          );
+          return yield* new ThreadLaunch.ThreadLaunchError({
+            operation: "create-thread",
+            commandId: CommandId.make("c1"),
+            projectId: PROJECT,
+            cause: "stop here",
+          });
+        }),
+      });
+      yield* withAgents(there, (agents) => agents.start(readOnlyStart())).pipe(Effect.flip);
+      assert.lengthOf(markedAtLaunch ?? [], 1);
+      assert.equal((markedAtLaunch?.[0] as { run_id: string }).run_id, "run-1");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("a step without readOnly leaves no marker", () =>
@@ -440,22 +445,24 @@ it.effect("a step without readOnly leaves no marker", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("a provider with no read-only run is refused by name and nothing is marked or started", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const there = server({
-      sql,
-      providers: [codexProvider],
-      adapters: [adapterOf("codex", withoutReadOnlyRun(CodexProviderCapabilitiesV2))],
-    });
-    const error = yield* withAgents(there, (agents) => agents.start(readOnlyStart())).pipe(
-      Effect.flip,
-    );
-    assert.include(error.reason, "Provider codex has no read-only run");
-    assert.include(error.reason, 'agent step "write"');
-    assert.isTrue(error.final);
-    assert.lengthOf(yield* sql`SELECT thread_id FROM workflow_read_only_threads`, 0);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+it.effect(
+  "a provider with no read-only run is refused by name and nothing is marked or started",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const there = server({
+        sql,
+        providers: [codexProvider],
+        adapters: [adapterOf("codex", withoutReadOnlyRun(CodexProviderCapabilitiesV2))],
+      });
+      const error = yield* withAgents(there, (agents) => agents.start(readOnlyStart())).pipe(
+        Effect.flip,
+      );
+      assert.include(error.reason, "Provider codex has no read-only run");
+      assert.include(error.reason, 'agent step "write"');
+      assert.isTrue(error.final);
+      assert.lengthOf(yield* sql`SELECT thread_id FROM workflow_read_only_threads`, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("a read-only step in a linked environment is refused, naming it", () =>

@@ -24,7 +24,10 @@ const patient = workflow(
 );
 
 /** The server is stopped while the clock moves, as it is when a machine sleeps or is set right. */
-const jumping = (times: ReadonlyArray<string>, finishes: (runs: ReadonlyArray<string | null>) => void) =>
+const jumping = (
+  times: ReadonlyArray<string>,
+  finishes: (runs: ReadonlyArray<string | null>) => void,
+) =>
   inEnvironment(
     Effect.gen(function* () {
       const { boot, clock } = yield* primitivesHarness({ definitions: [patient] });

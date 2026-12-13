@@ -16,10 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Activity, DurableClock, DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
 
 import { WorkflowHouston } from "../houston/workflows/houstonServices.ts";
-import {
-  readPermissions,
-  type WorkflowPermissions,
-} from "../houston/workflows/permissions.ts";
+import { readPermissions, type WorkflowPermissions } from "../houston/workflows/permissions.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import {
   EngineLink,
@@ -1145,10 +1142,7 @@ const definitionOf = <P, PI, A, AI, EndError>(
 });
 
 /** What `permissions.threads` takes: one permission, or a list of them. */
-export type ThreadPermissions =
-  | "send"
-  | "interrupt"
-  | ReadonlyArray<"send" | "interrupt">;
+export type ThreadPermissions = "send" | "interrupt" | ReadonlyArray<"send" | "interrupt">;
 
 export const engineTag = (definition: Pick<WorkflowDefinition, "name" | "version">) =>
   `${definition.name}@${definition.version}`;

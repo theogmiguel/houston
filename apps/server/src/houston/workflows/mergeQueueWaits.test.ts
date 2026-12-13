@@ -77,32 +77,36 @@ const scenario = <A, E>(
     }),
   );
 
-it.effect("a pull request is put in the queue once, and the wait ends when the queue lands it", () =>
-  scenario("merged", ({ houston, workflows, runId, agents }) =>
-    Effect.gen(function* () {
-      assert.deepStrictEqual(houston.enqueued, [ADDRESS]);
-      while (houston.counts.queueSubscriptions < 1) yield* Effect.yieldNow;
-      // Hours of sweeps with the line not moving open no further subscription and start nothing.
-      yield* TestClock.adjust("30 minutes");
-      assert.equal((yield* workflows.get(runId)).run.status, "waiting");
-      assert.equal(houston.counts.queueSubscriptions, 1);
-      yield* houston.setQueue(ADDRESS, "merged");
-      const done = yield* workflows.waitFor(runId, ended);
-      assert.equal(done.result, "merged:12");
-      assert.deepStrictEqual(agents.calls, { start: 0, result: 0, interrupt: 0 });
-      assert.lengthOf(houston.enqueued, 1);
-    }),
-  ),
+it.effect(
+  "a pull request is put in the queue once, and the wait ends when the queue lands it",
+  () =>
+    scenario("merged", ({ houston, workflows, runId, agents }) =>
+      Effect.gen(function* () {
+        assert.deepStrictEqual(houston.enqueued, [ADDRESS]);
+        while (houston.counts.queueSubscriptions < 1) yield* Effect.yieldNow;
+        // Hours of sweeps with the line not moving open no further subscription and start nothing.
+        yield* TestClock.adjust("30 minutes");
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+        assert.equal(houston.counts.queueSubscriptions, 1);
+        yield* houston.setQueue(ADDRESS, "merged");
+        const done = yield* workflows.waitFor(runId, ended);
+        assert.equal(done.result, "merged:12");
+        assert.deepStrictEqual(agents.calls, { start: 0, result: 0, interrupt: 0 });
+        assert.lengthOf(houston.enqueued, 1);
+      }),
+    ),
 );
 
-it.effect("a pull request taken out of the queue ends the wait as removed, whatever it expected", () =>
-  scenario("merged", ({ houston, workflows, runId }) =>
-    Effect.gen(function* () {
-      yield* houston.setQueue(ADDRESS, "removed");
-      const done = yield* workflows.waitFor(runId, ended);
-      assert.equal(done.result, "removed:12");
-    }),
-  ),
+it.effect(
+  "a pull request taken out of the queue ends the wait as removed, whatever it expected",
+  () =>
+    scenario("merged", ({ houston, workflows, runId }) =>
+      Effect.gen(function* () {
+        yield* houston.setQueue(ADDRESS, "removed");
+        const done = yield* workflows.waitFor(runId, ended);
+        assert.equal(done.result, "removed:12");
+      }),
+    ),
 );
 
 it.effect("a wait for removal also ends when the queue lands the pull request", () =>
@@ -125,32 +129,34 @@ it.effect("a line that never moves gives nothing at the wait's timeout", () =>
   ),
 );
 
-it.effect("a restart in the middle of a wait is picked up again, and the pull request is not queued twice", () =>
-  inEnvironment(
-    Effect.gen(function* () {
-      const houston = yield* fakeHouston;
-      const definition = landing();
-      const { boot } = yield* primitivesHarness({ definitions: [definition], houston });
-      const runId = yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          const started = yield* workflows.start(definition.name, {}, { idempotencyKey: "r" });
-          yield* workflows.waitFor(started.runId, waiting);
-          return started.runId;
-        }),
-      );
-      // The queue lands it while no server runs.
-      yield* houston.setQueue(ADDRESS, "merged");
-      yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          const done = yield* workflows.waitFor(runId, ended);
-          assert.equal(done.result, "merged:12");
-        }),
-      );
-      assert.lengthOf(houston.enqueued, 1);
-    }),
-  ),
+it.effect(
+  "a restart in the middle of a wait is picked up again, and the pull request is not queued twice",
+  () =>
+    inEnvironment(
+      Effect.gen(function* () {
+        const houston = yield* fakeHouston;
+        const definition = landing();
+        const { boot } = yield* primitivesHarness({ definitions: [definition], houston });
+        const runId = yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const started = yield* workflows.start(definition.name, {}, { idempotencyKey: "r" });
+            yield* workflows.waitFor(started.runId, waiting);
+            return started.runId;
+          }),
+        );
+        // The queue lands it while no server runs.
+        yield* houston.setQueue(ADDRESS, "merged");
+        yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const done = yield* workflows.waitFor(runId, ended);
+            assert.equal(done.result, "merged:12");
+          }),
+        );
+        assert.lengthOf(houston.enqueued, 1);
+      }),
+    ),
 );
 
 it.effect("the queue's refusal to take a pull request pauses the run with its words", () =>
@@ -177,11 +183,18 @@ it.effect("the queue's refusal to take a pull request pauses the run with its wo
 it("a pull request is read from a listing row or from its address, and anything else is refused", () => {
   assert.deepStrictEqual(mergeQueueAddress("t", PULL_REQUEST), ADDRESS);
   assert.deepStrictEqual(
-    mergeQueueAddress("t", { project: "/home/me/app", url: "https://github.com/acme/app/pull/12/" }),
+    mergeQueueAddress("t", {
+      project: "/home/me/app",
+      url: "https://github.com/acme/app/pull/12/",
+    }),
     { ...ADDRESS, project: "/home/me/app", url: "https://github.com/acme/app/pull/12/" },
   );
   assert.throws(
-    () => mergeQueueAddress('mergeQueue.wait("x")', { project: "p1", url: "https://github.com/acme/app" }),
+    () =>
+      mergeQueueAddress('mergeQueue.wait("x")', {
+        project: "p1",
+        url: "https://github.com/acme/app",
+      }),
     /mergeQueue\.wait\("x"\) needs a pull request address.*https:\/\/github\.com\/acme\/app/,
   );
 });

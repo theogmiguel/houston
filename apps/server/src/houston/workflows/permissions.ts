@@ -32,7 +32,8 @@ export const readPermissions = (workflow: string, value: unknown): WorkflowPermi
   if (given === undefined) return NO_PERMISSIONS;
   const listed = Array.isArray(given) ? given : [given];
   const bad = listed.filter(
-    (one) => typeof one !== "string" || !(THREAD_PERMISSIONS as ReadonlyArray<string>).includes(one),
+    (one) =>
+      typeof one !== "string" || !(THREAD_PERMISSIONS as ReadonlyArray<string>).includes(one),
   );
   if (bad.length > 0) {
     throw new Error(

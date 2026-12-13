@@ -81,7 +81,9 @@ const isInside = (root: string, target: string): boolean => {
   const relative = NodePath.relative(root, target);
   return (
     relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative))
+    (relative !== ".." &&
+      !relative.startsWith(`..${NodePath.sep}`) &&
+      !NodePath.isAbsolute(relative))
   );
 };
 
@@ -127,12 +129,11 @@ export const resolveWatchable = Effect.fn("fileWatch.resolveWatchable")(function
 });
 
 const stateOf = (path: string) =>
-  Effect.promise(
-    (): Promise<FileState> =>
-      NodeFS.promises.stat(path).then(
-        (stat) => ({ exists: true, modifiedMs: stat.mtimeMs }),
-        () => ({ exists: false, modifiedMs: null }),
-      ),
+  Effect.promise((): Promise<FileState> =>
+    NodeFS.promises.stat(path).then(
+      (stat) => ({ exists: true, modifiedMs: stat.mtimeMs }),
+      () => ({ exists: false, modifiedMs: null }),
+    ),
   );
 
 /** The closest folder above `path`, or `path` itself when it is one, that exists. */

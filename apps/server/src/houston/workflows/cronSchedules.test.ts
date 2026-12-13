@@ -33,15 +33,21 @@ const world = Effect.gen(function* () {
       Effect.orDie(sql<{ idempotency_key: string; status: string; detail: string | null }>`
         SELECT idempotency_key, status, detail FROM workflow_runs ORDER BY started_at, rowid
       `),
-      (rows) => rows.map((row) => ({ key: row.idempotency_key, status: row.status, detail: row.detail })),
+      (rows) =>
+        rows.map((row) => ({ key: row.idempotency_key, status: row.status, detail: row.detail })),
     ),
     saved: Effect.map(
       Effect.orDie(
-        sql<{ trigger_id: string; next_at: string }>`SELECT trigger_id, next_at FROM workflow_triggers`,
+        sql<{
+          trigger_id: string;
+          next_at: string;
+        }>`SELECT trigger_id, next_at FROM workflow_triggers`,
       ),
       (rows) =>
         Object.fromEntries(
-          rows.filter((row) => !row.trigger_id.endsWith("#queued")).map((row) => [row.trigger_id, row.next_at]),
+          rows
+            .filter((row) => !row.trigger_id.endsWith("#queued"))
+            .map((row) => [row.trigger_id, row.next_at]),
         ),
     ),
     workflows,
@@ -149,37 +155,41 @@ it.effect("a time missed by more than ten minutes is skipped, one inside them st
   ),
 );
 
-it.effect("a clock set back does not run a time again, and one set forward is on time for what it is on time for", () =>
-  phases(daily9, (phase) =>
-    Effect.gen(function* () {
-      yield* phase("1970-01-01T00:00:00Z", (it_) => it_.sweep);
-      yield* phase("1970-01-01T09:00:05Z", (it_) =>
-        Effect.gen(function* () {
-          yield* it_.sweep;
-          assert.lengthOf(yield* it_.runs, 1);
-        }),
-      );
-      // Set back two hours, so 09:00 is in front of the clock again: the saved next time is the
-      // next day's, and nothing runs.
-      yield* phase("1970-01-01T07:00:00Z", (it_) =>
-        Effect.gen(function* () {
-          yield* it_.sweep;
-          assert.lengthOf(yield* it_.runs, 1);
-          assert.deepStrictEqual(yield* it_.saved, { [`nine/${ID}`]: "1970-01-02T09:00:00.000Z" });
-        }),
-      );
-      // Forward to a minute past the next day's time: it runs, and the first is not run again.
-      yield* phase("1970-01-02T09:01:00Z", (it_) =>
-        Effect.gen(function* () {
-          yield* it_.sweep;
-          assert.deepStrictEqual(
-            (yield* it_.runs).map((run) => run.key),
-            [keyAt("1970-01-01T09:00:00.000Z"), keyAt("1970-01-02T09:00:00.000Z")],
-          );
-        }),
-      );
-    }),
-  ),
+it.effect(
+  "a clock set back does not run a time again, and one set forward is on time for what it is on time for",
+  () =>
+    phases(daily9, (phase) =>
+      Effect.gen(function* () {
+        yield* phase("1970-01-01T00:00:00Z", (it_) => it_.sweep);
+        yield* phase("1970-01-01T09:00:05Z", (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 1);
+          }),
+        );
+        // Set back two hours, so 09:00 is in front of the clock again: the saved next time is the
+        // next day's, and nothing runs.
+        yield* phase("1970-01-01T07:00:00Z", (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 1);
+            assert.deepStrictEqual(yield* it_.saved, {
+              [`nine/${ID}`]: "1970-01-02T09:00:00.000Z",
+            });
+          }),
+        );
+        // Forward to a minute past the next day's time: it runs, and the first is not run again.
+        yield* phase("1970-01-02T09:01:00Z", (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.deepStrictEqual(
+              (yield* it_.runs).map((run) => run.key),
+              [keyAt("1970-01-01T09:00:00.000Z"), keyAt("1970-01-02T09:00:00.000Z")],
+            );
+          }),
+        );
+      }),
+    ),
 );
 
 const holdWith = (overlap: "queue" | "skip" | "allow") =>
@@ -200,27 +210,29 @@ const holdWith = (overlap: "queue" | "skip" | "allow") =>
 
 const holdKey = (iso: string) => `trigger:hold/cron:0 * * * *:UTC:${iso}`;
 
-it.effect("overlap: skip records a skipped run, with the reason, for a time that finds one running", () =>
-  scenario(holdWith("skip"), (it_, { clock }) =>
-    Effect.gen(function* () {
-      yield* it_.sweep;
-      yield* TestClock.setTime(at("1970-01-01T01:00:10Z"));
-      yield* it_.sweep;
-      yield* TestClock.setTime(at("1970-01-01T02:00:10Z"));
-      yield* it_.sweep;
-      const runs = yield* it_.runs;
-      assert.deepStrictEqual(
-        runs.map((run) => [run.key, run.status === "skipped"]),
-        [
-          [holdKey("1970-01-01T01:00:00.000Z"), false],
-          [holdKey("1970-01-01T02:00:00.000Z"), true],
-        ],
-      );
-      assert.include(runs[1]?.detail ?? "", 'had not ended when 1970-01-01T02:00:00.000Z came');
-      assert.include(runs[1]?.detail ?? "", 'overlap is "skip"');
-      void clock;
-    }),
-  ),
+it.effect(
+  "overlap: skip records a skipped run, with the reason, for a time that finds one running",
+  () =>
+    scenario(holdWith("skip"), (it_, { clock }) =>
+      Effect.gen(function* () {
+        yield* it_.sweep;
+        yield* TestClock.setTime(at("1970-01-01T01:00:10Z"));
+        yield* it_.sweep;
+        yield* TestClock.setTime(at("1970-01-01T02:00:10Z"));
+        yield* it_.sweep;
+        const runs = yield* it_.runs;
+        assert.deepStrictEqual(
+          runs.map((run) => [run.key, run.status === "skipped"]),
+          [
+            [holdKey("1970-01-01T01:00:00.000Z"), false],
+            [holdKey("1970-01-01T02:00:00.000Z"), true],
+          ],
+        );
+        assert.include(runs[1]?.detail ?? "", "had not ended when 1970-01-01T02:00:00.000Z came");
+        assert.include(runs[1]?.detail ?? "", 'overlap is "skip"');
+        void clock;
+      }),
+    ),
 );
 
 it.effect("overlap: allow starts a run at every time, whatever is running", () =>
@@ -238,56 +250,60 @@ it.effect("overlap: allow starts a run at every time, whatever is running", () =
   ),
 );
 
-it.effect("overlap: queue holds a time until the run before it ends, then starts it with its own time", () =>
-  scenario(holdWith("queue"), (it_) =>
-    Effect.gen(function* () {
-      yield* it_.sweep;
-      yield* TestClock.setTime(at("1970-01-01T01:00:10Z"));
-      yield* it_.sweep;
-      yield* TestClock.setTime(at("1970-01-01T02:00:10Z"));
-      yield* it_.sweep;
-      yield* TestClock.setTime(at("1970-01-01T03:00:10Z"));
-      yield* it_.sweep;
-      // The first run sleeps until 02:30: the 02:00 and 03:00 times wait behind it.
-      assert.deepStrictEqual(
-        (yield* it_.runs).map((run) => run.key),
-        [holdKey("1970-01-01T01:00:00.000Z"), holdKey("1970-01-01T02:00:00.000Z")],
-      );
-    }),
-  ),
-);
-
-it.effect("overlap: queue stops at its limit and records the time it would not queue, naming the limit", () =>
-  scenario(
-    workflow(
-      "hold",
-      {
-        version: 1,
-        payload: Tick,
-        returns: Schema.String,
-        triggers: [cron("0 * * * *", { timezone: "UTC" })],
-      },
-      Effect.fn(function* (tick) {
-        yield* sleep("hold", "30 days");
-        return tick.scheduledAt;
-      }),
-    ),
-    (it_) =>
+it.effect(
+  "overlap: queue holds a time until the run before it ends, then starts it with its own time",
+  () =>
+    scenario(holdWith("queue"), (it_) =>
       Effect.gen(function* () {
         yield* it_.sweep;
-        yield* TestClock.setTime(at("1970-01-01T12:00:10Z"));
+        yield* TestClock.setTime(at("1970-01-01T01:00:10Z"));
         yield* it_.sweep;
-        const runs = yield* it_.runs;
-        // One running; ten waiting are not runs yet; the twelfth hour found the queue full.
+        yield* TestClock.setTime(at("1970-01-01T02:00:10Z"));
+        yield* it_.sweep;
+        yield* TestClock.setTime(at("1970-01-01T03:00:10Z"));
+        yield* it_.sweep;
+        // The first run sleeps until 02:30: the 02:00 and 03:00 times wait behind it.
         assert.deepStrictEqual(
-          runs.map((run) => run.status === "skipped"),
-          [false, true],
+          (yield* it_.runs).map((run) => run.key),
+          [holdKey("1970-01-01T01:00:00.000Z"), holdKey("1970-01-01T02:00:00.000Z")],
         );
-        const skipped = runs[1];
-        assert.equal(skipped?.key, holdKey("1970-01-01T12:00:00.000Z"));
-        assert.include(skipped?.detail ?? "", "10 times of this schedule were already waiting");
-        assert.include(skipped?.detail ?? "", "the most that wait (10)");
-        assert.include(skipped?.detail ?? "", "1970-01-01T12:00:00.000Z");
       }),
-  ),
+    ),
+);
+
+it.effect(
+  "overlap: queue stops at its limit and records the time it would not queue, naming the limit",
+  () =>
+    scenario(
+      workflow(
+        "hold",
+        {
+          version: 1,
+          payload: Tick,
+          returns: Schema.String,
+          triggers: [cron("0 * * * *", { timezone: "UTC" })],
+        },
+        Effect.fn(function* (tick) {
+          yield* sleep("hold", "30 days");
+          return tick.scheduledAt;
+        }),
+      ),
+      (it_) =>
+        Effect.gen(function* () {
+          yield* it_.sweep;
+          yield* TestClock.setTime(at("1970-01-01T12:00:10Z"));
+          yield* it_.sweep;
+          const runs = yield* it_.runs;
+          // One running; ten waiting are not runs yet; the twelfth hour found the queue full.
+          assert.deepStrictEqual(
+            runs.map((run) => run.status === "skipped"),
+            [false, true],
+          );
+          const skipped = runs[1];
+          assert.equal(skipped?.key, holdKey("1970-01-01T12:00:00.000Z"));
+          assert.include(skipped?.detail ?? "", "10 times of this schedule were already waiting");
+          assert.include(skipped?.detail ?? "", "the most that wait (10)");
+          assert.include(skipped?.detail ?? "", "1970-01-01T12:00:00.000Z");
+        }),
+    ),
 );

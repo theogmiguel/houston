@@ -123,9 +123,7 @@ export const makeMergeQueue = (
       const projectId = yield* projectIdOf(pullRequest.project);
       yield* queue
         .enqueue({ projectId, pullRequest: pullRequest.url })
-        .pipe(
-          Effect.mapError(queueFailure(`The merge queue refused ${pullRequest.url}`)),
-        );
+        .pipe(Effect.mapError(queueFailure(`The merge queue refused ${pullRequest.url}`)));
     }),
     positions: (pullRequest) =>
       Stream.unwrap(

@@ -43,7 +43,10 @@ it("a pull request is in line, landed or neither, by its number and repository o
   assert.equal(standingIn(snapshot([], [merged(12)]), PULL_REQUEST), "merged");
   assert.equal(standingIn(snapshot([entry(13)], [merged(14)]), PULL_REQUEST), "absent");
   // The same number in another repository is another pull request.
-  assert.equal(standingIn(snapshot([entry(12, "other/repo")], [merged(12, "other/repo")]), PULL_REQUEST), "absent");
+  assert.equal(
+    standingIn(snapshot([entry(12, "other/repo")], [merged(12, "other/repo")]), PULL_REQUEST),
+    "absent",
+  );
   // A merge in the log of a pull request that was queued again is still in line.
   assert.equal(standingIn(snapshot([entry(12)], [merged(12)]), PULL_REQUEST), "queued");
   // Only a merge is a landing: a park or a push in the log is not.
@@ -134,18 +137,20 @@ it.effect("positions follow the queue's snapshots, and repeat nothing", () =>
   }),
 );
 
-it.effect("a pull request out of line is merged if the log catches up within the grace, not removed", () =>
-  Effect.gen(function* () {
-    const queue = yield* fakeQueue;
-    const houston = yield* linked(queue.service);
-    const { fiber, state } = yield* collect(queue, houston.positions(PULL_REQUEST), 2);
-    // The row is gone, and the merge is written to the log only a moment later.
-    yield* queue.publish(snapshot([]));
-    yield* TestClock.adjust("2 seconds");
-    yield* queue.quietly(snapshot([], [merged(12)]));
-    yield* TestClock.adjust("2 seconds");
-    assert.deepStrictEqual(yield* Fiber.join(fiber), ["queued", "merged"]);
-  }),
+it.effect(
+  "a pull request out of line is merged if the log catches up within the grace, not removed",
+  () =>
+    Effect.gen(function* () {
+      const queue = yield* fakeQueue;
+      const houston = yield* linked(queue.service);
+      const { fiber, state } = yield* collect(queue, houston.positions(PULL_REQUEST), 2);
+      // The row is gone, and the merge is written to the log only a moment later.
+      yield* queue.publish(snapshot([]));
+      yield* TestClock.adjust("2 seconds");
+      yield* queue.quietly(snapshot([], [merged(12)]));
+      yield* TestClock.adjust("2 seconds");
+      assert.deepStrictEqual(yield* Fiber.join(fiber), ["queued", "merged"]);
+    }),
 );
 
 it.effect("a pull request out of line and never logged is removed once the grace has passed", () =>
@@ -175,10 +180,9 @@ it.effect("a project the queue does not know has nothing in line", () =>
         ),
     } as unknown as HoustonMergeQueueService["Service"]);
     const houston = makeMergeQueue(link, projects);
-    assert.deepStrictEqual(
-      Array.from(yield* Stream.runCollect(houston.positions(PULL_REQUEST))),
-      ["removed"],
-    );
+    assert.deepStrictEqual(Array.from(yield* Stream.runCollect(houston.positions(PULL_REQUEST))), [
+      "removed",
+    ]);
   }),
 );
 
@@ -203,19 +207,21 @@ it.effect("a queue that fails otherwise fails the stream, naming what failed", (
   }),
 );
 
-it.effect("enqueue passes the pull request's address and the project's id, resolving a folder", () =>
-  Effect.gen(function* () {
-    const queue = yield* fakeQueue;
-    const houston = yield* linked(queue.service);
-    yield* houston.enqueue(PULL_REQUEST);
-    yield* houston.enqueue({ ...PULL_REQUEST, project: "/home/me/app" });
-    assert.deepStrictEqual(queue.enqueued, [
-      { projectId: "project-1", pullRequest: "https://github.com/Acme/App/pull/12" },
-      { projectId: "project-1", pullRequest: "https://github.com/Acme/App/pull/12" },
-    ]);
-    const unknown = yield* Effect.flip(houston.enqueue({ ...PULL_REQUEST, project: "/nowhere" }));
-    assert.include(unknown.reason, "No project is registered at /nowhere");
-  }),
+it.effect(
+  "enqueue passes the pull request's address and the project's id, resolving a folder",
+  () =>
+    Effect.gen(function* () {
+      const queue = yield* fakeQueue;
+      const houston = yield* linked(queue.service);
+      yield* houston.enqueue(PULL_REQUEST);
+      yield* houston.enqueue({ ...PULL_REQUEST, project: "/home/me/app" });
+      assert.deepStrictEqual(queue.enqueued, [
+        { projectId: "project-1", pullRequest: "https://github.com/Acme/App/pull/12" },
+        { projectId: "project-1", pullRequest: "https://github.com/Acme/App/pull/12" },
+      ]);
+      const unknown = yield* Effect.flip(houston.enqueue({ ...PULL_REQUEST, project: "/nowhere" }));
+      assert.include(unknown.reason, "No project is registered at /nowhere");
+    }),
 );
 
 it.effect("the queue's refusal reaches the workflow with the queue's words and the address", () =>

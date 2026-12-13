@@ -4,7 +4,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { usageOfTurn, usageProblem } from "../../workflows/WorkflowAgentThreads.ts";
-import { type AgentResult, type AgentUsage, WorkflowAgents } from "../../workflows/WorkflowAgents.ts";
+import {
+  type AgentResult,
+  type AgentUsage,
+  WorkflowAgents,
+} from "../../workflows/WorkflowAgents.ts";
 import { agent } from "../../workflows/workflowAgent.ts";
 import { workflow } from "../../workflows/workflow.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
@@ -85,7 +89,10 @@ const scenario = <A>(
 ) =>
   inEnvironment(
     Effect.gen(function* () {
-      const { boot } = yield* primitivesHarness({ definitions: [definition], agents: agents.service });
+      const { boot } = yield* primitivesHarness({
+        definitions: [definition],
+        agents: agents.service,
+      });
       return yield* Effect.orDie(
         boot(
           Effect.gen(function* () {
@@ -107,9 +114,7 @@ it.effect("a step within its budget finishes, and says what its turn cost", () =
   return scenario(working({ stepBudget: 10_000 }), agents, 1, (run) => {
     assert.equal(run.status, "completed");
     assert.equal(run.result, "done turn-1 (4000 tokens)");
-    assert.deepStrictEqual(agents.started, [
-      { usageRequired: true, key: agents.started[0]!.key },
-    ]);
+    assert.deepStrictEqual(agents.started, [{ usageRequired: true, key: agents.started[0]!.key }]);
   });
 });
 
@@ -165,7 +170,10 @@ it.effect("a provider that reports no usage is refused a budget, naming it and w
     assert.isUndefined(usageProblem("codex", [provider("codex", "codex")]));
     assert.isUndefined(usageProblem("claude", [provider("claudeAgent", "claude")]));
     const refused = usageProblem("opencode", [provider("opencode", "opencode")]);
-    assert.include(refused ?? "", "Provider opencode (opencode) does not report token usage per turn");
+    assert.include(
+      refused ?? "",
+      "Provider opencode (opencode) does not report token usage per turn",
+    );
     assert.include(refused ?? "", "Providers that report it: codex, claudeAgent");
   }),
 );

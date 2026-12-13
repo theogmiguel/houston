@@ -207,7 +207,11 @@ export default workflow(
     permissions: { threads: "send" },
   },
   Effect.fn(function* (payload) {
-    yield* threads.wait("b-settled", payload.b, { until: "settled", for: "5 minutes", timeout: "7 days" });
+    yield* threads.wait("b-settled", payload.b, {
+      until: "settled",
+      for: "5 minutes",
+      timeout: "7 days",
+    });
     yield* threads.send("wake-a", payload.a, "Thread B is settled. Carry on.");
   }),
 );
@@ -250,11 +254,16 @@ and the wait reacts to B's own events, so it reads nothing in between.
   costs what the probe does and no model tokens, but prefer an event wait when there is one.
 
 ```ts
-const found = yield* Houston.until(
-  "deploy-live",
-  Effect.map(Effect.promise(() => fetch(url).then((r) => r.ok)), (ok) => (ok ? Option.some("up") : Option.none())),
-  { returns: Schema.String, every: "30 seconds", timeout: "1 hour", maxProbes: 120 },
-);
+const found =
+  yield *
+  Houston.until(
+    "deploy-live",
+    Effect.map(
+      Effect.promise(() => fetch(url).then((r) => r.ok)),
+      (ok) => (ok ? Option.some("up") : Option.none()),
+    ),
+    { returns: Schema.String, every: "30 seconds", timeout: "1 hour", maxProbes: 120 },
+  );
 ```
 
 A wait's timeout is a wall-clock deadline. If the machine's clock is set back, a timeout comes

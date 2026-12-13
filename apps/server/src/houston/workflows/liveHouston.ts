@@ -177,10 +177,11 @@ const make = Effect.gen(function* () {
       resolve: (path) =>
         Effect.flatMap(
           Effect.mapError(projects.listShells(), failure("Could not list the registered projects")),
-          (shells) => resolveWatchable(
-            shells.map((project) => project.workspaceRoot),
-            path,
-          ),
+          (shells) =>
+            resolveWatchable(
+              shells.map((project) => project.workspaceRoot),
+              path,
+            ),
         ),
       states: fileStates,
     },

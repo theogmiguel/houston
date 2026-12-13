@@ -296,12 +296,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const id = `${wait.run_id}/${wait.name}`;
     if (watchingEvents.has(id)) return;
     watchingEvents.add(id);
-    yield* watchByEvents(watch, houston, (value) => {
-      const woke = { expired: false, value };
-      return Effect.flatMap(store.waitSignalled(wait.run_id, wait.name, woke), (claimed) =>
-        claimed ? wake(wait, woke) : Effect.void,
-      );
-    }, Date.parse(wait.opened_at)).pipe(
+    yield* watchByEvents(
+      watch,
+      houston,
+      (value) => {
+        const woke = { expired: false, value };
+        return Effect.flatMap(store.waitSignalled(wait.run_id, wait.name, woke), (claimed) =>
+          claimed ? wake(wait, woke) : Effect.void,
+        );
+      },
+      Date.parse(wait.opened_at),
+    ).pipe(
       Effect.provideService(SqlClient.SafeIntegers, false),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)

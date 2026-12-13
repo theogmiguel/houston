@@ -67,15 +67,11 @@ const watchIssue = (until: "closed" | "reopened" | "labeled", label?: string) =>
     `issue-${until}`,
     { version: 1, payload: Schema.Struct({}), returns: Ended },
     Effect.fn(function* () {
-      const standing = yield* issues.wait(
-        "issue",
-        ISSUE,
-        {
-          until,
-          ...(label === undefined ? {} : { label }),
-          timeout: "2 hours",
-        },
-      );
+      const standing = yield* issues.wait("issue", ISSUE, {
+        until,
+        ...(label === undefined ? {} : { label }),
+        timeout: "2 hours",
+      });
       return Option.match(standing, {
         onNone: () => "timed out",
         onSome: (one) => `${one.state}:${one.labels.join(",")}`,
@@ -102,10 +98,7 @@ const ended = (run: WorkflowRun) => run.status === "completed";
 const run = <A, E>(
   host: ReturnType<typeof fakeHost>,
   definition: ReturnType<typeof watchIssue>,
-  body: (
-    workflows: Workflows.Workflows["Service"],
-    runId: string,
-  ) => Effect.Effect<A, E, never>,
+  body: (workflows: Workflows.Workflows["Service"], runId: string) => Effect.Effect<A, E, never>,
   isWaiting: (run: WorkflowRun) => boolean = waiting,
 ) =>
   inEnvironment(
@@ -151,20 +144,23 @@ it.effect("an issue wait ends once the issue carries the label, and not for anot
   );
 });
 
-it.effect("an issue wait for a reopening counts a reopening after it began, not an earlier one", () => {
-  const host = fakeHost();
-  host.issue.events = [{ kind: "reopened", createdAt: "1960-01-01T00:00:00.000Z" }];
-  return run(host, watchIssue("reopened"), (workflows, runId) =>
-    Effect.gen(function* () {
-      yield* TestClock.adjust("5 minutes");
-      assert.equal((yield* workflows.get(runId)).run.status, "waiting");
-      host.issue.events.push({ kind: "reopened", createdAt: "2999-01-01T00:00:00.000Z" });
-      yield* TestClock.adjust("2 minutes");
-      const done = yield* workflows.waitFor(runId, ended);
-      assert.equal(done.result, "open:");
-    }),
-  );
-});
+it.effect(
+  "an issue wait for a reopening counts a reopening after it began, not an earlier one",
+  () => {
+    const host = fakeHost();
+    host.issue.events = [{ kind: "reopened", createdAt: "1960-01-01T00:00:00.000Z" }];
+    return run(host, watchIssue("reopened"), (workflows, runId) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("5 minutes");
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+        host.issue.events.push({ kind: "reopened", createdAt: "2999-01-01T00:00:00.000Z" });
+        yield* TestClock.adjust("2 minutes");
+        const done = yield* workflows.waitFor(runId, ended);
+        assert.equal(done.result, "open:");
+      }),
+    );
+  },
+);
 
 it.effect("an issue wait that nothing satisfies gives nothing at its timeout", () => {
   const host = fakeHost();

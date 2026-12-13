@@ -99,9 +99,7 @@ export const fakeHouston = Effect.gen(function* () {
           Effect.gen(function* () {
             const events = yield* PubSub.subscribe(fileChanges);
             counts.fileSubscriptions++;
-            const read = Effect.sync(
-              () => files.get(path) ?? { exists: false, modifiedMs: null },
-            );
+            const read = Effect.sync(() => files.get(path) ?? { exists: false, modifiedMs: null });
             return Stream.concat(
               Stream.fromEffect(read),
               Stream.fromSubscription(events).pipe(

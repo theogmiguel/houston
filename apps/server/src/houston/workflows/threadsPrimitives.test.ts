@@ -118,7 +118,10 @@ const probing = workflow(
   "probing",
   {
     version: 1,
-    payload: Schema.Struct({ thread: Schema.String, timeout: Schema.optional(Schema.Literal("30 minutes")) }),
+    payload: Schema.Struct({
+      thread: Schema.String,
+      timeout: Schema.optional(Schema.Literal("30 minutes")),
+    }),
     returns: Outcome,
   },
   Effect.fn(function* ({ thread, timeout }) {
@@ -209,7 +212,11 @@ it.effect("a wait for a failed thread ends on failure, and one for idle on a fai
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start("failing", { thread: "t" }, { idempotencyKey: "f" });
+          const { runId } = yield* workflows.start(
+            "failing",
+            { thread: "t" },
+            { idempotencyKey: "f" },
+          );
           yield* workflows.waitFor(runId, waiting("failed"));
           yield* houston.set("t", ["failed", "idle"]);
           assert.equal((yield* workflows.waitFor(runId, ended)).result, "failed");
@@ -219,57 +226,59 @@ it.effect("a wait for a failed thread ends on failure, and one for idle on a fai
   ),
 );
 
-it.effect("a restart mid-wait wakes the run exactly once, whether the thread settled meanwhile or after", () =>
-  inEnvironment(
-    Effect.gen(function* () {
-      const houston = yield* fakeHouston;
-      const { boot } = yield* primitivesHarness({ definitions: [snooze], houston });
-      yield* houston.set("b-1", []);
-      yield* houston.set("b-2", []);
-      const ids = yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          const first = yield* workflows.start(
-            "snooze-until-settled",
-            { a: "a-1", b: "b-1" },
-            { idempotencyKey: "one" },
-          );
-          const second = yield* workflows.start(
-            "snooze-until-settled",
-            { a: "a-2", b: "b-2" },
-            { idempotencyKey: "two" },
-          );
-          yield* workflows.waitFor(first.runId, waiting("b-settled"));
-          yield* workflows.waitFor(second.runId, waiting("b-settled"));
-          return [first.runId, second.runId] as const;
-        }),
-      );
-      // The server is down; one thread settles meanwhile, and its event goes unheard.
-      yield* houston.set("b-1", ["settled"]);
-      yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          yield* workflows.waitFor(ids[0], ended);
-          // The other is still waiting after the restart, and wakes when its thread settles.
-          yield* workflows.waitFor(ids[1], waiting("b-settled"));
-          yield* houston.set("b-2", ["settled"]);
-          yield* workflows.waitFor(ids[1], ended);
-          assert.deepStrictEqual(
-            houston.sent.map((one) => one.threadId).toSorted(),
-            ["a-1", "a-2"],
-          );
-        }),
-      );
-      // Another restart finds both runs ended and sends nothing more.
-      yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          yield* workflows.waitFor(ids[0], ended);
-          assert.lengthOf(houston.sent, 2);
-        }),
-      );
-    }),
-  ),
+it.effect(
+  "a restart mid-wait wakes the run exactly once, whether the thread settled meanwhile or after",
+  () =>
+    inEnvironment(
+      Effect.gen(function* () {
+        const houston = yield* fakeHouston;
+        const { boot } = yield* primitivesHarness({ definitions: [snooze], houston });
+        yield* houston.set("b-1", []);
+        yield* houston.set("b-2", []);
+        const ids = yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const first = yield* workflows.start(
+              "snooze-until-settled",
+              { a: "a-1", b: "b-1" },
+              { idempotencyKey: "one" },
+            );
+            const second = yield* workflows.start(
+              "snooze-until-settled",
+              { a: "a-2", b: "b-2" },
+              { idempotencyKey: "two" },
+            );
+            yield* workflows.waitFor(first.runId, waiting("b-settled"));
+            yield* workflows.waitFor(second.runId, waiting("b-settled"));
+            return [first.runId, second.runId] as const;
+          }),
+        );
+        // The server is down; one thread settles meanwhile, and its event goes unheard.
+        yield* houston.set("b-1", ["settled"]);
+        yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            yield* workflows.waitFor(ids[0], ended);
+            // The other is still waiting after the restart, and wakes when its thread settles.
+            yield* workflows.waitFor(ids[1], waiting("b-settled"));
+            yield* houston.set("b-2", ["settled"]);
+            yield* workflows.waitFor(ids[1], ended);
+            assert.deepStrictEqual(houston.sent.map((one) => one.threadId).toSorted(), [
+              "a-1",
+              "a-2",
+            ]);
+          }),
+        );
+        // Another restart finds both runs ended and sends nothing more.
+        yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            yield* workflows.waitFor(ids[0], ended);
+            assert.lengthOf(houston.sent, 2);
+          }),
+        );
+      }),
+    ),
 );
 
 it.effect("a thread's event ends the wait within two seconds on the clock, with no poll", () =>
@@ -281,7 +290,11 @@ it.effect("a thread's event ends the wait within two seconds on the clock, with 
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start("probing", { thread: "t" }, { idempotencyKey: "fast" });
+          const { runId } = yield* workflows.start(
+            "probing",
+            { thread: "t" },
+            { idempotencyKey: "fast" },
+          );
           yield* workflows.waitFor(runId, waiting("probe"));
           yield* clock.close;
           const reads = houston.counts.reads;
@@ -297,50 +310,56 @@ it.effect("a thread's event ends the wait within two seconds on the clock, with 
   ),
 );
 
-it.effect("a thread that stays idle for as long as asked ends the wait, and one that wakes does not", () =>
-  inEnvironment(
-    Effect.gen(function* () {
-      const houston = yield* fakeHouston;
-      const stalled = workflow(
-        "stalled",
-        { version: 1, payload: Schema.Struct({ thread: Schema.String }), returns: Schema.String },
-        Effect.fn(function* ({ thread }) {
-          const reached = yield* threads.wait(
-            "stalled",
-            { threadId: thread },
-            { until: "idle", for: "10 minutes" },
-          );
-          return Option.match(reached, { onNone: () => "none", onSome: (one) => one.status });
-        }),
-      );
-      const { boot, clock } = yield* primitivesHarness({ definitions: [stalled], houston });
-      const minutesFrom = (start: number, minutes: number) =>
-        DateTime.formatIso(DateTime.makeUnsafe(start + minutes * 60_000));
-      // Busy at first: an idle thread with an old start would pass its ten minutes as the clock runs.
-      yield* houston.set("t", []);
-      yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start("stalled", { thread: "t" }, { idempotencyKey: "s" });
-          yield* workflows.waitFor(runId, waiting("stalled"));
-          yield* clock.close;
-          const start = yield* Clock.currentTimeMillis;
-          // Idle from this moment on, as far as the thread says.
-          yield* houston.set("t", ["idle"], minutesFrom(start, 0));
-          yield* TestClock.adjust("5 minutes");
-          assert.equal((yield* workflows.get(runId)).run.status, "waiting");
-          // It wakes up and goes idle again: the count starts over from then.
-          yield* houston.set("t", [], minutesFrom(start, 5));
-          yield* houston.set("t", ["idle"], minutesFrom(start, 6));
-          yield* TestClock.adjust("9 minutes");
-          assert.equal((yield* workflows.get(runId)).run.status, "waiting");
-          yield* clock.open;
-          yield* TestClock.adjust("2 minutes");
-          assert.equal((yield* workflows.waitFor(runId, ended)).result, "idle");
-        }),
-      );
-    }),
-  ),
+it.effect(
+  "a thread that stays idle for as long as asked ends the wait, and one that wakes does not",
+  () =>
+    inEnvironment(
+      Effect.gen(function* () {
+        const houston = yield* fakeHouston;
+        const stalled = workflow(
+          "stalled",
+          { version: 1, payload: Schema.Struct({ thread: Schema.String }), returns: Schema.String },
+          Effect.fn(function* ({ thread }) {
+            const reached = yield* threads.wait(
+              "stalled",
+              { threadId: thread },
+              { until: "idle", for: "10 minutes" },
+            );
+            return Option.match(reached, { onNone: () => "none", onSome: (one) => one.status });
+          }),
+        );
+        const { boot, clock } = yield* primitivesHarness({ definitions: [stalled], houston });
+        const minutesFrom = (start: number, minutes: number) =>
+          DateTime.formatIso(DateTime.makeUnsafe(start + minutes * 60_000));
+        // Busy at first: an idle thread with an old start would pass its ten minutes as the clock runs.
+        yield* houston.set("t", []);
+        yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const { runId } = yield* workflows.start(
+              "stalled",
+              { thread: "t" },
+              { idempotencyKey: "s" },
+            );
+            yield* workflows.waitFor(runId, waiting("stalled"));
+            yield* clock.close;
+            const start = yield* Clock.currentTimeMillis;
+            // Idle from this moment on, as far as the thread says.
+            yield* houston.set("t", ["idle"], minutesFrom(start, 0));
+            yield* TestClock.adjust("5 minutes");
+            assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+            // It wakes up and goes idle again: the count starts over from then.
+            yield* houston.set("t", [], minutesFrom(start, 5));
+            yield* houston.set("t", ["idle"], minutesFrom(start, 6));
+            yield* TestClock.adjust("9 minutes");
+            assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+            yield* clock.open;
+            yield* TestClock.adjust("2 minutes");
+            assert.equal((yield* workflows.waitFor(runId, ended)).result, "idle");
+          }),
+        );
+      }),
+    ),
 );
 
 it.effect("any ends on the first thread to get there, and all waits for every one", () =>
@@ -349,7 +368,11 @@ it.effect("any ends on the first thread to get there, and all waits for every on
       const houston = yield* fakeHouston;
       const many = workflow(
         "many",
-        { version: 1, payload: Schema.Struct({ mode: Schema.Literals(["any", "all"]) }), returns: Schema.Json },
+        {
+          version: 1,
+          payload: Schema.Struct({ mode: Schema.Literals(["any", "all"]) }),
+          returns: Schema.Json,
+        },
         Effect.fn(function* ({ mode }) {
           const list = [{ threadId: "x" }, { threadId: "y" }];
           if (mode === "any") {
@@ -408,7 +431,7 @@ it.effect("sending to a thread the workflow did not declare refuses with what to
           const workflows = yield* Workflows.Workflows;
           const poked = yield* workflows.start("undeclared", {}, { idempotencyKey: "u" });
           const paused = yield* workflows.waitFor(poked.runId, (run) => run.status === "paused");
-          assert.include(paused.detail ?? "", "permissions: { threads: \"send\" }");
+          assert.include(paused.detail ?? "", 'permissions: { threads: "send" }');
           assert.include(paused.detail ?? "", "someone-elses");
           assert.lengthOf(houston.sent, 0);
           // `send` does not allow `interrupt`.

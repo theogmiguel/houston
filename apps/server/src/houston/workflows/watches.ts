@@ -124,7 +124,8 @@ const watchMergeQueue = Effect.fn("WorkflowWatches.mergeQueue")(function* (
     }),
     Stream.runHead,
   );
-  if (Option.isNone(left)) return yield* lost(`The merge queue's events for #${watch.pullRequest.number}`);
+  if (Option.isNone(left))
+    return yield* lost(`The merge queue's events for #${watch.pullRequest.number}`);
   return yield* settle(left.value as unknown as Schema.Json);
 });
 
@@ -172,7 +173,9 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
     const decoded = yield* decodeMergeQueueWatch(watch).pipe(
       Effect.mapError(
         (error) =>
-          new WorkflowHoustonError({ reason: `A merge queue wait was stored unreadably: ${error}` }),
+          new WorkflowHoustonError({
+            reason: `A merge queue wait was stored unreadably: ${error}`,
+          }),
       ),
     );
     return yield* watchMergeQueue(decoded, houston, settle);

@@ -32,7 +32,9 @@ export interface Verdict {
 
 const atOf = (state: ThreadState, status: typeof ThreadUntil.Type | undefined, now: number) => {
   const at = status === undefined ? undefined : state.since[status];
-  return at !== undefined && Number.isFinite(Date.parse(at)) ? at : DateTime.formatIso(DateTime.makeUnsafe(now));
+  return at !== undefined && Number.isFinite(Date.parse(at))
+    ? at
+    : DateTime.formatIso(DateTime.makeUnsafe(now));
 };
 
 /**

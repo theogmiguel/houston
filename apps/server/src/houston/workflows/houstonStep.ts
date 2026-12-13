@@ -36,8 +36,7 @@ export class HoustonStep extends Context.Service<
 export const attributed = (
   from: { readonly workflow: string; readonly runId: string; readonly step: string },
   text: string,
-) =>
-  `[Sent by workflow "${from.workflow}", run ${from.runId}, step "${from.step}"]\n\n${text}`;
+) => `[Sent by workflow "${from.workflow}", run ${from.runId}, step "${from.step}"]\n\n${text}`;
 
 export const makeHoustonStep = (input: {
   readonly houston: WorkflowHouston["Service"] | undefined;

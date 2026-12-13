@@ -5,11 +5,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 /** Records the thread as read-only. Written before the thread is launched, so its first turn is. */
-export const markReadOnlyThread = (
-  sql: SqlClient.SqlClient,
-  threadId: string,
-  runId: string,
-) =>
+export const markReadOnlyThread = (sql: SqlClient.SqlClient, threadId: string, runId: string) =>
   sql`
     INSERT INTO workflow_read_only_threads (thread_id, run_id) VALUES (${threadId}, ${runId})
     ON CONFLICT (thread_id) DO NOTHING

@@ -106,7 +106,12 @@ const NO_CHECKS_AFTER_MS = 2 * 60_000;
 /** Required checks decide when the host marks any as required; otherwise all of them do. */
 export const standingOf = (
   detail: Pick<PullRequestDetail, "state" | "checks" | "mergeability" | "url"> & {
-    readonly reviewDecision?: "approved" | "changes-requested" | "review-required" | null | undefined;
+    readonly reviewDecision?:
+      | "approved"
+      | "changes-requested"
+      | "review-required"
+      | null
+      | undefined;
   },
 ): PullRequestStanding => {
   const listed = detail.checks;
@@ -636,7 +641,10 @@ export const layer = Layer.effect(
             .pipe(
               Effect.mapError(
                 (cause) =>
-                  new WorkflowForgeError({ reason: "Could not read the pull request's comments", cause }),
+                  new WorkflowForgeError({
+                    reason: "Could not read the pull request's comments",
+                    cause,
+                  }),
               ),
             );
           return activity.comments.map((comment) => comment.createdAt);

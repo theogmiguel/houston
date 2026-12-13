@@ -10,7 +10,20 @@ const FIELDS = [
   { name: "day-of-week", min: 0, max: 7 },
 ] as const;
 
-const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH_NAMES = [
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "may",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+];
 const WEEKDAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 export interface Cron {
@@ -27,7 +40,12 @@ export interface Cron {
   readonly anyDayOfWeek: boolean;
 }
 
-const bad = (expression: string, field: (typeof FIELDS)[number], part: string, why: string): never => {
+const bad = (
+  expression: string,
+  field: (typeof FIELDS)[number],
+  part: string,
+  why: string,
+): never => {
   throw new Error(
     `cron("${expression}") has ${why} in its ${field.name} field: "${part}". That field takes ${field.min}-${field.max}, "*", a list "1,5", a range "1-5" and a step "*/15" or "1-30/5"${field.name === "month" ? ", or month names such as jan" : field.name === "day-of-week" ? ", or day names such as mon" : ""}.`,
   );
@@ -40,7 +58,8 @@ const parseField = (expression: string, index: number, text: string): Set<number
   const number = (part: string, value: string): number => {
     const named = names?.indexOf(value.toLowerCase());
     if (named !== undefined && named >= 0) return named + offset;
-    if (!/^\d+$/.test(value)) return bad(expression, field, part, `${JSON.stringify(value)}, which is not a number,`);
+    if (!/^\d+$/.test(value))
+      return bad(expression, field, part, `${JSON.stringify(value)}, which is not a number,`);
     const parsed = Number(value);
     if (parsed < field.min || parsed > field.max) {
       return bad(expression, field, part, `${parsed}, which is out of range,`);
@@ -55,7 +74,12 @@ const parseField = (expression: string, index: number, text: string): Set<number
     let stepBy = 1;
     if (step !== undefined) {
       if (!/^\d+$/.test(step) || Number(step) < 1) {
-        return bad(expression, field, part, `a step of "${step}", which is not a whole number above 0,`);
+        return bad(
+          expression,
+          field,
+          part,
+          `a step of "${step}", which is not a whole number above 0,`,
+        );
       }
       stepBy = Number(step);
     }
@@ -71,12 +95,14 @@ const parseField = (expression: string, index: number, text: string): Set<number
       }
       from = number(part, low);
       to = number(part, high);
-      if (from > to) return bad(expression, field, part, `a range that runs backwards (${from} to ${to})`);
+      if (from > to)
+        return bad(expression, field, part, `a range that runs backwards (${from} to ${to})`);
     } else {
       from = number(part, range);
       to = step === undefined ? from : field.max;
     }
-    for (let value = from; value <= to; value += stepBy) values.add(index === 4 && value === 7 ? 0 : value);
+    for (let value = from; value <= to; value += stepBy)
+      values.add(index === 4 && value === 7 ? 0 : value);
   }
   return values;
 };
@@ -91,7 +117,13 @@ export const parseCron = (expression: string): Cron => {
       `cron("${expression}") has ${parts[0] === "" ? 0 : parts.length} fields; it takes 5: minute hour day-of-month month day-of-week, as in "30 9 * * 1-5".`,
     );
   }
-  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts as [string, string, string, string, string];
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
   return {
     expression: parts.join(" "),
     minutes: [...parseField(expression, 0, minute)].toSorted((a, b) => a - b),
@@ -120,7 +152,9 @@ const civilFromDays = (days: number): { year: number; month: number; day: number
   const z = days + 719_468;
   const era = Math.floor(z / 146_097);
   const doe = z - era * 146_097;
-  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36_524) - Math.floor(doe / 146_096)) / 365);
+  const yoe = Math.floor(
+    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36_524) - Math.floor(doe / 146_096)) / 365,
+  );
   const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
   const mp = Math.floor((5 * doy + 2) / 153);
   const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
@@ -154,7 +188,9 @@ export const serverTimeZone = (): string => Intl.DateTimeFormat().resolvedOption
 /** Refuses a name that is not an IANA time zone, naming it. */
 export const checkTimeZone = (what: string, timeZone: unknown): string => {
   if (typeof timeZone !== "string" || timeZone.trim() === "") {
-    throw new Error(`${what}'s timezone is an IANA name such as "America/Sao_Paulo", not ${String(timeZone)}.`);
+    throw new Error(
+      `${what}'s timezone is an IANA name such as "America/Sao_Paulo", not ${String(timeZone)}.`,
+    );
   }
   try {
     formatterFor(timeZone);

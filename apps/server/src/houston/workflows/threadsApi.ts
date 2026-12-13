@@ -10,12 +10,7 @@ import { Activity } from "effect/workflow";
 
 import { noteFor } from "../../workflows/runReferences.ts";
 import { checkOptions, durationOf } from "../../workflows/options.ts";
-import {
-  type InRun,
-  RunContext,
-  step,
-  waitAs,
-} from "../../workflows/workflow.ts";
+import { type InRun, RunContext, step, waitAs } from "../../workflows/workflow.ts";
 import { HoustonStep } from "./houstonStep.ts";
 import { ThreadUntil } from "./houstonServices.ts";
 import { ThreadReached, type ThreadWatch } from "./threadWatch.ts";
@@ -134,10 +129,20 @@ export const threads = {
    * `failed` its last turn having failed.
    */
   wait: (name: string, thread: ThreadAddress, options: ThreadWaitOptions) =>
-    waiting(name, watchOf(`threads.wait("${name}")`, "any", [thread], options), ThreadReached, options.timeout),
+    waiting(
+      name,
+      watchOf(`threads.wait("${name}")`, "any", [thread], options),
+      ThreadReached,
+      options.timeout,
+    ),
   /** Wait for the first of several threads to get there. Gives that thread's `threadId` too. */
   any: (name: string, threads: ReadonlyArray<ThreadAddress>, options: ThreadWaitOptions) =>
-    waiting(name, watchOf(`threads.any("${name}")`, "any", threads, options), ThreadReached, options.timeout),
+    waiting(
+      name,
+      watchOf(`threads.any("${name}")`, "any", threads, options),
+      ThreadReached,
+      options.timeout,
+    ),
   /** Wait until every one of several threads is there at once. */
   all: (name: string, threads: ReadonlyArray<ThreadAddress>, options: ThreadWaitOptions) =>
     waiting(
@@ -192,4 +197,3 @@ export const threads = {
     );
   },
 };
-

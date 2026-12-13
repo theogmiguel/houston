@@ -169,7 +169,10 @@ const looking = (options: { readOnly?: boolean; continues?: boolean }) =>
 
 const run = (definition: ReturnType<typeof looking>, agents: ReturnType<typeof reading>) =>
   Effect.gen(function* () {
-    const { boot } = yield* primitivesHarness({ definitions: [definition], agents: agents.service });
+    const { boot } = yield* primitivesHarness({
+      definitions: [definition],
+      agents: agents.service,
+    });
     return yield* Effect.orDie(
       boot(
         Effect.gen(function* () {

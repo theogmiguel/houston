@@ -311,7 +311,8 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     }
     yield* run.store.usageNote(run.runId, name, turnKey, usage.totalTokens);
     const spent = yield* run.store.usageOf(run.runId, name);
-    const note = "the tokens were spent before the budget could stop it, so it stops what comes next";
+    const note =
+      "the tokens were spent before the budget could stop it, so it stops what comes next";
     if (stepBudget !== undefined && spent.step > stepBudget) {
       return `its turns used ${spent.step} tokens, over this step's budget of ${stepBudget} (agent("${name}", { budget: { tokens: ${stepBudget} } })); ${note}`;
     }
@@ -321,8 +322,9 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     return undefined;
   });
   const begin = (key: string, prompt: string, thread: AgentThread | undefined) =>
-    Effect.andThen(budgetLeft, agents
-      .start({
+    Effect.andThen(
+      budgetLeft,
+      agents.start({
         key: `${run.runId}/${name}/${key}`,
         origin: { runId: run.runId, workflow: run.workflow, step: name },
         title: forTitle(options.title ?? `${run.workflow}: ${name}`),
@@ -338,28 +340,22 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         usageRequired: budgeted,
         // A correction goes to the thread the step made, which keeps how it started.
         readOnly: thread === undefined && options.readOnly === true ? true : undefined,
-      }))
-      .pipe(
-        Effect.provideContext(touches),
-        Effect.tap((turn) =>
-          run.store.stepThread(
-            run.runId,
-            name,
-            turn.threadId,
-            turn.environment ?? null,
-            turn.turnId,
+      }),
+    ).pipe(
+      Effect.provideContext(touches),
+      Effect.tap((turn) =>
+        run.store.stepThread(run.runId, name, turn.threadId, turn.environment ?? null, turn.turnId),
+      ),
+      Effect.flatMap((turn) =>
+        Effect.map(Clock.currentTimeMillis, (startedAt): AgentTurn => ({ ...turn, startedAt })),
+      ),
+      // No machine, no project, no link: for a step that takes failure as an answer, that is one.
+      onFailure === "pause"
+        ? identity
+        : Effect.catch((error) =>
+            Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
           ),
-        ),
-        Effect.flatMap((turn) =>
-          Effect.map(Clock.currentTimeMillis, (startedAt): AgentTurn => ({ ...turn, startedAt })),
-        ),
-        // No machine, no project, no link: for a step that takes failure as an answer, that is one.
-        onFailure === "pause"
-          ? identity
-          : Effect.catch((error) =>
-              Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
-            ),
-      );
+    );
   // A step sends only to a thread this run's own steps started: a thread of a person, or of
   // another run, is not the workflow's to speak into.
   const start = (key: string, prompt: string, thread: AgentThread | undefined) =>

@@ -9,12 +9,7 @@ import * as Schema from "effect/Schema";
 import { DurableClock } from "effect/workflow";
 
 import { checkOptions, durationOf } from "../../workflows/options.ts";
-import {
-  claim,
-  type InRun,
-  journaled,
-  type RunContext,
-} from "../../workflows/workflow.ts";
+import { claim, type InRun, journaled, type RunContext } from "../../workflows/workflow.ts";
 import type { InStep } from "../../workflows/stepServices.ts";
 
 /**
@@ -91,63 +86,63 @@ export const until = <A, I, E>(
   const probed = Probed(options.returns);
   const everyMs = Duration.toMillis(every);
   const run = Effect.fn(`until("${name}")`)(function* (context: RunContext["Service"]) {
-      yield* context.store.stepStarted(context.runId, name, "step");
-      let firstAt: number | undefined;
-      for (let index = 0; ; index++) {
-        const result = yield* journaled(
+    yield* context.store.stepStarted(context.runId, name, "step");
+    let firstAt: number | undefined;
+    for (let index = 0; ; index++) {
+      const result = yield* journaled(
+        context,
+        name,
+        `until/${name}/probe/${index}`,
+        probed,
+        Effect.gen(function* () {
+          yield* context.store.runResumed(context.runId);
+          const found = yield* Effect.provideContext(probe, context.forStep(name)).pipe(
+            Effect.mapError((error) => String(error)),
+            Effect.orDie,
+          );
+          const at = DateTime.toEpochMillis(yield* DateTime.now);
+          const value = Option.getOrNull(found);
+          if (value === null) {
+            yield* context.store.stepDetail(
+              context.runId,
+              name,
+              `${index + 1} of at most ${options.maxProbes} probes, none found yet`,
+            );
+            yield* context.store.runStatus(context.runId, "waiting", `until ${name}`);
+          }
+          return { at, found: value !== null, value };
+        }),
+      );
+      firstAt ??= result.at;
+      if (result.found) {
+        yield* context.store.stepEnded(context.runId, name, "completed", null);
+        return Option.some(result.value as A);
+      }
+      const made = index + 1;
+      // The longer of what the clock says and what the sleeps add up to: a clock set back
+      // cannot stretch the timeout, and one set forward ends it no later than it would be.
+      const elapsedMs = Math.max(result.at - firstAt, made * everyMs);
+      if (timeout !== undefined && elapsedMs >= Duration.toMillis(timeout)) {
+        yield* context.store.stepEnded(context.runId, name, "completed", null);
+        return Option.none<A>();
+      }
+      if (made >= options.maxProbes) {
+        const reason = `${what} made ${made} probes without finding anything, which is the limit maxProbes gave it (${options.maxProbes}); it asked for one every ${Duration.format(every)}${timeout === undefined ? " with no timeout" : ` for up to ${Duration.format(timeout)}`}. Raise maxProbes or give it a timeout that ends sooner.`;
+        // Journaled like a failed step: the run pauses here with the reason, for a person.
+        return yield* journaled(
           context,
           name,
-          `until/${name}/probe/${index}`,
-          probed,
-          Effect.gen(function* () {
-            yield* context.store.runResumed(context.runId);
-            const found = yield* Effect.provideContext(probe, context.forStep(name)).pipe(
-              Effect.mapError((error) => String(error)),
-              Effect.orDie,
-            );
-            const at = DateTime.toEpochMillis(yield* DateTime.now);
-            const value = Option.getOrNull(found);
-            if (value === null) {
-              yield* context.store.stepDetail(
-                context.runId,
-                name,
-                `${index + 1} of at most ${options.maxProbes} probes, none found yet`,
-              );
-              yield* context.store.runStatus(context.runId, "waiting", `until ${name}`);
-            }
-            return { at, found: value !== null, value };
-          }),
+          `until/${name}/limit`,
+          Schema.Void,
+          Effect.die(new Error(reason)),
         );
-        firstAt ??= result.at;
-        if (result.found) {
-          yield* context.store.stepEnded(context.runId, name, "completed", null);
-          return Option.some(result.value as A);
-        }
-        const made = index + 1;
-        // The longer of what the clock says and what the sleeps add up to: a clock set back
-        // cannot stretch the timeout, and one set forward ends it no later than it would be.
-        const elapsedMs = Math.max(result.at - firstAt, made * everyMs);
-        if (timeout !== undefined && elapsedMs >= Duration.toMillis(timeout)) {
-          yield* context.store.stepEnded(context.runId, name, "completed", null);
-          return Option.none<A>();
-        }
-        if (made >= options.maxProbes) {
-          const reason = `${what} made ${made} probes without finding anything, which is the limit maxProbes gave it (${options.maxProbes}); it asked for one every ${Duration.format(every)}${timeout === undefined ? " with no timeout" : ` for up to ${Duration.format(timeout)}`}. Raise maxProbes or give it a timeout that ends sooner.`;
-          // Journaled like a failed step: the run pauses here with the reason, for a person.
-          return yield* journaled(
-            context,
-            name,
-            `until/${name}/limit`,
-            Schema.Void,
-            Effect.die(new Error(reason)),
-          );
-        }
-        yield* DurableClock.sleep({
-          name: `until/${name}/sleep/${index}`,
-          duration: every,
-          inMemoryThreshold: Duration.zero,
-        });
       }
+      yield* DurableClock.sleep({
+        name: `until/${name}/sleep/${index}`,
+        duration: every,
+        inMemoryThreshold: Duration.zero,
+      });
+    }
   });
   return Effect.orDie(Effect.flatMap(claim(name), run)) as Effect.Effect<
     Option.Option<A>,

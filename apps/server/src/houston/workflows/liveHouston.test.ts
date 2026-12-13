@@ -34,10 +34,7 @@ it("a failed thread is idle and failed, and a finished one is only idle", () => 
 });
 
 it("a settled thread is settled since it was settled, and a reopened one is not", () => {
-  const settled = threadStateOf(
-    "t",
-    shell({ settledOverride: "settled", settledAt: at(5_000) }),
-  );
+  const settled = threadStateOf("t", shell({ settledOverride: "settled", settledAt: at(5_000) }));
   assert.deepStrictEqual(settled.holds, ["settled", "idle"]);
   assert.equal(settled.since.settled, "1970-01-01T00:00:05.000Z");
   assert.deepStrictEqual(threadStateOf("t", shell({ settledOverride: "active" })).holds, ["idle"]);

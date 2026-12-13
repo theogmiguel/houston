@@ -109,20 +109,22 @@ it.effect("a wait for removal ends when the file goes", () =>
   ),
 );
 
-it.effect("a wait for a change ignores a file written before it began, and sees a later write", () =>
-  scenario(
-    "changed",
-    ({ houston, workflows, runId }) =>
-      Effect.gen(function* () {
-        yield* TestClock.adjust("10 minutes");
-        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
-        // The wait opened at the test clock's epoch, so a write in 1999 is before it.
-        yield* houston.setFile(FILE, { exists: true, modifiedMs: Date.UTC(2999, 0, 1) });
-        const done = yield* workflows.waitFor(runId, ended);
-        assert.equal(done.result, "changed:true");
-      }),
-    { exists: true, modifiedMs: -1_000 },
-  ),
+it.effect(
+  "a wait for a change ignores a file written before it began, and sees a later write",
+  () =>
+    scenario(
+      "changed",
+      ({ houston, workflows, runId }) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("10 minutes");
+          assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+          // The wait opened at the test clock's epoch, so a write in 1999 is before it.
+          yield* houston.setFile(FILE, { exists: true, modifiedMs: Date.UTC(2999, 0, 1) });
+          const done = yield* workflows.waitFor(runId, ended);
+          assert.equal(done.result, "changed:true");
+        }),
+      { exists: true, modifiedMs: -1_000 },
+    ),
 );
 
 it.effect("a wait that nothing satisfies gives nothing at its timeout", () =>
@@ -223,7 +225,8 @@ it.live("the file system watcher reports a file appearing, changing and going", 
         Effect.gen(function* () {
           const deadline = (yield* Clock.currentTimeMillis) + 5_000;
           while (seen.at(-1) !== expected) {
-            if ((yield* Clock.currentTimeMillis) > deadline) assert.fail(`never saw exists=${expected}; saw ${seen}`);
+            if ((yield* Clock.currentTimeMillis) > deadline)
+              assert.fail(`never saw exists=${expected}; saw ${seen}`);
             yield* Effect.sleep("20 millis");
           }
         });
