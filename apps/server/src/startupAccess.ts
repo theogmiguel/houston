@@ -7,8 +7,6 @@ import {
   isSharedAddressSpaceHost,
   isWildcardHost,
 } from "@houston-app/shared/hostClassification";
-
-export { formatHostForUrl, isWildcardHost };
 import { QrCode } from "@houston-app/shared/qrCode";
 import { buildPairingAppLink, setPairingServerKeyOnUrl } from "@houston-app/shared/remote";
 import * as Effect from "effect/Effect";
@@ -18,9 +16,12 @@ import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
+
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerE2eeIdentity from "./auth/ServerE2eeIdentity.ts";
 import * as ServerSettings from "./serverSettings.ts";
+// Re-exported for the modules that read hosts without importing the auth layer.
+export { formatHostForUrl, isWildcardHost };
 
 export interface HeadlessServeAccessInfo {
   readonly connectionString: string;
