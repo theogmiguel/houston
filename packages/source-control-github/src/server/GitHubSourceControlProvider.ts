@@ -585,7 +585,14 @@ export const make = Effect.gen(function* () {
         input.allowReserve ? interactiveHeadResolver : backgroundHeadResolver,
       ),
     );
-    if (result.repository === null) return yield* notFound("The repository could not be read.");
+    if (result.repository === null) {
+      // A repository the credential cannot read is not a missing pull request; name it so the
+      // failure is not retried per branch as if the pull request were gone.
+      return yield* failure(
+        `Repository not found: ${locator.owner}/${locator.name}. Check the owner and name and try again.`,
+        new Error("GraphQL answered repository null."),
+      );
+    }
     const rows = (result.repository.pullRequests.nodes ?? []).flatMap((entry) => {
       const node = Option.getOrNull(decodePullRequestNode(entry));
       const record = node === null ? null : toPullRequestRecord(node);
