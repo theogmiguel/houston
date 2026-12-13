@@ -48,7 +48,7 @@ const pnpm = isWindows ? "pnpm.cmd" : "pnpm";
 // instead of quoting, which would change what the suite receives per shell.
 if (isWindows) {
   for (const file of files) {
-    if (/[^\w./\\-]/u.test(file)) {
+    if (/[^\w./\\:-]/u.test(file)) {
       fail(
         `--file value "${file}" contains characters that are unsafe in a Windows shell command; pass a plain test file path`,
       );

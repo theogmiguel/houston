@@ -19,6 +19,32 @@ const desktopEntry = NodePath.join(desktopDir, "dist-electron", "main.cjs");
 // oxlint-disable-next-line houston/no-global-process-runtime -- Standalone Node script has no Effect runtime.
 const platform = process.platform;
 
+// scripts/with-test-keyring.sh runs the command on a private session bus with a throwaway
+// Secret Service, and hides DISPLAY/WAYLAND_DISPLAY from the keyring daemon while keeping
+// the session values in HOUSTON_TEST_KEYRING_*. The desktop host may only run under it:
+// both Chromium's OSCrypt and the host's keychain reach the session bus.
+const testKeyring = {
+  active: process.env.HOUSTON_TEST_KEYRING === "1",
+  display: process.env.HOUSTON_TEST_KEYRING_DISPLAY || process.env.DISPLAY,
+  waylandDisplay: process.env.HOUSTON_TEST_KEYRING_WAYLAND_DISPLAY || process.env.WAYLAND_DISPLAY,
+  sessionRuntimeDir:
+    process.env.HOUSTON_TEST_KEYRING_SESSION_RUNTIME_DIR || process.env.XDG_RUNTIME_DIR,
+};
+
+// The display the desktop host may use: the wrapper's saved copies, with a relative
+// Wayland socket resolved against the session runtime dir (the wrapper's own
+// XDG_RUNTIME_DIR is the private one and has no Wayland socket).
+function desktopDisplayEnv() {
+  const env = {};
+  if (testKeyring.display) env.DISPLAY = testKeyring.display;
+  if (testKeyring.waylandDisplay) {
+    env.WAYLAND_DISPLAY = NodePath.isAbsolute(testKeyring.waylandDisplay)
+      ? testKeyring.waylandDisplay
+      : NodePath.join(testKeyring.sessionRuntimeDir ?? "", testKeyring.waylandDisplay);
+  }
+  return env;
+}
+
 const args = process.argv.slice(2);
 const flagValue = (name) => {
   const index = args.indexOf(`--${name}`);
@@ -50,12 +76,15 @@ if (has("help")) {
       "  --runs N           measured runs per scenario (default 5)",
       "  --json FILE        write the machine-readable report",
       "",
-      "server needs `pnpm build`; the desktop needs the Electron runtime, a display, and",
+      "server needs `pnpm build`; the desktop needs the Electron runtime and a display, and",
       "opens a window on it. The desktop and --idle modes are Linux-only and refuse by name",
-      "elsewhere; --server-only runs on Windows too. HOUSTON_HOME/HOME/XDG dirs (and, on Windows,",
-      "USERPROFILE/APPDATA/LOCALAPPDATA) are temporary under each run's temp root, the desktop",
-      "host gets --password-store=basic so the host keyring is never reached, ~/.houston is",
-      "untouched, and only processes this script spawned are ever signalled.",
+      "elsewhere; --server-only runs on Windows too. Run the desktop mode under",
+      "scripts/with-test-keyring.sh (private bus and throwaway keyring; it refuses otherwise):",
+      "the host gets --password-store=gnome-libsecret and the display back, so the user's",
+      "keyring and Secret Service are never reached. HOUSTON_HOME/HOME/XDG dirs (and, on",
+      "Windows, USERPROFILE/APPDATA/LOCALAPPDATA) are temporary under each run's temp root,",
+      "provider homes (CLAUDE_CONFIG_DIR, CODEX_HOME) are cleared, ~/.houston is untouched,",
+      "and only processes this script spawned are ever signalled.",
     ].join("\n"),
   );
   process.exit(0);
@@ -84,7 +113,7 @@ const electronAvailable = () => {
       };
     }
     // oxlint-disable-next-line houston/no-global-process-runtime -- Standalone Node script has no Effect runtime.
-    if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    if (!testKeyring.display && !testKeyring.waylandDisplay) {
       return {
         ok: false,
         reason: "no DISPLAY or WAYLAND_DISPLAY (no display to open a window on)",
@@ -127,7 +156,8 @@ function isolatedEnv(baseDir, extra = {}) {
   const config = NodePath.join(baseDir, "config");
   const cache = NodePath.join(baseDir, "cache");
   const data = NodePath.join(baseDir, "data");
-  const directories = [home, config, cache, data];
+  const state = NodePath.join(baseDir, "state");
+  const directories = [home, config, cache, data, state];
   let windowsProfile = {};
   if (platform === "win32") {
     const appData = NodePath.join(home, "AppData", "Roaming");
@@ -136,14 +166,38 @@ function isolatedEnv(baseDir, extra = {}) {
     windowsProfile = { USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData };
   }
   for (const directory of directories) NodeFS.mkdirSync(directory, { recursive: true });
-  return {
+  const env = {
     ...process.env,
     HOME: home,
     XDG_CONFIG_HOME: config,
     XDG_CACHE_HOME: cache,
     XDG_DATA_HOME: data,
+    XDG_STATE_HOME: state,
     ...windowsProfile,
     ...extra,
+  };
+  // Provider homes and caches have their own env overrides; an inherited one would keep
+  // the server reading and writing the real provider directories despite the isolated HOME.
+  for (const name of [
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+    "CODEX_HOME",
+    "NODE_COMPILE_CACHE",
+    "ZDOTDIR",
+  ]) {
+    delete env[name];
+  }
+  return env;
+}
+
+// A private runtime dir and a bus address that cannot reach the session bus. The address
+// is set, not removed: the host falls back to /run/user/<uid>/bus when it is unset.
+function serverIsolation(baseDir) {
+  const runtimeDir = NodePath.join(baseDir, "runtime");
+  NodeFS.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  return {
+    XDG_RUNTIME_DIR: runtimeDir,
+    DBUS_SESSION_BUS_ADDRESS: `unix:path=${NodePath.join(runtimeDir, "no-bus")}`,
   };
 }
 
@@ -284,6 +338,7 @@ async function measureServerRun({ baseDir }) {
     NodeChildProcess.spawn(process.execPath, [serverEntry, "serve"], {
       cwd: repoRoot,
       env: isolatedEnv(baseDir, {
+        ...serverIsolation(baseDir),
         HOUSTON_HOME: baseDir,
         HOUSTON_PORT: String(port),
         HOUSTON_NO_BROWSER: "1",
@@ -365,10 +420,15 @@ function seedReturningUser(baseDir) {
 async function measureDesktopRun({ baseDir, index, waitForComposer }) {
   const electron = electronAvailable();
   if (!electron.ok) throw new Error(electron.reason);
+  if (!testKeyring.active || !process.env.DBUS_SESSION_BUS_ADDRESS) {
+    throw new Error(
+      "the desktop host needs a throwaway keyring and bus: run this under scripts/with-test-keyring.sh (the host keyring is never touched)",
+    );
+  }
   const marks = NodePath.join(baseDir, `marks-${index}`);
   NodeFS.mkdirSync(marks, { recursive: true });
-  // Host keyring untouched: --password-store=basic below, no session-bus address,
-  // and XDG_RUNTIME_DIR inside the temp root, so the host bus is unreachable.
+  // The wrapper owns the private bus and keyring; the child keeps its bus address and
+  // gets a runtime dir inside the temp root, so nothing reaches the host's Secret Service.
   const runtimeDir = NodePath.join(baseDir, "runtime");
   NodeFS.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
@@ -376,6 +436,7 @@ async function measureDesktopRun({ baseDir, index, waitForComposer }) {
   const lines = [];
   const childEnv = isolatedEnv(baseDir, {
     XDG_RUNTIME_DIR: runtimeDir,
+    ...desktopDisplayEnv(),
     HOUSTON_HOME: NodePath.join(baseDir, "houston"),
     HOUSTON_CHANNEL: "perf-profile",
     HOUSTON_STARTUP_PROFILE_DIR: marks,
@@ -391,15 +452,23 @@ async function measureDesktopRun({ baseDir, index, waitForComposer }) {
   // This profiler may itself run inside Electron (the installed app's pane).
   delete childEnv.ELECTRON_RUN_AS_NODE;
   delete childEnv.HOUSTON_SESSION;
-  delete childEnv.DBUS_SESSION_BUS_ADDRESS;
+  // The wrapper's markers are for this script, not for the measured host.
+  delete childEnv.HOUSTON_TEST_KEYRING;
+  delete childEnv.HOUSTON_TEST_KEYRING_DISPLAY;
+  delete childEnv.HOUSTON_TEST_KEYRING_WAYLAND_DISPLAY;
+  delete childEnv.HOUSTON_TEST_KEYRING_SESSION_RUNTIME_DIR;
   const child = trackChild(
-    NodeChildProcess.spawn(electron.electronPath, [desktopEntry, "--password-store=basic"], {
-      cwd: desktopDir,
-      env: childEnv,
-      detached: platform !== "win32",
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    }),
+    NodeChildProcess.spawn(
+      electron.electronPath,
+      [desktopEntry, "--password-store=gnome-libsecret"],
+      {
+        cwd: desktopDir,
+        env: childEnv,
+        detached: platform !== "win32",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    ),
   );
   collectOutput(child, lines);
 
@@ -451,6 +520,12 @@ async function measureDesktopRun({ baseDir, index, waitForComposer }) {
 
 function table(title, scenarios) {
   console.log(`\n${title}`);
+  // A whole mode can be blocked (no built server or host, no display): the scenario map is
+  // then `{ blocked }`, not a per-scenario result.
+  if (scenarios.blocked !== undefined) {
+    console.log(`  REPORT / blocked — ${scenarios.blocked}`);
+    return;
+  }
   for (const [scenario, result] of Object.entries(scenarios)) {
     if (result.blocked !== undefined) {
       console.log(`  ${scenario}: REPORT / blocked — ${result.blocked}`);
@@ -541,6 +616,12 @@ async function runDesktopScenario() {
   const electron = electronAvailable();
   if (!electron.ok) {
     return { blocked: electron.reason };
+  }
+  if (!testKeyring.active) {
+    console.error(
+      "profile-startup: the desktop host needs a throwaway keyring and bus: run this under scripts/with-test-keyring.sh (the host keyring is never touched)",
+    );
+    process.exit(1);
   }
   const scenarios = {};
   for (const scenario of ["first-launch", "relaunch"]) {
@@ -660,6 +741,7 @@ async function runIdleScenario(seconds) {
     NodeChildProcess.spawn(process.execPath, [serverEntry, "serve"], {
       cwd: repoRoot,
       env: isolatedEnv(baseDir, {
+        ...serverIsolation(baseDir),
         HOUSTON_HOME: baseDir,
         HOUSTON_PORT: String(await freePort()),
         HOUSTON_NO_BROWSER: "1",

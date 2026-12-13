@@ -83,25 +83,32 @@ opens a window on the live display. The host writes startup marks only when
 benchmark run on Linux and Windows. The render report and the markdown runner spawn
 `pnpm.cmd` through a shell on Windows (mirroring `scripts/check-changed.ts`); the render
 report rejects a `--file` value containing shell metacharacters there instead of quoting
-it. The launch profiler's `--server-only` mode runs on both (on Windows its children are
-not detached, run hidden, and the tree is ended with `taskkill /T /F /PID` by the spawned
-child's own PID); its desktop cold-start and `--idle` modes read `/proc` and are Linux-only
-— on other platforms they refuse by name and point at `--server-only`. `--electron-only`
-skips the server scenarios and measures only the desktop cold start.
+it (a drive letter's `:` is accepted). The launch profiler's `--server-only` mode runs on
+both (on Windows its children are not detached, run hidden, and the tree is ended with
+`taskkill /T /F /PID` by the spawned child's own PID); its desktop cold-start and `--idle`
+modes read `/proc` and are Linux-only — on other platforms they refuse by name and point
+at `--server-only`. `--electron-only` skips the server scenarios and measures only the
+desktop cold start.
 
 **Isolation.** Every profiler mode (server, `--idle` and desktop) points `HOUSTON_HOME`,
-`HOME` and the XDG directories — and, on Windows, `USERPROFILE`, `APPDATA` and
-`LOCALAPPDATA` — at directories under the run's own temporary root, and never reads
+`HOME` and the XDG directories (including `XDG_STATE_HOME`) — and, on Windows,
+`USERPROFILE`, `APPDATA` and `LOCALAPPDATA` — at directories under the run's own
+temporary root, clears inherited provider-home overrides (`CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`, `NODE_COMPILE_CACHE`, `ZDOTDIR`, the Claude plugin cache), and never reads
 `~/.houston` or the release channel. A first-launch run gets a fresh root per run, so its
 server compile cache (under `XDG_CACHE_HOME`) is cold; relaunch runs reuse one warm root.
-The desktop host is launched with `--password-store=basic`, without the session-bus address
-and with `XDG_RUNTIME_DIR` inside the temporary root, so it never reaches the host keyring
-or Secret Service, and the keyring round trip is not part of the measured startup. The
-profiler signals only the processes it spawned itself, by those children's own PIDs, never
-a process found by name or pattern; on SIGINT/SIGTERM it stops the tracked children,
-removes the temporary roots and exits 130. Reports go to stdout, a temporary directory, or
-the file or directory named with `--json`, `--out` or `--out DIR`. On a machine without a
-display, use `--server-only`.
+The server and `--idle` children get a private `XDG_RUNTIME_DIR` and a bus address that
+does not lead to the session bus. The desktop host runs only under
+`scripts/with-test-keyring.sh` and refuses by name otherwise: that wrapper provides a
+private session bus and a throwaway Secret Service, and the host is launched with
+`--password-store=gnome-libsecret`, so neither Chromium's OSCrypt nor the host's keychain
+reaches the user's keyring. The wrapper hides the display from the keyring daemon, and the
+profiler passes it back to Electron (a relative `WAYLAND_DISPLAY` is resolved against the
+session runtime dir). The profiler signals only the processes it spawned itself, by those
+children's own PIDs, never a process found by name or pattern; on SIGINT/SIGTERM it stops
+the tracked children, removes the temporary roots and exits 130. Reports go to stdout, a
+temporary directory, or the file or directory named with `--json`, `--out` or `--out DIR`.
+On a machine without a display, use `--server-only`.
 
 The markdown runner raises Vitest's iframe startup window to 180 s and retries a failed
 start once. `HOUSTON_PERF_EVENTS` is kept by the test-environment sanitizer in
