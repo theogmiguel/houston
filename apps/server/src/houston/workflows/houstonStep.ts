@@ -18,6 +18,8 @@ export class HoustonStep extends Context.Service<
     readonly interruptThread: (
       threadId: string,
     ) => Effect.Effect<"stopped" | "ended", WorkflowHoustonError>;
+    /** The path a file wait may watch, or why it may not. */
+    readonly watchablePath: (path: string) => Effect.Effect<string, WorkflowHoustonError>;
   }
 >()("@houston-app/cli/houston/workflows/houstonStep") {}
 
@@ -63,6 +65,14 @@ export const makeHoustonStep = (input: {
     });
   });
   return {
+    watchablePath: Effect.fn("HoustonStep.watchablePath")(function* (path) {
+      if (houston === undefined) {
+        return yield* new WorkflowHoustonError({
+          reason: `Step "${step}" of run ${runId} cannot watch ${path}: this server has no Houston services for workflows.`,
+        });
+      }
+      return yield* houston.files.resolve(path);
+    }),
     sendToThread: Effect.fn("HoustonStep.sendToThread")(function* (threadId, text, mode) {
       const target = yield* allowed("send", threadId, `send to thread ${threadId}`);
       const body = attributed({ workflow, runId, step }, text);

@@ -33,4 +33,5 @@ export {
   workflow,
 } from "./workflow.ts";
 export { agent, ask } from "./workflowAgent.ts";
+export { fs } from "../houston/workflows/fsApi.ts";
 export { threads } from "../houston/workflows/threadsApi.ts";

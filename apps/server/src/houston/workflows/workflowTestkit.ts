@@ -19,6 +19,7 @@ import { WorkflowForge } from "../../workflows/WorkflowForge.ts";
 import type { WorkflowDefinition } from "../../workflows/workflow.ts";
 import type * as Workflows from "../../workflows/Workflows.ts";
 import * as HoustonSecrets from "../secrets/HoustonSecrets.ts";
+import { type FileState, resolveWatchable } from "./fileWatch.ts";
 import * as HookTokens from "./hookTokens.ts";
 import {
   type HoustonPullRequestAddress,
@@ -42,7 +43,9 @@ export const fakeHouston = Effect.gen(function* () {
   const roots: Array<string> = [];
   const sent: Array<{ threadId: string; key: string; text: string; mode: string }> = [];
   const interrupted: Array<{ threadId: string; key: string; reason: string }> = [];
-  const counts = { reads: 0, subscriptions: 0 };
+  const counts = { reads: 0, subscriptions: 0, fileSubscriptions: 0 };
+  const files = new Map<string, FileState>();
+  const fileChanges = yield* PubSub.unbounded<string>();
   const nowIso = () => DateTime.formatIso(DateTime.makeUnsafe(0));
   const stateOf = (threadId: string): ThreadState => {
     const thread = threads.get(threadId);
@@ -87,6 +90,26 @@ export const fakeHouston = Effect.gen(function* () {
         }),
     },
     projectRoots: Effect.sync(() => [...roots]),
+    files: {
+      resolve: (path) => resolveWatchable(roots, path),
+      states: (path) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const events = yield* PubSub.subscribe(fileChanges);
+            counts.fileSubscriptions++;
+            const read = Effect.sync(
+              () => files.get(path) ?? { exists: false, modifiedMs: null },
+            );
+            return Stream.concat(
+              Stream.fromEffect(read),
+              Stream.fromSubscription(events).pipe(
+                Stream.filter((changed) => changed === path),
+                Stream.mapEffect(() => read),
+              ),
+            );
+          }),
+        ),
+    },
     mergeQueue: {
       enqueue: (pr) =>
         Effect.sync(() => {
@@ -117,6 +140,12 @@ export const fakeHouston = Effect.gen(function* () {
           since: Object.fromEntries(holds.map((one) => [one, at])),
         });
         yield* PubSub.publish(threadChanges, threadId);
+      }),
+    /** Sets what a file is, as the file system watcher would report it. */
+    setFile: (path: string, state: FileState): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        files.set(path, state);
+        yield* PubSub.publish(fileChanges, path);
       }),
     /** Removes a thread, which is then deleted as far as anyone can tell. */
     remove: (threadId: string): Effect.Effect<void> =>

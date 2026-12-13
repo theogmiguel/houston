@@ -305,7 +305,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return Effect.flatMap(store.waitSignalled(wait.run_id, wait.name, woke), (claimed) =>
         claimed ? wake(wait, woke) : Effect.void,
       );
-    }).pipe(
+    }, Date.parse(wait.opened_at)).pipe(
       Effect.provideService(SqlClient.SafeIntegers, false),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)

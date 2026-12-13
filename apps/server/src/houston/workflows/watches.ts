@@ -12,11 +12,14 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as Option from "effect/Option";
+
+import { type FileWatch, FILE_UNTIL, fileReached, fileReachedOf } from "./fileWatch.ts";
 import { type ThreadState, type WorkflowHouston, WorkflowHoustonError } from "./houstonServices.ts";
 import { judgeThreads, ThreadWatch } from "./threadWatch.ts";
 
 /** Every kind of wait that is ended by events, and so is not looked at on the sweep's timer. */
-export const EVENT_WATCH_KINDS = ["thread"] as const;
+export const EVENT_WATCH_KINDS = ["thread", "fs"] as const;
 
 export const isEventWatch = (watch: unknown): watch is { readonly kind: string } =>
   typeof watch === "object" &&
@@ -92,6 +95,20 @@ const watchThreads = Effect.fn("WorkflowWatches.threads")(function* (
   return yield* Deferred.await(ended);
 }, Effect.scoped);
 
+const watchFile = Effect.fn("WorkflowWatches.file")(function* (
+  watch: FileWatch,
+  openedAtMs: number,
+  houston: WorkflowHouston["Service"],
+  settle: (value: Schema.Json) => Effect.Effect<void>,
+) {
+  const reached = yield* houston.files.states(watch.path).pipe(
+    Stream.filter((state) => fileReached(watch, state, openedAtMs)),
+    Stream.runHead,
+  );
+  if (Option.isNone(reached)) return yield* lost(`The watch of ${watch.path}`);
+  return yield* settle(fileReachedOf(watch, reached.value) as unknown as Schema.Json);
+});
+
 /**
  * Sees the wait `watch` through: calls `settle` with what it ends with, once, and returns. A
  * failure of the source returns too, with the reason; the engine starts the watch again on its
@@ -102,6 +119,8 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
   watch: unknown,
   houston: WorkflowHouston["Service"] | undefined,
   settle: (value: Schema.Json) => Effect.Effect<void>,
+  /** When the wait opened, for a condition that says "after it opened". */
+  openedAtMs: number,
 ) {
   if (houston === undefined) {
     return yield* new WorkflowHoustonError({
@@ -117,6 +136,18 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
       ),
     );
     return yield* watchThreads(decoded, houston, settle);
+  }
+  if (kind === "fs") {
+    const decoded = watch as FileWatch;
+    if (typeof decoded.path !== "string" || !FILE_UNTIL.includes(decoded.until)) {
+      return yield* new WorkflowHoustonError({
+        reason: `A file wait was stored unreadably: it needs a path and an until of ${FILE_UNTIL.join(", ")}.`,
+      });
+    }
+    // The path is held to the registered projects again on every start: a project removed since
+    // the wait opened no longer lets it be watched.
+    const path = yield* houston.files.resolve(decoded.path);
+    return yield* watchFile({ ...decoded, path }, openedAtMs, houston, settle);
   }
   return yield* new WorkflowHoustonError({
     reason: `The wait kind ${String(kind)} is not one the engine ends by events.`,

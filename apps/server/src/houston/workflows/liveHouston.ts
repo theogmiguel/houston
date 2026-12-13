@@ -14,6 +14,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { fileStates, resolveWatchable } from "./fileWatch.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import {
@@ -170,6 +171,17 @@ const make = Effect.gen(function* () {
       const shells = yield* projects.listShells();
       return shells.map((project) => project.workspaceRoot);
     }).pipe(Effect.mapError(failure("Could not list the registered projects"))),
+    files: {
+      resolve: (path) =>
+        Effect.flatMap(
+          Effect.mapError(projects.listShells(), failure("Could not list the registered projects")),
+          (shells) => resolveWatchable(
+            shells.map((project) => project.workspaceRoot),
+            path,
+          ),
+        ),
+      states: fileStates,
+    },
     mergeQueue: {
       enqueue: () =>
         Effect.fail(new WorkflowHoustonError({ reason: "The merge queue is not wired yet." })),

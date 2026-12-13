@@ -7,6 +7,8 @@ import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 
+import type { FileState } from "./fileWatch.ts";
+
 export class WorkflowHoustonError extends Schema.TaggedError<WorkflowHoustonError>()(
   "WorkflowHoustonError",
   { reason: Schema.String },
@@ -67,6 +69,12 @@ export class WorkflowHouston extends Context.Service<
     };
     /** Folders of the projects the user registered in Houston. */
     readonly projectRoots: Effect.Effect<ReadonlyArray<string>, WorkflowHoustonError>;
+    readonly files: {
+      /** The path to watch, or a refusal when it is outside every registered project. */
+      readonly resolve: (path: string) => Effect.Effect<string, WorkflowHoustonError>;
+      /** The file now, then again after each burst of changes beside it. Reads nothing in between. */
+      readonly states: (path: string) => Stream.Stream<FileState, WorkflowHoustonError>;
+    };
     readonly mergeQueue: {
       readonly enqueue: (
         pullRequest: HoustonPullRequestAddress,
