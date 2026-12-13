@@ -43,7 +43,7 @@ printf 'login' > "$kr/data/keyrings/default"
 # No DISPLAY/WAYLAND_DISPLAY: a stray prompt fails instead of popping a dialog. A GUI
 # command restores one from the HOUSTON_TEST_KEYRING_* copies; that marker also names the
 # private bus and keyring. The daemon exits with the private bus when dbus-run-session ends.
-env -u DISPLAY -u WAYLAND_DISPLAY \
+env -u DISPLAY -u WAYLAND_DISPLAY -u GNOME_KEYRING_CONTROL -u GNOME_KEYRING_PID \
   HOUSTON_TEST_KEYRING=1 \
   HOUSTON_TEST_KEYRING_DISPLAY="${DISPLAY:-}" \
   HOUSTON_TEST_KEYRING_WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \

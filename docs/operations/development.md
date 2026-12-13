@@ -76,8 +76,9 @@ alongside any timed figure, and do not freeze figures taken on a loaded machine 
 The launch profiler needs a built server (`pnpm build`) for its server phases. The desktop
 part also needs a built host and the Electron runtime
 (`pnpm --filter @houston-app/desktop exec node scripts/ensure-electron-runtime.mjs`); it
-opens a window on the live display. The host writes startup marks only when
-`HOUSTON_STARTUP_PROFILE_DIR` is set, and the marks stay on the machine.
+opens a window on the live display and runs only under the throwaway keyring wrapper:
+`scripts/with-test-keyring.sh node scripts/profile-startup.mjs`. The host writes startup
+marks only when `HOUSTON_STARTUP_PROFILE_DIR` is set, and the marks stay on the machine.
 
 **Platforms.** The render report, the stream-event benchmark and the streaming-markdown
 benchmark run on Linux and Windows. The render report and the markdown runner spawn

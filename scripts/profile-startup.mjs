@@ -112,7 +112,6 @@ const electronAvailable = () => {
           "the Electron runtime is missing; run `pnpm --filter @houston-app/desktop exec node scripts/ensure-electron-runtime.mjs`",
       };
     }
-    // oxlint-disable-next-line houston/no-global-process-runtime -- Standalone Node script has no Effect runtime.
     if (!testKeyring.display && !testKeyring.waylandDisplay) {
       return {
         ok: false,
@@ -618,10 +617,11 @@ async function runDesktopScenario() {
     return { blocked: electron.reason };
   }
   if (!testKeyring.active) {
-    console.error(
-      "profile-startup: the desktop host needs a throwaway keyring and bus: run this under scripts/with-test-keyring.sh (the host keyring is never touched)",
-    );
-    process.exit(1);
+    const message =
+      "profile-startup: the desktop host needs a throwaway keyring and bus: run this under scripts/with-test-keyring.sh (the host keyring is never touched)";
+    console.error(message);
+    process.exitCode = 1;
+    return { blocked: message };
   }
   const scenarios = {};
   for (const scenario of ["first-launch", "relaunch"]) {
