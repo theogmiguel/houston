@@ -14,6 +14,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
@@ -21,10 +22,15 @@ import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrat
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { withoutReadOnlyRun } from "../houston/sideThreads.testkit.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { providerProblem } from "./WorkflowAgentThreads.ts";
@@ -117,6 +123,8 @@ const server = (input: {
   readonly shell?: Record<string, unknown> | null;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly launch?: Effect.Effect<never, ThreadLaunch.ThreadLaunchError>;
+  readonly sql?: SqlClient.SqlClient;
+  readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
 }) => {
   const waited: Array<ThreadManagement.ThreadManagementWaitInput> = [];
   const sent: Array<unknown> = [];
@@ -173,6 +181,12 @@ const server = (input: {
         Layer.mock(PeerLinks.PeerLinks)({}),
         Layer.mock(WorkflowForge)({ issues: {} as never, pullRequests: {} as never }),
         Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+        input.sql === undefined
+          ? Layer.succeed(SqlClient.SqlClient, {} as SqlClient.SqlClient)
+          : Layer.succeed(SqlClient.SqlClient, input.sql),
+        input.adapters === undefined
+          ? Layer.empty
+          : ProviderAdapterRegistry.layerFromAdapters(input.adapters),
       ),
     ),
     Layer.provide(Digest.layerWebCrypto),
@@ -365,4 +379,92 @@ it.effect(
       assert.include(error.reason, "Provider cursor");
       assert.include(error.reason, "tools.supportsMcpTools");
     }),
+);
+
+const readOnlyStart = (extra: Record<string, unknown> = {}) =>
+  start({ readOnly: true, model: { instanceId: "codex", model: "gpt-x" }, ...extra });
+
+const adapterOf = (instanceId: string, capabilities: unknown) =>
+  ({
+    instanceId,
+    driver: instanceId,
+    getCapabilities: () => Effect.succeed(capabilities),
+  }) as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+
+const codexProvider = provider({ instanceId: ProviderInstanceId.make("codex"), driver: "codex" as never });
+
+it.effect("a read-only step marks its thread before the launch, so the first turn is read-only", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    let markedAtLaunch: ReadonlyArray<unknown> | undefined;
+    const there = server({
+      sql,
+      providers: [codexProvider],
+      launch: Effect.gen(function* () {
+        markedAtLaunch = yield* Effect.orDie(
+          sql`SELECT thread_id, run_id FROM workflow_read_only_threads`,
+        );
+        return yield* new ThreadLaunch.ThreadLaunchError({
+          operation: "create-thread",
+          commandId: CommandId.make("c1"),
+          projectId: PROJECT,
+          cause: "stop here",
+        });
+      }),
+    });
+    yield* withAgents(there, (agents) => agents.start(readOnlyStart())).pipe(Effect.flip);
+    assert.lengthOf(markedAtLaunch ?? [], 1);
+    assert.equal((markedAtLaunch?.[0] as { run_id: string }).run_id, "run-1");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a step without readOnly leaves no marker", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const there = server({
+      sql,
+      providers: [codexProvider],
+      launch: Effect.fail(
+        new ThreadLaunch.ThreadLaunchError({
+          operation: "create-thread",
+          commandId: CommandId.make("c1"),
+          projectId: PROJECT,
+          cause: "stop here",
+        }),
+      ),
+    });
+    yield* withAgents(there, (agents) =>
+      agents.start(start({ model: { instanceId: "codex", model: "gpt-x" } })),
+    ).pipe(Effect.flip);
+    assert.lengthOf(yield* sql`SELECT thread_id FROM workflow_read_only_threads`, 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a provider with no read-only run is refused by name and nothing is marked or started", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const there = server({
+      sql,
+      providers: [codexProvider],
+      adapters: [adapterOf("codex", withoutReadOnlyRun(CodexProviderCapabilitiesV2))],
+    });
+    const error = yield* withAgents(there, (agents) => agents.start(readOnlyStart())).pipe(
+      Effect.flip,
+    );
+    assert.include(error.reason, "Provider codex has no read-only run");
+    assert.include(error.reason, 'agent step "write"');
+    assert.isTrue(error.final);
+    assert.lengthOf(yield* sql`SELECT thread_id FROM workflow_read_only_threads`, 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a read-only step in a linked environment is refused, naming it", () =>
+  Effect.gen(function* () {
+    const there = server({ providers: [codexProvider] });
+    const error = yield* withAgents(there, (agents) =>
+      agents.start(readOnlyStart({ environment: "env-b" })),
+    ).pipe(Effect.flip);
+    assert.include(error.reason, "linked environment env-b");
+    assert.include(error.reason, "read-only");
+  }),
 );

@@ -105,7 +105,7 @@ const LIVE_THREAD_RUN: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "waiting",
 ]);
 
-/** Whether a thread is recorded as a task's planner or reviewer. */
+/** Whether a thread is recorded as a task's planner or reviewer, or as a workflow agent started read-only. */
 const readOnlyThreadsOf = (sql: SqlClient.SqlClient) => ({
   isReadOnly: Effect.fn("HoustonReadOnlyThreads.isReadOnly")(
     (threadId: ThreadId) =>
@@ -113,6 +113,8 @@ const readOnlyThreadsOf = (sql: SqlClient.SqlClient) => ({
         SELECT 1 AS one FROM houston_task_planning WHERE thread_id = ${threadId}
         UNION ALL
         SELECT 1 AS one FROM houston_task_runs WHERE thread_id = ${threadId} AND kind = 'review'
+        UNION ALL
+        SELECT 1 AS one FROM workflow_read_only_threads WHERE thread_id = ${threadId}
         LIMIT 1
       `,
     Effect.map((rows) => rows.length > 0),

@@ -79,6 +79,12 @@ export interface AgentOptions<A, I> extends AgentLaunch {
    * next and does not undo what happened. Needs a provider that reports token usage.
    */
   readonly budget?: { readonly tokens: number };
+  /**
+   * Run the agent in the provider's read-only sandbox, with no user MCP servers. It can read the
+   * project and report, not change it. A provider with no read-only mode refuses the step, naming
+   * it. Only for a new thread on this machine.
+   */
+  readonly readOnly?: boolean;
 }
 
 type Attempt<A> =
@@ -112,6 +118,7 @@ const AGENT_OPTIONS = [
   "runtimeMode",
   "interactionMode",
   "budget",
+  "readOnly",
 ];
 
 // What only shapes a new thread: a continued one keeps its project, machine, model and modes.
@@ -123,6 +130,7 @@ const NEW_THREAD_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "readOnly",
 ] as const;
 
 /** What the engine needs to see one turn of an agent step through to its end. */
@@ -328,6 +336,8 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         thread: thread?.threadId,
         issue: options.issue,
         usageRequired: budgeted,
+        // A correction goes to the thread the step made, which keeps how it started.
+        readOnly: thread === undefined && options.readOnly === true ? true : undefined,
       }))
       .pipe(
         Effect.provideContext(touches),

@@ -24,8 +24,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -33,6 +35,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { hasReadOnlyRun } from "../houston/sideThreads.ts";
+import { markReadOnlyThread } from "../houston/workflows/readOnlyThreads.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   type AgentUsage,
@@ -143,6 +147,10 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
   const linked = yield* WorkflowAgentLinks.make;
+  const sql = yield* SqlClient.SqlClient;
+  // Where the server has the adapters, a provider with no read-only mode is refused when the step
+  // starts. Without them the runtime policy refuses it when the thread's first turn does.
+  const adapters = yield* Effect.serviceOption(ProviderAdapterRegistry.ProviderAdapterRegistryV2);
   const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
   const scope = yield* Effect.scope;
@@ -258,6 +266,12 @@ const make = Effect.gen(function* () {
         if (tooMuch !== undefined) {
           return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
         }
+        if (input.readOnly === true) {
+          return yield* new WorkflowAgentError({
+            reason: `A read-only agent cannot be enforced in linked environment ${environment}: its sandbox is set by that machine. Drop readOnly, or run the step in this environment.`,
+            final: true,
+          });
+        }
         if (input.usageRequired === true) {
           return yield* new WorkflowAgentError({
             reason: `A token budget cannot be counted for a turn in linked environment ${environment}: its token usage is not readable from here. Drop the budget, or run the step in this environment.`,
@@ -362,6 +376,29 @@ const make = Effect.gen(function* () {
           : undefined;
       if (noUsage !== undefined) {
         return yield* new WorkflowAgentError({ reason: noUsage, final: true });
+      }
+      if (input.readOnly === true) {
+        // A provider with no read-only mode would run the thread with write access.
+        const capabilities = yield* Option.match(adapters, {
+          onNone: () => Effect.void,
+          onSome: (registry) =>
+            registry.get(modelSelection.instanceId).pipe(
+              Effect.flatMap((adapter) => adapter.getCapabilities()),
+              Effect.mapError(
+                failed(`Could not read what provider ${modelSelection.instanceId} can do`),
+              ),
+            ),
+        });
+        if (capabilities !== undefined && !hasReadOnlyRun(capabilities)) {
+          return yield* new WorkflowAgentError({
+            reason: `Provider ${modelSelection.instanceId} has no read-only run (its capabilities declare no sandbox, permission mode or permission rules that stop writes), so agent step "${input.origin.step}" cannot run read-only on it. Drop readOnly or give the step a \`model\` on a provider that has one.`,
+            final: true,
+          });
+        }
+        // Before the launch: the thread's first turn resolves its policy as soon as it starts.
+        yield* markReadOnlyThread(sql, id, input.origin.runId).pipe(
+          Effect.mapError(failed("Could not mark the thread read-only")),
+        );
       }
       const launched = yield* launches
         .launch({

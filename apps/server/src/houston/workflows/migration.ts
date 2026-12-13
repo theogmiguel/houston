@@ -180,6 +180,14 @@ export const createWorkflowTables = Effect.gen(function* () {
       PRIMARY KEY (run_id, step, turn)
     )
   `;
+  // Threads an agent step started with `readOnly`: the runtime policy reads this to give them a
+  // read-only sandbox and no user MCP servers. A row is written before the thread is launched.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS workflow_read_only_threads (
+      thread_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL
+    )
+  `;
   yield* sql`
     CREATE TABLE IF NOT EXISTS workflow_run_references (
       run_id TEXT NOT NULL,

@@ -142,6 +142,8 @@ export class WorkflowAgents extends Context.Service<
       readonly launch?: AgentLaunch | undefined;
       /** A token budget applies, so a provider that reports no usage is refused. */
       readonly usageRequired?: boolean | undefined;
+      /** The new thread runs in the provider's read-only sandbox with no user MCP servers. */
+      readonly readOnly?: boolean | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /**
      * Wait for the turn to end and return what it produced. A turn asked for a result (`owesOutput`)
