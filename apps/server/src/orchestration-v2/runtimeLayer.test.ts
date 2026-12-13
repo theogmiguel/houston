@@ -81,6 +81,8 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import { layerNoReadOnlyThreads } from "../houston/sideThreads.ts";
+import * as LimitWindowRegistry from "../houston/runStart/LimitWindowRegistry.ts";
+import { recordReportedWindows } from "../houston/runStart/AccountLimitHoldWorker.ts";
 import { shellStreamItemFromThreadShell } from "./ShellStream.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -9244,7 +9246,11 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       );
     });
 
-  const seedLimitedThread = (input: { readonly name: string; readonly delegated?: boolean }) =>
+  const seedLimitedThread = (input: {
+    readonly name: string;
+    readonly delegated?: boolean;
+    readonly code?: string;
+  }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const events = yield* EventSink.EventSinkV2;
@@ -9319,7 +9325,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
               failure: {
                 class: "usage_limit",
                 message: "Plan limit reached.",
-                code: "usageLimitExceeded",
+                code: input.code ?? "usageLimitExceeded",
                 retryable: null,
                 resetAt,
               },
@@ -9895,6 +9901,90 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
         "settled",
       );
+    }),
+  );
+
+  it.effect.each(["provider.go-limit", "provider.free-limit"] as const)(
+    "protects a delegated child limited by %s from auto-settle",
+    (code) =>
+      Effect.gen(function* () {
+        yield* withLimitSettings({ autoResumeLimitedThreads: true });
+        const { threadId } = yield* seedLimitedThread({
+          name: `predicate-${code}`,
+          delegated: true,
+          code,
+        });
+        const shell = yield* shellOf(threadId);
+        const refused = yield* autoSettleError({
+          name: `predicate-${code}`,
+          threadId,
+          snapshotAt: shell.updatedAt,
+        });
+        assert.equal(refused.cause, "The delegated thread is waiting for usage-limit recovery.");
+      }),
+  );
+
+  it.effect("keeps a Go limit arm after a below-limit reading and resumes once", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+      const { threadId, resetAt } = yield* seedLimitedThread({
+        name: "go-arm",
+        delegated: true,
+        code: "provider.go-limit",
+      });
+      yield* orchestrator.autoArmLimitRecovery(yield* armOf(threadId));
+      yield* Effect.gen(function* () {
+        const registry = yield* LimitWindowRegistry.LimitWindowRegistry;
+        const now = yield* DateTime.now;
+        yield* registry.recordFailure({
+          providerInstanceId: modelSelection.instanceId,
+          model: null,
+          resetAt,
+          now,
+        });
+        assert.isNotEmpty(yield* registry.read(modelSelection.instanceId));
+        // The provider's next reading says the account is no longer at its limit.
+        yield* recordReportedWindows({
+          registry,
+          providers: [
+            {
+              instanceId: modelSelection.instanceId,
+              models: [],
+              usageLimits: {
+                checkedAt: DateTime.formatIso(now),
+                windows: [
+                  {
+                    id: "go_rolling",
+                    kind: "session",
+                    label: "Go · Session",
+                    usedPercent: 12,
+                    resetsAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+                  },
+                ],
+              },
+            },
+          ] as never,
+          now,
+        });
+        assert.deepEqual(yield* registry.read(modelSelection.instanceId), []);
+      }).pipe(
+        Effect.provide(
+          LimitWindowRegistry.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        ),
+      );
+      // The arm copied the reset when it was made, so the cleared reading cannot delete it.
+      assert.equal((yield* shellOf(threadId)).limitRecovery?.resetAt, resetAt);
+      yield* TestClock.adjust("1 minute");
+      const resume = limitRecoveryCommand(
+        yield* shellOf(threadId),
+        true,
+        DateTime.toEpochMillis(yield* DateTime.now),
+      );
+      if (resume?.type !== "message.dispatch") throw new Error("Expected a resume");
+      yield* orchestrator.dispatch(resume);
+      yield* orchestrator.dispatch(resume);
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
     }),
   );
 });

@@ -18,11 +18,13 @@ import {
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  ThreadId,
   TurnItemId,
 } from "@houston-app/contracts";
 import * as Cause from "effect/Cause";
@@ -33,6 +35,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
@@ -243,20 +246,22 @@ const layer = it.layer(layerTest);
 
 const makeUsageLimitInstance = Effect.fn("makeUsageLimitInstance")(function* (
   refreshUsage: NonNullable<ProviderInstance["snapshot"]["refreshUsage"]>,
+  getSnapshot: ProviderInstance["snapshot"]["getSnapshot"] = Effect.die("unused"),
+  driverKind = ProviderDriverKind.make("cursor"),
 ) {
   const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
     Effect.provide(
       Layer.mock(ProviderAdapter.ProviderAdapterV2)({
         instanceId: ProviderInstanceId.make("cursor-work"),
-        driver: ProviderDriverKind.make("cursor"),
+        driver: driverKind,
       }),
     ),
   );
   const instance: ProviderInstance = {
     instanceId: ProviderInstanceId.make("cursor-work"),
-    driverKind: ProviderDriverKind.make("cursor"),
+    driverKind,
     continuationIdentity: {
-      driverKind: ProviderDriverKind.make("cursor"),
+      driverKind,
       continuationKey: "work",
     },
     enabled: true,
@@ -272,7 +277,7 @@ const makeUsageLimitInstance = Effect.fn("makeUsageLimitInstance")(function* (
     },
     snapshot: {
       refreshUsage,
-      getSnapshot: Effect.die("unused"),
+      getSnapshot,
       refresh: Effect.die("unused"),
       resolveMaintenance: () => Effect.die("unused"),
       applyUsageLimits: () => Effect.die("unused"),
@@ -521,6 +526,298 @@ it.effect(
         }).pipe(Effect.provide(makeLayerTest(layerTestEventSink, instances)));
       }),
     ).pipe(Effect.provide(layerLimitRegistry)),
+);
+
+const GO_LIMIT = "provider.go-limit";
+const openCodeDriver = ProviderDriverKind.make("opencode");
+
+const goReading = (
+  windows: ReadonlyArray<{ id: string; usedPercent: number; resetsAt?: string }>,
+) =>
+  ({
+    instanceId: ProviderInstanceId.make("cursor-work"),
+    driver: openCodeDriver,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-10-29T12:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt: "2026-10-29T12:00:00.000Z",
+      windows: windows.map((window) => ({
+        kind:
+          window.id === "go_rolling" ? "session" : window.id === "go_weekly" ? "weekly" : "monthly",
+        label: window.id,
+        windowDurationMins: 300,
+        ...window,
+      })),
+    },
+  }) as never;
+
+const limitFailureEvent = (input: {
+  readonly providerSessionId: ProviderSessionId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly threadId: ThreadId;
+  readonly nativeTurnId: string;
+  readonly code: string;
+}) =>
+  Effect.gen(function* () {
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    return {
+      type: "turn.terminal" as const,
+      driver: openCodeDriver,
+      providerThreadId: idAllocator.derive.providerThread({
+        driver: openCodeDriver,
+        nativeThreadId: "limited",
+      }),
+      providerTurnId: idAllocator.derive.providerTurn({
+        driver: openCodeDriver,
+        nativeTurnId: input.nativeTurnId,
+      }),
+      runOrdinal: 1,
+      failureItemOrdinal: 1,
+      status: "failed" as const,
+      failure: makeProviderFailure({
+        class: "usage_limit",
+        code: input.code,
+        message: "Usage limit reached.",
+      }),
+      threadDisposition: "reusable" as const,
+    };
+  });
+
+const failureOfStored = (rows: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>) =>
+  rows
+    .flatMap((row) =>
+      row.event.type === "turn-item.updated" && row.event.payload.type === "error"
+        ? [row.event.payload.failure]
+        : [],
+    )
+    .at(-1);
+
+const normalizeLimitFailure = (input: {
+  readonly providerSessionId: ProviderSessionId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly threadId: ThreadId;
+  readonly nativeTurnId: string;
+  readonly code: string;
+}) =>
+  Effect.gen(function* () {
+    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const events = yield* ingestor.normalize({
+      providerSessionId: input.providerSessionId,
+      providerInstanceId: input.providerInstanceId,
+      threadId: input.threadId,
+      event: yield* limitFailureEvent(input),
+    });
+    return failureOfStored(events.map((event) => ({ event })));
+  });
+
+const ingestLimitFailure = (input: {
+  readonly providerSessionId: ProviderSessionId;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly threadId: ThreadId;
+  readonly nativeTurnId: string;
+  readonly code: string;
+}) =>
+  Effect.gen(function* () {
+    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const stored = yield* ingestor.ingestNormalized({
+      providerSessionId: input.providerSessionId,
+      providerInstanceId: input.providerInstanceId,
+      threadId: input.threadId,
+      event: yield* limitFailureEvent(input),
+    });
+    return failureOfStored(stored.map((row) => ({ event: row.event })));
+  });
+
+it.effect("stamps a Go limit with its exhausted Go window and holds the same reset", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const goReset = DateTime.formatIso(DateTime.add(now, { hours: 2 }));
+      let refreshes = 0;
+      const instance = yield* makeUsageLimitInstance(
+        Effect.sync(() => {
+          refreshes += 1;
+        }),
+        Effect.succeed(
+          goReading([
+            { id: "go_rolling", usedPercent: 100, resetsAt: goReset },
+            {
+              id: "go_weekly",
+              usedPercent: 30,
+              resetsAt: DateTime.formatIso(DateTime.add(now, { days: 2 })),
+            },
+          ]),
+        ),
+        openCodeDriver,
+      );
+      const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+      });
+      const held: Array<string | null> = [];
+      const registry = Layer.mock(LimitWindowRegistry.LimitWindowRegistry)({
+        recordFailure: (arm) =>
+          Effect.sync(() => {
+            held.push(arm.resetAt);
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        yield* eventSink.write({ events: [threadEvent] });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+        });
+
+        const go = yield* normalizeLimitFailure({
+          providerSessionId,
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+          nativeTurnId: "go",
+          code: GO_LIMIT,
+        });
+        assert.equal(go?.resetAt, goReset);
+        assert.notInclude(go?.message ?? "", "did not report");
+        assert.equal(refreshes, 0, "a published exhausted window needs no refresh");
+
+        // The account window is held at the same reset the item carries.
+        yield* ingestLimitFailure({
+          providerSessionId,
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+          nativeTurnId: "go-held",
+          code: GO_LIMIT,
+        });
+        assert.deepEqual(held, [goReset]);
+        // A limit that binds some models only holds no account-wide window.
+        yield* ingestLimitFailure({
+          providerSessionId,
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+          nativeTurnId: "free",
+          code: "provider.free-limit",
+        });
+        assert.deepEqual(held, [goReset]);
+      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
+    }),
+  ),
+);
+
+it.effect("refreshes once for a Go limit with no exhausted window and keeps a null reset", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const passedReset = DateTime.formatIso(DateTime.subtract(now, { minutes: 5 }));
+      const snapshot = yield* Ref.make(
+        goReading([{ id: "go_rolling", usedPercent: 100, resetsAt: passedReset }]),
+      );
+      let refreshes = 0;
+      const instance = yield* makeUsageLimitInstance(
+        // The refresh still reports a spent window: it cannot supply a reset.
+        Effect.sync(() => {
+          refreshes += 1;
+        }),
+        Ref.get(snapshot),
+        openCodeDriver,
+      );
+      const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+      });
+      const held: Array<string | null> = [];
+      const registry = Layer.mock(LimitWindowRegistry.LimitWindowRegistry)({
+        recordFailure: (arm) =>
+          Effect.sync(() => {
+            held.push(arm.resetAt);
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        yield* eventSink.write({ events: [threadEvent] });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+        });
+        const go = yield* normalizeLimitFailure({
+          providerSessionId,
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+          nativeTurnId: "go",
+          code: GO_LIMIT,
+        });
+        assert.equal(go?.resetAt, undefined);
+        assert.include(go?.message ?? "", "did not report when this usage limit resets");
+        assert.equal(refreshes, 1);
+      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
+    }),
+  ),
+);
+
+it.effect("two Go limits landing together share one refresh and both carry its reset", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const goReset = DateTime.formatIso(DateTime.add(now, { hours: 2 }));
+      const snapshot = yield* Ref.make(goReading([{ id: "go_rolling", usedPercent: 10 }]));
+      const refreshing = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let refreshes = 0;
+      const instance = yield* makeUsageLimitInstance(
+        Effect.gen(function* () {
+          refreshes += 1;
+          yield* Deferred.succeed(refreshing, undefined);
+          yield* Deferred.await(release);
+          yield* Ref.set(
+            snapshot,
+            goReading([{ id: "go_rolling", usedPercent: 100, resetsAt: goReset }]),
+          );
+        }),
+        Ref.get(snapshot),
+        openCodeDriver,
+      );
+      const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        yield* eventSink.write({ events: [threadEvent] });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+        });
+        const ingest = (nativeTurnId: string) =>
+          normalizeLimitFailure({
+            providerSessionId,
+            providerInstanceId: instance.instanceId,
+            threadId: threadEvent.threadId,
+            nativeTurnId,
+            code: GO_LIMIT,
+          });
+        const first = yield* ingest("first").pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(refreshing);
+        const second = yield* ingest("second").pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.succeed(release, undefined);
+        const [one, two] = yield* Effect.all([Fiber.join(first), Fiber.join(second)]);
+        assert.equal(one?.resetAt, goReset);
+        assert.equal(two?.resetAt, goReset);
+        assert.equal(refreshes, 1);
+      }).pipe(Effect.provide(makeLayerTest(layerTestEventSink, instances)));
+    }),
+  ),
 );
 
 layer("ProviderEventIngestorV2", (it) => {

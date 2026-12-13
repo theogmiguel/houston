@@ -36,6 +36,16 @@ export type TurnReadiness =
  */
 export const CLAUDE_MODEL_USAGE_LIMIT_CODE = "model_usage_limit";
 
+/**
+ * A usage limit that binds only some models of the account: it must not mark the whole
+ * instance out of usage, nor record an account-wide hold.
+ */
+export const MODEL_SCOPED_USAGE_LIMIT_CODES: ReadonlySet<string> = new Set([
+  CLAUDE_MODEL_USAGE_LIMIT_CODE,
+  "provider.free-limit",
+  "provider.model-budget-limit",
+]);
+
 interface FamilyCodes {
   readonly signedOut: ReadonlySet<string>;
   readonly rejected: (failure: OrchestrationV2ProviderFailure) => boolean;
@@ -86,7 +96,8 @@ export function classifyTurnFailure(
   const family = FAMILY_CODES[driver];
   if (family === undefined) return { state: "none" };
   if (failure.class === "usage_limit") {
-    return family.usageLimit && failure.code !== CLAUDE_MODEL_USAGE_LIMIT_CODE
+    return family.usageLimit &&
+      (failure.code === null || !MODEL_SCOPED_USAGE_LIMIT_CODES.has(failure.code))
       ? { state: "outOfUsage", resetsAt: failure.resetAt ?? null, message: failure.message }
       : { state: "none" };
   }

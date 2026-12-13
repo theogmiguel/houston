@@ -142,5 +142,18 @@ describe("limitRecoveryCommand with the automatic settings off", () => {
     };
     const resume = limitRecoveryCommand(thread, false, nowMs);
     assert.equal(resume?.type, "message.dispatch");
+    // A replay of the same sweep is the same command, so it starts no second run.
+    assert.equal(limitRecoveryCommand(thread, false, nowMs)?.commandId, resume?.commandId);
+  });
+});
+
+describe("limitRecoveryCommand without a reported reset", () => {
+  it("creates no arm and no resume for a limit the provider reported no reset for", () => {
+    const thread: ProjectionStore.ProjectionLimitRecoveryCandidate = {
+      ...failedThread(6 * HOUR_MS, HOUR_MS),
+      usageLimitResetAt: null,
+    };
+    assert.isNull(limitRecoveryCommand(thread, true, nowMs));
+    assert.isNull(limitRecoveryCommand(thread, true, nowMs, true));
   });
 });
