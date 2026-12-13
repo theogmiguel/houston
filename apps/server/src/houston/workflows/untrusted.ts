@@ -95,8 +95,24 @@ export class Untrusted {
 
 export const isUntrusted = (value: unknown): value is Untrusted => value instanceof Untrusted;
 
-/** The free-text fields of an issue, a pull request or a request: prose, never an identifier. */
-const TEXT_FIELDS: ReadonlySet<string> = new Set(["title", "body", "detail", "query"]);
+/**
+ * What a stranger can fill with words: prose, but also the names a tracker lets anyone choose
+ * (a label, a branch, a login). Identifiers Houston or the host assigns (`number`, `url`, `key`,
+ * `state`, dates) stay plain. The states of an issue are the tracker's workflow, which a file
+ * passes back to `setState`, so they stay plain as well.
+ */
+const TEXT_FIELDS: ReadonlySet<string> = new Set([
+  "title",
+  "body",
+  "detail",
+  "query",
+  "name",
+  "login",
+  "headBranch",
+  "baseBranch",
+  "actors",
+]);
+const PLAIN_PARENTS: ReadonlySet<string> = new Set(["states"]);
 
 /** `A` with its prose fields as `Untrusted`, however deep. */
 export type WithUntrusted<A> = A extends string
@@ -105,15 +121,26 @@ export type WithUntrusted<A> = A extends string
     ? ReadonlyArray<WithUntrusted<Item>>
     : A extends object
       ? {
-          readonly [Key in keyof A]: Key extends "title" | "body" | "detail" | "query"
-            ? A[Key] extends string
-              ? Untrusted
-              : A[Key] extends string | null
-                ? Untrusted | null
-                : A[Key] extends string | undefined
-                  ? Untrusted | undefined
-                  : WithUntrusted<A[Key]>
-            : WithUntrusted<A[Key]>;
+          readonly [Key in keyof A]: Key extends "states"
+            ? A[Key]
+            : Key extends
+                  | "title"
+                  | "body"
+                  | "detail"
+                  | "query"
+                  | "name"
+                  | "login"
+                  | "headBranch"
+                  | "baseBranch"
+                  | "actors"
+              ? A[Key] extends string
+                ? Untrusted
+                : A[Key] extends string | null
+                  ? Untrusted | null
+                  : A[Key] extends string | undefined
+                    ? Untrusted | undefined
+                    : WithUntrusted<A[Key]>
+              : WithUntrusted<A[Key]>;
         }
       : A;
 
@@ -122,7 +149,10 @@ const mapText = (
   wrap: (key: string, text: string) => unknown,
   key?: string,
 ): unknown => {
-  if (typeof value === "string") return key !== undefined && TEXT_FIELDS.has(key) ? wrap(key, value) : value;
+  if (typeof value === "string") {
+    return key !== undefined && TEXT_FIELDS.has(key) ? wrap(key, value) : value;
+  }
+  if (key !== undefined && PLAIN_PARENTS.has(key)) return value;
   if (Array.isArray(value)) return value.map((item) => mapText(item, wrap, key));
   if (value !== null && typeof value === "object" && !isUntrusted(value)) {
     return Object.fromEntries(
@@ -148,6 +178,9 @@ export const withoutUntrusted = (value: unknown): unknown => {
   return value;
 };
 
+/** Square brackets become fullwidth, so words cannot close the attribution they sit in. */
+const bracketsOut = (text: string): string => text.replace(/\[/g, "［").replace(/\]/g, "］");
+
 /**
  * `text` for a place that shows one line (a title, a label): each fenced block becomes the
  * attributed words cut short, so the line still says whose they are.
@@ -156,7 +189,7 @@ export const inlineUntrusted = (text: string): string =>
   text.replace(FENCED_BLOCK, (_block, source: string, words: string) => {
     const line = words.replace(/\s+/g, " ").trim();
     const cut = line.length > INLINE_LIMIT ? `${line.slice(0, INLINE_LIMIT)}…` : line;
-    return `[untrusted, ${source}: ${cut}]`;
+    return `[untrusted, ${bracketsOut(source)}: ${bracketsOut(cut)}]`;
   });
 
 /** Text a file puts into a brief: a block made of `Untrusted` words stays the block it is. */
