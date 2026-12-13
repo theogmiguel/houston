@@ -14,15 +14,19 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import {
+  KEY_PHASE_SEED,
   LOAD_INTERVAL_MS,
   MAX_LOAD_SPLITS,
   MAX_TERMINALS_PER_GROUP,
+  createSeededRandom,
   displayRefusal,
   flagValue,
+  keyPhaseDelayMs,
   keyringRefusal,
   lineResetFor,
   loadProgramInvocation,
   meanOf,
+  measuredSurfaceStampFilter,
   mergeSegmentStamps,
   pairServerStamps,
   parseLoadThreads,
@@ -69,6 +73,8 @@ interface RecorderResult {
   readonly cursor: { readonly x: number; readonly y: number };
   readonly keydownMs: number | null;
   readonly paintMs: number;
+  /** When the read task saw the paint: an upper bound for paintMs. */
+  readonly paintReadMs: number | null;
   readonly totalMs: number | null;
   readonly frames: number;
   readonly meanFrameMs: number | null;
@@ -142,7 +148,7 @@ if (has("help")) {
       "  --load-threads N  visible drawer splits running the Node load program (default 3, maximum 3)",
       "  --keys K          measured keystrokes after 10 warm-up (default 100)",
       "  --segments        split the total into keydown->write, write->echo, echo->core write, core write->paint",
-      "  --out DIR         write the JSON report under DIR (default: a temporary directory outside the run root)",
+      "  --out DIR         write the JSON report under DIR (default: a temporary file outside the run root)",
       "  --shell default   add a labelled scenario measured at the platform shell prompt",
       "                    (the shell needs a free pane, so at most 2 load splits)",
       "",
@@ -498,21 +504,35 @@ function readVersion(): string {
   }
 }
 
-function sampleLoad(): { oneMinute?: number; cpuBusyPercent?: number } {
+function cpuTimes(): { busy: number; total: number } {
+  const cpu = NodeOS.cpus();
+  const total = cpu.reduce(
+    (sum, core) =>
+      sum + core.times.user + core.times.nice + core.times.sys + core.times.irq + core.times.idle,
+    0,
+  );
+  const busy = cpu.reduce(
+    (sum, core) => sum + core.times.user + core.times.nice + core.times.sys + core.times.irq,
+    0,
+  );
+  return { busy, total };
+}
+
+/**
+ * The load at the sample. `/proc/loadavg` is a real one-minute average on Linux; elsewhere
+ * (Windows) the CPU times are cumulative since boot, so one read says nothing about the
+ * current load: two reads a second apart give the busy share of that window instead.
+ */
+async function sampleLoad(): Promise<{ oneMinute?: number; cpuBusyPercent?: number }> {
   try {
     return { oneMinute: Number(NodeFS.readFileSync("/proc/loadavg", "utf8").split(" ")[0]) };
   } catch {
-    const cpu = NodeOS.cpus();
-    const total = cpu.reduce(
-      (sum, core) =>
-        sum + core.times.user + core.times.nice + core.times.sys + core.times.irq + core.times.idle,
-      0,
-    );
-    const busy = cpu.reduce(
-      (sum, core) => sum + core.times.user + core.times.nice + core.times.sys + core.times.irq,
-      0,
-    );
-    return { cpuBusyPercent: total === 0 ? 0 : Math.round((busy / total) * 10000) / 100 };
+    const before = cpuTimes();
+    await wait(1_000);
+    const after = cpuTimes();
+    const total = after.total - before.total;
+    const busy = after.busy - before.busy;
+    return { cpuBusyPercent: total <= 0 ? 0 : Math.round((busy / total) * 10000) / 100 };
   }
 }
 
@@ -712,6 +732,8 @@ interface ScenarioResult {
   readonly name: string;
   readonly program: string;
   readonly summary: LatencySummary;
+  /** Keydown to the read task that saw the paint: the upper bound of the total. */
+  readonly summaryUpper: LatencySummary;
   readonly segments?: SegmentMerge;
   readonly segmentSummary?: SegmentSummary;
   readonly segmentIncomplete?: number;
@@ -722,6 +744,8 @@ interface ScenarioResult {
 
 let sequence = 0;
 const sentKeys: SentKey[] = [];
+// One seeded stream for the whole run: the seed is in the report, so the delays replay.
+const keyPhaseRandom = createSeededRandom(KEY_PHASE_SEED);
 
 function readServerStamps(): ProbeStamp[] {
   const probeDir = NodePath.join(root, "probe");
@@ -740,6 +764,7 @@ function readServerStamps(): ProbeStamp[] {
 async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult> {
   const reset = lineResetFor(options.resetProgram);
   const samples: number[] = [];
+  const samplesUpper: number[] = [];
   let misses = 0;
   const paints: PaintStamp[] = [];
   const firstKey = sentKeys.length;
@@ -748,6 +773,11 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
   )) as number;
   const firstServerStamp = readServerStamps().length;
   const timeOrigin = (await page.evaluate("performance.timeOrigin")) as number;
+  // The phase is drawn inside the observed frame period, so a slow display widens it too.
+  const frameMs =
+    ((await page.evaluate(
+      () => globalThis.__houstonTerminalLatencyRecorder?.stats().meanFrameIntervalMs ?? null,
+    )) as number | null) ?? 1000 / 60;
 
   const send = async (command: string, measured: boolean): Promise<void> => {
     const seq = ++sequence;
@@ -769,7 +799,14 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
         return;
       }
       samples.push(result.totalMs);
-      paints.push({ seq, epochMs: timeOrigin + result.paintMs });
+      // The frame stamp is the frame's begin time; the read time is the upper bound.
+      const paintReadMs = result.paintReadMs ?? result.paintMs;
+      if (result.keydownMs !== null) samplesUpper.push(paintReadMs - result.keydownMs);
+      paints.push({
+        seq,
+        epochMs: timeOrigin + result.paintMs,
+        readEpochMs: timeOrigin + paintReadMs,
+      });
       return;
     }
     await cancel(seq);
@@ -813,10 +850,14 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
         );
       }
     }
+    // A seeded random phase inside the frame period: without it the key lands right
+    // after a poll and samples one point of the vsync phase instead of real typing.
+    await wait(keyPhaseDelayMs(keyPhaseRandom, frameMs));
     await send(MEASURED_ALPHABET[index % MEASURED_ALPHABET.length]!, true);
   }
 
   const summary = summarizeLatency(samples, misses);
+  const summaryUpper = summarizeLatency(samplesUpper, misses);
   let segments: SegmentMerge | undefined;
   let segmentSummary: SegmentSummary | undefined;
   let segmentIncomplete: number | undefined;
@@ -831,8 +872,8 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
     const measuredSurfaceId = (await page.evaluate((target: number) => {
       return globalThis.__houstonTerminalLatencySurfaceSink?.[target]?.latencySurfaceId;
     }, options.measuredIndex)) as number | undefined;
-    const fromMeasuredSurface = (stamp: ProbeStamp): boolean =>
-      measuredSurfaceId === undefined || stamp.surfaceId === measuredSurfaceId;
+    // Refuses when the id is missing: accepting every stamp would mix in load splits.
+    const fromMeasuredSurface = measuredSurfaceStampFilter(measuredSurfaceId);
     const scenarioKeys = sentKeys.slice(firstKey);
     const measuredSeqs = new Set(scenarioKeys.filter((key) => key.measured).map((key) => key.seq));
     // The surface numbers its own keydowns in order; align them with the keys sent.
@@ -864,6 +905,7 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
     name: options.name,
     program: options.programLabel,
     summary,
+    summaryUpper,
     ...(segments ? { segments } : {}),
     ...(segmentSummary ? { segmentSummary } : {}),
     ...(segmentIncomplete === undefined ? {} : { segmentIncomplete }),
@@ -882,7 +924,7 @@ function reportPath(): string {
   // Without --out the report must survive cleanup(): the run root is deleted, so it goes
   // to a temporary directory outside it, and the path is printed.
   return outFlag === undefined
-    ? NodePath.join(NodeOS.tmpdir(), `houston-terminal-latency-report-${process.pid}`)
+    ? NodePath.join(NodeOS.tmpdir(), `houston-terminal-latency-${process.pid}.json`)
     : NodePath.join(NodePath.resolve(outFlag), "terminal-latency.json");
 }
 
@@ -894,7 +936,9 @@ function printTable(scenarios: ScenarioResult[], buildLabel: string): void {
       "n".padStart(5) +
       "miss".padStart(6) +
       "p50 ms".padStart(10) +
-      "p95 ms".padStart(10),
+      "p95 ms".padStart(10) +
+      "up p50".padStart(10) +
+      "up p95".padStart(10),
   );
   for (const scenario of scenarios) {
     console.log(
@@ -903,7 +947,9 @@ function printTable(scenarios: ScenarioResult[], buildLabel: string): void {
         String(scenario.summary.n).padStart(5) +
         String(scenario.summary.misses).padStart(6) +
         String(scenario.summary.p50).padStart(10) +
-        String(scenario.summary.p95).padStart(10),
+        String(scenario.summary.p95).padStart(10) +
+        String(scenario.summaryUpper.p50).padStart(10) +
+        String(scenario.summaryUpper.p95).padStart(10),
     );
     if (scenario.segmentSummary !== undefined) {
       const summary = scenario.segmentSummary;
@@ -913,6 +959,7 @@ function printTable(scenarios: ScenarioResult[], buildLabel: string): void {
       console.log(line("write->echo", summary.writeAcceptedToOutput));
       console.log(line("echo->core", summary.outputToCoreWrite));
       console.log(line("core->paint", summary.coreWriteToPaint));
+      console.log(line("core->paint read", summary.coreWriteToPaintUpperBound));
       console.log(
         `  complete segment rows: ${summary.completeRows}; ` +
           `incomplete: ${scenario.segmentIncomplete ?? 0}; ` +
@@ -986,7 +1033,7 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
 
   // Recorded before the run starts: the harness's own Electron and load programs raise the
   // load while it runs, so a sample taken at the end would describe the harness, not the host.
-  const loadAtStart = sampleLoad();
+  const loadAtStart = await sampleLoad();
   const build = buildIdentity();
   if (build.dirty) {
     console.warn(
@@ -1221,9 +1268,10 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
   const settings = {
     build,
     version: readVersion(),
-    machine: { ...machineIdentity(), load: loadAtStart, loadAfterRun: sampleLoad() },
+    machine: { ...machineIdentity(), load: loadAtStart, loadAfterRun: await sampleLoad() },
     keys: measuredKeys,
     warmupKeys: WARMUP_KEYS,
+    keyPhaseSeed: KEY_PHASE_SEED,
     loadThreads: loadThreads,
     loadIntervalMs: LOAD_INTERVAL_MS,
     maxTerminalsPerGroup: MAX_TERMINALS_PER_GROUP,

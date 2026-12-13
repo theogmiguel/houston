@@ -85,7 +85,11 @@ ${pixelDiffSource}
       if (!surface) continue;
       const current = readPair(surface, arm.cursor);
       arm.frames.push(timestamp);
-      if (bothChanged(arm.baseline, current)) arm.paint = timestamp;
+      if (bothChanged(arm.baseline, current)) {
+        arm.paint = timestamp;
+        // The frame stamp is the frame's begin time; when this task ran is the upper bound.
+        arm.paintRead = performance.now();
+      }
     }
     frameReadCosts.push(performance.now() - started);
     if (nullRun !== null) {
@@ -138,6 +142,7 @@ ${pixelDiffSource}
         cursor,
         baseline: readPair(surface, cursor),
         paint: null,
+        paintRead: null,
         keydown: null,
         frames: [],
       });
@@ -156,6 +161,7 @@ ${pixelDiffSource}
         cursor: arm.cursor,
         keydownMs: arm.keydown,
         paintMs: arm.paint,
+        paintReadMs: arm.paintRead,
         totalMs: arm.keydown === null ? null : arm.paint - arm.keydown,
         frames: arm.frames.length,
         meanFrameMs: meanFrame,

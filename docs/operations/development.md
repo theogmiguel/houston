@@ -120,19 +120,24 @@ drawer splits running a fixed Node load program exist in both scenarios - idle s
 idle run, the load program for the loaded one - so idle and loaded share the drawer geometry;
 `--load-threads` below 3 reduces them. Paint is the first animation frame where both the
 pre-keystroke cursor cell and the cell to its right changed on the canvas, read in a task posted
-after that frame's rendering, so the stamped frame is the one that drew the echo; total is paint
-minus the keydown timestamp, and a keystroke whose echo misses within one second is counted as a
-miss and excluded from the percentiles. `prefers-reduced-motion: reduce` is emulated so the cursor
-is steady, and the run refuses if the emulation does not take. The JSON report carries the build
-identity (HEAD, a `-dirty` describe, and each bundle's mtime), OS, CPU, RAM, the load sample taken
-before the run (plus the post-run one), mean frame interval, device pixel ratio, drawer geometry
-and each scenario's program, so two platforms are comparable. `--segments` adds keydown to write
+after that frame's rendering, so the stamped frame is the one that drew the echo. The paint stamp
+is the frame's begin timestamp, not when the echo arrived: under continuous rendering the echo can
+land after a frame began but before it drew, so the read-task time is recorded beside it as an
+upper bound. Total is paint minus the keydown timestamp, and a keystroke whose echo misses within
+one second is counted as a miss and excluded from the percentiles. Each measured key is sent after
+a seeded random delay inside the frame period (the seed is in the report), so the sample is not
+locked to the frame clock. `prefers-reduced-motion: reduce` is emulated so the cursor is steady,
+and the run refuses if the emulation does not take. The JSON report carries the build identity
+(HEAD, a `-dirty` describe, and each bundle's mtime), OS, CPU, RAM, the load sample taken before
+the run (plus the post-run one), mean frame interval, device pixel ratio, drawer geometry and each
+scenario's program, so two platforms are comparable. The load is the one-minute average on Linux;
+elsewhere it is the CPU busy share over a one-second sample. `--segments` adds keydown to write
 acceptance, acceptance to the first echoed chunk, echoed chunk to the terminal core write, and
-core write to paint, with p50/p95 per segment. `--shell default` adds a labelled scenario at the
-platform shell prompt (Ctrl+U for bash, Escape for PowerShell/PSReadLine); it needs a free pane,
-so it allows at most two load splits. At most three load splits exist: a terminal group holds four
-panes including the measured one. Without `--out` the report goes to a temporary directory outside
-the run root and its path is printed. The manual `terminal-latency` workflow runs the harness on
+core write to paint, with p50/p95 per segment and the paint read time as its upper bound.
+`--shell default` adds a labelled scenario at the platform shell prompt (Ctrl+U for bash, Escape
+for PowerShell/PSReadLine); it needs a free pane, so it allows at most two load splits. At most
+three load splits exist: a terminal group holds four panes including the measured one. Without
+`--out` the report goes to a temporary `.json` file outside the run root and its path is printed. The manual `terminal-latency` workflow runs the harness on
 `windows-latest` and `ubuntu-latest` and uploads the reports; a Windows number is never inferred
 from a Linux run.
 

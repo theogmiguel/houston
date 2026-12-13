@@ -16,11 +16,44 @@ export const MAX_LOAD_SPLITS = MAX_TERMINALS_PER_GROUP - 1;
 export const DEFAULT_LOAD_SPLITS = MAX_LOAD_SPLITS;
 export const LOAD_INTERVAL_MS = 10;
 
+// Key phase
+
+/**
+ * Recorded with every report: the same seed reproduces the same sequence of key delays,
+ * so a run can be replayed instead of only trusted.
+ */
+export const KEY_PHASE_SEED = 960;
+
+/** Deterministic PRNG (mulberry32): a small, dependency-free generator for key delays. */
+export function createSeededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = Math.imul(state ^ (state >>> 15), state | 1);
+    value = (value + Math.imul(value ^ (value >>> 7), value | 61)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * The wait before a measured key, as a random phase inside one frame period. Sending the
+ * key right after a poll locks it to the frame clock and samples one point of the vsync
+ * phase; a random phase samples the whole period instead.
+ */
+export function keyPhaseDelayMs(random: () => number, frameMs: number): number {
+  const frame = Number.isFinite(frameMs) && frameMs > 0 ? frameMs : 1000 / 60;
+  return random() * frame;
+}
+
 // The command typed into a drawer terminal
 
-/** One word for the drawer's shell: PowerShell needs its own quoting, not POSIX'. */
+/**
+ * One word for the drawer's shell: PowerShell needs its own quoting, not POSIX'.
+ * PowerShell expands `$` and backticks inside double quotes; a single-quoted string is
+ * literal, with an embedded `'` written as `''`.
+ */
 export function shellQuote(platform: string, value: string): string {
-  if (platform === "win32") return `"${value.replaceAll('"', '""')}"`;
+  if (platform === "win32") return `'${value.replaceAll("'", "''")}'`;
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
@@ -201,7 +234,10 @@ export interface ProbeStamp {
 
 export interface PaintStamp {
   readonly seq: number;
+  /** The frame's begin timestamp, not when the echo necessarily arrived. */
   readonly epochMs: number;
+  /** When the read task ran: an upper bound for this paint. */
+  readonly readEpochMs: number;
 }
 
 export interface SegmentRow {
@@ -210,6 +246,8 @@ export interface SegmentRow {
   readonly writeAcceptedToOutputMs: number | null;
   readonly outputToCoreWriteMs: number | null;
   readonly coreWriteToPaintMs: number | null;
+  /** Core write to the read task that saw the paint: an upper bound on the paint segment. */
+  readonly coreWriteToPaintUpperBoundMs: number | null;
 }
 
 export interface SegmentMerge {
@@ -259,6 +297,23 @@ export function pairServerStamps(
     paired.push({ ...stamp, seq: key.seq });
   }
   return { paired, unpaired };
+}
+
+/**
+ * The filter that keeps only the measured surface's renderer stamps. The surface always
+ * registers an id when the sink exists, so a missing one is a bug: accepting every stamp
+ * would let a load split's write or frame land on a measured key.
+ */
+export function measuredSurfaceStampFilter(
+  measuredSurfaceId: number | undefined,
+): (stamp: ProbeStamp) => boolean {
+  if (measuredSurfaceId === undefined) {
+    throw new Error(
+      "the measured terminal surface has no latencySurfaceId: renderer stamps cannot be " +
+        "attributed to it",
+    );
+  }
+  return (stamp) => stamp.surfaceId === measuredSurfaceId;
 }
 
 const uniqueStage = (
@@ -324,6 +379,7 @@ export function mergeSegmentStamps(
       writeAcceptedToOutputMs: span(accepted, output),
       outputToCoreWriteMs: span(output, coreWrite),
       coreWriteToPaintMs: span(coreWrite, paint),
+      coreWriteToPaintUpperBoundMs: span(coreWrite, paint && { epochMs: paint.readEpochMs }),
     });
   }
   return { rows, incomplete, outOfOrder };
@@ -335,6 +391,7 @@ export interface SegmentSummary {
   readonly writeAcceptedToOutput: LatencySummary;
   readonly outputToCoreWrite: LatencySummary;
   readonly coreWriteToPaint: LatencySummary;
+  readonly coreWriteToPaintUpperBound: LatencySummary;
 }
 
 /**
@@ -360,6 +417,7 @@ export function summarizeSegments(merge: SegmentMerge): SegmentSummary {
     writeAcceptedToOutput: column((row) => row.writeAcceptedToOutputMs),
     outputToCoreWrite: column((row) => row.outputToCoreWriteMs),
     coreWriteToPaint: column((row) => row.coreWriteToPaintMs),
+    coreWriteToPaintUpperBound: column((row) => row.coreWriteToPaintUpperBoundMs),
   };
 }
 

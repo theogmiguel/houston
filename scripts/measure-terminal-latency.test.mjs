@@ -4,12 +4,16 @@ import * as NodeTest from "node:test";
 import * as NodeVM from "node:vm";
 
 import {
+  KEY_PHASE_SEED,
   MAX_LOAD_SPLITS,
   MAX_TERMINALS_PER_GROUP,
+  createSeededRandom,
   displayRefusal,
   flagValue,
+  keyPhaseDelayMs,
   lineResetFor,
   loadProgramInvocation,
+  measuredSurfaceStampFilter,
   mergeSegmentStamps,
   pairServerStamps,
   parseLoadThreads,
@@ -64,7 +68,7 @@ NodeTest.test("drawer command: PowerShell gets the call operator, POSIX does not
   });
   NodeAssert.equal(
     windows,
-    '& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\run\\echo-program.cjs"',
+    "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\me\\run\\echo-program.cjs'",
   );
   const linux = shellCommand({
     platform: "linux",
@@ -77,11 +81,44 @@ NodeTest.test("drawer command: PowerShell gets the call operator, POSIX does not
     shellCommand({ platform: "linux", executable: "/bin/node", args: ["/tmp/it's.cjs"] }),
     "'/bin/node' '/tmp/it'\\''s.cjs'",
   );
+  // A single quote is doubled inside PowerShell's literal single-quoted string, so `$`
+  // and backticks in a path never expand.
   NodeAssert.equal(
-    shellCommand({ platform: "win32", executable: "C:\\node.exe", args: ['C:\\a"b.cjs'] }),
-    '& "C:\\node.exe" "C:\\a""b.cjs"',
+    shellCommand({ platform: "win32", executable: "C:\\node.exe", args: ["C:\\it's$1`.cjs"] }),
+    "& 'C:\\node.exe' 'C:\\it''s$1`.cjs'",
   );
 });
+
+NodeTest.test("key phase: one seed replays the delays, each inside the frame period", () => {
+  const first = createSeededRandom(KEY_PHASE_SEED);
+  const second = createSeededRandom(KEY_PHASE_SEED);
+  const one = Array.from({ length: 8 }, () => keyPhaseDelayMs(first, 16.7));
+  const two = Array.from({ length: 8 }, () => keyPhaseDelayMs(second, 16.7));
+  NodeAssert.deepEqual(one, two);
+  const other = createSeededRandom(KEY_PHASE_SEED + 1);
+  NodeAssert.notDeepEqual(
+    one,
+    Array.from({ length: 8 }, () => keyPhaseDelayMs(other, 16.7)),
+  );
+  for (const delay of one) {
+    NodeAssert.ok(delay >= 0 && delay < 16.7, String(delay));
+  }
+  // A missing or nonsensical frame period falls back to 60 Hz instead of a zero delay.
+  const fallback = createSeededRandom(1);
+  const delay = keyPhaseDelayMs(fallback, Number.NaN);
+  NodeAssert.ok(delay >= 0 && delay < 1000 / 60);
+});
+
+NodeTest.test(
+  "measured surface filter: a missing id refuses instead of accepting every stamp",
+  () => {
+    NodeAssert.throws(() => measuredSurfaceStampFilter(undefined), /latencySurfaceId/u);
+    const keep = measuredSurfaceStampFilter(7);
+    NodeAssert.equal(keep(stamp("renderer", "write", 1, 100, 7)), true);
+    NodeAssert.equal(keep(stamp("renderer", "write", 2, 100, 8)), false);
+    NodeAssert.equal(keep(stamp("server", "write-accepted", 1, 100)), false);
+  },
+);
 
 NodeTest.test(
   "display refusal: Linux needs a display, Windows does not, others refuse by name",
@@ -195,7 +232,14 @@ NodeTest.test("summary reuses apps/server/scripts/db-load/stats.ts percentiles",
   NodeAssert.equal(actual.p95, Math.round(expected.p95 * 100) / 100);
 });
 
-const stamp = (source, stage, seq, epochMs) => ({ source, stage, seq, epochMs });
+const stamp = (source, stage, seq, epochMs, surfaceId) => ({
+  source,
+  stage,
+  seq,
+  epochMs,
+  ...(surfaceId === undefined ? {} : { surfaceId }),
+});
+const paint = (seq, epochMs, readEpochMs = epochMs) => ({ seq, epochMs, readEpochMs });
 
 NodeTest.test("segment merge: a complete keystroke yields the four segments", () => {
   const merged = mergeSegmentStamps(
@@ -205,7 +249,7 @@ NodeTest.test("segment merge: a complete keystroke yields the four segments", ()
       stamp("server", "output-chunk", 1, 110),
       stamp("renderer", "write", 1, 113),
     ],
-    [{ seq: 1, epochMs: 121 }],
+    [paint(1, 121, 125)],
   );
   NodeAssert.equal(merged.incomplete, 0);
   NodeAssert.deepEqual(merged.outOfOrder, []);
@@ -216,6 +260,7 @@ NodeTest.test("segment merge: a complete keystroke yields the four segments", ()
       writeAcceptedToOutputMs: 6,
       outputToCoreWriteMs: 3,
       coreWriteToPaintMs: 8,
+      coreWriteToPaintUpperBoundMs: 12,
     },
   ]);
   const summary = summarizeSegments(merged);
@@ -224,6 +269,7 @@ NodeTest.test("segment merge: a complete keystroke yields the four segments", ()
   NodeAssert.equal(summary.writeAcceptedToOutput.p50, 6);
   NodeAssert.equal(summary.outputToCoreWrite.p50, 3);
   NodeAssert.equal(summary.coreWriteToPaint.p50, 8);
+  NodeAssert.equal(summary.coreWriteToPaintUpperBound.p50, 12);
 });
 
 NodeTest.test("segment merge: missing stamps are counted, never dropped or misattributed", () => {
@@ -233,13 +279,14 @@ NodeTest.test("segment merge: missing stamps are counted, never dropped or misat
       stamp("server", "write-accepted", 2, 205),
       // no output-chunk and no core write
     ],
-    [{ seq: 2, epochMs: 230 }],
+    [paint(2, 230)],
   );
   NodeAssert.equal(merged.incomplete, 1);
   NodeAssert.equal(merged.rows.length, 1);
   NodeAssert.equal(merged.rows[0].keydownToWriteAcceptedMs, 5);
   NodeAssert.equal(merged.rows[0].writeAcceptedToOutputMs, null);
   NodeAssert.equal(merged.rows[0].coreWriteToPaintMs, null);
+  NodeAssert.equal(merged.rows[0].coreWriteToPaintUpperBoundMs, null);
   // S2.3: an incomplete keystroke is excluded from segment percentiles.
   const summary = summarizeSegments(merged);
   NodeAssert.equal(summary.completeRows, 0);
@@ -254,8 +301,9 @@ NodeTest.test("segment merge: out-of-order stamps are named", () => {
       stamp("server", "output-chunk", 3, 310),
       stamp("renderer", "write", 3, 320),
     ],
-    [{ seq: 3, epochMs: 330 }],
+    [paint(3, 330, 336)],
   );
+  NodeAssert.equal(merged.rows[0].coreWriteToPaintUpperBoundMs, 16);
   NodeAssert.equal(merged.incomplete, 0);
   NodeAssert.equal(merged.outOfOrder.length, 1);
   NodeAssert.match(merged.outOfOrder[0], /server:write-accepted seq 3/u);
