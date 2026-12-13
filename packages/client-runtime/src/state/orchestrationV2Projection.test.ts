@@ -105,6 +105,86 @@ const emptyProjection = {
   updatedAt: now,
 } as OrchestrationV2ThreadProjection;
 
+describe("a run asked for a result", () => {
+  const otherRunId = RunId.make("run-reducer-other");
+  const event = (type: string, payload: unknown, id = type) =>
+    ({
+      id: `event-${id}`,
+      type,
+      threadId,
+      occurredAt: now,
+      payload,
+    }) as unknown as OrchestrationV2DomainEvent;
+  const submittedAt = "2026-12-13T00:00:00.000Z";
+  const asked = { ...run, status: "running", outputSchema: { type: "object" } } as const;
+  const start = {
+    ...emptyProjection,
+    runs: [asked, { ...run, id: otherRunId, ordinal: 2 }],
+  } as OrchestrationV2ThreadProjection;
+  const apply = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
+    events.reduce<OrchestrationV2ThreadProjection>(
+      (projection, next) => applyOrchestrationV2ProjectionEvent(projection, next) ?? projection,
+      start,
+    );
+  const staleUpdate = event("run.updated", { ...asked, status: "completed" }, "stale");
+
+  it("records a submitted value on its run alone", () => {
+    const output = { value: { verdict: "merge" }, submittedAt };
+    const next = apply([event("run.output-submitted", { runId, output })]);
+    expect(next.runs[0]?.output).toEqual(output);
+    expect(next.runs[1]?.output).toBeUndefined();
+  });
+
+  it("counts rejections, and records the error when the last one is turned down", () => {
+    const error = {
+      kind: "rejections_limit",
+      message: "Rejected 5 times",
+      rejections: 5,
+      limit: 5,
+      failedAt: submittedAt,
+    };
+    const counted = apply([event("run.output-rejected", { runId, rejections: 2 })]);
+    expect(counted.runs[0]?.outputRejections).toBe(2);
+    expect(counted.runs[0]?.outputError).toBeUndefined();
+    const exhausted = apply([event("run.output-rejected", { runId, rejections: 5, error })]);
+    expect(exhausted.runs[0]?.outputRejections).toBe(5);
+    expect(exhausted.runs[0]?.outputError).toEqual(error);
+  });
+
+  it("records why a run that ended has no result", () => {
+    const error = {
+      kind: "run_ended",
+      message: "Run run-reducer ended failed before houston_submit_output was called",
+      failedAt: submittedAt,
+    };
+    const next = apply([event("run.output-failed", { runId, error })]);
+    expect(next.runs[0]?.outputError).toEqual(error);
+    expect(next.runs[1]?.outputError).toBeUndefined();
+  });
+
+  it("keeps all of it through a lifecycle update that holds an older copy of the run", () => {
+    const output = { value: { verdict: "merge" }, submittedAt };
+    const error = {
+      kind: "not_submitted",
+      message: "Ended twice",
+      limit: 2,
+      failedAt: submittedAt,
+    };
+    const next = apply([
+      event("run.output-rejected", { runId, rejections: 1 }),
+      event("run.output-submitted", { runId, output }),
+      event("run.output-failed", { runId, error }),
+      staleUpdate,
+    ]);
+    expect(next.runs[0]).toMatchObject({
+      status: "completed",
+      output,
+      outputRejections: 1,
+      outputError: error,
+    });
+  });
+});
+
 describe("applyOrchestrationV2ProjectionEvent", () => {
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
