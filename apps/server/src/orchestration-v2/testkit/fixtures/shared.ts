@@ -581,7 +581,8 @@ export function materializeFixtureInput(input: {
                   // Held open until the test clock moves, so it cannot go idle first.
                   nextStep.type === "finish_held_run")) ||
               nextStep?.type === "approve_next_runtime_request" ||
-              nextStep?.type === "answer_next_user_input_request";
+              nextStep?.type === "answer_next_user_input_request" ||
+              nextStep?.type === "park_next_runtime_request";
             const key = `run:${runIndex}`;
             pushDispatch(
               dispatchMessageCommand({

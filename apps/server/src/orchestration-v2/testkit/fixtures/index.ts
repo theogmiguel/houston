@@ -33,6 +33,11 @@ import { assertClaudeLocalBashTaskOutput } from "./claude_local_bash_task/output
 import { claudeNestedBackgroundSubagentWakeInput } from "./claude_nested_background_subagent_wake/input.ts";
 import { assertClaudeNestedBackgroundSubagentWakeOutput } from "./claude_nested_background_subagent_wake/output.ts";
 import { claudeNestedSubagentModelInput } from "./claude_nested_subagent_model/input.ts";
+import {
+  CLAUDE_QUESTION_PARK_POLICY,
+  claudeQuestionParkInput,
+} from "./claude_question_park/input.ts";
+import { assertClaudeQuestionParkOutput } from "./claude_question_park/output.ts";
 import { assertClaudeNestedSubagentModelOutput } from "./claude_nested_subagent_model/output.ts";
 import { claudeMcpToolPresentationInput } from "./claude_mcp_tool_presentation/input.ts";
 import { assertClaudeMcpToolPresentationOutput } from "./claude_mcp_tool_presentation/output.ts";
@@ -518,6 +523,19 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
         transcriptFile: new URL("./claude_idle_resume/claude_transcript.ndjson", import.meta.url),
         modelSelection: CLAUDE_MODEL_SELECTION,
         assertOutput: assertClaudeIdleResumeOutput,
+      },
+    ],
+  },
+  {
+    name: "claude_question_park",
+    buildInput: claudeQuestionParkInput,
+    providers: [
+      {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        transcriptFile: new URL("./claude_question_park/claude_transcript.ndjson", import.meta.url),
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        runtimePolicyOverride: CLAUDE_QUESTION_PARK_POLICY,
+        assertOutput: assertClaudeQuestionParkOutput,
       },
     ],
   },
