@@ -184,6 +184,21 @@ when that distro runs systemd with the memory controller delegated to the user m
 otherwise the row names the refusal. A Linux host on cgroup v1, or whose systemd user manager
 lacks the memory controller, is likewise named instead of pretending to bound.
 
+**Stop agents under memory pressure**, in the same Load settings, is a second bound for the
+whole machine. Every five seconds Houston reads the host's memory pressure and the agents
+slice's. When both stay at 10% or more for a minute while less than a tenth of RAM is
+available, it stops the single-thread agent scope holding the most anonymous and shared
+memory, provided that is at least 512 MiB. Page cache does not count, since a kill does not
+return it, and a server shared by several threads (every OpenCode server, and a Codex
+app-server unless its instance is linked to an inference server) is never chosen: stopping it
+would end every thread it serves. The stopped scope's thread fails with "Stopped for machine
+memory pressure", naming the pressure measured and the 10% threshold. One scope is stopped per
+minute and at most three per episode; five minutes below the threshold end the episode and
+start a fresh budget. The switch ships off until a measurement shows it stops only under
+synthetic overcommit. systemd-oomd, where it runs, keeps its own policy and may act first
+under an acute spike; Houston changes none of its configuration. On Windows the row says the
+stop is not available, because the system reports no pressure files.
+
 ## Breakdowns
 
 The breakdown groups usage by model or by time, with tokens, cost and share. The year view
