@@ -29,7 +29,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as ServerConfig from "../../config.ts";
-import { registerBundle } from "./bundleLoader.ts";
+import { bundleOf, registerBundle } from "./bundleLoader.ts";
 import { readSyntax, specifierKind } from "./bundleSyntax.ts";
 import { forReview } from "./reviewText.ts";
 
@@ -329,6 +329,58 @@ export const layer = Layer.effect(
       return signed && (yield* hashOf(parsed)) === approved.bundle_hash ? parsed : null;
     });
 
+    /**
+     * The approved copy of each file as last verified, with the row it was verified from. A row
+     * the sweep reads again unchanged is the copy already checked and registered, so it is not
+     * verified, hashed and registered again every time the folder is looked at. Every part of
+     * the row is compared, so a row altered in the database is verified afresh.
+     */
+    const verified = new Map<
+      string,
+      {
+        readonly hash: string;
+        readonly json: string;
+        readonly mac: string;
+        readonly entry: string | null;
+        readonly files: ReadonlyArray<HoustonWorkflowBundleFile>;
+      }
+    >();
+    /** The approved files of a row and the registered path of the first, or null when untrusted. */
+    const trustedCopy = Effect.fn("WorkflowApprovals.trustedCopy")(function* (
+      approved: ApprovalRow,
+    ) {
+      const known = verified.get(approved.file_name);
+      if (
+        known !== undefined &&
+        known.hash === approved.bundle_hash &&
+        known.json === approved.bundle_json &&
+        known.mac === approved.bundle_mac
+      ) {
+        // Registered again only if the registry lost it, never as part of an ordinary look.
+        if (known.entry !== null && bundleOf(known.entry) === undefined) {
+          registerBundle(config.workflowBundlesDir, known.hash, known.files);
+        }
+        return { files: known.files, entry: known.entry };
+      }
+      const files = yield* approvedFiles(approved);
+      if (files === null) {
+        verified.delete(approved.file_name);
+        return null;
+      }
+      const entry =
+        files.length === 0
+          ? null
+          : registerBundle(config.workflowBundlesDir, approved.bundle_hash, files);
+      verified.set(approved.file_name, {
+        hash: approved.bundle_hash,
+        json: approved.bundle_json,
+        mac: approved.bundle_mac,
+        entry,
+        files,
+      });
+      return { files, entry };
+    });
+
     /** `name`'s request while it is live; one that expired or was tried too often is dropped. */
     const livePending = Effect.fn("WorkflowApprovals.livePending")(function* (name: string) {
       const now = DateTime.toEpochMillis(yield* DateTime.now);
@@ -383,13 +435,11 @@ export const layer = Layer.effect(
               requestedAt: waiting.requestedAt,
               expiresAt: waiting.expiresAt,
             };
-      const kept = approved === null ? null : yield* approvedFiles(approved);
       // The approved copy is served from memory under its hash; no disk copy is read or written.
-      const entry =
-        approved === null || kept === null || kept.length === 0
-          ? null
-          : registerBundle(config.workflowBundlesDir, approved.bundle_hash, kept);
+      const copy = approved === null ? null : yield* trustedCopy(approved);
+      const entry = copy?.entry ?? null;
       if (approved === null) {
+        verified.delete(name);
         return {
           state: "pending",
           hash,

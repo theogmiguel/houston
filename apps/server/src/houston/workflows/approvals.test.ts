@@ -15,6 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as Approvals from "./approvals.ts";
+import { sourceOf } from "./bundleLoader.ts";
 import { createWorkflowTables } from "./migration.ts";
 
 const memorySecretStore = Layer.sync(ServerSecretStore.ServerSecretStore, () => {
@@ -193,6 +194,48 @@ it.effect("what the approved bundle runs from is memory: no copy is written besi
     assert.isFalse(yield* fileSystem.exists(path.join(home, "bundles")));
     assert.isFalse(yield* fileSystem.exists(approved.entry!));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a look at an approved file that changed nothing registers and verifies nothing again",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory, home, fileSystem, path, sql } = yield* setup();
+      const hash = yield* hashOf(approvals, directory, "flow.ts");
+      const { request } = yield* approvals.request(directory, "flow.ts", hash);
+      yield* approvals.approve(directory, "flow.ts", hash, request.code);
+      const first = yield* approvals.inspect(directory, "flow.ts");
+      let stripped = 0;
+      const strip = (source: string) => {
+        stripped++;
+        return source;
+      };
+      assert.isDefined(sourceOf(first.entry!, strip));
+      assert.equal(stripped, 1);
+      // The sweep looks every 15 seconds: the registry keeps what the first look built, so the
+      // module it already prepared is not thrown away and prepared again each time.
+      for (let look = 0; look < 3; look++) {
+        const again = yield* approvals.inspect(directory, "flow.ts");
+        assert.equal(again.entry, first.entry);
+        assert.equal(again.state, "approved");
+      }
+      assert.isDefined(sourceOf(first.entry!, strip));
+      assert.equal(stripped, 1);
+      // Nothing is written beside the state by any of it.
+      assert.isFalse(yield* fileSystem.exists(path.join(home, "bundles")));
+
+      // A row altered in the database after it was verified is verified afresh, and refused.
+      yield* sql(
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (client) =>
+            client`UPDATE houston_workflow_approvals SET bundle_json = replace(bundle_json, 'one', 'two')`,
+        ),
+      );
+      const altered = yield* approvals.inspect(directory, "flow.ts");
+      assert.equal(altered.state, "pending");
+      assert.isNull(altered.entry);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a row whose nonce or signature was changed is not an approval", () =>
