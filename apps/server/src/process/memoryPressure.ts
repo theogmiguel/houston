@@ -73,16 +73,21 @@ export function isMemoryPressureCalm(sample: MemoryPressureSample): boolean {
 
 /** What one episode remembers between samples. */
 export interface MemoryPressureEpisodeState {
-  /** First sample of the current run above the trigger, or undefined when it broke. */
-  readonly highSinceMs: number | undefined;
+  /** Consecutive samples above the trigger; the 60 s window is counted in samples, so a
+   * suspend or a stalled event loop cannot bridge it with two far-apart readings. */
+  readonly highSamples: number;
   /** First sample of the current run below both PSI thresholds, for the episode's end. */
   readonly calmSinceMs: number | undefined;
   readonly lastStopMs: number | undefined;
   readonly stops: number;
 }
 
+/** Samples in one 60 s window: the sample at 0 s plus one every 5 s through 60 s. */
+export const MEMORY_PRESSURE_WINDOW_SAMPLES =
+  MEMORY_PRESSURE_DURATION_MS / MEMORY_PRESSURE_SAMPLE_INTERVAL_MS + 1;
+
 export const initialMemoryPressureEpisode: MemoryPressureEpisodeState = {
-  highSinceMs: undefined,
+  highSamples: 0,
   calmSinceMs: undefined,
   lastStopMs: undefined,
   stops: 0,
@@ -101,21 +106,19 @@ export function stepMemoryPressureEpisode(
     const ended =
       calmSinceMs !== undefined && nowMs - calmSinceMs >= MEMORY_PRESSURE_EPISODE_END_MS;
     return {
-      state: ended
-        ? initialMemoryPressureEpisode
-        : { ...state, highSinceMs: undefined, calmSinceMs },
+      state: ended ? initialMemoryPressureEpisode : { ...state, highSamples: 0, calmSinceMs },
       step: "idle",
     };
   }
-  const highSinceMs = state.highSinceMs ?? nowMs;
+  const highSamples = state.highSamples + 1;
   const cooledDown =
     state.lastStopMs === undefined || nowMs - state.lastStopMs >= MEMORY_PRESSURE_STOP_COOLDOWN_MS;
   const due =
-    nowMs - highSinceMs >= MEMORY_PRESSURE_DURATION_MS &&
+    highSamples >= MEMORY_PRESSURE_WINDOW_SAMPLES &&
     cooledDown &&
     state.stops < MEMORY_PRESSURE_MAX_STOPS_PER_EPISODE;
   return {
-    state: { ...state, highSinceMs, calmSinceMs: undefined },
+    state: { ...state, highSamples, calmSinceMs: undefined },
     step: due ? "stop" : "pending",
   };
 }
@@ -125,41 +128,65 @@ export function afterMemoryPressureStop(
   state: MemoryPressureEpisodeState,
   nowMs: number,
 ): MemoryPressureEpisodeState {
-  return { highSinceMs: nowMs, calmSinceMs: undefined, lastStopMs: nowMs, stops: state.stops + 1 };
+  return { highSamples: 0, calmSinceMs: undefined, lastStopMs: nowMs, stops: state.stops + 1 };
 }
 
 /** The stop could not be made: wait out a cooldown without spending the budget. */
 export function afterMemoryPressureRetry(
   state: MemoryPressureEpisodeState,
-  nowMs: number,
 ): MemoryPressureEpisodeState {
-  return { ...state, highSinceMs: nowMs, calmSinceMs: undefined };
+  return { ...state, highSamples: 0, calmSinceMs: undefined };
 }
 
 /** Nothing eligible: back to watching, and another 60 s must pass before the next attempt. */
 export function afterMemoryPressureNoVictim(
   state: MemoryPressureEpisodeState,
 ): MemoryPressureEpisodeState {
-  return { ...state, highSinceMs: undefined };
+  return { ...state, highSamples: 0 };
 }
 
 /**
- * The largest eligible scope: single-thread, carrying an agent limit, at least 512 MiB of
- * `anon` + `shmem`. Page cache is ignored because a kill does not return it with swap off.
+ * One candidate with the activity of the thread it serves, so a stop can prefer the
+ * scope that loses the least work.
+ */
+export interface MemoryPressureCandidate extends AgentScopePressureCandidate {
+  /** Whether the thread it serves has a running turn. */
+  readonly runningTurn: boolean;
+}
+
+/** The static rules a victim must pass, before any activity is read. */
+export function isMemoryPressureEligible(candidate: AgentScopePressureCandidate): boolean {
+  return (
+    !candidate.memoryLimitNone &&
+    candidate.threadIds.length === 1 &&
+    candidate.reclaimableBytes >= MEMORY_PRESSURE_MIN_VICTIM_BYTES
+  );
+}
+
+const largerCandidate = <A extends AgentScopePressureCandidate>(
+  current: A | undefined,
+  candidate: A,
+): A =>
+  current === undefined || candidate.reclaimableBytes > current.reclaimableBytes
+    ? candidate
+    : current;
+
+/**
+ * The victim: the largest eligible idle scope when one exists, otherwise the largest
+ * eligible running scope. Page cache is ignored because a kill does not return it with
+ * swap off.
  */
 export function selectMemoryPressureVictim(
-  candidates: ReadonlyArray<AgentScopePressureCandidate>,
-): AgentScopePressureCandidate | undefined {
-  let victim: AgentScopePressureCandidate | undefined;
+  candidates: ReadonlyArray<MemoryPressureCandidate>,
+): MemoryPressureCandidate | undefined {
+  let idle: MemoryPressureCandidate | undefined;
+  let running: MemoryPressureCandidate | undefined;
   for (const candidate of candidates) {
-    if (candidate.memoryLimitNone) continue;
-    if (candidate.threadIds.length !== 1) continue;
-    if (candidate.reclaimableBytes < MEMORY_PRESSURE_MIN_VICTIM_BYTES) continue;
-    if (victim === undefined || candidate.reclaimableBytes > victim.reclaimableBytes) {
-      victim = candidate;
-    }
+    if (!isMemoryPressureEligible(candidate)) continue;
+    if (candidate.runningTurn) running = largerCandidate(running, candidate);
+    else idle = largerCandidate(idle, candidate);
   }
-  return victim;
+  return idle ?? running;
 }
 
 /** The figure the failure names: the host's machine-wide `some avg10`, rounded to a percent. */

@@ -2156,6 +2156,10 @@ layer("ProviderEventIngestorV2", (it) => {
     "reports a pressure stop with its measure and threshold ahead of any OOM classification",
     () => {
       const recorded = Ref.makeUnsafe(true);
+      const oomCalls = Ref.makeUnsafe(0);
+      // The first OOM attribution reports a real kill; the follow-up below checks only that the
+      // pressure record is not reused, so it turns this off to keep the provider's own text.
+      const oomReportsKill = Ref.makeUnsafe(true);
       return Effect.gen(function* () {
         const now = yield* DateTime.now;
         const eventSink = yield* EventSink.EventSinkV2;
@@ -2207,8 +2211,9 @@ layer("ProviderEventIngestorV2", (it) => {
           "Stopped for machine memory pressure: memory pressure was 42% for 60 s (threshold 10%).",
         );
         assert.equal(errorItem.failure.code, "memory_pressure_stop");
-        // The record was read once: an unrelated later failure keeps the provider's text.
-        assert.isFalse(yield* Ref.get(recorded));
+        // The OOM classifier was not consulted at all for this unit.
+        assert.equal(yield* Ref.get(oomCalls), 0);
+        yield* Ref.set(oomReportsKill, false);
         yield* ingestor.ingestNormalized({
           providerSessionId,
           providerInstanceId: modelSelection.instanceId,
@@ -2265,11 +2270,10 @@ layer("ProviderEventIngestorV2", (it) => {
                   ),
                 ),
               oomKilled: () =>
-                Ref.get(recorded).pipe(
-                  Effect.flatMap((wasRecorded) =>
-                    wasRecorded
-                      ? Effect.die("the OOM classifier is not consulted after a pressure stop")
-                      : Effect.map(Effect.void, (): AgentMemoryKill | undefined => undefined),
+                Ref.updateAndGet(oomCalls, (calls) => calls + 1).pipe(
+                  Effect.flatMap(() => Ref.get(oomReportsKill)),
+                  Effect.map((reportsKill): AgentMemoryKill | undefined =>
+                    reportsKill ? { kind: "machine" } : undefined,
                   ),
                 ),
             }),

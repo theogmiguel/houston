@@ -66,6 +66,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ProjectRequests from "../houston/projects/ProjectRequests.ts";
 import * as MemoryPressureWatch from "../process/memoryPressureWatch.ts";
+import * as MemoryPressureStopNotice from "./MemoryPressureStopNotice.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -462,7 +463,17 @@ export const layerProduction = Layer.mergeAll(
   layerProviderContinuationWorkerProvided,
   layerAgentSessionImporterProvided,
   layerHoustonResumeSessionsProvided,
-  MemoryPressureWatch.layer.pipe(Layer.provide(MemoryPressureWatch.layerHostPressureSource)),
+  MemoryPressureWatch.layer.pipe(
+    Layer.provide(MemoryPressureStopNotice.layer),
+    Layer.provide(
+      Layer.mergeAll(
+        MemoryPressureWatch.layerHostPressureSource,
+        ProjectionStore.layer,
+        layerEventSink,
+        IdAllocator.layer,
+      ),
+    ),
+  ),
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),

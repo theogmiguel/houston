@@ -1,6 +1,7 @@
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
   AgentScope,
+  type AgentMemoryPressureStop,
   type AgentScopePressureCandidate,
   type AgentScopePressureStopInput,
   type AgentScopeShape,
@@ -17,8 +18,14 @@ import {
   MEMORY_PRESSURE_SAMPLE_INTERVAL_MS,
   selectMemoryPressureVictim,
   stepMemoryPressureEpisode,
+  type MemoryPressureCandidate,
 } from "./memoryPressure.ts";
-import { HostPressureSource, make, type MemoryPressureWatchShape } from "./memoryPressureWatch.ts";
+import {
+  HostPressureSource,
+  make,
+  startsMemoryPressureLoop,
+  type MemoryPressureWatchShape,
+} from "./memoryPressureWatch.ts";
 
 const MiB = 1024 ** 2;
 const TOTAL = 16 * 1024 ** 3;
@@ -46,37 +53,59 @@ const candidate = (
   ...overrides,
 });
 
+/** A candidate with the activity the watcher reads, for the pure selection tests. */
+const victimCandidate = (
+  unit: string,
+  overrides: Partial<MemoryPressureCandidate> = {},
+): MemoryPressureCandidate => ({
+  ...candidate(unit),
+  runningTurn: false,
+  ...overrides,
+});
+
 interface WatchFixture {
   readonly watch: MemoryPressureWatchShape;
   readonly enabled: Ref.Ref<boolean>;
   readonly reading: Ref.Ref<Reading>;
   readonly candidates: Ref.Ref<ReadonlyArray<AgentScopePressureCandidate>>;
+  readonly runningThreads: Ref.Ref<ReadonlySet<string>>;
+  readonly killSucceeds: Ref.Ref<boolean>;
   readonly stops: Array<AgentScopePressureStopInput>;
+  readonly notices: Array<{ readonly threadId: string; readonly stop: AgentMemoryPressureStop }>;
 }
 
 const fixture = (options: {
   readonly enabled?: boolean;
   readonly reading?: Reading;
   readonly candidates?: ReadonlyArray<AgentScopePressureCandidate>;
+  readonly running?: ReadonlyArray<string>;
   readonly killSucceeds?: boolean;
 }): Effect.Effect<WatchFixture> =>
   Effect.gen(function* () {
     const enabled = yield* Ref.make(options.enabled ?? true);
     const reading = yield* Ref.make<Reading>(options.reading ?? high);
     const candidates = yield* Ref.make(options.candidates ?? [candidate("houston-agent-1.scope")]);
+    const runningThreads = yield* Ref.make<ReadonlySet<string>>(new Set(options.running ?? []));
+    const killSucceeds = yield* Ref.make(options.killSucceeds ?? true);
     const stops: Array<AgentScopePressureStopInput> = [];
+    const notices: Array<{ threadId: string; stop: AgentMemoryPressureStop }> = [];
     const agentScope: AgentScopeShape = {
       ...AgentScope.defaultValue(),
       slicePressure: Ref.get(reading).pipe(Effect.map((current) => current.sliceSomeAvg10)),
       pressureCandidates: Ref.get(candidates),
       stopForPressure: (input) =>
-        Effect.sync(() => {
-          if (options.killSucceeds === false) return false;
+        Effect.gen(function* () {
+          if (!(yield* Ref.get(killSucceeds))) return false;
           stops.push(input);
           return true;
         }),
     };
-    const watch = yield* make({ enabled: Ref.get(enabled) }).pipe(
+    const watch = yield* make({
+      enabled: Ref.get(enabled),
+      runningTurn: (threadId) =>
+        Ref.get(runningThreads).pipe(Effect.map((running) => running.has(threadId))),
+      postNotice: (notice) => Effect.sync(() => notices.push(notice)),
+    }).pipe(
       Effect.provideService(HostPressureSource, {
         read: Ref.get(reading).pipe(
           Effect.map((current) => ({
@@ -88,7 +117,16 @@ const fixture = (options: {
       }),
       Effect.provideService(AgentScope, agentScope),
     );
-    return { watch, enabled, reading, candidates, stops };
+    return {
+      watch,
+      enabled,
+      reading,
+      candidates,
+      runningThreads,
+      killSucceeds,
+      stops,
+      notices,
+    };
   });
 
 /** Samples at 0, 5, 10 ... `throughMs`, as the loop would. */
@@ -134,7 +172,7 @@ describe("MemoryPressureWatch", () => {
     }),
   );
 
-  it.effect("does not start the 60 s window over when one sample dips below", () =>
+  it.effect("a dip below the threshold restarts the 60 s window", () =>
     Effect.gen(function* () {
       const { watch, reading, stops } = yield* fixture({});
       yield* runFor(watch, 40_000);
@@ -166,7 +204,7 @@ describe("MemoryPressureWatch", () => {
       // Still high: the next stop waits 60 s from the last one.
       yield* runFor(watch, 115_000, 65_000);
       expect(stops).toHaveLength(1);
-      yield* runFor(watch, 120_000, 120_000);
+      yield* runFor(watch, 125_000, 120_000);
       expect(stops).toHaveLength(2);
       yield* runFor(watch, 240_000, 180_000);
       expect(stops).toHaveLength(MEMORY_PRESSURE_MAX_STOPS_PER_EPISODE);
@@ -229,6 +267,88 @@ describe("MemoryPressureWatch", () => {
     }),
   );
 
+  it.effect("prefers an idle scope over a larger running one", () =>
+    Effect.gen(function* () {
+      const { watch, stops } = yield* fixture({
+        candidates: [
+          candidate("houston-running.scope", { reclaimableBytes: 4 * 1024 * MiB }),
+          candidate("houston-idle.scope", { reclaimableBytes: 600 * MiB }),
+        ],
+        running: ["thread:houston-running.scope"],
+      });
+      yield* runFor(watch, 60_000);
+      expect(stops.map((stop) => stop.unit)).toEqual(["houston-idle.scope"]);
+    }),
+  );
+
+  it.effect("stops the largest running scope when every eligible scope is running", () =>
+    Effect.gen(function* () {
+      const { watch, stops } = yield* fixture({
+        candidates: [
+          candidate("houston-small.scope", { reclaimableBytes: 600 * MiB }),
+          candidate("houston-large.scope", { reclaimableBytes: 4 * 1024 * MiB }),
+        ],
+        running: ["thread:houston-small.scope", "thread:houston-large.scope"],
+      });
+      yield* runFor(watch, 60_000);
+      expect(stops.map((stop) => stop.unit)).toEqual(["houston-large.scope"]);
+    }),
+  );
+
+  it.effect("posts a notice in the stopped scope's thread", () =>
+    Effect.gen(function* () {
+      const { watch, notices } = yield* fixture({});
+      yield* runFor(watch, 60_000);
+      expect(notices).toEqual([
+        {
+          threadId: "thread:houston-agent-1.scope",
+          stop: {
+            unit: "houston-agent-1.scope",
+            measurePercent: 42,
+            thresholdPercent: 10,
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("restarts the window after a failed stop without spending the budget", () =>
+    Effect.gen(function* () {
+      const { watch, killSucceeds, stops } = yield* fixture({ killSucceeds: false });
+      yield* runFor(watch, 60_000);
+      expect(stops).toEqual([]);
+      yield* Ref.set(killSucceeds, true);
+      // The failed attempt reset the window, so 60 s of samples must pass again.
+      yield* runFor(watch, 120_000, 65_000);
+      expect(stops).toEqual([]);
+      yield* runFor(watch, 125_000, 125_000);
+      expect(stops).toHaveLength(1);
+      expect(stops[0]?.stopCount).toBe(1);
+    }),
+  );
+
+  it.effect("does not bridge the window with two far-apart samples", () =>
+    Effect.gen(function* () {
+      const { watch, stops } = yield* fixture({});
+      yield* TestClock.setTime(0);
+      yield* watch.sample;
+      // A suspend or a stalled event loop: the wall clock moves 60 s, but only two samples ran.
+      yield* TestClock.setTime(60_000);
+      yield* watch.sample;
+      expect(stops).toEqual([]);
+      yield* runFor(watch, 110_000, 65_000);
+      expect(stops).toEqual([]);
+      yield* runFor(watch, 115_000, 115_000);
+      expect(stops).toHaveLength(1);
+    }),
+  );
+
+  it("starts the sampling loop only on Linux", () => {
+    expect(startsMemoryPressureLoop("linux")).toBe(true);
+    expect(startsMemoryPressureLoop("win32")).toBe(false);
+    expect(startsMemoryPressureLoop("darwin")).toBe(false);
+  });
+
   it.effect("logs one line per stop with the unit, measure, threshold and count", () =>
     Effect.gen(function* () {
       const lines: Array<unknown> = [];
@@ -256,15 +376,27 @@ describe("selectMemoryPressureVictim", () => {
   it("takes the largest anon+shmem scope, ignoring a bigger one that is exempt", () => {
     expect(
       selectMemoryPressureVictim([
-        candidate("small.scope", { reclaimableBytes: 600 * MiB }),
-        candidate("big.scope", { reclaimableBytes: 3 * 1024 * MiB }),
-        candidate("exempt.scope", { memoryLimitNone: true, reclaimableBytes: 9 * 1024 * MiB }),
-        candidate("shared.scope", {
+        victimCandidate("small.scope", { reclaimableBytes: 600 * MiB }),
+        victimCandidate("big.scope", { reclaimableBytes: 3 * 1024 * MiB }),
+        victimCandidate("exempt.scope", {
+          memoryLimitNone: true,
+          reclaimableBytes: 9 * 1024 * MiB,
+        }),
+        victimCandidate("shared.scope", {
           threadIds: ["thread:a", "thread:b"],
           reclaimableBytes: 9 * 1024 * MiB,
         }),
       ])?.unit,
     ).toBe("big.scope");
+  });
+
+  it("prefers an idle scope over a larger running one", () => {
+    expect(
+      selectMemoryPressureVictim([
+        victimCandidate("running.scope", { reclaimableBytes: 4 * 1024 * MiB, runningTurn: true }),
+        victimCandidate("idle.scope", { reclaimableBytes: 600 * MiB }),
+      ])?.unit,
+    ).toBe("idle.scope");
   });
 });
 

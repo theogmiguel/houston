@@ -1,4 +1,4 @@
-import { AgentScope } from "@houston-app/shared/AgentScope";
+import { AgentScope, type AgentMemoryPressureStop } from "@houston-app/shared/AgentScope";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -14,6 +14,7 @@ import {
   afterMemoryPressureRetry,
   afterMemoryPressureStop,
   initialMemoryPressureEpisode,
+  isMemoryPressureEligible,
   MEMORY_PRESSURE_SAMPLE_INTERVAL_MS,
   MEMORY_PRESSURE_THRESHOLD_PERCENT,
   memoryPressureMeasurePercent,
@@ -21,6 +22,7 @@ import {
   parseSomeAvg10,
   selectMemoryPressureVictim,
   stepMemoryPressureEpisode,
+  type MemoryPressureCandidate,
   type MemoryPressureEpisodeState,
   type MemoryPressureSample,
 } from "./memoryPressure.ts";
@@ -61,6 +63,27 @@ export const layerHostPressureSource = Layer.effect(
   }),
 );
 
+/**
+ * The thread side of a pressure stop: whether a candidate's thread has a running turn, and
+ * the notice posted into that thread's timeline so the user learns why the agent ended even
+ * when no failure item exists.
+ */
+export class PressureStopReporter extends Context.Service<
+  PressureStopReporter,
+  {
+    readonly runningTurn: (threadId: string) => Effect.Effect<boolean>;
+    readonly postNotice: (input: {
+      readonly threadId: string;
+      readonly stop: AgentMemoryPressureStop;
+    }) => Effect.Effect<void>;
+  }
+>()("@houston-app/cli/process/memoryPressureWatch/PressureStopReporter") {}
+
+/** The sampling loop reads /proc pressure, so only Linux starts it. */
+export function startsMemoryPressureLoop(platform: NodeJS.Platform): boolean {
+  return platform === "linux";
+}
+
 export interface MemoryPressureWatchShape {
   /** One sample: reads the sources and stops a scope when the episode says so. */
   readonly sample: Effect.Effect<void>;
@@ -70,11 +93,17 @@ export interface MemoryPressureWatchShape {
 
 /**
  * Stops the largest eligible agent scope once both the host and the agents slice stay above
- * 10% `some avg10` with free memory below a tenth of RAM for 60 s. The switch is read at each
+ * 10% `some avg10` with free memory below a tenth of RAM for 60 s. An idle scope is preferred
+ * over a running one, so a stop loses as little work as possible. The switch is read at each
  * sample, so turning it off stops the watcher without a restart.
  */
 export const make = Effect.fn("make")(function* (options: {
   readonly enabled: Effect.Effect<boolean>;
+  readonly runningTurn: (threadId: string) => Effect.Effect<boolean>;
+  readonly postNotice: (input: {
+    readonly threadId: string;
+    readonly stop: AgentMemoryPressureStop;
+  }) => Effect.Effect<void>;
 }) {
   const source = yield* HostPressureSource;
   const agentScope = yield* AgentScope;
@@ -96,19 +125,28 @@ export const make = Effect.fn("make")(function* (options: {
       yield* Ref.set(episode, state);
       return;
     }
-    const victim = selectMemoryPressureVictim(yield* agentScope.pressureCandidates);
+    const candidates: Array<MemoryPressureCandidate> = [];
+    for (const candidate of yield* agentScope.pressureCandidates) {
+      // Only an eligible scope can lose a victim race, so a terminal or shared server never
+      // costs a projection read.
+      const runningTurn = isMemoryPressureEligible(candidate)
+        ? yield* options.runningTurn(candidate.threadIds[0] ?? "")
+        : true;
+      candidates.push({ ...candidate, runningTurn });
+    }
+    const victim = selectMemoryPressureVictim(candidates);
     if (victim === undefined) {
       yield* Ref.set(episode, afterMemoryPressureNoVictim(state));
       return;
     }
     const measurePercent = memoryPressureMeasurePercent(reading);
     const stopCount = state.stops + 1;
-    const stopped = yield* agentScope.stopForPressure({
+    const stop: AgentMemoryPressureStop = {
       unit: victim.unit,
       measurePercent,
       thresholdPercent: MEMORY_PRESSURE_THRESHOLD_PERCENT,
-      stopCount,
-    });
+    };
+    const stopped = yield* agentScope.stopForPressure({ ...stop, stopCount });
     if (stopped) {
       yield* Effect.logWarning("Agent scope was stopped for machine memory pressure", {
         unit: victim.unit,
@@ -116,10 +154,15 @@ export const make = Effect.fn("make")(function* (options: {
         thresholdPercent: MEMORY_PRESSURE_THRESHOLD_PERCENT,
         stopCount,
       });
+      yield* Effect.forEach(
+        victim.threadIds,
+        (threadId) => options.postNotice({ threadId, stop }),
+        { discard: true },
+      );
     }
     yield* Ref.set(
       episode,
-      stopped ? afterMemoryPressureStop(state, nowMs) : afterMemoryPressureRetry(state, nowMs),
+      stopped ? afterMemoryPressureStop(state, nowMs) : afterMemoryPressureRetry(state),
     );
   });
 
@@ -142,14 +185,17 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const platform = yield* HostProcess.Platform;
+    const reporter = yield* PressureStopReporter;
     const watch = yield* make({
       enabled: settings.getSettings.pipe(
         Effect.map((current) => current.agentMemoryPressureStop === "auto"),
         Effect.orElseSucceed(() => false),
       ),
+      runningTurn: reporter.runningTurn,
+      postNotice: reporter.postNotice,
     });
     // Windows has no /proc pressure files; the row reports the named refusal instead.
-    if (platform === "linux") yield* forkParked(watch.run);
+    if (startsMemoryPressureLoop(platform)) yield* forkParked(watch.run);
     return watch;
   }),
 );
