@@ -101,6 +101,10 @@ describe("specifierKind", () => {
     assert.equal(specifierKind("file:///x.js"), "absolute");
     assert.equal(specifierKind("data:text/javascript,1"), "absolute");
     assert.equal(specifierKind("C:\\x.js"), "absolute");
+    assert.equal(specifierKind("c:/x.js"), "absolute");
+    // A backslash path is no relative specifier in ESM: it is refused as a package, never resolved.
+    assert.equal(specifierKind(".\\x.js"), "package");
+    assert.equal(specifierKind("\\\\server\\share\\x.js"), "package");
     assert.equal(specifierKind("left-pad"), "package");
     assert.equal(specifierKind("@scope/pkg"), "package");
   });

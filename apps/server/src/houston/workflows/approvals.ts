@@ -13,6 +13,7 @@ import {
   HoustonWorkflowBundleFile,
   PAIRING_CODE_ALPHABET,
 } from "@houston-app/contracts";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -72,6 +73,44 @@ const CODE_LENGTH = 8;
 // The largest multiple of the alphabet size in a byte: bytes past it would favour some letters.
 const CODE_BYTE_LIMIT =
   Math.floor(256 / PAIRING_CODE_ALPHABET.length) * PAIRING_CODE_ALPHABET.length;
+
+/**
+ * A source as it is hashed: a CRLF line ending is an LF. A file checked out with Windows line
+ * endings and the same file with Unix ones are the same code, so one approval covers both and a
+ * Git setting that rewrites endings cannot make an approved file read as changed. A carriage
+ * return anywhere else stays in the text and in the hash.
+ */
+export const hashedSource = (source: string) => source.replaceAll("\r\n", "\n");
+
+/**
+ * The key an approval is kept under. Windows names files without regard to case, so a file
+ * approved as `release.ts` is the one the folder lists as `Release.ts`.
+ */
+export const approvalKey = (name: string, platform: NodeJS.Platform) =>
+  platform === "win32" ? name.toLowerCase() : name;
+
+/**
+ * Whether `file` lies inside `root` by `pathModule`'s rules. A name that merely starts with two
+ * dots (`..notes.ts`) is inside; another drive, or `..` itself, is not.
+ */
+export const isInsideFolder = (
+  pathModule: {
+    relative: (from: string, to: string) => string;
+    isAbsolute: (path: string) => boolean;
+    sep: string;
+  },
+  root: string,
+  file: string,
+) => {
+  const at = pathModule.relative(root, file);
+  return (
+    at !== "" && at !== ".." && !at.startsWith(`..${pathModule.sep}`) && !pathModule.isAbsolute(at)
+  );
+};
+
+/** Whether two resolved paths name one place: Windows ignores case, and `realPath` may not keep it. */
+export const sameResolvedPath = (left: string, right: string, platform: NodeJS.Platform) =>
+  platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 
 /** A code as typed: letters and digits only, upper case, so `abcd efgh` and `ABCD-EFGH` agree. */
 const NOT_CODE_CHARACTER = /[^A-Z0-9]/g;
@@ -172,6 +211,8 @@ export const layer = Layer.effect(
     const digest = yield* Digest.Digest;
     const config = yield* ServerConfig.ServerConfig;
     const random = yield* SecureRandom.SecureRandom;
+    const platform = yield* HostProcess.Platform;
+    const keyOf = (name: string) => approvalKey(name, platform);
     const signer = yield* PayloadSigner.make(SIGNING_KEY);
     const pending = yield* Ref.make(new Map<string, PendingRequest>());
     const macPayload = (name: string, hash: string, json: string, nonce: string) =>
@@ -182,7 +223,7 @@ export const layer = Layer.effect(
         .digest(
           Digest.sha256,
           new TextEncoder().encode(
-            encodeHashed(files.map((file) => [file.path, file.source] as const)),
+            encodeHashed(files.map((file) => [file.path, hashedSource(file.source)] as const)),
           ),
         )
         .pipe(Effect.map(Hex.encode), Effect.orDie);
@@ -217,10 +258,7 @@ export const layer = Layer.effect(
       const rootReal = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
       const entry = path.join(root, name);
       const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
-      const inside = (file: string) => {
-        const at = path.relative(root, file);
-        return at !== "" && !at.startsWith("..") && !path.isAbsolute(at);
-      };
+      const inside = (file: string) => isInsideFolder(path, root, file);
       const seen = new Map<string, string>();
       const syntaxes: Array<ReturnType<typeof readSyntax>> = [];
       let bytes = 0;
@@ -236,7 +274,10 @@ export const layer = Layer.effect(
         // A symbolic link, or a folder that is one, would put a file outside the folder under a
         // name inside it: what is approved must be what is in the folder.
         const real = yield* fileSystem.realPath(file).pipe(Effect.option);
-        if (real._tag === "Some" && real.value !== path.join(rootReal, path.relative(root, file))) {
+        if (
+          real._tag === "Some" &&
+          !sameResolvedPath(real.value, path.join(rootReal, path.relative(root, file)), platform)
+        ) {
           return {
             problem: `${relative(file)} is a symbolic link or is reached through one (it resolves to ${real.value}). Keep workflow files in the workflows folder as plain files.`,
           } as const;
@@ -299,7 +340,7 @@ export const layer = Layer.effect(
     const row = (name: string) =>
       sql<ApprovalRow>`
         SELECT file_name, bundle_hash, bundle_json, bundle_mac, approved_at
-        FROM houston_workflow_approvals WHERE file_name = ${name}
+        FROM houston_workflow_approvals WHERE file_name = ${keyOf(name)}
       `.pipe(
         Effect.map((rows) => rows[0] ?? null),
         Effect.orDie,
@@ -385,12 +426,12 @@ export const layer = Layer.effect(
     const livePending = Effect.fn("WorkflowApprovals.livePending")(function* (name: string) {
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const requests = yield* Ref.get(pending);
-      const found = requests.get(name);
+      const found = requests.get(keyOf(name));
       if (found === undefined) return null;
       if (DateTime.toEpochMillis(DateTime.makeUnsafe(found.expiresAt)) <= now) {
         yield* Ref.update(
           pending,
-          (current) => new Map([...current].filter(([key]) => key !== name)),
+          (current) => new Map([...current].filter(([key]) => key !== keyOf(name))),
         );
         return null;
       }
@@ -399,7 +440,7 @@ export const layer = Layer.effect(
     const withdraw = (name: string) =>
       Ref.modify(pending, (current) => {
         const next = new Map(current);
-        return [next.delete(name), next] as const;
+        return [next.delete(keyOf(name)), next] as const;
       });
     const issueCode = Effect.gen(function* () {
       let code = "";
@@ -528,7 +569,7 @@ export const layer = Layer.effect(
           );
         }
         const held = yield* Ref.get(pending);
-        if (!held.has(name) && held.size >= MAX_PENDING_APPROVALS) {
+        if (!held.has(keyOf(name)) && held.size >= MAX_PENDING_APPROVALS) {
           return yield* fail(
             `${held.size} approvals are already waiting for confirmation, the most that can (${MAX_PENDING_APPROVALS}). Confirm or let some expire (${APPROVAL_REQUEST_TTL_MINUTES} minutes) before asking for ${name}.`,
           );
@@ -544,7 +585,9 @@ export const layer = Layer.effect(
           ),
         } satisfies HoustonWorkflowApprovalRequest;
         // A new request replaces the last one for the file, so only the newest code is good.
-        yield* Ref.update(pending, (map) => new Map(map).set(name, { ...request, attempts: 0 }));
+        yield* Ref.update(pending, (map) =>
+          new Map(map).set(keyOf(name), { ...request, attempts: 0 }),
+        );
         const review = reviewFiles(current.bundle.files);
         return {
           request,
@@ -591,7 +634,7 @@ export const layer = Layer.effect(
         const at = DateTime.formatIso(yield* DateTime.now);
         const stored = yield* encodeBundle(current.bundle.files).pipe(Effect.orDie);
         const nonce = Base64Url.encode(yield* random.randomBytes(16).pipe(Effect.orDie));
-        const mac = yield* macPayload(name, hash, stored, nonce).pipe(
+        const mac = yield* macPayload(keyOf(name), hash, stored, nonce).pipe(
           Effect.flatMap((payload) => signer.sign(payload)),
           Effect.map((signature) => `${nonce}.${signature}`),
           Effect.mapError(
@@ -603,7 +646,7 @@ export const layer = Layer.effect(
         );
         yield* sql`
           INSERT INTO houston_workflow_approvals (file_name, bundle_hash, bundle_json, bundle_mac, approved_at)
-          VALUES (${name}, ${hash}, ${stored}, ${mac}, ${at})
+          VALUES (${keyOf(name)}, ${hash}, ${stored}, ${mac}, ${at})
           ON CONFLICT (file_name) DO UPDATE SET
             bundle_hash = excluded.bundle_hash,
             bundle_json = excluded.bundle_json,
@@ -614,7 +657,7 @@ export const layer = Layer.effect(
       revoke: Effect.fn("WorkflowApprovals.revoke")(function* (name) {
         const withdrawn = yield* withdraw(name);
         const rows = yield* sql`
-          DELETE FROM houston_workflow_approvals WHERE file_name = ${name} RETURNING file_name
+          DELETE FROM houston_workflow_approvals WHERE file_name = ${keyOf(name)} RETURNING file_name
         `.pipe(Effect.orDie);
         return rows.length > 0 || withdrawn;
       }),

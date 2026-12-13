@@ -70,6 +70,11 @@ calls `houston.workflow.approve`.
   running until you approve the new hash.
 - **Pending**: the file was never approved. It is not loaded, not even its top-level code.
 
+The hash treats a Windows line ending (CRLF) as a Unix one (LF), so the same file checked out on
+either system is the same approval, and a Git setting that rewrites line endings does not make an
+approved file read as changed. A carriage return that is not part of a line ending changes the hash,
+and is shown written out as `\u{000D}`. On Windows a file is approved under its name in any case.
+
 What you approve is everything that can run: the file plus the relative `.ts` and `.js` helpers it
 imports from the same folder, at most 64 files and 1 MiB together. Houston reads each file with a
 real lexer and refuses, when you ask for the approval, code whose imports it cannot list:

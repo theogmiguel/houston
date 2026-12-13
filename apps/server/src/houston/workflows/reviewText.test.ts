@@ -31,3 +31,12 @@ it("bidirectional controls, invisible characters and other controls are flagged 
     "other control characters",
   ]);
 });
+
+it("a CRLF line ending is a line ending, and only a lone carriage return is flagged", () => {
+  const crlf = forReview("const a = 1;\r\nconst b = 2;\r\n");
+  assert.equal(crlf.text, "const a = 1;\nconst b = 2;\n");
+  assert.deepStrictEqual(crlf.flags, []);
+  const mixed = forReview("shown();\r\nhidden();\rovertyped();\r\n");
+  assert.include(mixed.text, "hidden();\\u{000D}overtyped();");
+  assert.deepStrictEqual(mixed.flags, ["carriage returns"]);
+});

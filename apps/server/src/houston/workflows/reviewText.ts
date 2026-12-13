@@ -51,7 +51,9 @@ export interface ReviewText {
 export const forReview = (value: string): ReviewText => {
   const found = new Set<string>();
   let text = "";
-  for (const character of value) {
+  // A CRLF line ending is a line ending, as it is where the file is hashed; only a carriage
+  // return that is not followed by a line feed can overwrite what was shown before it.
+  for (const character of value.replaceAll("\r\n", "\n")) {
     const code = character.codePointAt(0)!;
     const kind = KINDS.find((candidate) => candidate.matches(code));
     if (kind === undefined) {
