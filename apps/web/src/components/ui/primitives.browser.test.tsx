@@ -10,6 +10,7 @@ import { Input } from "./input";
 import { Kbd } from "./kbd";
 import { SelectButton } from "./select";
 import { Switch } from "./switch";
+import { THREAD_WAITING_TRIGGER_CLS, ThreadWaitingChildRow } from "./thread-waiting";
 import { Toggle, ToggleGroup } from "./toggle-group";
 
 function height(element: Element): number {
@@ -241,5 +242,35 @@ describe("Houston primitives", () => {
     expect(indicator).not.toBeNull();
     expect(getComputedStyle(indicator).opacity).toBe("0");
     expect(getComputedStyle(indicator).transitionProperty).toContain("opacity");
+  });
+
+  it("draws a waiting child row with its state in tabular muted ink", async () => {
+    await using screen = await render(
+      <div style={{ width: 240 }}>
+        <button type="button" className={THREAD_WAITING_TRIGGER_CLS}>
+          Waiting on 2 subagents
+        </button>
+        <ThreadWaitingChildRow
+          title="Review the auth flow"
+          state="Working"
+          elapsed="10m"
+          aria-label="Review the auth flow, Working, 10m"
+        />
+      </div>,
+      { router: false },
+    );
+
+    const trigger = screen.getByRole("button", { name: "Waiting on 2 subagents" }).element();
+    expect(getComputedStyle(trigger).textAlign).toBe("left");
+    const row = screen
+      .getByRole("button", {
+        name: "Review the auth flow, Working, 10m",
+      })
+      .element();
+    expect(getComputedStyle(row).fontSize).toBe("12px");
+    expect(getComputedStyle(row).textAlign).toBe("left");
+    const state = row.lastElementChild!;
+    expect(getComputedStyle(state).fontVariantNumeric).toBe("tabular-nums");
+    expect(getComputedStyle(state).color).not.toBe(getComputedStyle(row).color);
   });
 });

@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import { registerChatTabActions } from "../layout/chatTabActions";
 import { useLayoutPane } from "../layout/layoutPaneContext";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { ThreadWaitingLine } from "./chat/ThreadWaitingLine";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@houston-app/shared/usageLimits";
@@ -3835,7 +3836,17 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
         {paneHeader && paneBarSlot !== null
-          ? createPortal(<ChatHeaderPanelControls {...panelToggleControlProps} />, paneBarSlot)
+          ? createPortal(
+              <>
+                {activeThreadShell === null ? null : (
+                  <div className="min-w-0 max-w-80">
+                    <ThreadWaitingLine thread={activeThreadShell} variant="pane" />
+                  </div>
+                )}
+                <ChatHeaderPanelControls {...panelToggleControlProps} />
+              </>,
+              paneBarSlot,
+            )
           : null}
 
         {environmentBannerItems.length > 0 ? (

@@ -18,6 +18,7 @@ import {
   pinOrderKeyBetween,
   resolveSidebarSweepKeys,
   resolveSidebarThreadStatus,
+  resolveSidebarWaitReason,
   resolveThreadStatusPill,
   searchSidebarThreads,
   sortInboxThreadsByReturn,
@@ -48,7 +49,9 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
+  type OrchestrationV2ThreadShell,
 } from "@houston-app/contracts";
 
 import {
@@ -322,6 +325,34 @@ describe("resolveSidebarThreadStatus", () => {
         runtime: { ...runtime, status: "idle" as const, lastError: "persisted" },
       }),
     ).toBe("waiting");
+  });
+});
+
+describe("resolveSidebarWaitReason", () => {
+  const shell = (patch: Partial<OrchestrationV2ThreadShell>) =>
+    presentThreadShell(localEnvironmentId, { ...makeThreadFixture().source, ...patch });
+
+  it("reads the header's waiting reason from the same shell", () => {
+    expect(resolveSidebarWaitReason(shell({}))).toBeNull();
+    expect(
+      resolveSidebarWaitReason(
+        shell({
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("request-1"),
+            kind: "user_input",
+            createdAt: DateTime.makeUnsafe("2026-07-28T10:00:00.000Z"),
+            blocking: true,
+          },
+        }),
+      ),
+    ).toEqual({ kind: "question", since: "2026-07-28T10:00:00.000Z" });
+    expect(
+      resolveSidebarWaitReason(
+        shell({
+          pendingBackgroundTasks: [{ taskId: "task-1", kind: "subagent" }],
+        }),
+      ),
+    ).toEqual({ kind: "subagents", count: 1 });
   });
 });
 

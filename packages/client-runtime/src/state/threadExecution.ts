@@ -620,8 +620,13 @@ export function presentPendingBackgroundWork(
         : `Running a ${noun}`;
     return { title, items, waiting };
   }
+  // Watchers such as an artifact's live-update monitor stay out of the title's count; they keep
+  // their own row in the details list. A lone watcher still names itself.
+  const titled = items.filter((item) => item.kind !== "monitor");
   const counts = new Map<BackgroundWorkKind, number>();
-  for (const item of items) counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+  for (const item of titled.length > 0 ? titled : items) {
+    counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+  }
   const groups = Array.from(counts, ([kind, count]) => {
     const { singular, plural } = BACKGROUND_WORK_KINDS[kind];
     return `${count} ${count === 1 ? singular : plural}`;

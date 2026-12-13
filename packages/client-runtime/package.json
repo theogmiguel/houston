@@ -371,6 +371,10 @@
       "types": "./src/state/threadExecution.ts",
       "default": "./src/state/threadExecution.ts"
     },
+    "./state/thread-waiting": {
+      "types": "./src/state/threadWaiting.ts",
+      "default": "./src/state/threadWaiting.ts"
+    },
     "./state/pending-user-input": {
       "types": "./src/state/pendingUserInput.ts",
       "default": "./src/state/pendingUserInput.ts"

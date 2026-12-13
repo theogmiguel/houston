@@ -43,6 +43,7 @@ import type {
   ProviderTurnId,
   RunAttemptId,
 } from "@houston-app/contracts";
+import { MessageDeliveryQueueHoldReason } from "@houston-app/contracts/houston/messageDelivery";
 import {
   idleCompactionOf,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
@@ -1073,6 +1074,7 @@ type ShellThreadRow = {
   readonly pending_request_payload_json: string | null;
   readonly pending_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
+  readonly pending_start_hold_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
@@ -1607,6 +1609,18 @@ const linkCardStillAsks = (
   latestUserAuthoredMessageAt === null ||
   !DateTime.isGreaterThan(latestUserAuthoredMessageAt, item.startedAt ?? item.updatedAt);
 
+type StartHoldRun = Pick<OrchestrationV2Run, "status" | "ordinal" | "queueHeldReason">;
+
+/** The hold on the first queued run, which is what the next start waits on. */
+function firstStartHold(runs: ReadonlyArray<StartHoldRun>): MessageDeliveryQueueHoldReason | null {
+  let first: StartHoldRun | null = null;
+  for (const run of runs) {
+    if (run.status !== "queued" || run.queueHeldReason == null) continue;
+    if (first === null || run.ordinal < first.ordinal) first = run;
+  }
+  return first?.queueHeldReason ?? null;
+}
+
 export function threadShellFromProjection(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadShell {
@@ -1674,6 +1688,7 @@ export function threadShellFromProjection(
     runs,
     pullRequests: projection.thread.pullRequests,
   });
+  const pendingStartHold = firstStartHold(runs);
   return {
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
@@ -1740,6 +1755,7 @@ export function threadShellFromProjection(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
+    pendingStartHold,
     providerInstanceHistory: providerInstanceHistoryForShell({
       threadId: projection.thread.id,
       providerThreads: projection.providerThreads,
@@ -1849,6 +1865,7 @@ type ShellThreadState = {
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
+  readonly pendingStartHold: OrchestrationV2ThreadShell["pendingStartHold"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
   readonly itemCount: number;
@@ -1857,6 +1874,17 @@ type ShellThreadState = {
   readonly runOrdinalById: ReadonlyMap<RunId, number>;
   readonly itemCountByRunId: ReadonlyMap<RunId, number>;
 };
+
+const decodeStartHoldJson = Schema.decodeUnknownOption(MessageDeliveryQueueHoldReason);
+
+function decodeStartHold(json: string | null): MessageDeliveryQueueHoldReason | null {
+  if (json === null) return null;
+  try {
+    return Option.getOrNull(decodeStartHoldJson(JSON.parse(json)));
+  } catch {
+    return null;
+  }
+}
 
 function shellStatusFromStoredRunStatus(status: string | null): OrchestrationV2ShellThreadStatus {
   switch (status) {
@@ -2014,6 +2042,7 @@ function shellFromState(input: {
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
+    pendingStartHold: input.state.pendingStartHold,
     providerInstanceHistory: input.state.providerInstanceHistory,
     goal: input.state.goal,
     itemCount: input.state.itemCount,
@@ -6808,6 +6837,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ORDER BY link.updated_at DESC, link.turn_item_id DESC
                 LIMIT 1
               ) AS pending_link_request_payload_json,
+              (
+                SELECT json_extract(held.payload_json, '$.queueHeldReason')
+                FROM orchestration_v2_projection_runs held
+                WHERE held.thread_id = t.thread_id
+                  AND held.status = 'queued'
+                  AND json_type(held.payload_json, '$.queueHeldReason') = 'object'
+                ORDER BY held.ordinal ASC
+                LIMIT 1
+              ) AS pending_start_hold_json,
               ${latestUserMessageAtSql()} AS latest_user_message_at,
               ${latestUserMessageAtSql(true)} AS latest_user_authored_message_at,
               EXISTS (
@@ -7412,6 +7450,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           latestUserAuthoredMessageAt,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
+          pendingStartHold: decodeStartHold(row.pending_start_hold_json),
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
             providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],

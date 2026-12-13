@@ -24,6 +24,35 @@ The same marks appear in the sidebar and the command palette: a turning ring for
 running, a check for ready, a question mark for a question, a cross for failed, a clock
 for back.
 
+### Why a thread waits
+
+A waiting thread shows one line with its most pressing reason, in the pane's tab bar and on
+its sidebar row. When several apply, the first of these wins:
+
+- **Question for you** — the agent asked a question; it clears when you answer or dismiss
+  it. The line shows how long it has waited.
+- **Approval for you** — the agent needs an approval; it clears when you approve or decline.
+- **Stopping** — a Stop is in progress; it clears when the run ends.
+- **Held · <provider> limit resets <time>** — an automatic resume is armed for the
+  reported reset; it clears when the continuation starts.
+- **Limited · resets <time>** or **Limited · reset not reported** — the last run stopped
+  on a usage limit and nothing resumes it automatically; it clears when you resume or
+  send a message, or when the limit clears.
+- **Waiting on N subagents** — children are still working. Opening the line lists every
+  waiting child with its state and elapsed time, and each row opens that child's thread.
+  It clears when they finish or ask you something.
+- **Waiting on another thread** — the run is blocked on work in another thread; it
+  clears when that work lets it continue.
+- **Queued · memory**, **Queued · compacting**, **Queued · workspace**, **Queued · after
+  stop**, **Held · provider turned off**, **Queued · limit resets <time>** or **Queued** —
+  a message you sent waits for the named hold; it clears when the hold releases or you
+  start it with Send now.
+- **Background work** — background tasks are still pending, or a command or monitor the agent
+  is waiting on; the line names them and stops when they end. A command or monitor the agent
+  merely started, such as a dev server or a watcher, is not a wait.
+
+Times follow **Settings ▸ General ▸ Display ▸ Timestamp format**.
+
 When a provider reports that it is retrying a request, the thread shows a **Provider retry**
 row. A turn that stays in retries for 10 minutes without recovering is stopped and fails with
 the retry's error. A wait the provider asks for before its next attempt, or a usage-limit

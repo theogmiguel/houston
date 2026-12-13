@@ -17,7 +17,9 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  lazy,
   memo,
+  Suspense,
   useContext,
   useRef,
   useState,
@@ -119,6 +121,14 @@ import { ThreadBulkMenuContext } from "./useBulkThreadMenu";
 import { useProjectFilterLookup } from "./ProjectFilterPicker";
 import { useRowFileDrop } from "./useRowFileDrop";
 import { useT } from "~/i18n/useT";
+import { threadWaitReason } from "@houston-app/client-runtime/state/thread-waiting";
+
+// The waiting line, its popover and its shell readers load after the row first needs them.
+const ThreadWaitingLine = lazy(() =>
+  import("../chat/ThreadWaitingLine").then((module) => ({
+    default: module.ThreadWaitingLine,
+  })),
+);
 
 export function HighlightedText({ text, query }: { text: string; query: string }) {
   const needle = query.trim();
@@ -480,6 +490,8 @@ function ThreadCardRow({
   const timeAtEnd = !SIDEBAR_ROW_VISIBLE_LINES.some((name) =>
     layout[name].some((token) => token.id === "time"),
   );
+  // One derivation per row: the line below renders it instead of reading the shell again.
+  const waitingReason = threadWaitReason(thread);
 
   // Status (or age) and hover actions share one cell, which travels with the time item.
   const timeCell = (atEnd: boolean) => (
@@ -949,6 +961,16 @@ function ThreadCardRow({
               </div>
             );
           })}
+          {waitingReason === null ? null : (
+            <Suspense fallback={null}>
+              <ThreadWaitingLine
+                thread={thread}
+                reason={waitingReason}
+                variant="sidebar"
+                className="h-4 ps-1"
+              />
+            </Suspense>
+          )}
         </div>{" "}
         {selected ? (
           <span className={SIDEBAR_SR_ONLY_CLS} aria-live="polite">
