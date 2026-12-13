@@ -1005,11 +1005,9 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const records = yield* orchestrator.getThreadRecords(input.threadId, ["runs"]);
     const active = latestActiveRun(records);
-    // A turn that ended without its result still owes it: the agent may have ended it to wait
-    // for something, and answer from the turn that woke it. Only the newest started run asked for
-    // one can owe it, and only while the agent's conversation still reaches it. A re-prompt or a
-    // continuation works toward the run that holds the result, so it is that run that is checked
-    // and written.
+    // A completed turn can still owe its result (the agent may answer from the turn that woke
+    // it), but only the newest started run asked for one, and only while the conversation reaches
+    // it. A re-prompt or continuation works toward the owner run, which is checked and written.
     const asked = records.runs
       .filter(
         (candidate) =>
