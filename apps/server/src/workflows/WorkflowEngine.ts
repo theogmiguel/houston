@@ -377,6 +377,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The run of ${name} under this key was skipped and has since been deleted, so it is not started again. Give the start a key of its own.`,
         });
       }
+      // A revoked or removed file's workflow stays only so its unfinished runs can end.
+      if (definition.draining === true) {
+        return yield* new WorkflowInputError({
+          problem: `Workflow ${name}@${definition.version} starts no new runs: its file was revoked or removed while runs of it had not ended, so it stays only for them to finish. Approve the file again to start runs.`,
+        });
+      }
       const payloadCodec = Schema.toCodecJson(definition.payload);
       const encode = Schema.encodeUnknownEffect(payloadCodec);
       const encoded = yield* encode(input).pipe(

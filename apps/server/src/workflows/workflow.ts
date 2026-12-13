@@ -894,6 +894,12 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   /** How long a paused run rests before it is resumed by itself, per pause in a row. */
   readonly resumeAfter: ReadonlyArray<Duration.Input>;
   readonly triggers: ReadonlyArray<ScheduleTrigger | WebhookTrigger | OpenedTrigger>;
+  /**
+   * Set by the runtime, never by a file: the file was revoked or removed while runs of this
+   * workflow had not ended. It then has no triggers and starts no run, and stays only so those
+   * runs can finish.
+   */
+  readonly draining?: boolean;
   /** The kinds of question it asks, each with the label a list shows, in the order to show them. */
   readonly asks: AskKinds;
   /** How many of its runs may go on at once; undefined for no limit. */

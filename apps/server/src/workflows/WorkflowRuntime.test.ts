@@ -878,6 +878,68 @@ it.effect("revoking takes the approval away, and so does deleting the file", () 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a revoked workflow with unfinished runs starts nothing new, by trigger or by hand", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    yield* fileSystem.writeFileString(
+      at("ticker.ts"),
+      'Houston.workflow("ticker", { version: 1, payload: Houston.Tick, returns: Schema.String, triggers: [Houston.every("1 minute")] }, () => Effect.map(Houston.wait("go", { returns: Schema.String }), (said) => Option.getOrElse(said, () => "nobody")));\n',
+    );
+    yield* approvedRuns(
+      runtime,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const unfinished = Effect.map(workflows.unfinished, (runs) => runs.length);
+        yield* confirm(
+          definitions,
+          "ticker.ts",
+          (yield* definitions.approvalDetail("ticker.ts")).approval.hash,
+        );
+        // The schedule starts runs that wait: the test is about a workflow that has some unfinished.
+        yield* Effect.sleep("3 minutes");
+        const before = yield* unfinished;
+        assert.isAbove(before, 0);
+
+        const revoked = yield* definitions.revoke("ticker.ts");
+        assert.isTrue(revoked.changed);
+        assert.include(
+          revoked.problems.map((problem) => problem.message).join("\n"),
+          "It starts no new runs",
+        );
+        const refused = yield* Effect.flip(
+          workflows.start("ticker", { scheduledAt: "now" }, { idempotencyKey: "by-hand" }),
+        );
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(
+          refused.message,
+          "Workflow ticker@1 starts no new runs: its file was revoked or removed",
+        );
+        // Ten more minutes of its schedule start nothing, and the runs it had are still there.
+        const kept = yield* unfinished;
+        yield* Effect.sleep("10 minutes");
+        assert.equal(yield* unfinished, kept);
+
+        // Approved again, it runs by trigger and by hand.
+        yield* confirm(
+          definitions,
+          "ticker.ts",
+          (yield* definitions.approvalDetail("ticker.ts")).approval.hash,
+        );
+        yield* workflows.start("ticker", { scheduledAt: "now" }, { idempotencyKey: "after" });
+        yield* Effect.sleep("3 minutes");
+        assert.isAbove(yield* unfinished, kept);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect(
   "the files a workflow imports are approved with it, and none may be outside the folder",
   () =>

@@ -413,7 +413,7 @@ const definitionProblems = (
       })),
     ...[...waiting].map(([tag, runs]) => ({
       problem: {
-        message: `${tag} is no longer defined, and ${runs} of its runs ${runs === 1 ? "has" : "have"} not ended. Keep that version until they end, or cancel them first.`,
+        message: `${tag} is no longer defined, and ${runs} of its runs ${runs === 1 ? "has" : "have"} not ended. It starts no new runs, and keeps that version only until they end; cancel them to drop it sooner.`,
       },
       files: [...before]
         .filter(([, definitions]) =>
@@ -713,6 +713,23 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         }
       }
     }
+    // A file taken away (revoked, deleted) while its runs go on keeps its workflows only for those
+    // runs: they start nothing new, by trigger or by hand, from the moment this engine is up.
+    let newlyDraining = false;
+    for (const name of held.keys()) {
+      const kept = next.get(name);
+      if (pending.get(name) !== null || kept === undefined) continue;
+      if (kept.every((definition) => definition.draining === true)) continue;
+      next.set(
+        name,
+        kept.map((definition) =>
+          definition.draining === true
+            ? definition
+            : { ...definition, triggers: [], draining: true },
+        ),
+      );
+      newlyDraining = true;
+    }
     if (held.size > 0) {
       yield* Effect.logWarning("Some workflow definition changes were not taken", {
         problems: [...held.values()].flat(),
@@ -725,7 +742,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }
     const taking = [...pending.keys()].filter((name) => !held.has(name));
     // An engine that did not start is tried again, as the runs it tripped on may have ended.
-    if (taking.length === 0 && !unstarted) {
+    if (taking.length === 0 && !unstarted && !newlyDraining) {
       between = standing;
       yield* report;
       return true;
