@@ -712,6 +712,81 @@ it.effect("stamps a Go limit with its exhausted Go window and holds the same res
   ),
 );
 
+it.effect("chooses the Go reset by the same rule the usage reading records", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const rollingReset = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+      const weeklyReset = DateTime.formatIso(DateTime.add(now, { days: 2 }));
+      // Two exhausted windows: the latest future reset is the one both rules take.
+      const windows = [
+        {
+          id: "go_rolling",
+          kind: "session" as const,
+          label: "Go · Session",
+          windowDurationMins: 300,
+          usedPercent: 100,
+          resetsAt: rollingReset,
+        },
+        {
+          id: "go_weekly",
+          kind: "weekly" as const,
+          label: "Go · Weekly",
+          windowDurationMins: 10_080,
+          usedPercent: 100,
+          resetsAt: weeklyReset,
+        },
+      ];
+      const instance = yield* makeUsageLimitInstance(
+        Effect.void,
+        Effect.succeed(goReading(windows)),
+        openCodeDriver,
+      );
+      const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+      });
+      const recorded: Array<string | null> = [];
+      const registry = Layer.mock(LimitWindowRegistry.LimitWindowRegistry)({
+        recordReported: (reading) =>
+          Effect.sync(() => {
+            recorded.push(reading.resetAt);
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        yield* eventSink.write({ events: [threadEvent] });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+        });
+        const go = yield* normalizeLimitFailure({
+          providerSessionId,
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+          nativeTurnId: "go",
+          code: GO_LIMIT,
+        });
+        assert.equal(go?.resetAt, weeklyReset);
+        yield* recordReportedWindows({
+          registry: yield* LimitWindowRegistry.LimitWindowRegistry,
+          providers: [
+            {
+              instanceId: instance.instanceId,
+              models: [],
+              usageLimits: { checkedAt: DateTime.formatIso(now), windows },
+            },
+          ] as never,
+          now,
+        });
+        assert.deepEqual(recorded, [go?.resetAt]);
+      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
+    }),
+  ),
+);
+
 it.effect("refreshes once for a Go limit with no exhausted window and keeps a null reset", () =>
   Effect.scoped(
     Effect.gen(function* () {
