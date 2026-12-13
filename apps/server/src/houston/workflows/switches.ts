@@ -73,6 +73,10 @@ export const guardWebhooks = (
       const allowed = yield* on;
       return allowed ? yield* service.deliver(delivery) : Option.none();
     }),
+    verifyHook: (hookId, token) =>
+      Effect.flatMap(on, (allowed) =>
+        allowed ? service.verifyHook(hookId, token) : Effect.succeed(false),
+      ),
     // The URLs are not offered either: they would lead nowhere.
     hooks: Effect.flatMap(on, (allowed) => (allowed ? service.hooks : Effect.succeed([]))),
   };

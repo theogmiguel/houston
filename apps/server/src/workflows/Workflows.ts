@@ -182,6 +182,11 @@ export class Workflows extends Context.Service<
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;
     /**
+     * Whether `token` opens the hook `hookId`, answered in the same time for a hook that does not
+     * exist, so a sender learns nothing before it is trusted enough to be read.
+     */
+    readonly verifyHook: (hookId: string, token: string) => Effect.Effect<boolean>;
+    /**
      * Start the run a request to a hook asks for. Nothing, for a hook or token that is not known.
      * `deliveryId` names the delivery when its carrier vouches for one, so its retry is one run.
      * A hook starts a bounded number of new runs a minute and is busy past that.
@@ -244,6 +249,9 @@ export const disabled = Workflows.of({
   questions: Effect.succeed([]),
   unfinished: Effect.succeed([]),
   hooks: Effect.succeed([]),
+  verifyHook: Effect.fn("Workflows.verifyHook")(function* () {
+    return yield* Effect.succeed(false);
+  }),
   deliver: Effect.fn("Workflows.deliver")(function* () {
     return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
   }),

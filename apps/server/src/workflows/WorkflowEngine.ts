@@ -119,7 +119,7 @@ const DELIVERY_HEADERS = [
   "webhook-id",
   "idempotency-key",
 ];
-// The relay's limit for one hook, kept here too: a hook's URL can be called without the relay.
+// How many runs one hook starts in a minute: a sender that loops cannot fill the run list.
 const HOOK_RUNS_PER_MINUTE = 60;
 const CANCEL_WAITS = Duration.seconds(30);
 const decodeTurnWatch = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnWatch));
@@ -715,16 +715,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }),
   )).flat();
   const hookStarts = new Map<string, ReadonlyArray<number>>();
+  // What an unknown hook id is compared against, so it takes the same steps as a known one.
+  const decoyToken = yield* random.uuidV4();
+  const verifyHook: Workflows["Service"]["verifyHook"] = Effect.fn("Workflows.verifyHook")(
+    function* (hookId, token) {
+      const hook = hooks.find((candidate) => candidate.hookId === hookId);
+      // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
+      const equal = yield* constantTimeEquals(token, hook?.token ?? decoyToken).pipe(
+        Effect.provideService(Digest.Digest, digest),
+        Effect.orElseSucceed(() => false),
+      );
+      return hook !== undefined && equal;
+    },
+  );
   const deliver: Workflows["Service"]["deliver"] = Effect.fn("Workflows.deliver")(
     function* (delivery) {
       const hook = hooks.find((candidate) => candidate.hookId === delivery.hookId);
-      // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
       const known =
-        hook !== undefined &&
-        (yield* constantTimeEquals(delivery.token, hook.token).pipe(
-          Effect.provideService(Digest.Digest, digest),
-          Effect.orElseSucceed(() => false),
-        ));
+        hook !== undefined && (yield* verifyHook(delivery.hookId, delivery.token));
       if (!known) return Option.none();
       const authored = yield* Effect.try({
         try: () => hook.trigger.key?.(delivery.request),
@@ -1525,6 +1533,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           .map((row) => ({ workflow: row.workflow, version: Number(row.version) })),
       ],
     ),
+    verifyHook,
     deliver,
     signal,
     answer,
