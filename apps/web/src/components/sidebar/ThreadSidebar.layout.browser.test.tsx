@@ -1057,7 +1057,13 @@ describe("ThreadSidebar move to workspace", () => {
     await userEvent.click(
       row.querySelector<HTMLElement>('button[aria-label^="Thread actions for"]')!,
     );
-    await userEvent.hover(page.getByRole("menuitem", { name: "Move to workspace" }).element());
+    await userEvent.hover(page.getByRole("menuitem", { name: "Organise" }).element());
+    // The menu opens submenus on mouseenter; sending it directly avoids a hover that the
+    // already-open workspace list could cover.
+    page
+      .getByRole("menuitem", { name: "Move to workspace" })
+      .element()
+      .dispatchEvent(new MouseEvent("mouseenter"));
     await expect.element(page.getByRole("menuitem", { name: /New workspace/ })).toBeVisible();
   }
 

@@ -5,6 +5,7 @@ import {
   countLayoutTabs,
   findLayoutTab,
   isLayoutGhostTab,
+  layoutColumnAfterCompanions,
   type LayoutState,
   type LayoutTab,
 } from "./layoutModel";
@@ -154,7 +155,14 @@ export function runLayoutTabMenuAction(
       store.moveTab(tabId, {
         kind: "column",
         workspaceId: location.workspace.id,
-        index: location.workspace.columns.indexOf(location.column) + 1,
+        // A chat lands after its neighbour's side panes, not between the two.
+        index:
+          location.tab.content.kind === "chat"
+            ? layoutColumnAfterCompanions(
+                location.workspace,
+                location.workspace.columns.indexOf(location.column),
+              )
+            : location.workspace.columns.indexOf(location.column) + 1,
       });
       return;
     case "layout:new-workspace":

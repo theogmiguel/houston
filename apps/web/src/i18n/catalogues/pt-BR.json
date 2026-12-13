@@ -1398,5 +1398,7 @@
   "One or two letters or digits.": "Uma ou duas letras ou dígitos.",
   "A monogram is one or two letters or digits; “{text}” is not.": "Um monograma tem uma ou duas letras ou dígitos; “{text}” não tem.",
   "Paste text that starts with an emoji; “{text}” does not.": "Cole um texto que comece com um emoji; “{text}” não começa.",
-  "Could not open the workspace icon picker": "Não foi possível abrir o seletor de ícone do workspace"
+  "Could not open the workspace icon picker": "Não foi possível abrir o seletor de ícone do workspace",
+  "Hand off": "Passar adiante",
+  "Fork thread": "Bifurcar thread"
 }
