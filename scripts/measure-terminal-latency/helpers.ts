@@ -1,9 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Plain Node script helpers.
 /**
- * Pure helpers behind `scripts/measure-terminal-latency.ts`: canvas cell diffs, FIFO echo
- * accounting, the per-program line reset, the load-source bound and segment merging.
- * The harness imports them at run time and `scripts/measure-terminal-latency.test.mjs`
- * covers them in CI's script-tests step; no timing assertion lives here.
+ * Pure helpers behind `scripts/measure-terminal-latency.ts`, covered by
+ * `scripts/measure-terminal-latency.test.mjs` in CI's script-tests step: shell commands,
+ * refusals, line resets, load bounds, flag parsing and segment merging. No timing
+ * assertion lives here.
  */
 
 import { summarize } from "../../apps/server/scripts/db-load/stats.ts";
@@ -16,90 +16,28 @@ export const MAX_LOAD_SPLITS = MAX_TERMINALS_PER_GROUP - 1;
 export const DEFAULT_LOAD_SPLITS = MAX_LOAD_SPLITS;
 export const LOAD_INTERVAL_MS = 10;
 
-// Two-cell canvas diff
+// The command typed into a drawer terminal
 
-export interface WatchedCell {
-  readonly x: number;
-  readonly y: number;
-}
-
-/** Whether two reads of the same canvas rectangle differ in any channel. */
-export function cellChanged(before: Uint8ClampedArray, after: Uint8ClampedArray): boolean {
-  if (before.length !== after.length) return true;
-  for (let index = 0; index < before.length; index += 1) {
-    if (before[index] !== after[index]) return true;
-  }
-  return false;
-}
-
-/** Per watched cell, whether it changed between the two reads. */
-export function changedWatchedCells(
-  before: ReadonlyArray<Uint8ClampedArray>,
-  after: ReadonlyArray<Uint8ClampedArray>,
-): ReadonlyArray<boolean> {
-  return before.map((pixels, index) =>
-    cellChanged(pixels, after[index] ?? new Uint8ClampedArray(0)),
-  );
+/** One word for the drawer's shell: PowerShell needs its own quoting, not POSIX'. */
+export function shellQuote(platform: string, value: string): string {
+  if (platform === "win32") return `"${value.replaceAll('"', '""')}"`;
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**
- * Paint is the first frame where the pre-keystroke cursor cell and the cell to its right
- * both changed: the echoed glyph replaced the cursor and the cursor moved onto the next
- * cell. One changed cell alone is not paint - a blinking or hidden cursor toggles only
- * the cursor cell, with no echo at all.
+ * The line typed into a drawer terminal. The drawer's default shell on Windows is
+ * `pwsh.exe`, and PowerShell parses a leading quoted string as an expression - the next
+ * quoted word is then a parse error - so a Windows command starts with the call operator.
  */
-export function bothWatchedCellsChanged(
-  before: ReadonlyArray<Uint8ClampedArray>,
-  after: ReadonlyArray<Uint8ClampedArray>,
-): boolean {
-  if (before.length < 2 || after.length < 2) return false;
-  return changedWatchedCells(before, after).every(Boolean);
-}
-
-// FIFO echo accounting
-
-export interface PendingEcho {
-  readonly seq: number;
-  readonly text: string;
-}
-
-export interface EchoAccounting {
-  readonly completed: ReadonlyArray<number>;
-  readonly pending: ReadonlyArray<PendingEcho>;
-}
-
-/**
- * Consumes an echoed output chunk against the keystrokes still awaiting their echo, in
- * the order they were written. A multi-character chunk can complete several keystrokes;
- * a chunk longer than every pending write keeps the unmatched tail rather than dropping
- * it silently.
- */
-export function consumeEcho(pending: ReadonlyArray<PendingEcho>, chunk: string): EchoAccounting {
-  const completed: number[] = [];
-  const queue = pending.map((entry) => ({ ...entry }));
-  let offset = 0;
-  while (offset < chunk.length) {
-    const head = queue[0];
-    if (head === undefined) break;
-    const take = Math.min(head.text.length, chunk.length - offset);
-    const expected = head.text.slice(0, take);
-    const received = chunk.slice(offset, offset + take);
-    if (expected !== received) {
-      // A mismatch means the echo stream no longer lines up with the write stream: give
-      // up on this chunk so the caller can report an accounting failure instead of
-      // attributing later bytes to the wrong keystroke.
-      return { completed, pending: queue };
-    }
-    offset += take;
-    const rest = head.text.slice(take);
-    if (rest.length === 0) {
-      completed.push(head.seq);
-      queue.shift();
-    } else {
-      queue[0] = { seq: head.seq, text: rest };
-    }
-  }
-  return { completed, pending: queue };
+export function shellCommand(input: {
+  readonly platform: string;
+  readonly executable: string;
+  readonly args: ReadonlyArray<string>;
+}): string {
+  const words = [input.executable, ...input.args]
+    .map((value) => shellQuote(input.platform, value))
+    .join(" ");
+  return input.platform === "win32" ? `& ${words}` : words;
 }
 
 // Per-program line reset
@@ -257,6 +195,8 @@ export interface ProbeStamp {
   readonly stage: ProbeStage;
   readonly seq: number;
   readonly epochMs: number;
+  /** Renderer stamps only: the surface that produced it, so load splits cannot land on measured keys. */
+  readonly surfaceId?: number;
 }
 
 export interface PaintStamp {
@@ -291,10 +231,10 @@ export interface Pairing {
 }
 
 /**
- * Pairs server stamps (which cannot know a keystroke's sequence number) with the
- * keystroke whose keydown precedes them, in FIFO order. A stamp before every unpaired
- * key, beyond the window, or with no key left is returned unpaired so the report can name
- * it rather than attribute it to the wrong keystroke.
+ * Pairs server stamps with the keystroke whose keydown precedes them, FIFO, once per
+ * stage: a key's write-accepted and output-chunk stamps are two events, both its own.
+ * A stamp before every key, beyond the window, or with no key left is returned unpaired
+ * so the report names it rather than attributing it to the wrong keystroke.
  */
 export function pairServerStamps(
   stamps: ReadonlyArray<ProbeStamp>,
@@ -303,11 +243,11 @@ export function pairServerStamps(
 ): Pairing {
   const paired: ProbeStamp[] = [];
   const unpaired: ProbeStamp[] = [];
-  const used = new Set<number>();
+  const used = new Set<string>();
   for (const stamp of stamps) {
     const key = keys.find(
       (candidate) =>
-        !used.has(candidate.seq) &&
+        !used.has(`${candidate.seq}\u0000${stamp.stage}`) &&
         candidate.epochMs <= stamp.epochMs &&
         stamp.epochMs - candidate.epochMs <= windowMs,
     );
@@ -315,7 +255,7 @@ export function pairServerStamps(
       unpaired.push(stamp);
       continue;
     }
-    used.add(key.seq);
+    used.add(`${key.seq}\u0000${stamp.stage}`);
     paired.push({ ...stamp, seq: key.seq });
   }
   return { paired, unpaired };
@@ -389,14 +329,76 @@ export function mergeSegmentStamps(
   return { rows, incomplete, outOfOrder };
 }
 
-/** Mean interval between consecutive rAF timestamps; undefined below two frames. */
-export function meanFrameInterval(frames: ReadonlyArray<number>): number | undefined {
-  if (frames.length < 2) return undefined;
-  const intervals = frames.slice(1).map((stamp, index) => stamp - frames[index]!);
-  return meanOf(intervals);
+export interface SegmentSummary {
+  readonly completeRows: number;
+  readonly keydownToWriteAccepted: LatencySummary;
+  readonly writeAcceptedToOutput: LatencySummary;
+  readonly outputToCoreWrite: LatencySummary;
+  readonly coreWriteToPaint: LatencySummary;
+}
+
+/**
+ * Percentiles per segment column over the complete rows only: a keystroke missing a stamp
+ * is excluded from segment percentiles, never from the door 2 total (S2.3).
+ */
+export function summarizeSegments(merge: SegmentMerge): SegmentSummary {
+  const complete = merge.rows.filter(
+    (row) =>
+      row.keydownToWriteAcceptedMs !== null &&
+      row.writeAcceptedToOutputMs !== null &&
+      row.outputToCoreWriteMs !== null &&
+      row.coreWriteToPaintMs !== null,
+  );
+  const column = (pick: (row: SegmentRow) => number | null): LatencySummary =>
+    summarizeLatency(
+      complete.map(pick).filter((value): value is number => value !== null),
+      0,
+    );
+  return {
+    completeRows: complete.length,
+    keydownToWriteAccepted: column((row) => row.keydownToWriteAcceptedMs),
+    writeAcceptedToOutput: column((row) => row.writeAcceptedToOutputMs),
+    outputToCoreWrite: column((row) => row.outputToCoreWriteMs),
+    coreWriteToPaint: column((row) => row.coreWriteToPaintMs),
+  };
 }
 
 // Refusals (the harness starts nothing when one of these returns a message)
+
+/**
+ * A desktop window needs a display on Linux; Windows has one without these variables.
+ * Any other platform is refused by name - the harness is supported on Linux and Windows.
+ */
+export function displayRefusal(input: {
+  readonly platform: string;
+  readonly display?: string | undefined;
+  readonly waylandDisplay?: string | undefined;
+}): string | undefined {
+  if (input.platform === "win32") return undefined;
+  if (input.platform !== "linux") {
+    return `the desktop run is supported on Linux and Windows only, got ${input.platform}`;
+  }
+  if (input.display || input.waylandDisplay) return undefined;
+  return (
+    "no DISPLAY or WAYLAND_DISPLAY to open the desktop window on (linux); " +
+    "run this on a machine with a display, or use the S3 dispatch workflow"
+  );
+}
+
+export type FlagValue =
+  | { readonly ok: true; readonly value: string | undefined }
+  | { readonly ok: false; readonly message: string };
+
+/** A flag's value, refusing a flag that is last or followed by another flag by name. */
+export function flagValue(args: ReadonlyArray<string>, name: string): FlagValue {
+  const index = args.indexOf(`--${name}`);
+  if (index === -1) return { ok: true, value: undefined };
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith("--")) {
+    return { ok: false, message: `--${name} expects a value, got "${value ?? ""}"` };
+  }
+  return { ok: true, value };
+}
 
 /** Whether `child` is `parent` or below it, after resolving both. */
 export function pathInside(parent: string, child: string): boolean {

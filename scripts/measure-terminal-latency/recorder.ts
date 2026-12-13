@@ -1,29 +1,43 @@
 /**
  * Page-side sources injected by the harness over CDP. They are plain strings so the
- * renderer never imports harness code, and so the recorder can be installed after load
- * while the probe hook is installed before it.
+ * renderer never imports harness code. The sink is evaluated into the already-loaded
+ * page before the drawer creates a surface, the probe hook (only with `--segments`) with
+ * it, and the recorder after the page has loaded - a reload would drop all three.
  */
 
-/** Always installed before load: the sink the Ghostty surface registers into. */
+/** Always installed before the drawer opens: the sink the Ghostty surface registers into. */
 export function surfaceSinkSource(): string {
   return `globalThis.__houstonTerminalLatencySurfaceSink = [];`;
 }
 
-/** Installed before load only with --segments: the optional probe hook. */
+/** Installed before the drawer opens only with --segments: the optional probe hook. */
 export function probeHookSource(): string {
   return `(() => {
   globalThis.__houstonTerminalLatencyStamps = [];
-  globalThis.__houstonTerminalLatencyProbe = (stage, seq, epochMs) => {
-    globalThis.__houstonTerminalLatencyStamps.push({ source: "renderer", stage, seq, epochMs });
+  globalThis.__houstonTerminalLatencyProbe = (stage, seq, epochMs, surfaceId) => {
+    globalThis.__houstonTerminalLatencyStamps.push({ source: "renderer", stage, seq, epochMs, surfaceId });
   };
 })();`;
 }
 
 /**
- * Installed after load: `arm(index, seq)` baselines the cursor cell and its right
- * neighbour, one rAF callback per frame reads only those two rectangles until both
- * changed (paint is that frame's timestamp), and `take(seq)` returns the record - so
- * polling never pollutes the stamp.
+ * The two-cell pixel diff exactly as the recorder runs it. `recorderSource` embeds this
+ * string and the unit test evaluates it, so the test covers the injected code rather than
+ * a second copy of it.
+ */
+export const pixelDiffSource = `const same = (left, right) => {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) if (left[index] !== right[index]) return false;
+  return true;
+};
+const bothChanged = (before, after) =>
+  before.length >= 2 && after.length >= 2 && !same(before[0], after[0]) && !same(before[1], after[1]);`;
+
+/**
+ * Installed after load: `arm` baselines the cursor cell and its right neighbour, each
+ * frame reads only those rectangles until both changed (paint is that frame's stamp).
+ * The read runs in a message task posted from the rAF callback: the surface registers
+ * its own callback later, so a read inside ours would see the previous frame.
  */
 export function recorderSource(): string {
   return `(() => {
@@ -33,6 +47,7 @@ export function recorderSource(): string {
   let running = false;
   let lastFrame = null;
   let nullRun = null;
+  let pendingFrame = null;
 
   const surfaces = () => globalThis.__houstonTerminalLatencySurfaceSink || [];
 
@@ -56,19 +71,14 @@ export function recorderSource(): string {
     return [read(cursor.x), read(cursor.x + 1)];
   };
 
-  const same = (left, right) => {
-    if (left.length !== right.length) return false;
-    for (let index = 0; index < left.length; index += 1) if (left[index] !== right[index]) return false;
-    return true;
-  };
+${pixelDiffSource}
 
-  const bothChanged = (before, after) =>
-    before.length >= 2 && after.length >= 2 && !same(before[0], after[0]) && !same(before[1], after[1]);
-
-  const tick = (timestamp) => {
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => {
+    const timestamp = pendingFrame;
+    pendingFrame = null;
+    if (timestamp === null) return;
     const started = performance.now();
-    if (lastFrame !== null) frameIntervals.push(timestamp - lastFrame);
-    lastFrame = timestamp;
     for (const arm of arms.values()) {
       if (arm.paint !== null) continue;
       const surface = surfaces()[arm.index];
@@ -89,12 +99,18 @@ export function recorderSource(): string {
         });
       }
     }
-    if (arms.size > 0 || nullRun !== null) {
-      requestAnimationFrame(tick);
-    } else {
+    if (arms.size > 0 || nullRun !== null) requestAnimationFrame(tick);
+    else {
       running = false;
       lastFrame = null;
     }
+  };
+
+  const tick = (timestamp) => {
+    if (lastFrame !== null) frameIntervals.push(timestamp - lastFrame);
+    lastFrame = timestamp;
+    pendingFrame = timestamp;
+    channel.port2.postMessage(0);
   };
 
   const start = () => {
@@ -148,7 +164,7 @@ export function recorderSource(): string {
     cancel(seq) {
       arms.delete(seq);
     },
-    steady(index) {
+    steady(index, windowMs) {
       return new Promise((resolve) => {
         const surface = surfaces()[index];
         if (!surface) {
@@ -157,11 +173,22 @@ export function recorderSource(): string {
         }
         const cursor = surface.cursor();
         const first = readPair(surface, cursor);
-        requestAnimationFrame(() => {
-          const second = readPair(surface, cursor);
-          // Steady means the cursor cell did not change between two frames with no keystroke.
-          resolve(same(first[0], second[0]));
-        });
+        const started = performance.now();
+        const check = () => {
+          const current = readPair(surface, cursor);
+          // Steady means the cursor cell never changed over a window longer than a blink
+          // period: one frame apart would pass for a blinking cursor almost every time.
+          if (!same(first[0], current[0])) {
+            resolve(false);
+            return;
+          }
+          if (performance.now() - started >= (windowMs || 1200)) {
+            resolve(true);
+            return;
+          }
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
       });
     },
     nullRun(frames) {

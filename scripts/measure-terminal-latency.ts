@@ -17,6 +17,9 @@ import {
   LOAD_INTERVAL_MS,
   MAX_LOAD_SPLITS,
   MAX_TERMINALS_PER_GROUP,
+  displayRefusal,
+  flagValue,
+  keyringRefusal,
   lineResetFor,
   loadProgramInvocation,
   meanOf,
@@ -27,12 +30,15 @@ import {
   pathInside,
   resetProgramForDefaultShell,
   rootRefusal,
+  shellCommand,
   summarizeLatency,
+  summarizeSegments,
   type KeyStamp,
   type LatencySummary,
   type PaintStamp,
   type ProbeStamp,
   type SegmentMerge,
+  type SegmentSummary,
 } from "./measure-terminal-latency/helpers.ts";
 import {
   probeHookSource,
@@ -54,6 +60,8 @@ interface PageSurface {
   readonly originY: number;
   readonly visible: boolean;
   readonly cursor: () => { readonly x: number; readonly y: number; readonly visible: boolean };
+  /** Assigned by the renderer's surface registration; renderer stamps carry it. */
+  readonly latencySurfaceId?: number;
 }
 
 interface RecorderResult {
@@ -105,15 +113,17 @@ const platform = process.platform;
 const isWindows = platform === "win32";
 
 const args = process.argv.slice(2);
-const flagValue = (name: string): string | undefined => {
-  const index = args.indexOf(`--${name}`);
-  return index === -1 ? undefined : args[index + 1];
-};
 const has = (name: string): boolean => args.includes(`--${name}`);
 
 function refuse(message: string): never {
   console.error(`measure-terminal-latency: ${message}`);
   process.exit(1);
+}
+
+function flag(name: string): string | undefined {
+  const parsed = flagValue(args, name);
+  if (!parsed.ok) refuse(parsed.message);
+  return parsed.value;
 }
 
 function unwrap<T>(
@@ -132,8 +142,9 @@ if (has("help")) {
       "  --load-threads N  visible drawer splits running the Node load program (default 3, maximum 3)",
       "  --keys K          measured keystrokes after 10 warm-up (default 100)",
       "  --segments        split the total into keydown->write, write->echo, echo->core write, core write->paint",
-      "  --out DIR         write the JSON report under DIR (default: inside the run root)",
+      "  --out DIR         write the JSON report under DIR (default: a temporary directory outside the run root)",
       "  --shell default   add a labelled scenario measured at the platform shell prompt",
+      "                    (the shell needs a free pane, so at most 2 load splits)",
       "",
       "The desktop app must be built (pnpm build:desktop) and the Electron runtime installed.",
       "On Linux this runs only under scripts/with-test-keyring.sh (private bus and throwaway",
@@ -150,7 +161,7 @@ if (has("help")) {
 
 function numericFlag(name: string, fallback: number): number {
   if (!has(name)) return fallback;
-  const raw = flagValue(name);
+  const raw = flag(name);
   const value = raw === undefined ? Number.NaN : Number(raw);
   if (raw === undefined || !Number.isInteger(value) || value < 1) {
     refuse(`--${name} expects a positive whole number, got "${raw ?? ""}"`);
@@ -160,10 +171,31 @@ function numericFlag(name: string, fallback: number): number {
 
 const measuredKeys = numericFlag("keys", 100);
 const segmentsRequested = has("segments");
-const outFlag = flagValue("out");
+const outFlag = flag("out");
 
-const loadThreads = unwrap(parseLoadThreads(flagValue("load-threads")));
-const shellFlag = unwrap(parseShellFlag(flagValue("shell")));
+const loadThreads = unwrap(parseLoadThreads(flag("load-threads")));
+const shellFlag = unwrap(parseShellFlag(flag("shell")));
+
+// The platform default shell, named the way the reset-key resolver understands it.
+const defaultShellName = isWindows ? "pwsh" : (process.env.SHELL ?? "bash");
+const shellProgram =
+  shellFlag === "default" ? resetProgramForDefaultShell(defaultShellName) : undefined;
+if (shellFlag === "default") {
+  // Both refusals happen here, before the root exists: a run that would fail them must
+  // not first spend the idle and loaded scenarios and then discard their data.
+  if (shellProgram === undefined) {
+    refuse(
+      `--shell default is not supported for the platform default shell "${defaultShellName}": ` +
+        `it is neither bash nor PowerShell/PSReadLine, so no line-reset key is defined`,
+    );
+  }
+  if (loadThreads + 2 > MAX_TERMINALS_PER_GROUP) {
+    refuse(
+      `--shell default needs one free pane for its shell: ${MAX_TERMINALS_PER_GROUP} per group ` +
+        `including the measured one, so at most ${MAX_TERMINALS_PER_GROUP - 2} load splits`,
+    );
+  }
+}
 
 // Preflight: named refusals, nothing started.
 
@@ -192,21 +224,15 @@ try {
 const display = process.env.HOUSTON_TEST_KEYRING_DISPLAY || process.env.DISPLAY;
 const waylandDisplay =
   process.env.HOUSTON_TEST_KEYRING_WAYLAND_DISPLAY || process.env.WAYLAND_DISPLAY;
-if (!display && !waylandDisplay) {
-  refuse(
-    `no DISPLAY or WAYLAND_DISPLAY to open the desktop window on (${platform}); ` +
-      `run this on a machine with a display, or use the S3 dispatch workflow`,
-  );
-}
+const displayProblem = displayRefusal({ platform, display, waylandDisplay });
+if (displayProblem !== undefined) refuse(displayProblem);
 
-if (platform === "linux") {
-  if (process.env.HOUSTON_TEST_KEYRING !== "1" || !process.env.DBUS_SESSION_BUS_ADDRESS) {
-    refuse(
-      "the Linux desktop run needs a throwaway keyring and bus: run it under " +
-        "scripts/with-test-keyring.sh (the host keyring is never touched)",
-    );
-  }
-}
+const keyringProblem = keyringRefusal({
+  platform,
+  testKeyring: process.env.HOUSTON_TEST_KEYRING === "1",
+  busAddress: Boolean(process.env.DBUS_SESSION_BUS_ADDRESS),
+});
+if (keyringProblem !== undefined) refuse(keyringProblem);
 
 // The harness resolves its own Node binary for the echo and the load program, so the two
 // platforms differ only in Houston's path and the PTY (ConPTY on Windows).
@@ -405,12 +431,60 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 
 // Machine and build identity.
 
-function readCommit(): string {
-  const result = NodeChildProcess.spawnSync("git", ["rev-parse", "HEAD"], {
+interface BundleIdentity {
+  readonly name: string;
+  readonly path: string;
+  readonly modifiedAt: string | undefined;
+  /** The bundle predates HEAD's commit: it may not contain HEAD's code at all. */
+  readonly olderThanHead: boolean;
+}
+
+interface BuildIdentity {
+  readonly commit: string;
+  /** `git describe --always --dirty`: the commit plus `-dirty` for an uncommitted tree. */
+  readonly describe: string;
+  readonly dirty: boolean;
+  readonly bundles: ReadonlyArray<BundleIdentity>;
+}
+
+function gitOutput(arguments_: ReadonlyArray<string>): string | undefined {
+  const result = NodeChildProcess.spawnSync("git", arguments_, {
     cwd: repoRoot,
     encoding: "utf8",
   });
-  return result.status === 0 ? result.stdout.trim() : "unknown";
+  return result.status === 0 ? result.stdout.trim() : undefined;
+}
+
+/**
+ * What was launched, not just what is checked out: the commit, whether the tree had
+ * uncommitted changes, and each bundle's mtime against HEAD's commit time. A report that
+ * names only HEAD would misidentify a run of an uncommitted harness or a stale build.
+ */
+function buildIdentity(): BuildIdentity {
+  const commit = gitOutput(["rev-parse", "HEAD"]) ?? "unknown";
+  const describe = gitOutput(["describe", "--always", "--dirty"]) ?? commit;
+  const dirty = (gitOutput(["status", "--porcelain"]) ?? "").length > 0;
+  const committedAt = Number(gitOutput(["log", "-1", "--format=%ct"]) ?? "0") * 1000;
+  const bundles = [
+    { name: "desktop", path: desktopEntry },
+    { name: "server", path: serverEntry },
+  ].map((bundle): BundleIdentity => {
+    let modifiedAt: string | undefined;
+    let modifiedMs = 0;
+    try {
+      modifiedMs = NodeFS.statSync(bundle.path).mtimeMs;
+      modifiedAt = new Date(modifiedMs).toISOString();
+    } catch {
+      modifiedAt = undefined;
+    }
+    return {
+      name: bundle.name,
+      path: bundle.path,
+      modifiedAt,
+      olderThanHead: committedAt > 0 && modifiedMs > 0 && modifiedMs < committedAt,
+    };
+  });
+  return { commit, describe, dirty, bundles };
 }
 
 function readVersion(): string {
@@ -451,7 +525,6 @@ function machineIdentity(): Record<string, unknown> {
     cpuModel: cpu[0]?.model ?? "unknown",
     logicalCores: cpu.length,
     ramBytes: NodeOS.totalmem(),
-    load: sampleLoad(),
     nodeVersion: process.version,
   };
 }
@@ -550,11 +623,6 @@ async function createSplits(count: number): Promise<void> {
   }
 }
 
-function quoteForShell(value: string): string {
-  if (isWindows) return `"${value.replaceAll('"', '""')}"`;
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 async function runInSurface(index: number, command: string): Promise<void> {
   await focusSurface(index);
   await page.keyboard.type(command, { delay: 0 });
@@ -645,8 +713,10 @@ interface ScenarioResult {
   readonly program: string;
   readonly summary: LatencySummary;
   readonly segments?: SegmentMerge;
+  readonly segmentSummary?: SegmentSummary;
   readonly segmentIncomplete?: number;
   readonly unpairedServerStamps?: number;
+  readonly unalignedKeys?: number;
   readonly geometry: { cols: number; rows: number };
 }
 
@@ -748,22 +818,35 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
 
   const summary = summarizeLatency(samples, misses);
   let segments: SegmentMerge | undefined;
+  let segmentSummary: SegmentSummary | undefined;
   let segmentIncomplete: number | undefined;
   let unpairedServerStamps: number | undefined;
+  let unalignedKeys: number | undefined;
   if (segmentsRequested) {
     const rendererStamps = (
       (await page.evaluate(() => globalThis.__houstonTerminalLatencyStamps ?? [])) as ProbeStamp[]
     ).slice(firstStamp);
+    // Renderer stamps name their surface: the load splits write and render too, with
+    // their own sequence numbers, so only the measured surface's stamps may be mapped.
+    const measuredSurfaceId = (await page.evaluate((target: number) => {
+      return globalThis.__houstonTerminalLatencySurfaceSink?.[target]?.latencySurfaceId;
+    }, options.measuredIndex)) as number | undefined;
+    const fromMeasuredSurface = (stamp: ProbeStamp): boolean =>
+      measuredSurfaceId === undefined || stamp.surfaceId === measuredSurfaceId;
     const scenarioKeys = sentKeys.slice(firstKey);
     const measuredSeqs = new Set(scenarioKeys.filter((key) => key.measured).map((key) => key.seq));
     // The surface numbers its own keydowns in order; align them with the keys sent.
-    const keydownStamps = rendererStamps.filter((stamp) => stamp.stage === "keydown-encode");
+    const keydownStamps = rendererStamps.filter(
+      (stamp) => stamp.stage === "keydown-encode" && fromMeasuredSurface(stamp),
+    );
+    unalignedKeys = scenarioKeys.length - keydownStamps.length;
     const surfaceToHarness = new Map<number, number>();
     scenarioKeys.forEach((key, index) => {
       const stamp = keydownStamps[index];
       if (stamp !== undefined) surfaceToHarness.set(stamp.seq, key.seq);
     });
     const mapped = rendererStamps
+      .filter(fromMeasuredSurface)
       .map((stamp) => ({ ...stamp, seq: surfaceToHarness.get(stamp.seq) ?? -1 }))
       .filter((stamp) => measuredSeqs.has(stamp.seq));
     const serverStamps = readServerStamps().slice(firstServerStamp);
@@ -774,6 +857,7 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
       paints,
     );
     segmentIncomplete = segments.incomplete;
+    segmentSummary = summarizeSegments(segments);
   }
 
   return {
@@ -781,8 +865,10 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
     program: options.programLabel,
     summary,
     ...(segments ? { segments } : {}),
+    ...(segmentSummary ? { segmentSummary } : {}),
     ...(segmentIncomplete === undefined ? {} : { segmentIncomplete }),
     ...(unpairedServerStamps === undefined ? {} : { unpairedServerStamps }),
+    ...(unalignedKeys === undefined || unalignedKeys === 0 ? {} : { unalignedKeys }),
     ...(nullRun ? { nullRunMs: nullRun.readMs } : {}),
     geometry: await readSurfaceGeometry(options.measuredIndex),
   };
@@ -793,15 +879,15 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
 const { _electron } = desktopRequire("playwright-core") as typeof import("playwright-core");
 
 function reportPath(): string {
+  // Without --out the report must survive cleanup(): the run root is deleted, so it goes
+  // to a temporary directory outside it, and the path is printed.
   return outFlag === undefined
-    ? NodePath.join(root, "report.json")
+    ? NodePath.join(NodeOS.tmpdir(), `houston-terminal-latency-report-${process.pid}`)
     : NodePath.join(NodePath.resolve(outFlag), "terminal-latency.json");
 }
 
-function printTable(scenarios: ScenarioResult[], settings: Record<string, unknown>): void {
-  console.log(
-    `\nterminal latency (${platform}, ${String(settings.commit)}, ${measuredKeys} keys)\n`,
-  );
+function printTable(scenarios: ScenarioResult[], buildLabel: string): void {
+  console.log(`\nterminal latency (${platform}, ${buildLabel}, ${measuredKeys} keys)\n`);
   console.log(
     "scenario".padEnd(16) +
       "program".padEnd(12) +
@@ -819,19 +905,20 @@ function printTable(scenarios: ScenarioResult[], settings: Record<string, unknow
         String(scenario.summary.p50).padStart(10) +
         String(scenario.summary.p95).padStart(10),
     );
-    if (scenario.segments !== undefined) {
-      for (const row of scenario.segments.rows.slice(0, 5)) {
-        console.log(
-          `  seq ${row.seq}: keydown->write ${row.keydownToWriteAcceptedMs ?? "?"} ms, ` +
-            `write->echo ${row.writeAcceptedToOutputMs ?? "?"} ms, ` +
-            `echo->core ${row.outputToCoreWriteMs ?? "?"} ms, ` +
-            `core->paint ${row.coreWriteToPaintMs ?? "?"} ms`,
-        );
-      }
+    if (scenario.segmentSummary !== undefined) {
+      const summary = scenario.segmentSummary;
+      const line = (label: string, value: LatencySummary) =>
+        `  ${label.padEnd(22)} n ${String(value.n).padStart(3)}  p50 ${String(value.p50).padStart(6)} ms  p95 ${String(value.p95).padStart(6)} ms`;
+      console.log(line("keydown->write", summary.keydownToWriteAccepted));
+      console.log(line("write->echo", summary.writeAcceptedToOutput));
+      console.log(line("echo->core", summary.outputToCoreWrite));
+      console.log(line("core->paint", summary.coreWriteToPaint));
       console.log(
-        `  incomplete segments: ${scenario.segmentIncomplete ?? 0}; ` +
+        `  complete segment rows: ${summary.completeRows}; ` +
+          `incomplete: ${scenario.segmentIncomplete ?? 0}; ` +
           `unpaired server stamps: ${scenario.unpairedServerStamps ?? 0}; ` +
-          `out of order: ${scenario.segments.outOfOrder.length}`,
+          `unaligned keys: ${scenario.unalignedKeys ?? 0}; ` +
+          `out of order: ${scenario.segments?.outOfOrder.length ?? 0}`,
       );
     }
   }
@@ -897,6 +984,25 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
 `,
   );
 
+  // Recorded before the run starts: the harness's own Electron and load programs raise the
+  // load while it runs, so a sample taken at the end would describe the harness, not the host.
+  const loadAtStart = sampleLoad();
+  const build = buildIdentity();
+  if (build.dirty) {
+    console.warn(
+      `measure-terminal-latency: the checkout is dirty (${build.describe}); ` +
+        `the report records HEAD plus a dirty flag, not the exact harness that ran`,
+    );
+  }
+  for (const bundle of build.bundles) {
+    if (bundle.olderThanHead) {
+      console.warn(
+        `measure-terminal-latency: ${bundle.name} bundle ${bundle.path} is older than HEAD's ` +
+          `commit; rebuild before trusting the numbers`,
+      );
+    }
+  }
+
   const launched = await _electron.launch({
     executablePath: electronPath,
     args: ["-r", loaderShimPath, "--password-store=gnome-libsecret", desktopEntry],
@@ -925,6 +1031,24 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
     throw new Error(
       "the desktop app did not open its main window (only the connecting splash appeared)",
     );
+  }
+  if (platform === "linux") {
+    // If a Playwright upgrade stops using appendSwitch, the loader shim stops filtering,
+    // Chromium falls back to its plaintext backend, and the run times out at the composer.
+    // Name the cause here instead.
+    const backend = (await (
+      launched as unknown as {
+        evaluate(
+          fn: (electron: { safeStorage: { getSelectedStorageBackend(): string } }) => string,
+        ): Promise<string>;
+      }
+    ).evaluate(({ safeStorage }) => safeStorage.getSelectedStorageBackend())) as string;
+    if (backend !== "gnome_libsecret") {
+      throw new Error(
+        `the Linux run expects Chromium's gnome_libsecret storage backend, got "${backend}": ` +
+          `the Playwright Electron loader must not replace --password-store=gnome-libsecret`,
+      );
+    }
   }
   const cdp = await page.context().newCDPSession(page);
   // The drawer terminal inherits the window size; a maximized window keeps the measured
@@ -962,6 +1086,12 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
   const reducedMotion = (await page.evaluate(
     "window.matchMedia('(prefers-reduced-motion: reduce)').matches",
   )) as boolean;
+  if (!reducedMotion) {
+    throw new Error(
+      "prefers-reduced-motion could not be emulated (matchMedia reports false): " +
+        "a blinking cursor would corrupt the two-cell paint diff",
+    );
+  }
 
   await page.evaluate(recorderSource());
   await openDrawer();
@@ -975,7 +1105,10 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
   )) as { width: number; height: number };
 
   // The measured terminal runs the fixed echo program.
-  await runInSurface(measuredIndex, `${quoteForShell(nodePath)} ${quoteForShell(echoPath)}`);
+  await runInSurface(
+    measuredIndex,
+    shellCommand({ platform, executable: nodePath, args: [echoPath] }),
+  );
   await wait(500);
   const steady = (await page.evaluate(
     (target: number) => globalThis.__houstonTerminalLatencyRecorder?.steady(target),
@@ -1010,10 +1143,11 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
       intervalMs: LOAD_INTERVAL_MS,
       summaryPath,
     });
-    const command = [
-      quoteForShell(invocation.executable),
-      ...invocation.args.map(quoteForShell),
-    ].join(" ");
+    const command = shellCommand({
+      platform,
+      executable: invocation.executable,
+      args: invocation.args,
+    });
     await runInSurface(split, command);
   }
   await wait(1_000);
@@ -1055,23 +1189,9 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
     .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
 
   let shellScenario: ScenarioResult | undefined;
-  if (shellFlag === "default") {
-    const shellName = platform === "win32" ? "pwsh" : (process.env.SHELL ?? "bash");
-    const program = resetProgramForDefaultShell(shellName);
-    if (program === undefined) {
-      throw new Error(
-        `--shell default is not supported for the platform default shell "${shellName}": ` +
-          `it is neither bash nor PowerShell/PSReadLine, so no line-reset key is defined`,
-      );
-    }
+  if (shellFlag === "default" && shellProgram !== undefined) {
     // A fresh shell surface: reusing the measured one leaves the echo program's state
     // (interrupted command, partial line) between the prompt read and the first reset.
-    if (loadThreads + 2 > MAX_TERMINALS_PER_GROUP) {
-      throw new Error(
-        `--shell default needs one free pane for its shell: ${MAX_TERMINALS_PER_GROUP} per group ` +
-          `including the measured one, so at most ${MAX_TERMINALS_PER_GROUP - 2} load splits`,
-      );
-    }
     const before = await surfaceCount();
     const splitButton = page.locator('button[aria-label^="Split Terminal Horizontally"]').first();
     if ((await splitButton.count()) === 0) {
@@ -1086,9 +1206,9 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
     const prompt = await readCursor(shellIndex);
     shellScenario = await measureScenario({
       name: "shell-default",
-      programLabel: shellName,
+      programLabel: defaultShellName,
       measuredIndex: shellIndex,
-      resetProgram: program,
+      resetProgram: shellProgram,
       promptColumn: prompt.x,
       keys: measuredKeys,
     });
@@ -1099,9 +1219,9 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
     globalThis.__houstonTerminalLatencyRecorder?.stats(),
   )) as RecorderStats | undefined;
   const settings = {
-    commit: readCommit(),
+    build,
     version: readVersion(),
-    machine: machineIdentity(),
+    machine: { ...machineIdentity(), load: loadAtStart, loadAfterRun: sampleLoad() },
     keys: measuredKeys,
     warmupKeys: WARMUP_KEYS,
     loadThreads: loadThreads,
@@ -1139,7 +1259,7 @@ require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
   const file = reportPath();
   NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
   NodeFS.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
-  printTable(scenarios, settings);
+  printTable(scenarios, build.describe);
   console.log(`\nwrote ${file}`);
 }
 

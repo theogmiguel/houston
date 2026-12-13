@@ -20,17 +20,29 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
-      - name: Install the display, keyring and Secret Service packages
+      - name: Ensure the Electron runtime
+        run: pnpm --filter @houston-app/desktop ensure:electron
+      - name: Install the display, keyring, Secret Service and Electron packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xvfb gnome-keyring dbus libsecret-1-0
+            xvfb gnome-keyring dbus libsecret-1-0 \
+            libgl1 libegl1 libgbm1 libnss3 libxss1 libdrm2 libxkbcommon0 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 \
+            libcairo2 libfribidi0 libnotify4 libxtst6
+          # Ubuntu 24.04 renamed these with the t64 transition; the second form
+          # keeps an older runner image working.
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-0t64 libasound2t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 ||
+            sudo apt-get install -y --no-install-recommends \
+              libgtk-3-0 libasound2 libatk-bridge2.0-0 libatspi2.0-0
       - name: Build the desktop app
         run: pnpm build:desktop
       - name: Measure keystroke-to-paint
         # A bare `xvfb-run -a node ...` cannot start: the desktop run refuses by name
         # outside scripts/with-test-keyring.sh, which needs the private bus xvfb-run keeps.
-        run: xvfb-run -a scripts/with-test-keyring.sh node scripts/measure-terminal-latency.ts --segments --out artifacts
+        # The screen is pinned so the maximized window's geometry is not the runner default.
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" scripts/with-test-keyring.sh node scripts/measure-terminal-latency.ts --segments --out artifacts
       - name: Upload the Linux report
         if: always()
         uses: actions/upload-artifact@v4
@@ -45,6 +57,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
+      - name: Ensure the Electron runtime
+        run: pnpm --filter @houston-app/desktop ensure:electron
       - name: Build the desktop app
         run: pnpm build:desktop
       - name: Measure keystroke-to-paint

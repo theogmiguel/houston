@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Expected paths come from the probe's own NodePath.join.
+import * as NodePath from "node:path";
+
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { makeTerminalLatencyProbe } from "./LatencyProbe.ts";
@@ -17,7 +20,7 @@ describe("terminal latency probe", () => {
     const probe = makeTerminalLatencyProbe({
       env: { HOUSTON_TERMINAL_LATENCY_PROBE_DIR: "/probe" },
       append: (file, line) => {
-        expect(file).toBe(`/probe/server-${process.pid}.jsonl`);
+        expect(file).toBe(NodePath.join("/probe", `server-${process.pid}.jsonl`));
         lines.push(line);
       },
       now: () => (clock += 5),
@@ -49,6 +52,6 @@ describe("terminal latency probe", () => {
     const probe = makeTerminalLatencyProbe({ env, append: (file) => files.push(file) });
     env.HOUSTON_TERMINAL_LATENCY_PROBE_DIR = "/second";
     probe.writeAccepted("thread", "terminal", 1);
-    expect(files).toEqual([`/first/server-${process.pid}.jsonl`]);
+    expect(files).toEqual([NodePath.join("/first", `server-${process.pid}.jsonl`)]);
   });
 });

@@ -72,7 +72,7 @@ alongside any timed figure, and do not freeze figures taken on a loaded machine 
 | Render report          | `node scripts/render-metrics.ts`                                                                                               | React commits and component renders per scenario in `apps/web/test/*.renders.tsx`.                                                                                           |
 | Stream-event benchmark | `HOUSTON_PERF_EVENTS=2000 pnpm --filter @houston-app/cli exec vp test run src/orchestration-v2/StreamEventPerformance.test.ts` | Microseconds and transactions per `message.updated` event through the store, projection and wire encode over an in-memory SQLite database (no disk sync).                    |
 | Streaming markdown     | `pnpm bench:markdown --runs 10 --out DIR`                                                                                      | Total and last-delta milliseconds for many paragraphs, one paragraph and a long table; a failed browser start is retried once.                                               |
-| Terminal latency       | `node scripts/measure-terminal-latency.ts --out DIR`                                                                           | Keystroke-to-paint p50/p95 for the terminal drawer, idle and under load, plus the per-segment split with `--segments`.                                                       |
+| Terminal latency       | `scripts/with-test-keyring.sh node scripts/measure-terminal-latency.ts --out DIR` (Linux; plain `node` on Windows)             | Keystroke-to-paint p50/p95 for the terminal drawer, idle and under load, plus the per-segment split with `--segments`.                                                       |
 
 The launch profiler needs a built server (`pnpm build`) for its server phases. The desktop
 part also needs a built host and the Electron runtime
@@ -112,21 +112,29 @@ the tracked children, removes the temporary roots and exits 130. Reports go to s
 temporary directory, or the file or directory named with `--json`, `--out` or `--out DIR`.
 On a machine without a display, use `--server-only`.
 
-**Terminal latency.** `node scripts/measure-terminal-latency.ts` launches the built desktop
-app on a throwaway root and types a fixed script into a real drawer terminal over the server
-PTY, first idle and then with three visible drawer splits running a fixed Node load program.
-Paint is the first animation frame where both the pre-keystroke cursor cell and the cell to
-its right changed on the canvas; total is paint minus the keydown timestamp, and a keystroke
-whose echo misses within one second is counted as a miss and excluded from the percentiles.
-`prefers-reduced-motion: reduce` is emulated so the cursor is steady, and the JSON report
-carries the build identity, OS, CPU, RAM, load sample, mean frame interval, device pixel
-ratio, drawer geometry and each scenario's program, so two platforms are comparable.
-`--segments` adds keydown to write acceptance, acceptance to the first echoed chunk, echoed
-chunk to the terminal core write, and core write to paint. `--shell default` adds a labelled
-scenario at the platform shell prompt (Ctrl+U for bash, Escape for PowerShell/PSReadLine).
-At most three load splits exist: a terminal group holds four panes including the measured
-one. The manual `terminal-latency` workflow runs the harness on `windows-latest` and
-`ubuntu-latest` and uploads the reports; a Windows number is never inferred from a Linux run.
+**Terminal latency.** On Linux, `scripts/with-test-keyring.sh node scripts/measure-terminal-latency.ts
+--out DIR` (on Windows, `node scripts/measure-terminal-latency.ts --out DIR`: the temporary
+profile is the keyring wrapper's named equivalent) launches the built desktop app on a throwaway
+root and types a fixed script into a real drawer terminal over the server PTY. Three visible
+drawer splits running a fixed Node load program exist in both scenarios - idle shells before the
+idle run, the load program for the loaded one - so idle and loaded share the drawer geometry;
+`--load-threads` below 3 reduces them. Paint is the first animation frame where both the
+pre-keystroke cursor cell and the cell to its right changed on the canvas, read in a task posted
+after that frame's rendering, so the stamped frame is the one that drew the echo; total is paint
+minus the keydown timestamp, and a keystroke whose echo misses within one second is counted as a
+miss and excluded from the percentiles. `prefers-reduced-motion: reduce` is emulated so the cursor
+is steady, and the run refuses if the emulation does not take. The JSON report carries the build
+identity (HEAD, a `-dirty` describe, and each bundle's mtime), OS, CPU, RAM, the load sample taken
+before the run (plus the post-run one), mean frame interval, device pixel ratio, drawer geometry
+and each scenario's program, so two platforms are comparable. `--segments` adds keydown to write
+acceptance, acceptance to the first echoed chunk, echoed chunk to the terminal core write, and
+core write to paint, with p50/p95 per segment. `--shell default` adds a labelled scenario at the
+platform shell prompt (Ctrl+U for bash, Escape for PowerShell/PSReadLine); it needs a free pane,
+so it allows at most two load splits. At most three load splits exist: a terminal group holds four
+panes including the measured one. Without `--out` the report goes to a temporary directory outside
+the run root and its path is printed. The manual `terminal-latency` workflow runs the harness on
+`windows-latest` and `ubuntu-latest` and uploads the reports; a Windows number is never inferred
+from a Linux run.
 
 The markdown runner raises Vitest's iframe startup window to 180 s and retries a failed
 start once. `HOUSTON_PERF_EVENTS` is kept by the test-environment sanitizer in

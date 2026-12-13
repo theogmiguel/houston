@@ -640,6 +640,7 @@ export class GhosttyTerminalSurface {
   private inputLeft = -1;
   private inputTop = -1;
   private latencySeq = 0;
+  private latencySurfaceId = 0;
   private stopLatencySurface: (() => void) | null = null;
 
   private constructor(
@@ -752,7 +753,7 @@ export class GhosttyTerminalSurface {
       options,
     );
     surface.fit();
-    surface.stopLatencySurface = registerLatencySurface({
+    const latencySurface = registerLatencySurface({
       canvas,
       get cols() {
         return surface.cols;
@@ -781,6 +782,8 @@ export class GhosttyTerminalSurface {
         visible: surface.snapshot?.cursorVisible ?? false,
       }),
     });
+    surface.stopLatencySurface = latencySurface.dispose;
+    surface.latencySurfaceId = latencySurface.surfaceId;
     return surface;
   }
 
@@ -806,7 +809,7 @@ export class GhosttyTerminalSurface {
         ? undefined
         : () => this.cancelSynchronizedRenderTimer(),
     );
-    stampLatency("write", this.latencySeq);
+    stampLatency("write", this.latencySeq, this.latencySurfaceId);
     this.synchronizeMouseTrackingState();
     this.cursorOn = true;
     this.scrollbarDirty = true;
@@ -1253,11 +1256,11 @@ export class GhosttyTerminalSurface {
     const data = this.core.encodeKey(event);
     if (data.length === 0) return;
     this.latencySeq += 1;
-    stampLatency("keydown-encode", this.latencySeq);
+    stampLatency("keydown-encode", this.latencySeq, this.latencySurfaceId);
     this.encodedKeyCodes.add(event.code);
     event.preventDefault();
     event.stopPropagation();
-    stampLatency("onData", this.latencySeq);
+    stampLatency("onData", this.latencySeq, this.latencySurfaceId);
     this.options.onData(data);
   };
 
@@ -2080,7 +2083,7 @@ export class GhosttyTerminalSurface {
     }
     this.forceFullRender = false;
     this.scheduleCursorBlink();
-    stampLatency("render-frame", this.latencySeq);
+    stampLatency("render-frame", this.latencySeq, this.latencySurfaceId);
   }
 
   private scheduleCursorBlink(): void {

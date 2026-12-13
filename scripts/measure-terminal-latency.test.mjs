@@ -1,16 +1,15 @@
 #!/usr/bin/env node
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
+import * as NodeVM from "node:vm";
 
 import {
   MAX_LOAD_SPLITS,
   MAX_TERMINALS_PER_GROUP,
-  bothWatchedCellsChanged,
-  changedWatchedCells,
-  consumeEcho,
+  displayRefusal,
+  flagValue,
   lineResetFor,
   loadProgramInvocation,
-  meanFrameInterval,
   mergeSegmentStamps,
   pairServerStamps,
   parseLoadThreads,
@@ -19,63 +18,97 @@ import {
   resetProgramForDefaultShell,
   rootRefusal,
   keyringRefusal,
+  shellCommand,
   summarizeLatency,
+  summarizeSegments,
 } from "./measure-terminal-latency/helpers.ts";
+import { pixelDiffSource } from "./measure-terminal-latency/recorder.ts";
 import { summarize } from "../apps/server/scripts/db-load/stats.ts";
 
 const cell = (...values) => new Uint8ClampedArray(values);
 
-NodeTest.test("two-cell diff: only the cursor block toggling is not paint", () => {
+// The recorder's injected source, not a second copy: the test runs exactly what the page runs.
+const pixelDiff = NodeVM.runInNewContext(`${pixelDiffSource}\n({ same, bothChanged });`);
+
+NodeTest.test("recorder pixel diff: only the cursor block toggling is not paint", () => {
   // Cursor visible -> hidden in the cursor cell; the cell to its right is unchanged.
   const before = [cell(255, 255, 255, 255), cell(0, 0, 0, 255)];
   const after = [cell(0, 0, 0, 255), cell(0, 0, 0, 255)];
-  NodeAssert.deepEqual(changedWatchedCells(before, after), [true, false]);
-  NodeAssert.equal(bothWatchedCellsChanged(before, after), false);
+  NodeAssert.equal(pixelDiff.bothChanged(before, after), false);
 });
 
-NodeTest.test("two-cell diff: echoed glyph plus moved cursor is paint", () => {
+NodeTest.test("recorder pixel diff: echoed glyph plus moved cursor is paint", () => {
   const before = [cell(255, 255, 255, 255), cell(0, 0, 0, 255)];
   const after = [cell(10, 20, 30, 255), cell(255, 255, 255, 255)];
-  NodeAssert.deepEqual(changedWatchedCells(before, after), [true, true]);
-  NodeAssert.equal(bothWatchedCellsChanged(before, after), true);
+  NodeAssert.equal(pixelDiff.bothChanged(before, after), true);
 });
 
-NodeTest.test("two-cell diff: identical reads and short reads are not paint", () => {
+NodeTest.test("recorder pixel diff: identical reads and short reads are not paint", () => {
   const same = [cell(1, 2, 3, 4), cell(5, 6, 7, 8)];
   NodeAssert.equal(
-    bothWatchedCellsChanged(
+    pixelDiff.bothChanged(
       same,
       same.map((read) => new Uint8ClampedArray(read)),
     ),
     false,
   );
-  NodeAssert.equal(bothWatchedCellsChanged([cell(1)], [cell(2), cell(3)]), false);
-  NodeAssert.equal(bothWatchedCellsChanged([], []), false);
+  NodeAssert.equal(pixelDiff.bothChanged([cell(1)], [cell(2), cell(3)]), false);
+  NodeAssert.equal(pixelDiff.bothChanged([], []), false);
 });
 
-NodeTest.test("FIFO echo accounting completes keystrokes in write order", () => {
-  const pending = [
-    { seq: 1, text: "ab" },
-    { seq: 2, text: "c" },
-  ];
-  const first = consumeEcho(pending, "a");
-  NodeAssert.deepEqual(first.completed, []);
-  NodeAssert.deepEqual(first.pending, [
-    { seq: 1, text: "b" },
-    { seq: 2, text: "c" },
-  ]);
-  const second = consumeEcho(first.pending, "bc");
-  NodeAssert.deepEqual(second.completed, [1, 2]);
-  NodeAssert.deepEqual(second.pending, []);
+NodeTest.test("drawer command: PowerShell gets the call operator, POSIX does not", () => {
+  const windows = shellCommand({
+    platform: "win32",
+    executable: "C:\\Program Files\\nodejs\\node.exe",
+    args: ["C:\\Users\\me\\run\\echo-program.cjs"],
+  });
+  NodeAssert.equal(
+    windows,
+    '& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\run\\echo-program.cjs"',
+  );
+  const linux = shellCommand({
+    platform: "linux",
+    executable: "/usr/bin/node",
+    args: ["/tmp/run/echo-program.cjs"],
+  });
+  NodeAssert.equal(linux, "'/usr/bin/node' '/tmp/run/echo-program.cjs'");
+  // A quote in a path stays one word on each shell.
+  NodeAssert.equal(
+    shellCommand({ platform: "linux", executable: "/bin/node", args: ["/tmp/it's.cjs"] }),
+    "'/bin/node' '/tmp/it'\\''s.cjs'",
+  );
+  NodeAssert.equal(
+    shellCommand({ platform: "win32", executable: "C:\\node.exe", args: ['C:\\a"b.cjs'] }),
+    '& "C:\\node.exe" "C:\\a""b.cjs"',
+  );
 });
 
-NodeTest.test("FIFO echo accounting keeps a mismatched stream pending", () => {
-  const result = consumeEcho([{ seq: 7, text: "x" }], "y");
-  NodeAssert.deepEqual(result.completed, []);
-  NodeAssert.deepEqual(result.pending, [{ seq: 7, text: "x" }]);
-  const unmatchedTail = consumeEcho([{ seq: 8, text: "a" }], "ab");
-  NodeAssert.deepEqual(unmatchedTail.completed, [8]);
-  NodeAssert.deepEqual(unmatchedTail.pending, []);
+NodeTest.test(
+  "display refusal: Linux needs a display, Windows does not, others refuse by name",
+  () => {
+    NodeAssert.match(displayRefusal({ platform: "linux" }), /no DISPLAY or WAYLAND_DISPLAY/u);
+    NodeAssert.equal(
+      displayRefusal({ platform: "linux", display: ":0", waylandDisplay: undefined }),
+      undefined,
+    );
+    NodeAssert.equal(
+      displayRefusal({ platform: "linux", display: undefined, waylandDisplay: "wayland-0" }),
+      undefined,
+    );
+    NodeAssert.equal(displayRefusal({ platform: "win32" }), undefined);
+    NodeAssert.match(displayRefusal({ platform: "darwin", display: ":0" }), /darwin/u);
+  },
+);
+
+NodeTest.test("flag values: a flag last or followed by another flag refuses by name", () => {
+  NodeAssert.deepEqual(flagValue(["--keys", "100"], "keys"), { ok: true, value: "100" });
+  NodeAssert.deepEqual(flagValue([], "keys"), { ok: true, value: undefined });
+  const missing = flagValue(["--keys"], "keys");
+  NodeAssert.equal(missing.ok, false);
+  NodeAssert.match(missing.message, /--keys expects a value/u);
+  const followed = flagValue(["--shell", "--segments"], "shell");
+  NodeAssert.equal(followed.ok, false);
+  NodeAssert.match(followed.message, /--shell expects a value/u);
 });
 
 NodeTest.test(
@@ -162,12 +195,6 @@ NodeTest.test("summary reuses apps/server/scripts/db-load/stats.ts percentiles",
   NodeAssert.equal(actual.p95, Math.round(expected.p95 * 100) / 100);
 });
 
-NodeTest.test("mean frame interval from rAF timestamps", () => {
-  NodeAssert.equal(meanFrameInterval([]), undefined);
-  NodeAssert.equal(meanFrameInterval([10]), undefined);
-  NodeAssert.equal(meanFrameInterval([0, 16, 33, 51]), 17);
-});
-
 const stamp = (source, stage, seq, epochMs) => ({ source, stage, seq, epochMs });
 
 NodeTest.test("segment merge: a complete keystroke yields the four segments", () => {
@@ -191,6 +218,12 @@ NodeTest.test("segment merge: a complete keystroke yields the four segments", ()
       coreWriteToPaintMs: 8,
     },
   ]);
+  const summary = summarizeSegments(merged);
+  NodeAssert.equal(summary.completeRows, 1);
+  NodeAssert.equal(summary.keydownToWriteAccepted.p50, 4);
+  NodeAssert.equal(summary.writeAcceptedToOutput.p50, 6);
+  NodeAssert.equal(summary.outputToCoreWrite.p50, 3);
+  NodeAssert.equal(summary.coreWriteToPaint.p50, 8);
 });
 
 NodeTest.test("segment merge: missing stamps are counted, never dropped or misattributed", () => {
@@ -207,6 +240,10 @@ NodeTest.test("segment merge: missing stamps are counted, never dropped or misat
   NodeAssert.equal(merged.rows[0].keydownToWriteAcceptedMs, 5);
   NodeAssert.equal(merged.rows[0].writeAcceptedToOutputMs, null);
   NodeAssert.equal(merged.rows[0].coreWriteToPaintMs, null);
+  // S2.3: an incomplete keystroke is excluded from segment percentiles.
+  const summary = summarizeSegments(merged);
+  NodeAssert.equal(summary.completeRows, 0);
+  NodeAssert.equal(summary.keydownToWriteAccepted.n, 0);
 });
 
 NodeTest.test("segment merge: out-of-order stamps are named", () => {
@@ -252,6 +289,33 @@ NodeTest.test("server stamps pair with the keydown that precedes them, FIFO", ()
   const beyond = pairServerStamps([stamp("server", "output-chunk", 0, 1500)], keys, 1000);
   NodeAssert.equal(beyond.paired.length, 0);
   NodeAssert.equal(beyond.unpaired.length, 1);
+});
+
+NodeTest.test("server stamps pair once per stage, so two keys keep both stages", () => {
+  const keys = [
+    { seq: 1, epochMs: 100 },
+    { seq: 2, epochMs: 200 },
+  ];
+  // Two sequential keys: each produces a write-accepted and an output-chunk stamp.
+  const pairing = pairServerStamps(
+    [
+      stamp("server", "write-accepted", 0, 105),
+      stamp("server", "output-chunk", 0, 110),
+      stamp("server", "write-accepted", 0, 210),
+      stamp("server", "output-chunk", 0, 220),
+    ],
+    keys,
+  );
+  NodeAssert.deepEqual(
+    pairing.paired.map((entry) => [entry.stage, entry.seq]),
+    [
+      ["write-accepted", 1],
+      ["output-chunk", 1],
+      ["write-accepted", 2],
+      ["output-chunk", 2],
+    ],
+  );
+  NodeAssert.equal(pairing.unpaired.length, 0);
 });
 
 NodeTest.test("root refusal names an installed-channel path", () => {
