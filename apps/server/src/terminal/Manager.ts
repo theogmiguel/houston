@@ -79,6 +79,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import { terminalOutputStream } from "./OutputProtocol.ts";
+import { makeTerminalLatencyProbe } from "./LatencyProbe.ts";
 import * as PtyAdapter from "@houston-app/shared/PtyAdapter";
 
 const PATH_SEPARATOR = /[\\/]/;
@@ -1539,6 +1540,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const agentScope = yield* AgentScope;
   // Inherit the full environment minus createTerminalSpawnEnv's blocklist; allowlists silently drop user tooling variables.
   const baseEnv = options.env ?? process.env;
+  // Inert unless the harness names a probe directory; reads it once here.
+  const latencyProbe = makeTerminalLatencyProbe({ env: baseEnv });
   const shellResolver = options.shellResolver ?? (() => defaultShellResolver(platform, baseEnv));
   const readConfiguredShell = options.readConfiguredShell ?? (() => Effect.succeed(""));
   const processRunner = yield* ProcessRunner.ProcessRunner;
@@ -2300,6 +2303,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           yield* queuePersist(action.threadId, action.terminalId, action.history);
         }
 
+        latencyProbe.outputChunk(action.threadId, action.terminalId, action.data.length);
         yield* publishEvent({
           type: "output",
           threadId: action.threadId,
@@ -3383,6 +3387,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           cause,
         }),
     });
+    latencyProbe.writeAccepted(input.threadId, terminalId, input.data.length);
   });
 
   const resizeLocked = Effect.fn("terminal.resize")(function* (

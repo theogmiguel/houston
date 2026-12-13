@@ -21,6 +21,7 @@ import { isMonospaceFamily } from "../../appearanceFonts";
 import { observeResize } from "../../lib/observeResize";
 import { isLayoutResizing, onLayoutResizeEnd } from "../../motion/layoutResize";
 import { prefersReducedMotion, subscribeReducedMotion } from "../../motion/registry";
+import { registerLatencySurface, stampLatency } from "./latencyProbe";
 
 const QUOTE_TERMINAL_FONT_FAMILIES_PATTERN = /^(['"]).*\1$/;
 const QUOTE_TERMINAL_FONT_FAMILIES_PATTERN_2 = /^[a-zA-Z][a-zA-Z0-9-]*$/;
@@ -638,6 +639,8 @@ export class GhosttyTerminalSurface {
   private stopWatchingReducedMotion: (() => void) | null = null;
   private inputLeft = -1;
   private inputTop = -1;
+  private latencySeq = 0;
+  private stopLatencySurface: (() => void) | null = null;
 
   private constructor(
     mount: HTMLElement,
@@ -749,6 +752,35 @@ export class GhosttyTerminalSurface {
       options,
     );
     surface.fit();
+    surface.stopLatencySurface = registerLatencySurface({
+      canvas,
+      get cols() {
+        return surface.cols;
+      },
+      get rows() {
+        return surface.rows;
+      },
+      get cellWidth() {
+        return surface.metrics.width;
+      },
+      get cellHeight() {
+        return surface.metrics.height;
+      },
+      get padding() {
+        return CONTENT_PADDING;
+      },
+      get originY() {
+        return surface.originY;
+      },
+      get visible() {
+        return surface.visible;
+      },
+      cursor: () => ({
+        x: surface.snapshot?.cursorX ?? 0,
+        y: surface.snapshot?.cursorY ?? 0,
+        visible: surface.snapshot?.cursorVisible ?? false,
+      }),
+    });
     return surface;
   }
 
@@ -774,6 +806,7 @@ export class GhosttyTerminalSurface {
         ? undefined
         : () => this.cancelSynchronizedRenderTimer(),
     );
+    stampLatency("write", this.latencySeq);
     this.synchronizeMouseTrackingState();
     this.cursorOn = true;
     this.scrollbarDirty = true;
@@ -1080,6 +1113,8 @@ export class GhosttyTerminalSurface {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopLatencySurface?.();
+    this.stopLatencySurface = null;
     this.stopObservingResize();
     this.stopWatchingLayoutResize();
     document.fonts.removeEventListener("loadingdone", this.onFontsLoaded);
@@ -1217,9 +1252,12 @@ export class GhosttyTerminalSurface {
     this.clearPrimedCopy();
     const data = this.core.encodeKey(event);
     if (data.length === 0) return;
+    this.latencySeq += 1;
+    stampLatency("keydown-encode", this.latencySeq);
     this.encodedKeyCodes.add(event.code);
     event.preventDefault();
     event.stopPropagation();
+    stampLatency("onData", this.latencySeq);
     this.options.onData(data);
   };
 
@@ -2042,6 +2080,7 @@ export class GhosttyTerminalSurface {
     }
     this.forceFullRender = false;
     this.scheduleCursorBlink();
+    stampLatency("render-frame", this.latencySeq);
   }
 
   private scheduleCursorBlink(): void {

@@ -1,0 +1,60 @@
+name: Terminal latency
+
+# Manual only: keystroke-to-paint on both supported platforms, against the same commit.
+# Nothing is gated on the values - shared runners cannot support a timing verdict
+# (AD-E13-960-1) - and a report is reproduction evidence, never a recorded baseline.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terminal-latency-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  measure-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - name: Install the display, keyring and Secret Service packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb gnome-keyring dbus libsecret-1-0
+      - name: Build the desktop app
+        run: pnpm build:desktop
+      - name: Measure keystroke-to-paint
+        # A bare `xvfb-run -a node ...` cannot start: the desktop run refuses by name
+        # outside scripts/with-test-keyring.sh, which needs the private bus xvfb-run keeps.
+        run: xvfb-run -a scripts/with-test-keyring.sh node scripts/measure-terminal-latency.ts --segments --out artifacts
+      - name: Upload the Linux report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terminal-latency-linux
+          path: artifacts/
+          if-no-files-found: warn
+
+  measure-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - name: Build the desktop app
+        run: pnpm build:desktop
+      - name: Measure keystroke-to-paint
+        # No Secret Service on Windows: the temporary USERPROFILE/APPDATA/LOCALAPPDATA
+        # profile is the named equivalent of the Linux keyring wrapper.
+        run: node scripts/measure-terminal-latency.ts --segments --out artifacts
+      - name: Upload the Windows report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terminal-latency-windows
+          path: artifacts/
+          if-no-files-found: warn

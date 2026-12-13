@@ -62,8 +62,8 @@ Native crates (`apps/desktop/native/houston-v1-cleanup`, `native/kde-snap-shot`,
 
 ## Performance profiling
 
-Four manual harnesses measure startup, rendering and stream-event cost before and after a
-change. Numbers without a scenario and a command do not count; record the machine load
+Five manual harnesses measure startup, rendering, stream-event, terminal-input and markdown
+cost before and after a change. Numbers without a scenario and a command do not count; record the machine load
 alongside any timed figure, and do not freeze figures taken on a loaded machine as targets.
 
 | Tool                   | Command                                                                                                                        | Reports                                                                                                                                                                      |
@@ -72,6 +72,7 @@ alongside any timed figure, and do not freeze figures taken on a loaded machine 
 | Render report          | `node scripts/render-metrics.ts`                                                                                               | React commits and component renders per scenario in `apps/web/test/*.renders.tsx`.                                                                                           |
 | Stream-event benchmark | `HOUSTON_PERF_EVENTS=2000 pnpm --filter @houston-app/cli exec vp test run src/orchestration-v2/StreamEventPerformance.test.ts` | Microseconds and transactions per `message.updated` event through the store, projection and wire encode over an in-memory SQLite database (no disk sync).                    |
 | Streaming markdown     | `pnpm bench:markdown --runs 10 --out DIR`                                                                                      | Total and last-delta milliseconds for many paragraphs, one paragraph and a long table; a failed browser start is retried once.                                               |
+| Terminal latency       | `node scripts/measure-terminal-latency.ts --out DIR`                                                                           | Keystroke-to-paint p50/p95 for the terminal drawer, idle and under load, plus the per-segment split with `--segments`.                                                       |
 
 The launch profiler needs a built server (`pnpm build`) for its server phases. The desktop
 part also needs a built host and the Electron runtime
@@ -110,6 +111,22 @@ children's own PIDs, never a process found by name or pattern; on SIGINT/SIGTERM
 the tracked children, removes the temporary roots and exits 130. Reports go to stdout, a
 temporary directory, or the file or directory named with `--json`, `--out` or `--out DIR`.
 On a machine without a display, use `--server-only`.
+
+**Terminal latency.** `node scripts/measure-terminal-latency.ts` launches the built desktop
+app on a throwaway root and types a fixed script into a real drawer terminal over the server
+PTY, first idle and then with three visible drawer splits running a fixed Node load program.
+Paint is the first animation frame where both the pre-keystroke cursor cell and the cell to
+its right changed on the canvas; total is paint minus the keydown timestamp, and a keystroke
+whose echo misses within one second is counted as a miss and excluded from the percentiles.
+`prefers-reduced-motion: reduce` is emulated so the cursor is steady, and the JSON report
+carries the build identity, OS, CPU, RAM, load sample, mean frame interval, device pixel
+ratio, drawer geometry and each scenario's program, so two platforms are comparable.
+`--segments` adds keydown to write acceptance, acceptance to the first echoed chunk, echoed
+chunk to the terminal core write, and core write to paint. `--shell default` adds a labelled
+scenario at the platform shell prompt (Ctrl+U for bash, Escape for PowerShell/PSReadLine).
+At most three load splits exist: a terminal group holds four panes including the measured
+one. The manual `terminal-latency` workflow runs the harness on `windows-latest` and
+`ubuntu-latest` and uploads the reports; a Windows number is never inferred from a Linux run.
 
 The markdown runner raises Vitest's iframe startup window to 180 s and retries a failed
 start once. `HOUSTON_PERF_EVENTS` is kept by the test-environment sanitizer in
