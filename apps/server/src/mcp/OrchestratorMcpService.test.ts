@@ -9,6 +9,9 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  ORCHESTRATOR_MCP_WAITING_TASK_NEXT,
+  ORCHESTRATOR_MCP_NO_RESET_TASK_NEXT,
+  TurnItemId,
   type OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpTarget,
   type OrchestrationV2ThreadShell,
@@ -394,6 +397,124 @@ describe("OrchestratorMcpService", () => {
           const completed = yield* service.taskStatus(scope, taskId);
           assert.equal(completed.status, "completed");
           assert.equal(completed.summary, "Child task completed without an assistant result.");
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
+  );
+
+  it.effect(
+    "reports a delegated child stopped for memory pressure as failed with its message",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-pressure-parent");
+        const childThreadId = ThreadId.make("thread:mcp-pressure-child");
+        const childRunId = RunId.make("run:mcp-pressure-child");
+        const taskId = NodeId.make("node:mcp-pressure-task");
+        const pressureMessage =
+          "Stopped for machine memory pressure: memory pressure was 42% for 60 s (threshold 10%).";
+        const at = DateTime.makeUnsafe("2026-10-03T10:00:00Z");
+        const errorItem = {
+          id: "turn-item:mcp-pressure-error",
+          threadId: childThreadId,
+          runId: childRunId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "error",
+          failure: {
+            class: "provider_error",
+            message: pressureMessage,
+            code: "memory_pressure_stop",
+            retryable: false,
+          },
+        };
+        const parentProjection = {
+          thread: { id: parentThreadId },
+          runs: [],
+          contextTransfers: [],
+          subagents: [
+            {
+              id: taskId,
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId,
+              driver: "codex",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.6-terra",
+              status: "failed",
+              result: null,
+              completionDelivery: { state: "disposed" },
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childProjection = {
+          thread: { id: childThreadId },
+          runs: [
+            {
+              id: childRunId,
+              ordinal: 1,
+              status: "failed",
+              delegatedTaskId: taskId,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.6-terra",
+              },
+              startedAt: at,
+              completedAt: at,
+            },
+          ],
+          messages: [],
+          turnItems: [errorItem],
+          subagents: [],
+          providerThreads: [],
+          runtimeRequests: [],
+          nodes: [],
+          contextTransfers: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({} as never),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-pressure"),
+          requestNamespace: "provider-session:mcp-pressure",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-pressure",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.taskStatus(scope, taskId);
+          assert.equal(result.status, "failed");
+          assert.equal(result.summary, pressureMessage);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );
@@ -1016,6 +1137,290 @@ describe("OrchestratorMcpService", () => {
           );
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
+  );
+
+  // A delegated child whose latest run failed on a usage limit, with or without an arm.
+  const limitWaitScenario = (input: {
+    readonly name: string;
+    readonly armAutoResume?: boolean;
+    readonly hasReset?: boolean;
+    readonly autoResumeSetting?: boolean;
+    readonly pendingRequest?: boolean;
+    readonly stopFails?: boolean;
+  }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const resetAt =
+        input.hasReset === false ? null : DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const parentThreadId = ThreadId.make(`thread:${input.name}-parent`);
+      const childThreadId = ThreadId.make(`thread:${input.name}-child`);
+      const parentRunId = RunId.make(`run:${input.name}-parent`);
+      const childRunId = RunId.make(`run:${input.name}-child`);
+      const childRootId = NodeId.make(`node:${input.name}-root`);
+      const taskId = NodeId.make(`node:${input.name}-task`);
+      const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        runId: parentRunId,
+        origin: "app_owned",
+        providerInstanceId,
+        driver: "codex",
+        childThreadId,
+        model: "gpt-5.4",
+        status: "running",
+        result: null,
+        completionDelivery: { state: "pending" },
+      };
+      const parentProjection = {
+        thread: {
+          id: parentThreadId,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        },
+        runs: [],
+        contextTransfers: [],
+        subagents: [task],
+      } as unknown as OrchestrationV2ThreadProjection;
+      const childProjection = {
+        thread: { id: childThreadId, title: "Child" },
+        runs: [
+          {
+            id: childRunId,
+            ordinal: 1,
+            status: "failed",
+            providerInstanceId,
+            rootNodeId: childRootId,
+            startedAt: now,
+            completedAt: now,
+          },
+        ],
+        messages: [],
+        subagents: [],
+        providerThreads: [],
+        runtimeRequests:
+          input.pendingRequest === true
+            ? [
+                {
+                  id: "request:limit-wait",
+                  nodeId: childRootId,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "live" },
+                  createdAt: now,
+                },
+              ]
+            : [],
+        nodes: [{ id: childRootId, runId: childRunId }],
+        turnItems: [
+          {
+            id: TurnItemId.make(`turn-item:${input.name}-error`),
+            type: "error",
+            threadId: childThreadId,
+            runId: childRunId,
+            nodeId: childRootId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: "usage_limit",
+              message: "Plan limit reached.",
+              code: null,
+              retryable: null,
+              resetAt,
+            },
+          },
+        ],
+        contextTransfers: [],
+      } as unknown as OrchestrationV2ThreadProjection;
+      const shell = {
+        ...liveThreadShell(childThreadId, { activeRunId: null }),
+        providerInstanceId,
+        status: "failed",
+        latestRunId: childRunId,
+        latestRunCompletedAt: now,
+        lastErrorClass: "usage_limit",
+        usageLimitResetAt: resetAt,
+        limitRecovery:
+          input.armAutoResume === undefined || resetAt === null
+            ? null
+            : {
+                runId: childRunId,
+                resetAt,
+                autoResume: input.armAutoResume,
+                snooze: false,
+              },
+        pendingRuntimeRequest: input.pendingRequest === true ? { id: "request:limit-wait" } : null,
+      } as unknown as OrchestrationV2ThreadShell;
+      const layerDependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: (threadId) =>
+            Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+          getThreadShell: () => Effect.succeed(shell),
+          listAppOwnedChildThreadIds: () => Effect.succeed([]),
+          delegatedTaskResultPending: () => Effect.succeed(false),
+          stopDelegatedTasks: () => Effect.void,
+          dispatch: (command) =>
+            Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+              Effect.andThen(
+                input.stopFails === true && command.type === "thread.stop"
+                  ? Effect.fail(new Error("simulated stop failure") as never)
+                  : Effect.succeed({} as never),
+              ),
+            ),
+        }),
+        ServerSettings.layerTest(
+          input.autoResumeSetting === true ? { autoResumeLimitedThreads: true } : {},
+        ),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        }),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make(`environment:${input.name}`),
+        requestNamespace: `provider-session:${input.name}`,
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: `provider-session:${input.name}`,
+          providerInstanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      return {
+        scope,
+        taskId,
+        childThreadId,
+        childRunId,
+        resetAt,
+        dispatched,
+        layer: layerOrchestratorService.pipe(Layer.provide(layerDependencies)),
+      };
+    });
+
+  it.effect("reports a delegated child waiting out a usage limit as waiting, request pending", () =>
+    Effect.gen(function* () {
+      const scenario = yield* limitWaitScenario({
+        name: "mcp-limit-waiting",
+        armAutoResume: true,
+        pendingRequest: true,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.taskStatus(scenario.scope, scenario.taskId);
+        assert.equal(result.status, "waiting");
+        assert.equal(result.workState, "working");
+        assert.equal(result.usageLimitResetAt, scenario.resetAt);
+        assert.isNull(result.latestTerminalStatus);
+        assert.equal(result.next, ORCHESTRATOR_MCP_WAITING_TASK_NEXT);
+      }).pipe(Effect.provide(scenario.layer));
+    }),
+  );
+
+  it.effect.each([
+    { name: "the owner opted the arm out", armAutoResume: false, autoResumeSetting: true },
+    {
+      name: "the setting is off and there is no arm",
+      armAutoResume: undefined,
+      autoResumeSetting: false,
+    },
+  ] as const)("reports a limited child as failed when $name", (input) =>
+    Effect.gen(function* () {
+      const scenario = yield* limitWaitScenario({
+        name: `mcp-limit-failed-${input.armAutoResume === false ? "arm-off" : "setting-off"}`,
+        ...(input.armAutoResume === undefined ? {} : { armAutoResume: input.armAutoResume }),
+        autoResumeSetting: input.autoResumeSetting,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.taskStatus(scenario.scope, scenario.taskId);
+        assert.equal(result.status, "failed");
+        assert.isNull(result.usageLimitResetAt);
+        assert.isUndefined(result.next);
+      }).pipe(Effect.provide(scenario.layer));
+    }),
+  );
+
+  it.effect("says a limited child with no reported reset will not resume", () =>
+    Effect.gen(function* () {
+      const scenario = yield* limitWaitScenario({
+        name: "mcp-limit-no-reset",
+        hasReset: false,
+        autoResumeSetting: true,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.taskStatus(scenario.scope, scenario.taskId);
+        assert.equal(result.status, "failed");
+        assert.isNull(result.usageLimitResetAt);
+        assert.equal(result.next, ORCHESTRATOR_MCP_NO_RESET_TASK_NEXT);
+      }).pipe(Effect.provide(scenario.layer));
+    }),
+  );
+
+  it.effect("cancels a child waiting out a usage limit, disposing its wake first", () =>
+    Effect.gen(function* () {
+      const scenario = yield* limitWaitScenario({
+        name: "mcp-limit-cancel",
+        armAutoResume: true,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.cancelTask(scenario.scope, {
+          taskId: scenario.taskId,
+          clientRequestId: "cancel-waiting-task",
+        });
+        assert.deepEqual(result, { taskId: scenario.taskId, status: "cancelled" });
+        const commands = yield* Ref.get(scenario.dispatched);
+        assert.deepEqual(
+          commands.map((command) => command.type),
+          ["delegated_task.completion-delivery.dispose", "thread.stop"],
+        );
+      }).pipe(Effect.provide(scenario.layer));
+    }),
+  );
+
+  it.effect("surfaces a failed stop after disposing a waiting child's wake", () =>
+    Effect.gen(function* () {
+      const scenario = yield* limitWaitScenario({
+        name: "mcp-limit-cancel-stop-fails",
+        armAutoResume: true,
+        stopFails: true,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const error = yield* service
+          .cancelTask(scenario.scope, {
+            taskId: scenario.taskId,
+            clientRequestId: "cancel-stop-fails",
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "task_not_cancellable");
+        // The wake is disposed first so the stop's release cannot wake the parent; the
+        // stop's failure is still surfaced to the caller.
+        const commands = yield* Ref.get(scenario.dispatched);
+        assert.deepEqual(
+          commands.map((command) => command.type),
+          ["delegated_task.completion-delivery.dispose", "thread.stop"],
+        );
+      }).pipe(Effect.provide(scenario.layer));
+    }),
   );
 
   it.effect("does not dispose delivery when the child stop fails", () =>

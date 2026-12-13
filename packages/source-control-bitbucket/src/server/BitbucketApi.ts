@@ -175,6 +175,8 @@ export class BitbucketResponseBodyReadError extends Schema.TaggedError<Bitbucket
     status: Schema.Int,
     retryAt: Schema.optional(Schema.Number),
     cause: Schema.Defect(),
+    /** The request carried no credential, as on `BitbucketResponseError`. */
+    anonymous: Schema.optional(Schema.Boolean),
   },
 ) {
   get detail(): string {
@@ -674,6 +676,10 @@ function originOf(value: string): string | null {
 
 const RATE_LIMIT_HEADER = /^\d{1,9}$/u;
 
+/** Anonymous-hold fallback when Bitbucket names no retry time: 30 s doubling to 15 minutes. */
+const ANONYMOUS_FALLBACK_COOLDOWN_MS = 30_000;
+const ANONYMOUS_FALLBACK_MAX_MS = 15 * 60_000;
+
 function rateLimitHeader(
   response: HttpClientResponse.HttpClientResponse,
   name: string,
@@ -700,6 +706,7 @@ const responseError = Effect.fn("BitbucketApi.responseError")(function* (
           status: response.status,
           retryAt,
           cause,
+          ...(anonymous ? { anonymous } : {}),
         }),
     ),
   );
@@ -721,7 +728,11 @@ type PullRequestRow = Schema.Schema.Type<typeof BitbucketPullRequestSchema>;
 /** Names the limit, when it was reached, and how many lookups it failed. */
 const logRateLimited = (cause: Cause.Cause<BitbucketApiError>, lookups: number) => {
   const [error] = cause.reasons.flatMap((reason) => (reason._tag === "Fail" ? [reason.error] : []));
-  return error?._tag === "BitbucketResponseError" && error.status === 429
+  // An anonymous 429 is a missing credential, already reported to the reader; repeating it
+  // per held lookup would be a warning storm.
+  return error?._tag === "BitbucketResponseError" &&
+    error.status === 429 &&
+    error.anonymous !== true
     ? Effect.logWarning(
         `Bitbucket API rate limit reached (HTTP 429) during branch pull-request lookup; ${lookups} lookups paused`,
         {
@@ -866,30 +877,74 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  // An anonymous 429 records no shared pause, which would reclassify the next read as
+  // rate-limited instead of unauthenticated; BitbucketApi holds anonymous background reads
+  // itself until the retry time (or a fallback cooldown, in memory like the not-found memory).
+  const anonymousHold = { retryAt: 0, attempt: 0 };
+  const recordAnonymousRateLimit = (retryAt: number | undefined) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.tap((now) =>
+        Effect.sync(() => {
+          anonymousHold.attempt += 1;
+          const cooldown = Math.min(
+            ANONYMOUS_FALLBACK_COOLDOWN_MS * 2 ** Math.max(0, anonymousHold.attempt - 1),
+            ANONYMOUS_FALLBACK_MAX_MS,
+          );
+          anonymousHold.retryAt = retryAt !== undefined && retryAt > now ? retryAt : now + cooldown;
+        }),
+      ),
+    );
+
   /**
    * Every request waits for one of the shared slots and honors the pause a 429 starts for the
    * host, so queued lookups do not each spend a 429. A background read fails while paused; a write
-   * or an interactive read has a user waiting, so it still goes out.
+   * or an interactive read has a user waiting, so it still goes out. An anonymous background
+   * read is held by the anonymous hold above and answered with the same anonymous 429.
    */
   const throttled = Effect.fn("BitbucketApi.throttled")(function* <A, R>(
     method: string,
-    effect: Effect.Effect<A, BitbucketApiError, R>,
+    operation: BitbucketApiOperation,
+    use: (credential: BitbucketCredential | null) => Effect.Effect<A, BitbucketApiError, R>,
   ) {
     const interactive = yield* SourceControlRateLimit.Interactive;
     const options = interactive || method !== "GET" ? { allowPaused: true } : undefined;
+    // A local settings read, not a host call: it stays outside the request timeout, which
+    // bounds only the request itself.
+    const credential = yield* currentCredential;
+    if (!interactive && method === "GET" && credential === null) {
+      const now = yield* Clock.currentTimeMillis;
+      if (anonymousHold.retryAt > now) {
+        return yield* new BitbucketResponseError({
+          operation,
+          status: 429,
+          responseBodyLength: 0,
+          retryAt: anonymousHold.retryAt,
+          anonymous: true,
+        });
+      }
+    }
     // Before the wait, a paused host fails at once; again with the slot held, since a pause can
     // start while a read queues.
     yield* limits.check(rateLimitKey, options);
     return yield* slots.withPermit(
       limits.check(rateLimitKey, options).pipe(
         Effect.flatMap((lease) =>
-          effect.pipe(
-            Effect.tap(() => limits.recordSuccess({ ...rateLimitKey, lease })),
+          use(credential).pipe(
+            Effect.tap(() =>
+              credential === null
+                ? Effect.sync(() => {
+                    anonymousHold.retryAt = 0;
+                    anonymousHold.attempt = 0;
+                  })
+                : limits.recordSuccess({ ...rateLimitKey, lease }),
+            ),
             Effect.tapError((error) =>
               (error._tag === "BitbucketResponseError" ||
                 error._tag === "BitbucketResponseBodyReadError") &&
               error.status === 429
-                ? limits.recordRateLimit({ ...rateLimitKey, lease, retryAt: error.retryAt })
+                ? error.anonymous === true
+                  ? recordAnonymousRateLimit(error.retryAt)
+                  : limits.recordRateLimit({ ...rateLimitKey, lease, retryAt: error.retryAt })
                 : Effect.void,
             ),
           ),
@@ -924,27 +979,23 @@ export const make = Effect.gen(function* () {
     request: HttpClientRequest.HttpClientRequest,
     schema: S,
   ): Effect.Effect<S["Type"], BitbucketApiError, S["DecodingServices"]> =>
-    throttled(
-      request.method,
-      currentCredential.pipe(
-        Effect.flatMap((credential) => {
-          const authed = authorize(credential, request.pipe(HttpClientRequest.acceptJson));
-          return remembering(
-            { method: request.method, url: request.url, operation, credential },
-            httpClient.execute(authed.request).pipe(
-              Effect.mapError((cause) => new BitbucketRequestError({ operation, cause })),
-              Effect.flatMap((response) =>
-                decodeResponse(operation, schema, response, authed.anonymous),
-              ),
-            ),
-          );
-        }),
+    throttled(request.method, operation, (credential) => {
+      const authed = authorize(credential, request.pipe(HttpClientRequest.acceptJson));
+      return remembering(
+        { method: request.method, url: request.url, operation, credential },
+        httpClient.execute(authed.request).pipe(
+          Effect.mapError((cause) => new BitbucketRequestError({ operation, cause })),
+          Effect.flatMap((response) =>
+            decodeResponse(operation, schema, response, authed.anonymous),
+          ),
+        ),
+      ).pipe(
         Effect.timeout(BITBUCKET_API_REQUEST_TIMEOUT),
         Effect.catchTags({
           TimeoutError: (cause) => Effect.fail(new BitbucketRequestError({ operation, cause })),
         }),
-      ),
-    );
+      );
+    });
 
   const resolveRepository = Effect.fn("BitbucketApi.resolveRepository")(function* (input: {
     readonly cwd: string;
@@ -1290,46 +1341,43 @@ export const make = Effect.gen(function* () {
   );
 
   const request: BitbucketApi["Service"]["request"] = (input) =>
-    throttled(
-      input.method,
-      currentCredential.pipe(
-        Effect.flatMap((credential) =>
-          remembering(
-            {
-              method: input.method,
-              url: trustedUrl(input.url) ?? input.url,
-              operation: "request",
-              credential,
-            },
-            send({ ...input, redirects: 0, credential }).pipe(
-              Effect.flatMap(({ response, anonymous }) =>
-                HttpClientResponse.matchStatus({
-                  // Read through the body stream rather than `text`, so an oversized diff is stopped as
-                  // it arrives instead of being materialized whole and then cut.
-                  "2xx": (success) =>
-                    collectUint8StreamText({
-                      stream: success.stream,
-                      maxBytes: input.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
-                    }).pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new BitbucketResponseBodyReadError({
-                            operation: "request",
-                            status: success.status,
-                            cause,
-                          }),
-                      ),
-                      Effect.map((collected) => ({
-                        body: collected.text,
-                        truncated: collected.truncated,
-                      })),
-                    ),
-                  orElse: (failed) => responseError("request", failed, anonymous),
-                })(response),
-              ),
-            ),
+    throttled(input.method, "request", (credential) =>
+      remembering(
+        {
+          method: input.method,
+          url: trustedUrl(input.url) ?? input.url,
+          operation: "request",
+          credential,
+        },
+        send({ ...input, redirects: 0, credential }).pipe(
+          Effect.flatMap(({ response, anonymous }) =>
+            HttpClientResponse.matchStatus({
+              // Read through the body stream rather than `text`, so an oversized diff is stopped as
+              // it arrives instead of being materialized whole and then cut.
+              "2xx": (success) =>
+                collectUint8StreamText({
+                  stream: success.stream,
+                  maxBytes: input.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new BitbucketResponseBodyReadError({
+                        operation: "request",
+                        status: success.status,
+                        cause,
+                        ...(anonymous ? { anonymous } : {}),
+                      }),
+                  ),
+                  Effect.map((collected) => ({
+                    body: collected.text,
+                    truncated: collected.truncated,
+                  })),
+                ),
+              orElse: (failed) => responseError("request", failed, anonymous),
+            })(response),
           ),
         ),
+      ).pipe(
         // This also caps redirect hops: no request can finish headers then stall its body forever.
         Effect.timeout(BITBUCKET_API_REQUEST_TIMEOUT),
         Effect.catchTags({

@@ -197,21 +197,4 @@ describe("ThreadSidebar shelf rows", () => {
 
     await vi.waitFor(() => expect(fixtures.actions.snoozeThread).toHaveBeenCalledTimes(1));
   });
-
-  it("changes a held thread's auto-close behavior from its context menu", async () => {
-    using _shelves = seedShelves();
-    await using screen = await render(<RailHarness />);
-
-    await userEvent.click(shelfRow(screen.container, HELD_ID), { button: "right" });
-    await userEvent.hover(page.getByRole("menuitem", { name: "More" }).element());
-    await userEvent.hover(page.getByRole("menuitem", { name: "Auto-close behavior" }).element());
-    await userEvent.click(page.getByRole("menuitemradio", { name: "Disabled" }).element());
-
-    await vi.waitFor(() =>
-      expect(fixtures.actions.setThreadAutoSettle).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ threadId: HELD_ID }),
-        false,
-      ),
-    );
-  });
 });

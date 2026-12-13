@@ -170,6 +170,15 @@ const VIEWER_CACHE_CAPACITY = 32;
 
 export type PullRequestError = PullRequestUnavailableError | PullRequestOperationError;
 
+/**
+ * A per-call allowance for one watch read to go out while the host is paused: the tracking
+ * read behind `watch_pull_request`/`link_pull_request`, and the watch reactor's bounded
+ * bypass sweep. Background reads keep the pause; a successful bypass does not clear it.
+ */
+export interface PullRequestPausedReadOptions {
+  readonly allowPaused?: boolean;
+}
+
 const routingCredential = Context.Reference<{
   readonly credentialFingerprint: string;
   readonly viewer: string;
@@ -229,7 +238,10 @@ export class PullRequestService extends Context.Service<
     readonly withSharedProjectReads: <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
-    readonly detail: (input: PullRequestRef) => Effect.Effect<PullRequestDetail, PullRequestError>;
+    readonly detail: (
+      input: PullRequestRef,
+      options?: PullRequestPausedReadOptions,
+    ) => Effect.Effect<PullRequestDetail, PullRequestError>;
     readonly preview: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestPreview, PullRequestError>;
@@ -238,12 +250,15 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestChecks | null, PullRequestError>;
     readonly watchFingerprint: (
       input: PullRequestRef,
+      options?: PullRequestPausedReadOptions,
     ) => Effect.Effect<ProviderChangeRequestWatchFingerprint | null, PullRequestError>;
     readonly activity: (
       input: PullRequestRef,
+      options?: PullRequestPausedReadOptions,
     ) => Effect.Effect<PullRequestActivity, PullRequestError>;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
+      options?: PullRequestPausedReadOptions,
     ) => Effect.Effect<PullRequestThreadCommentsResult, PullRequestError>;
     readonly diff: (
       input: PullRequestDiffInput,
@@ -506,34 +521,39 @@ function withRateLimitBackoff(
     effect: Effect.Effect<A, PullRequestProviderError>,
     allowPaused: boolean,
   ) =>
-    limits.check(key, allowPaused ? { allowPaused: true } : undefined).pipe(
-      Effect.mapError(
-        (error) =>
-          new PullRequestProviderError({
-            provider: api.kind,
-            operation,
-            reason: "rate-limited",
-            detail: error.detail,
-            retryAt: error.retryAt,
-            cause: error,
-          }),
-      ),
-      Effect.flatMap((lease) =>
-        effect.pipe(
-          Effect.provideService(SourceControlRateLimit.Interactive, allowPaused),
-          Effect.tap(() => limits.recordSuccess({ ...key, lease })),
-          Effect.tapError((error) =>
-            error.reason === "rate-limited"
-              ? limits.recordRateLimit({
-                  ...key,
-                  lease,
-                  ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
-                })
-              : Effect.void,
+    // A caller that provides `Interactive` (a watch tracking read, a bypass sweep) carries the
+    // paused allowance inward; the operation's own flag still grants it for interactive writes.
+    Effect.flatMap(SourceControlRateLimit.Interactive, (interactive) => {
+      const allowed = allowPaused || interactive;
+      return limits.check(key, allowed ? { allowPaused: true } : undefined).pipe(
+        Effect.mapError(
+          (error) =>
+            new PullRequestProviderError({
+              provider: api.kind,
+              operation,
+              reason: "rate-limited",
+              detail: error.detail,
+              retryAt: error.retryAt,
+              cause: error,
+            }),
+        ),
+        Effect.flatMap((lease) =>
+          effect.pipe(
+            Effect.provideService(SourceControlRateLimit.Interactive, allowed),
+            Effect.tap(() => limits.recordSuccess({ ...key, lease })),
+            Effect.tapError((error) =>
+              error.reason === "rate-limited"
+                ? limits.recordRateLimit({
+                    ...key,
+                    lease,
+                    ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
+                  })
+                : Effect.void,
+            ),
           ),
         ),
-      ),
-    );
+      );
+    });
   const wrap =
     <Args extends ReadonlyArray<unknown>, A>(
       operation: string,
@@ -2084,8 +2104,8 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const threadComments: PullRequestService["Service"]["threadComments"] = (input) =>
-    requireProject(input).pipe(
+  const threadComments: PullRequestService["Service"]["threadComments"] = (input, options) => {
+    const read = requireProject(input).pipe(
       Effect.flatMap(
         (project): Effect.Effect<PullRequestThreadCommentsResult, PullRequestError> => {
           const read = project.api.getReviewThreadComments;
@@ -2108,6 +2128,10 @@ export const make = Effect.gen(function* () {
         },
       ),
     );
+    return options?.allowPaused === true
+      ? read.pipe(Effect.provideService(SourceControlRateLimit.Interactive, true))
+      : read;
+  };
 
   const diffUncached: PullRequestService["Service"]["diff"] = (input) =>
     requireProject(input).pipe(
@@ -3268,6 +3292,42 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  // Cache loaders do not inherit the caller's context, so a paused allowance is keyed to the
+  // cache entry it was added for and consumed by that entry's loader; the ensuring release
+  // covers a fresh cache hit, whose loader never runs. The count keeps overlapping allowance
+  // reads of one entry from releasing it while another is still running.
+  const pausedAllowanceKeys = new Map<string, number>();
+  const pausedAllowanceFor = (cache: string, key: string) =>
+    pausedAllowanceKeys.has(`${cache}\0${key}`);
+  const withPausedAllowance = <A, E, R>(
+    cache: string,
+    key: string,
+    options: PullRequestPausedReadOptions | undefined,
+    read: Effect.Effect<A, E, R>,
+  ) =>
+    Effect.suspend(() => {
+      if (options?.allowPaused !== true) return read;
+      const allowanceKey = `${cache}\0${key}`;
+      pausedAllowanceKeys.set(allowanceKey, (pausedAllowanceKeys.get(allowanceKey) ?? 0) + 1);
+      return read.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            const remaining = (pausedAllowanceKeys.get(allowanceKey) ?? 1) - 1;
+            if (remaining <= 0) pausedAllowanceKeys.delete(allowanceKey);
+            else pausedAllowanceKeys.set(allowanceKey, remaining);
+          }),
+        ),
+      );
+    });
+  const pausedAllowance = <A, E, R>(
+    cache: string,
+    key: string,
+    read: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    pausedAllowanceFor(cache, key)
+      ? read.pipe(Effect.provideService(SourceControlRateLimit.Interactive, true))
+      : read;
+
   const checksCache = yield* Cache.makeWith(
     (key: string) => {
       const input = refOfCacheKey(key);
@@ -3312,18 +3372,22 @@ export const make = Effect.gen(function* () {
   const watchFingerprintCache = yield* Cache.makeWith(
     (key: string) => {
       const input = refOfCacheKey(key);
-      return requireProject(input).pipe(
-        Effect.flatMap((project) =>
-          project.api.getChangeRequestWatchFingerprint === undefined
-            ? Effect.succeed(null)
-            : project.api
-                .getChangeRequestWatchFingerprint({
-                  cwd: project.project.workspaceRoot,
-                  repository: project.repository,
-                  host: project.host,
-                  number: input.number,
-                })
-                .pipe(Effect.mapError(toPullRequestError("watchFingerprint"))),
+      return pausedAllowance(
+        "watchFingerprint",
+        key,
+        requireProject(input).pipe(
+          Effect.flatMap((project) =>
+            project.api.getChangeRequestWatchFingerprint === undefined
+              ? Effect.succeed(null)
+              : project.api
+                  .getChangeRequestWatchFingerprint({
+                    cwd: project.project.workspaceRoot,
+                    repository: project.repository,
+                    host: project.host,
+                    number: input.number,
+                  })
+                  .pipe(Effect.mapError(toPullRequestError("watchFingerprint"))),
+          ),
         ),
       );
     },
@@ -3336,33 +3400,37 @@ export const make = Effect.gen(function* () {
   const detailCache = yield* Cache.makeWith(
     (key: string) => {
       const statsKey = statsCacheKey(key);
-      return detailUncached(refOfCacheKey(key)).pipe(
-        Effect.tap(
-          Effect.fn("PullRequestService.recordDetailStats")(function* (value: PullRequestDetail) {
-            // GitHub detail includes the same checks; the checks TTL counts from their observation.
-            if (
-              value.provider === "github" &&
-              value.observedAt !== undefined &&
-              !(yield* Cache.has(checksCache, key))
-            ) {
-              yield* Cache.set(checksCache, key, {
-                state: value.state,
-                checks: value.checks,
-                observedAt: value.observedAt,
-              });
-            }
-            recordStats(
-              statsKey,
-              {
-                projectId: value.projectId,
-                repository: value.repository,
-                number: value.number,
-                additions: value.additions,
-                deletions: value.deletions,
-              },
-              yield* Clock.currentTimeMillis,
-            );
-          }),
+      return pausedAllowance(
+        "detail",
+        key,
+        detailUncached(refOfCacheKey(key)).pipe(
+          Effect.tap(
+            Effect.fn("PullRequestService.recordDetailStats")(function* (value: PullRequestDetail) {
+              // GitHub detail includes the same checks; the checks TTL counts from their observation.
+              if (
+                value.provider === "github" &&
+                value.observedAt !== undefined &&
+                !(yield* Cache.has(checksCache, key))
+              ) {
+                yield* Cache.set(checksCache, key, {
+                  state: value.state,
+                  checks: value.checks,
+                  observedAt: value.observedAt,
+                });
+              }
+              recordStats(
+                statsKey,
+                {
+                  projectId: value.projectId,
+                  repository: value.repository,
+                  number: value.number,
+                  additions: value.additions,
+                  deletions: value.deletions,
+                },
+                yield* Clock.currentTimeMillis,
+              );
+            }),
+          ),
         ),
       );
     },
@@ -3468,7 +3536,7 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
-  const detail: PullRequestService["Service"]["detail"] = (input) => {
+  const detail: PullRequestService["Service"]["detail"] = (input, options) => {
     const key = refCacheKey(input);
     // Skip reads older than strict summaries; caching them would preserve regressions without asking the host again.
     const read = Cache.get(detailCache, key).pipe(
@@ -3484,14 +3552,16 @@ export const make = Effect.gen(function* () {
         );
       }),
     );
-    return input.allowStale === false
-      ? read.pipe(Effect.tap((value) => lastGoodDetail.record(key, value)))
-      : lastGoodDetail.serveHeld(key, read);
+    const served =
+      input.allowStale === false
+        ? read.pipe(Effect.tap((value) => lastGoodDetail.record(key, value)))
+        : lastGoodDetail.serveHeld(key, read);
+    return withPausedAllowance("detail", key, options, served);
   };
 
   const activityCache = yield* Cache.makeWith(
     (key: string) => {
-      return activityUncached(refOfCacheKey(key));
+      return pausedAllowance("activity", key, activityUncached(refOfCacheKey(key)));
     },
     {
       capacity: DETAIL_CACHE_CAPACITY,
@@ -3547,9 +3617,9 @@ export const make = Effect.gen(function* () {
       ),
     );
   };
-  const activity: PullRequestService["Service"]["activity"] = (input) => {
+  const activity: PullRequestService["Service"]["activity"] = (input, options) => {
     const key = refCacheKey(input);
-    return Cache.get(activityCache, key);
+    return withPausedAllowance("activity", key, options, Cache.get(activityCache, key));
   };
 
   const diffCache = yield* Cache.makeWith(
@@ -3975,8 +4045,13 @@ export const make = Effect.gen(function* () {
     refreshAfterTurn,
     detail: credentialCached(detail),
     checks: credentialCached((input) => Cache.get(checksCache, refCacheKey(input))),
-    watchFingerprint: credentialCached((input) =>
-      Cache.get(watchFingerprintCache, refCacheKey(input)),
+    watchFingerprint: credentialCached((input, options?: PullRequestPausedReadOptions) =>
+      withPausedAllowance(
+        "watchFingerprint",
+        refCacheKey(input),
+        options,
+        Cache.get(watchFingerprintCache, refCacheKey(input)),
+      ),
     ),
     activity: credentialCached(activity),
     preview: credentialCached(preview),

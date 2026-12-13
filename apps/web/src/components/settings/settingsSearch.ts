@@ -590,6 +590,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["memory limit oom kill ceiling swap cgroup scope agent runaway"],
   },
   {
+    id: "agent-memory-pressure-stop",
+    title: "Stop agents under memory pressure",
+    to: "/settings/threads",
+    searchTerms: ["memory pressure psi stop kill swap thrash scope agent"],
+  },
+  {
     id: "auto-resume-limited-threads",
     title: "Resume after usage limits",
     to: "/settings/threads",
