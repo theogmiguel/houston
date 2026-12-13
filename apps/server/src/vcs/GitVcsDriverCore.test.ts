@@ -7617,3 +7617,46 @@ it.effect("resolves the current upstream and fast-forwards to its fetched tip", 
     assert.isNull(yield* driver.currentUpstream(repo));
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("fast-forwards with the non-interactive Git environment", () =>
+  Effect.gen(function* () {
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    const repo = yield* makeTmpDir();
+    const remote = yield* makeTmpDir();
+    const tempDir = yield* makeTmpDir("git-vcs-driver-ff-env-");
+    const logPath = pathService.join(tempDir, "merge-env.txt");
+    const probePath = pathService.join(tempDir, "probe.sh");
+    yield* git(remote, ["init", "--bare"]);
+    const { initialBranch } = yield* initRepoWithCommit(repo);
+    yield* git(repo, ["remote", "add", "origin", remote]);
+    yield* git(repo, ["push", "-u", "origin", initialBranch]);
+    // A checkout filter records the environment Git hands its child during the merge.
+    yield* fileSystem.writeFileString(
+      probePath,
+      `#!/bin/sh\nenv | grep -E '^(GCM_INTERACTIVE|GIT_ASKPASS|GIT_TERMINAL_PROMPT|SSH_ASKPASS|SSH_ASKPASS_REQUIRE)=' | sort > '${logPath}'\ncat\n`,
+    );
+    yield* git(repo, ["config", "filter.probe.smudge", `sh '${probePath}'`]);
+    yield* git(repo, ["config", "filter.probe.clean", "cat"]);
+    yield* writeTextFile(repo, ".gitattributes", "*.probe filter=probe\n");
+    yield* git(repo, ["add", "."]);
+    yield* git(repo, ["commit", "-m", "add the probe"]);
+    yield* writeTextFile(repo, "advance.probe", "advance\n");
+    yield* git(repo, ["add", "."]);
+    yield* git(repo, ["commit", "-m", "advance the upstream"]);
+    yield* git(repo, ["push", "origin", initialBranch]);
+    yield* git(repo, ["reset", "--hard", "HEAD~1"]);
+
+    yield* driver.fetchRemote({ cwd: repo, remoteName: "origin" });
+    yield* driver.fastForwardToUpstream(repo);
+
+    assert.deepEqual((yield* fileSystem.readFileString(logPath)).trim().split(/\r?\n/), [
+      "GCM_INTERACTIVE=never",
+      "GIT_ASKPASS=",
+      "GIT_TERMINAL_PROMPT=0",
+      "SSH_ASKPASS=",
+      "SSH_ASKPASS_REQUIRE=never",
+    ]);
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);

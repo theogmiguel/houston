@@ -6,6 +6,7 @@ import {
   pullOutcomeText,
   pullSetupHeader,
   pullStageDetailText,
+  resolveHeldWorktreeSetup,
   resolveVisibleWorktreeSetup,
 } from "./worktreeSetup.ts";
 
@@ -137,5 +138,43 @@ describe("the launch pull", () => {
     expect(hasPullStage(snapshot())).toBe(true);
     expect(hasPullStage(snapshot({ stages: [] }))).toBe(false);
     expect(hasPullStage(null)).toBe(false);
+  });
+
+  it("drops the held pull snapshot when the server publishes null, keeping a worktree hold", () => {
+    const pull = snapshot();
+    const worktree = snapshot({
+      stages: [
+        {
+          id: "agent",
+          status: "done",
+          startedAt: null,
+          endedAt: null,
+          percent: null,
+          detail: null,
+          tail: [],
+        },
+      ],
+    });
+    // The pull's retention ended: the held finished copy goes away.
+    expect(resolveHeldWorktreeSetup({ held: pull, latest: null, routeChanged: false })).toBeNull();
+    // A worktree setup keeps its existing hold across the same null.
+    expect(resolveHeldWorktreeSetup({ held: worktree, latest: null, routeChanged: false })).toBe(
+      worktree,
+    );
+    // No snapshot yet: nothing changes.
+    expect(resolveHeldWorktreeSetup({ held: pull, latest: undefined, routeChanged: false })).toBe(
+      pull,
+    );
+    // A route change drops the hold.
+    expect(resolveHeldWorktreeSetup({ held: pull, latest: pull, routeChanged: true })).toBeNull();
+    // A newer live snapshot wins; an older one does not replace the held copy.
+    const newer = snapshot({ sequence: 3 });
+    const older = snapshot({ sequence: 1 });
+    expect(resolveHeldWorktreeSetup({ held: newer, latest: older, routeChanged: false })).toBe(
+      newer,
+    );
+    expect(resolveHeldWorktreeSetup({ held: older, latest: newer, routeChanged: false })).toBe(
+      newer,
+    );
   });
 });

@@ -48,6 +48,32 @@ describe("StreamingGlyph", () => {
 });
 
 describe("WorkingTimelineRow", () => {
+  it("reads Updating checkout while the pre-turn pull runs", async () => {
+    const activity = {
+      isCompacting: false,
+      isPreparingWorktree: false,
+      isUpdatingCheckout: true,
+      backgroundWorktreeSetup: null,
+      threadStatusPill: null,
+    } as unknown as TimelineRowActivityState;
+    await using screen = await render(
+      <TimelineRowActivityCtx value={activity}>
+        <WorkingTimelineRow
+          row={{
+            kind: "working",
+            id: "working-indicator-row",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          }}
+        />
+      </TimelineRowActivityCtx>,
+      { router: false },
+    );
+    const text = screen.container.textContent ?? "";
+    expect(text).toContain("Updating checkout…");
+    expect(text).not.toContain("Setting up worktree…");
+    expect(text).not.toContain("Esc to interrupt");
+  });
+
   it("shows the notice that opened the running turn on the working row", async () => {
     const activity = {
       isCompacting: false,

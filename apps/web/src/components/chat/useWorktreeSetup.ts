@@ -20,6 +20,7 @@ import { resolveVisibleWorktreeSetup, resolveWorktreeSetupProgress } from "../Ch
 import {
   worktreeSetupAgentStarted,
   hasPullStage,
+  resolveHeldWorktreeSetup,
 } from "@houston-app/client-runtime/worktree-setup";
 
 // Share in-flight preparation retries across ChatView instances.
@@ -86,18 +87,9 @@ export function useWorktreeSetup(input: {
   if (heldFor.routeThreadRef !== routeThreadRef || heldFor.latestSnapshot !== latestSnapshot) {
     const routeChanged = heldFor.routeThreadRef !== routeThreadRef;
     setHeldFor({ routeThreadRef, latestSnapshot });
-    if (routeChanged) {
-      setHeldSnapshot(null);
-    } else if (latestSnapshot) {
-      setHeldSnapshot((current) =>
-        current?.threadId === latestSnapshot.threadId && current.sequence > latestSnapshot.sequence
-          ? current
-          : latestSnapshot,
-      );
-    } else if (latestSnapshot === null) {
-      // The server's retention ended: the held finished snapshot is no longer shown.
-      setHeldSnapshot(null);
-    }
+    setHeldSnapshot((current) =>
+      resolveHeldWorktreeSetup({ held: current, latest: latestSnapshot, routeChanged }),
+    );
   }
   const { snapshot: liveSnapshot, isPreparingWorktree } = resolveWorktreeSetupProgress({
     threadId: target.threadId,

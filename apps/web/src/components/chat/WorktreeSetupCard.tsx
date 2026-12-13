@@ -339,6 +339,12 @@ export function WorktreeSetupCard({
   const running = snapshot.phase === "running";
   const pull = hasPullStage(snapshot);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  // A pull snapshot carries no branch, base, path or script: Details would open an empty list.
+  const hasDetails =
+    snapshot.branch !== null ||
+    snapshot.baseRef !== null ||
+    snapshot.worktreePath !== null ||
+    snapshot.setupScript !== null;
   const setupStage = snapshot.stages.find((stage) => stage.id === "setup-script");
   const showTerminal = onOpenTerminal && setupStage && setupStage.status !== "pending";
   const collapsed = embedded && !running && !pull;
@@ -379,16 +385,18 @@ export function WorktreeSetupCard({
       ) : null}
 
       <div className="mt-0.5 ml-[calc(--spacing(6)+2px-(--spacing(2)-1px))] flex flex-wrap items-center gap-0.5">
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost-muted"
-          aria-expanded={detailsOpen}
-          onClick={() => setDetailsOpen((open) => !open)}
-        >
-          <MorphIcon aria-hidden icon={detailsOpen ? ChevronDown : ChevronRight} />
-          Details
-        </Button>
+        {hasDetails ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((open) => !open)}
+          >
+            <MorphIcon aria-hidden icon={detailsOpen ? ChevronDown : ChevronRight} />
+            Details
+          </Button>
+        ) : null}
         {showTerminal ? (
           <Button type="button" size="xs" variant="ghost-muted" onClick={onOpenTerminal}>
             <TerminalIcon aria-hidden />
@@ -408,7 +416,7 @@ export function WorktreeSetupCard({
           </Button>
         ) : null}
       </div>
-      {detailsOpen ? <SetupDetails snapshot={snapshot} /> : null}
+      {detailsOpen && hasDetails ? <SetupDetails snapshot={snapshot} /> : null}
     </section>
   );
 }

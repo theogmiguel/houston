@@ -66,6 +66,27 @@ export function hasPullStage(snapshot: WorktreeSetupSnapshot | null): boolean {
   return snapshot?.stages.some((stage) => stage.id === "pull") ?? false;
 }
 
+/**
+ * The snapshot held across a gap in the live stream. A newer snapshot wins unless the held one
+ * is further along; a null (the server's retention ended) drops only a held pull snapshot, so a
+ * worktree setup keeps its existing hold.
+ */
+export function resolveHeldWorktreeSetup(input: {
+  readonly held: WorktreeSetupSnapshot | null;
+  readonly latest: WorktreeSetupSnapshot | null | undefined;
+  readonly routeChanged: boolean;
+}): WorktreeSetupSnapshot | null {
+  if (input.routeChanged) return null;
+  if (input.latest) {
+    return input.held?.threadId === input.latest.threadId &&
+      input.held.sequence > input.latest.sequence
+      ? input.held
+      : input.latest;
+  }
+  if (input.latest === null && hasPullStage(input.held)) return null;
+  return input.held;
+}
+
 export function resolveVisibleWorktreeSetup(input: {
   live: WorktreeSetupSnapshot | null;
   recorded: WorktreeSetupSnapshot | null;

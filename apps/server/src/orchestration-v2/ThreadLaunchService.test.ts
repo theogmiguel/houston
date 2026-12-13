@@ -22,6 +22,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   OrchestrationV2ThreadProjectionJson,
+  type OrchestrationV2ServerCommand,
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
@@ -139,9 +140,17 @@ interface HarnessOptions {
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
   readonly vcs?: Partial<VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]>;
   readonly vcsLayer?: Layer.Layer<VcsStatusBroadcaster.VcsStatusBroadcaster>;
+  readonly onDispatch?: (command: OrchestrationV2ServerCommand) => void;
+  readonly onStreamStoredEventsFrom?: (input?: { readonly eventType?: string }) => void;
+  /** A real checkout for launches that run Git against the project root. */
+  readonly workspaceRoot?: string;
 }
 
 function makeHarness(options: HarnessOptions = {}) {
+  const harnessProject =
+    options.workspaceRoot === undefined
+      ? project
+      : { ...project, workspaceRoot: options.workspaceRoot };
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? [adapter]);
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
@@ -202,12 +211,12 @@ function makeHarness(options: HarnessOptions = {}) {
       getById: (id) =>
         Effect.succeed(
           id === projectId
-            ? Option.some(project)
+            ? Option.some(harnessProject)
             : id === otherProjectId
               ? Option.some(otherProject)
               : Option.none(),
         ),
-      getByWorkspaceRoot: () => Effect.succeedSome(project),
+      getByWorkspaceRoot: () => Effect.succeedSome(harnessProject),
       snapshot: Effect.die("unused"),
       getShell: () => Effect.die("unused"),
       listShells: () => Effect.die("unused"),
@@ -254,6 +263,14 @@ function makeHarness(options: HarnessOptions = {}) {
     ThreadManagement.ThreadManagementService,
     Effect.map(ThreadManagement.ThreadManagementService, (threads) => ({
       ...threads,
+      dispatch: (command) => {
+        options.onDispatch?.(command);
+        return threads.dispatch(command);
+      },
+      streamStoredEventsFrom: (input) => {
+        options.onStreamStoredEventsFrom?.(input);
+        return threads.streamStoredEventsFrom(input);
+      },
       getThreadProjection: (threadId: ThreadId) =>
         Effect.die(new Error(`a launch read the whole projection of thread ${threadId}`)),
       getThreadSnapshot: (threadId: ThreadId) =>
@@ -276,8 +293,8 @@ function makeHarness(options: HarnessOptions = {}) {
         requestedProjectId === projectId
           ? Option.some({
               projectId,
-              title: project.title,
-              workspaceRoot: project.workspaceRoot,
+              title: harnessProject.title,
+              workspaceRoot: harnessProject.workspaceRoot,
               defaultModelSelection: project.defaultModelSelection,
               defaultThreadEnvMode: null,
               autoPull: false,
@@ -2929,9 +2946,40 @@ it.effect("begins no pull stage when automatic pull is off for the project", () 
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect.each([false, true])(
+  "races a root launch's stop only when automatic pull is on (enabled: %s)",
+  (enabled) => {
+    let raceSubscriptions = 0;
+    const harness = makeHarness({
+      onStreamStoredEventsFrom: (streamInput) => {
+        if (streamInput?.eventType === "run.updated") raceSubscriptions += 1;
+      },
+      vcs: {
+        isAutoPullEnabled: () => Effect.succeed(enabled),
+        autoPullForLaunch: () => Effect.succeed("up-to-date"),
+      },
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: `command:launch:root-race-${enabled}`,
+          thread: `thread:launch:root-race-${enabled}`,
+          message: "First message",
+        }),
+      );
+      yield* preparationSettled(launched.threadId);
+      // With automatic pull off the launch keeps its pre-existing, non-interruptible path.
+      assert.equal(raceSubscriptions, enabled ? 1 : 0);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("a run stopped during the pre-turn pull gets no release and no failed card", () => {
   const pullStarted = Deferred.makeUnsafe<void>();
+  const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const harness = makeHarness({
+    onDispatch: (command) => dispatched.push(command),
     vcs: {
       isAutoPullEnabled: () => Effect.succeed(true),
       autoPullForLaunch: () =>
@@ -2980,6 +3028,12 @@ it.effect("a run stopped during the pre-turn pull gets no release and no failed 
       CommandId.make("command:launch:root-pull-stop:fail"),
     );
     assert.lengthOf(failed, 0);
+    // The outbox alone cannot prove this: the orchestrator rejects a fail for an
+    // interrupted run, so assert the launch never even dispatched one.
+    assert.deepEqual(
+      dispatched.filter((command) => command.type === "prepared-run.fail"),
+      [],
+    );
   }).pipe(Effect.provide(harness.layer), Effect.scoped);
 });
 
@@ -3102,3 +3156,172 @@ it.effect("the production layers begin a pull stage when the project setting is 
     assert.equal(snapshot?.stages.find((stage) => stage.id === "pull")?.detail, "pulled");
   }).pipe(Effect.provide(harness.layer));
 });
+
+const launchLocalStatus = {
+  isRepo: true,
+  hasPrimaryRemote: true,
+  isDefaultRef: true,
+  refName: "main",
+  hasWorkingTreeChanges: false,
+  workingTree: { files: [], insertions: 0, deletions: 0 },
+} as const;
+
+/** The real broadcaster over a checkout, with the driver standing in for the remote reads. */
+const layerLaunchBroadcaster = (repo: string, driver: GitVcsDriver.GitVcsDriver["Service"]) =>
+  VcsStatusBroadcaster.layer.pipe(
+    Layer.provide(
+      Layer.mock(GitWorkflow.GitWorkflowService)({
+        localStatus: () => Effect.succeed(launchLocalStatus as never),
+        currentBranch: () => Effect.succeed("main"),
+        invalidateLocalStatus: () => Effect.void,
+        invalidateRemoteStatus: () => Effect.void,
+        invalidateStatus: () => Effect.void,
+        currentUpstream: () => driver.currentUpstream(repo),
+        fetchRemote: ({ remoteName }) => driver.fetchRemote({ cwd: repo, remoteName }),
+        statusDetailsRemote: () => driver.statusDetailsRemote(repo, { refreshUpstream: false }),
+        fastForwardToUpstream: () => driver.fastForwardToUpstream(repo),
+        resolveCommit: ({ revision }) => driver.resolveCommit({ cwd: repo, revision }),
+        remoteStatus: () =>
+          Effect.succeed({ hasUpstream: true, aheadCount: 0, behindCount: 0, pr: null }),
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        VcsStatusBroadcaster.VcsAutomaticFetchInterval,
+        Effect.succeed(Duration.seconds(30)),
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(VcsStatusBroadcaster.VcsAutoPullPolicy, {
+        isEnabled: () => Effect.succeed(true),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        reportClientActivity: () => Effect.void,
+        removeRpcClient: () => Effect.void,
+        snapshot: Effect.succeed({
+          hostPower: {
+            source: "unknown",
+            idle: "unknown",
+            idleSeconds: null,
+            locked: "unknown",
+            suspended: false,
+            onBattery: "unknown",
+            lowPowerMode: "unknown",
+            thermalState: "unknown",
+            stale: true,
+            updatedAt: DateTime.makeUnsafe("1970-01-01T00:00:00.000Z"),
+          },
+          leases: [],
+          activeForegroundLeaseCount: 0,
+          activeScopeKeys: [],
+          shouldRunOpportunisticWork: false,
+          updatedAt: DateTime.makeUnsafe("1970-01-01T00:00:00.000Z"),
+        }),
+        shouldRunScopeWork: () => Effect.succeed(true),
+        shouldRunOpportunisticWork: Effect.succeed(true),
+      }),
+    ),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+const layerLaunchRealGit = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "launch-real-git-" })),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+it.effect("pulls a behind checkout with real Git before starting the first turn", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "launch-real-pull-" });
+    const repo = `${directory}/repo`;
+    const remote = `${directory}/remote.git`;
+    yield* fs.makeDirectory(repo);
+    const command = (at: string, args: string[]) =>
+      driver.execute({ operation: "launch-real-pull", cwd: at, args });
+    yield* command(repo, ["init", "-b", "main"]);
+    yield* command(repo, ["config", "user.name", "Test"]);
+    yield* command(repo, ["config", "user.email", "test@example.test"]);
+    yield* command(repo, ["commit", "--allow-empty", "-m", "initial"]);
+    yield* fs.makeDirectory(remote);
+    yield* command(remote, ["init", "--bare"]);
+    yield* command(repo, ["remote", "add", "origin", remote]);
+    yield* command(repo, ["push", "-u", "origin", "main"]);
+    yield* command(repo, ["commit", "--allow-empty", "-m", "advance the upstream"]);
+    yield* command(repo, ["push", "origin", "main"]);
+    const remoteHead = (yield* command(repo, ["rev-parse", "HEAD"])).stdout.trim();
+    yield* command(repo, ["reset", "--hard", "HEAD~1"]);
+    assert.notEqual((yield* command(repo, ["rev-parse", "HEAD"])).stdout.trim(), remoteHead);
+
+    const harness = makeHarness({
+      workspaceRoot: repo,
+      vcsLayer: Layer.orDie(layerLaunchBroadcaster(repo, driver)),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:launch:real-pull",
+          thread: "thread:launch:real-pull",
+          message: "First message",
+        }),
+      );
+      const projection = yield* preparationSettled(launched.threadId);
+      // The checkout reached the fetched tip before the run was released.
+      assert.equal((yield* command(repo, ["rev-parse", "HEAD"])).stdout.trim(), remoteHead);
+      assert.equal(projection.runs[0]?.status, "starting");
+      const snapshot = yield* tracker.get(launched.threadId);
+      assert.equal(snapshot?.stages.find((stage) => stage.id === "pull")?.detail, "pulled");
+    }).pipe(Effect.provide(harness.layer));
+  }).pipe(Effect.provide(layerLaunchRealGit), Effect.scoped),
+);
+
+it.effect("an unreachable remote still starts the turn and shows the failed pull", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "launch-real-pull-fail-" });
+    const repo = `${directory}/repo`;
+    yield* fs.makeDirectory(repo);
+    const command = (args: string[]) =>
+      driver.execute({ operation: "launch-real-pull-fail", cwd: repo, args });
+    yield* command(["init", "-b", "main"]);
+    yield* command(["config", "user.name", "Test"]);
+    yield* command(["config", "user.email", "test@example.test"]);
+    yield* command(["commit", "--allow-empty", "-m", "initial"]);
+    yield* command(["remote", "add", "origin", `${directory}/missing.git`]);
+    // An upstream ref to resolve, while the fetch itself cannot reach the remote.
+    yield* command(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    yield* command(["branch", "--set-upstream-to=origin/main"]);
+    const localHead = (yield* command(["rev-parse", "HEAD"])).stdout.trim();
+
+    const harness = makeHarness({
+      workspaceRoot: repo,
+      vcsLayer: Layer.orDie(layerLaunchBroadcaster(repo, driver)),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:launch:real-pull-fail",
+          thread: "thread:launch:real-pull-fail",
+          message: "First message",
+        }),
+      );
+      const projection = yield* preparationSettled(launched.threadId);
+      // The turn starts in every outcome except a stopped run.
+      assert.equal(projection.runs[0]?.status, "starting");
+      const pull = (yield* tracker.get(launched.threadId))?.stages.find(
+        (stage) => stage.id === "pull",
+      );
+      assert.equal(pull?.status, "warning");
+      assert.equal(pull?.detail, "failed");
+      // A failed fetch never touched the checkout.
+      assert.equal((yield* command(["rev-parse", "HEAD"])).stdout.trim(), localHead);
+    }).pipe(Effect.provide(harness.layer));
+  }).pipe(Effect.provide(layerLaunchRealGit), Effect.scoped),
+);

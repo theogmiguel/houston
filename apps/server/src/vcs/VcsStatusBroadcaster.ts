@@ -680,6 +680,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const enabled = yield* autoPullPolicy.isEnabled(cwd);
         if (!enabled) return "skipped:disabled" as const;
+        yield* workflow.invalidateLocalStatus(cwd);
         const local = yield* workflow.localStatus({ cwd });
         if (!local.isRepo) return "skipped:not-a-repository" as const;
         if (!local.isDefaultRef) return "skipped:not-on-default-branch" as const;
@@ -687,7 +688,11 @@ export const make = Effect.gen(function* () {
         if (upstream === null) return "skipped:no-upstream" as const;
         yield* workflow.fetchRemote({ cwd, remoteName: upstream.remoteName });
         const remote = yield* workflow.statusDetailsRemote(cwd, { refreshUpstream: false });
-        const reason = autoPullEligibility(remote, local, true);
+        // The fetch may take up to the bound; a working-tree edit made meanwhile must still
+        // block the fast-forward, so read the local state again instead of the pre-fetch copy.
+        yield* workflow.invalidateLocalStatus(cwd);
+        const localAfterFetch = yield* workflow.localStatus({ cwd });
+        const reason = autoPullEligibility(remote, localAfterFetch, true);
         if (reason !== null) return reason;
         return yield* Effect.uninterruptible(
           Effect.gen(function* () {

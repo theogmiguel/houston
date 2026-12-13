@@ -119,6 +119,11 @@ type PreparationInput = Pick<
   readonly reusedWorktree?: { readonly baseRef: string };
 };
 
+/** Preparation input plus the auto-pull decision resolved once in `schedulePreparation`. */
+type ResolvedPreparationInput = PreparationInput & {
+  readonly pullBeforeTurn: boolean;
+};
+
 export interface ThreadLaunchPreparationInput {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
@@ -302,7 +307,7 @@ const make = Effect.gen(function* () {
   });
 
   const prepareInBackground = Effect.fn("ThreadLaunchService.prepareInBackground")(function* (
-    input: PreparationInput,
+    input: ResolvedPreparationInput,
     threadId: ThreadId,
     runId: RunId | null,
   ) {
@@ -346,36 +351,21 @@ const make = Effect.gen(function* () {
     }
     yield* Effect.gen(function* () {
       const initialMessage = input.initialMessage;
-      // A project-root launch updates the checkout before its first turn. The policy is asked
-      // through the broadcaster, with the raw workspace root, so the launch never reads
-      // settings itself and a symlinked root cannot read as disabled.
-      if (
-        input.workspaceStrategy.type === "root" &&
-        initialMessage !== undefined &&
-        !(yield* managedFolders.isScratchProject(input.projectId))
-      ) {
-        const autoPullEnabled = yield* vcs.isAutoPullEnabled(project.workspaceRoot);
-        if (autoPullEnabled) {
-          yield* setupTracker.begin({
-            threadId,
-            branch: null,
-            baseRef: null,
-            stages: ["pull", "agent"],
-            fiber: null,
-          });
-          yield* setupTracker.stageStatus(threadId, "pull", "running");
-          const pull = yield* vcs
-            .autoPullForLaunch(project.workspaceRoot, (status, detail) =>
-              setupTracker.stageStatus(threadId, "pull", status, detail),
-            )
-            .pipe(Effect.exit);
-          // A stopped run leaves the pull row finished and starts no provider turn: no
-          // release, no prepared-run.fail. A merge already started completed inside.
-          if (Exit.isFailure(pull) && Cause.hasInterruptsOnly(pull.cause)) {
-            yield* setupTracker.finish(threadId, "cancelled");
-            return;
-          }
-        }
+      // A project-root launch updates the checkout before its first turn. The decision was
+      // resolved through the broadcaster, with the raw workspace root; a stopped attempt
+      // interrupts here and is finished as cancelled by the error handler below.
+      if (input.pullBeforeTurn) {
+        yield* setupTracker.begin({
+          threadId,
+          branch: null,
+          baseRef: null,
+          stages: ["pull", "agent"],
+          fiber: null,
+        });
+        yield* setupTracker.stageStatus(threadId, "pull", "running");
+        yield* vcs.autoPullForLaunch(project.workspaceRoot, (status, detail) =>
+          setupTracker.stageStatus(threadId, "pull", status, detail),
+        );
       }
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
         function* (cwd: string, message: ThreadLaunchInitialMessage) {
@@ -929,21 +919,34 @@ const make = Effect.gen(function* () {
       return next;
     });
 
+  // The policy is asked through the broadcaster with the raw workspace root, so the launch
+  // never reads settings itself and a symlinked root cannot read as disabled.
+  const resolvePullBeforeTurn = Effect.fn("ThreadLaunchService.resolvePullBeforeTurn")(function* (
+    input: PreparationInput,
+  ) {
+    if (input.workspaceStrategy.type !== "root" || input.initialMessage === undefined) return false;
+    if (yield* managedFolders.isScratchProject(input.projectId)) return false;
+    const project = yield* projects.getById(input.projectId);
+    if (Option.isNone(project)) return false;
+    return yield* vcs.isAutoPullEnabled(project.value.workspaceRoot);
+  });
+
   const schedulePreparation = Effect.fn("ThreadLaunchService.schedulePreparation")(function* (
     input: PreparationInput,
     threadId: ThreadId,
     runId: RunId | null,
   ) {
+    // Read by the error handler to tell a stopped pull from a failed preparation.
+    const pullBeforeTurn = yield* Ref.make(false);
     const preparation = Effect.gen(function* () {
-      const prepare = prepareInBackground(input, threadId, runId);
-      // A root pull launch races the run's stop too: the pull attempt must be interruptible.
-      const rootPullLaunch =
-        input.workspaceStrategy.type === "root" && input.initialMessage !== undefined;
+      const pull = yield* resolvePullBeforeTurn(input);
+      yield* Ref.set(pullBeforeTurn, pull);
+      const prepare = prepareInBackground({ ...input, pullBeforeTurn: pull }, threadId, runId);
+      // A launch that may pull races the run's stop too: the attempt must be interruptible.
+      // With automatic pull off, the launch keeps its pre-existing path.
       if (
         runId === null ||
-        (!rootPullLaunch &&
-          input.workspaceStrategy.type !== "worktree" &&
-          input.reusedWorktree === undefined)
+        (!pull && input.workspaceStrategy.type !== "worktree" && input.reusedWorktree === undefined)
       ) {
         return yield* prepare;
       }
@@ -967,12 +970,18 @@ const make = Effect.gen(function* () {
     });
     yield* preparation.pipe(
       Effect.onError((cause) =>
-        failPreparedRun(
-          input,
-          threadId,
-          runId,
-          Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
-        ),
+        Effect.gen(function* () {
+          // A stopped pull is not a failed preparation: its row is already finished as
+          // cancelled and the run no longer awaits preparation, so a dispatched fail would
+          // only be rejected. Other failures, and every other launch kind, report as before.
+          if ((yield* Ref.get(pullBeforeTurn)) && Cause.hasInterruptsOnly(cause)) return;
+          yield* failPreparedRun(
+            input,
+            threadId,
+            runId,
+            Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
+          );
+        }),
       ),
       Effect.ignoreCause,
       Effect.ensuring(releasePreparation(preparationReservationKey(input.commandId, runId))),

@@ -1553,6 +1553,80 @@ describe("VcsStatusBroadcaster", () => {
     }).pipe(Effect.provide(layerLaunchFor(state)), Effect.scoped);
   });
 
+  it.effect("a working-tree edit during the fetch blocks the launch fast-forward", () => {
+    const stages: Array<[string, string]> = [];
+    let mergeCalls = 0;
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: launchLocalStatus,
+      currentRemoteStatus: baseRemoteStatus,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      currentUpstream: () =>
+        Effect.succeed({ branchName: "main", remoteName: "origin", upstreamRef: "origin/main" }),
+      fetchRemote: () =>
+        Effect.sync(() => {
+          // The fetch can take up to the bound; an edit made meanwhile must still block.
+          state.currentLocalStatus = { ...launchLocalStatus, hasWorkingTreeChanges: true };
+        }),
+      statusDetailsRemote: () => Effect.succeed(launchRemoteStatus(2)),
+      fastForwardToUpstream: () =>
+        Effect.sync(() => {
+          mergeCalls += 1;
+        }),
+      resolveCommit: () => Effect.succeed({ commitSha: "0123456789abcdef" }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const outcome = yield* broadcaster.autoPullForLaunch("/repo", (status, detail) =>
+        Effect.sync(() => {
+          stages.push([status, detail]);
+        }),
+      );
+      assert.equal(outcome, "skipped:working-tree-changes");
+      assert.equal(mergeCalls, 0);
+      assert.deepEqual(stages, [["warning", "skipped:working-tree-changes"]]);
+      // Read once for the early checks and once, invalidated, after the fetch.
+      assert.equal(state.localStatusCalls, 2);
+      assert.equal(state.localInvalidationCalls, 2);
+    }).pipe(Effect.provide(layerLaunchFor(state)), Effect.scoped);
+  });
+
+  it.effect("two launches in one checkout pull once under the lock", () => {
+    let behindCount = 2;
+    let mergeCalls = 0;
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: launchLocalStatus,
+      currentRemoteStatus: baseRemoteStatus,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      currentUpstream: () =>
+        Effect.succeed({ branchName: "main", remoteName: "origin", upstreamRef: "origin/main" }),
+      fetchRemote: () => Effect.void,
+      statusDetailsRemote: () =>
+        Effect.suspend(() => Effect.succeed(launchRemoteStatus(behindCount))),
+      fastForwardToUpstream: () =>
+        Effect.sync(() => {
+          mergeCalls += 1;
+          behindCount = 0;
+        }),
+      resolveCommit: () => Effect.succeed({ commitSha: "0123456789abcdef" }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const outcomes = yield* Effect.all(
+        [broadcaster.autoPullForLaunch("/repo"), broadcaster.autoPullForLaunch("/repo")],
+        { concurrency: "unbounded" },
+      );
+      // The second launch read the status after the first merge, under the same lock.
+      assert.equal(mergeCalls, 1);
+      assert.deepEqual(outcomes.toSorted(), ["pulled", "up-to-date"]);
+    }).pipe(Effect.provide(layerLaunchFor(state)), Effect.scoped);
+  });
+
   it.effect("a launch pull records up-to-date without merging", () => {
     const stages: Array<[string, string]> = [];
     let mergeCalls = 0;
