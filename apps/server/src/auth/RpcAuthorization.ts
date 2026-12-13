@@ -90,6 +90,23 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetStorageCleanupReport]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonDatabaseReclaim]: AuthSettingsWriteScope,
+  [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
+  [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.workflowsAbout]: AuthOrchestrationReadScope,
+  [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
+  [WS_METHODS.houstonWorkflowApprovals]: AuthFilesystemReadScope,
+  [WS_METHODS.houstonWorkflowApprovalDetail]: AuthFilesystemReadScope,
+  // An answer, a resume and a cancel each decide what a run's agents do next.
+  [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workflowsResume]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workflowsCancel]: AuthOrchestrationOperateScope,
+  // The server runs a workflow file once it is approved: saving or approving one is running code
+  // there, as a terminal does.
+  [WS_METHODS.workflowsSaveDefinition]: AuthTerminalOperateScope,
+  [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowApprove]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowRevoke]: AuthTerminalOperateScope,
   [WS_METHODS.houstonTerminalShells]: AuthOrchestrationReadScope,
   // Reads the user's own provider configs and plugin records; never writes them.
   [WS_METHODS.houstonAgentToolsDiscoverNative]: AuthOrchestrationReadScope,
