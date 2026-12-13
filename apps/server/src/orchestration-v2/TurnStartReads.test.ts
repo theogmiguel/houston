@@ -811,6 +811,14 @@ it.effect(
       const mainMessageId = MessageId.make("message:turn-start-reads");
       const failedRunId = RunId.make("run:turn-start-reads:failed");
       const failedMessageId = MessageId.make("message:turn-start-reads:failed");
+      const interruptedRunId = RunId.make("run:turn-start-reads:interrupted");
+      const interruptedMessageId = MessageId.make("message:turn-start-reads:interrupted");
+      const cancelledRunId = RunId.make("run:turn-start-reads:cancelled");
+      const cancelledMessageId = MessageId.make("message:turn-start-reads:cancelled");
+      const compactRunId = RunId.make("run:turn-start-reads:compact");
+      const compactMessageId = MessageId.make("message:turn-start-reads:compact");
+      const goalRunId = RunId.make("run:turn-start-reads:goal");
+      const goalMessageId = MessageId.make("message:turn-start-reads:goal");
       const completedRunId = RunId.make("run:turn-start-reads:completed");
       const completedMessageId = MessageId.make("message:turn-start-reads:completed");
       const subagentResultTransferId = ContextTransferId.make("transfer:main:subagent-result");
@@ -818,6 +826,10 @@ it.effect(
       const sideChatHandoffId = ContextHandoffId.make("handoff:main:side-chat");
       const readyHandoffId = ContextHandoffId.make("handoff:main:ready");
       const failedHandoffId = ContextHandoffId.make("handoff:main:failed");
+      const interruptedHandoffId = ContextHandoffId.make("handoff:main:interrupted");
+      const cancelledHandoffId = ContextHandoffId.make("handoff:main:cancelled");
+      const compactHandoffId = ContextHandoffId.make("handoff:main:compact");
+      const goalHandoffId = ContextHandoffId.make("handoff:main:goal");
       const pendingHandoffId = ContextHandoffId.make("handoff:main:pending");
       const settledHandoffId = ContextHandoffId.make("handoff:main:settled");
       const deliveredHandoffId = ContextHandoffId.make("handoff:main:delivered-source");
@@ -839,11 +851,34 @@ it.effect(
         runFor(mainId, failedRunId, 1, "failed", mainProviderThreadId, failedMessageId),
       );
       yield* putRun(
-        runFor(mainId, completedRunId, 2, "completed", mainProviderThreadId, completedMessageId),
+        runFor(
+          mainId,
+          interruptedRunId,
+          2,
+          "interrupted",
+          mainProviderThreadId,
+          interruptedMessageId,
+        ),
       );
-      yield* putRun(runFor(mainId, mainRunId, 3, "starting", mainProviderThreadId, mainMessageId));
+      yield* putRun(
+        runFor(mainId, cancelledRunId, 3, "cancelled", mainProviderThreadId, cancelledMessageId),
+      );
+      yield* putRun(
+        runFor(mainId, compactRunId, 4, "completed", mainProviderThreadId, compactMessageId),
+      );
+      yield* putRun(runFor(mainId, goalRunId, 5, "completed", mainProviderThreadId, goalMessageId));
+      yield* putRun(
+        runFor(mainId, completedRunId, 6, "completed", mainProviderThreadId, completedMessageId),
+      );
+      yield* putRun(runFor(mainId, mainRunId, 7, "starting", mainProviderThreadId, mainMessageId));
       yield* putMessage(messageFor(mainId, mainRunId, mainMessageId, "Start the turn"));
       yield* putMessage(messageFor(mainId, failedRunId, failedMessageId, "A failed turn"));
+      yield* putMessage(
+        messageFor(mainId, interruptedRunId, interruptedMessageId, "An interrupted turn"),
+      );
+      yield* putMessage(messageFor(mainId, cancelledRunId, cancelledMessageId, "A cancelled turn"));
+      yield* putMessage(messageFor(mainId, compactRunId, compactMessageId, "/compact"));
+      yield* putMessage(messageFor(mainId, goalRunId, goalMessageId, "/goal finish the work"));
       yield* putMessage(messageFor(mainId, completedRunId, completedMessageId, "A completed turn"));
 
       for (const status of subagentStatuses) {
@@ -863,7 +898,18 @@ it.effect(
         [ContextTransferId.make("transfer:main:merge-back"), "merge_back"],
         [ContextTransferId.make("transfer:main:subagent-spawn"), "subagent_spawn"],
       ] as const) {
-        yield* putTransfer(transferFor(id, type, mainId));
+        yield* putTransfer(
+          transferFor(
+            id,
+            type,
+            mainId,
+            // The provider_handoff row would otherwise pass every other
+            // nativeForkTransferFor check, so only its type excludes it.
+            type === "provider_handoff"
+              ? { status: "pending", resolution: null, targetRunId: mainRunId, consumedAt: null }
+              : {},
+          ),
+        );
       }
       yield* putTransfer(transferFor(subagentResultTransferId, "subagent_result", mainId));
       yield* putTransfer(
@@ -882,6 +928,14 @@ it.effect(
 
       yield* putHandoff(handoffFor(readyHandoffId, mainId, mainRunId, mainProviderThreadId));
       yield* putHandoff(handoffFor(failedHandoffId, mainId, failedRunId, mainProviderThreadId));
+      yield* putHandoff(
+        handoffFor(interruptedHandoffId, mainId, interruptedRunId, mainProviderThreadId),
+      );
+      yield* putHandoff(
+        handoffFor(cancelledHandoffId, mainId, cancelledRunId, mainProviderThreadId),
+      );
+      yield* putHandoff(handoffFor(compactHandoffId, mainId, compactRunId, mainProviderThreadId));
+      yield* putHandoff(handoffFor(goalHandoffId, mainId, goalRunId, mainProviderThreadId));
       yield* putHandoff(
         handoffFor(sideChatHandoffId, mainId, mainRunId, mainProviderThreadId, {
           strategy: "manual_context",
@@ -1224,9 +1278,16 @@ it.effect(
         main.narrowed.contextTransfers.map((transfer) => transfer.id).toSorted(),
         [subagentResultTransferId, pendingForkTransferId].toSorted(),
       );
-      assert.equal(main.narrowed.contextHandoffs.length, 7);
+      assert.equal(main.narrowed.contextHandoffs.length, 11);
       assert.equal(main.decisions.nativeForkTransferId, pendingForkTransferId);
-      assert.deepEqual(main.decisions.handoffIds, [readyHandoffId, failedHandoffId]);
+      assert.deepEqual(main.decisions.handoffIds, [
+        readyHandoffId,
+        failedHandoffId,
+        interruptedHandoffId,
+        cancelledHandoffId,
+        compactHandoffId,
+        goalHandoffId,
+      ]);
       assert.equal(main.decisions.sideChatHandoffId, sideChatHandoffId);
       assert.deepEqual(main.decisions.deliveredItemIds, ["item:delivered"]);
       assert.deepEqual(main.decisions.coveredItemIds, ["item:delivered", "item:omitted"]);

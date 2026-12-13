@@ -605,6 +605,11 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }>,
     ProjectionStoreV2Error
   >;
+  /**
+   * Narrowed to what turn start uses: `subagents` holds only routable tasks
+   * (`ROUTABLE_SUBAGENT_STATUSES`); `contextTransfers` holds only fork and
+   * subagent-result rows targeting the thread, in rowid order. Handoffs are whole.
+   */
   readonly getTurnStartContext: (
     threadId: ThreadId,
     runId: RunId,

@@ -280,7 +280,6 @@ export function makeSideChatContext(input: {
   ].join("\n");
 }
 
-/** Side chat context is prepended to the provider prompt, never replayed as budgeted history. */
 export { isSideChatContextHandoff } from "./TurnStartReads.ts";
 
 const WHITESPACE_CHAR = /\s/;
