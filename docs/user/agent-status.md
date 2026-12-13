@@ -42,8 +42,11 @@ answers there. With **Show Needs you** on, the parent's row answers it in place 
 Background work ends with the agent process that started it. When a Claude process exits on its
 own while its thread is idle, Houston records the background work it took with it, and a thread
 that was waiting on that work gets a message naming it so the agent can restart what it still
-needs. **Settings ▸ Maintenance ▸ Continue threads after restarts** turns this message off along
-with the one sent after a restart; work nobody waited on is mentioned with the next message instead.
+needs. Houston records the same when it releases an idle agent session with background tasks
+still running: the message says Houston released the idle session instead of saying the process
+exited. **Settings ▸ Maintenance ▸ Continue threads after restarts** turns these messages off
+along with the one sent after a restart; work nobody waited on is mentioned with the next
+message instead.
 
 After **Stop**, **Resume** in the composer asks the agent to continue with "Continue where
 you left off." When the provider had not yet received the stopped message, Resume sends

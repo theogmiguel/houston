@@ -163,7 +163,9 @@ See [Usage](usage.md) for the causes, release order and the Windows and WSL limi
 **Release idle agent sessions after** frees an idle agent's memory after 5, 10, 30 or 60
 minutes; the row shows the current value, 10 minutes by default. The next message resumes
 the conversation where it stopped, which adds the provider's own resume time to that turn.
-Providers that cannot resume a conversation keep their session for 30 minutes regardless.
+A session that is still running background work stays until that work ends or is stopped,
+past the chosen release time. Providers that cannot resume a conversation keep their
+session for 30 minutes regardless.
 
 **Add project base directory** is the folder the Add folder browser searches after the
 parents of registered projects. Empty means your home folder.

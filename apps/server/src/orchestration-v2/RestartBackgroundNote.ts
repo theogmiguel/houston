@@ -132,15 +132,24 @@ export function lostToProviderExit(work: ReadonlyArray<Work>): boolean {
   return work.length > 0 && work.every((entry) => entry.cause === "provider_exit");
 }
 
+/** The note's reason phrase, naming every cause present in the work. */
+export function restartCancelledBackgroundWorkReason(work: ReadonlyArray<Work>): string {
+  if (lostToProviderExit(work)) return "your agent process exited";
+  const causes = new Set(work.map((entry) => entry.cause ?? "server_restart"));
+  const reasons = [
+    ...(causes.has("server_restart") ? ["the Houston server restarted"] : []),
+    ...(causes.has("provider_exit") ? ["your agent process exited"] : []),
+    ...(causes.has("idle_release") ? ["Houston released your idle agent session"] : []),
+  ];
+  return reasons.length <= 1
+    ? (reasons[0] ?? "the Houston server restarted")
+    : `${reasons.slice(0, -1).join(", ")} or ${reasons.at(-1)}`;
+}
+
 /** Bounds entries and labels to protect the context budget. */
 export function restartCancelledBackgroundWorkNote(work: ReadonlyArray<Work>): string {
   const omitted = work.length - MAX_NOTE_ENTRIES;
-  const exited = work.some((entry) => entry.cause === "provider_exit");
-  const reason = lostToProviderExit(work)
-    ? "your agent process exited"
-    : exited
-      ? "the Houston server restarted or your agent process exited"
-      : "the Houston server restarted";
+  const reason = restartCancelledBackgroundWorkReason(work);
   return [
     `Note: ${reason}, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:`,
     ...work.slice(0, MAX_NOTE_ENTRIES).map((entry) => `- ${entry.kind}: ${entry.label}`),

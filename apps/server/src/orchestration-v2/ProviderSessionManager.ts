@@ -1210,7 +1210,7 @@ export const layerWithOptions = (
                 threadId,
                 providerSessionId,
                 providerThreadId: providerThread.id,
-                taskIds: new Set(tasks.map((task) => task.taskId)),
+                tasks,
               });
             }
           }
@@ -1282,8 +1282,9 @@ export const layerWithOptions = (
       ) =>
         Effect.forEach(
           released,
-          ({ threadId, providerSessionId, providerThreadId, taskIds }) =>
+          ({ threadId, providerSessionId, providerThreadId, tasks: releasedTasks }) =>
             Effect.gen(function* () {
+              const taskIds = new Set(releasedTasks.map((task) => task.taskId));
               for (let attempt = 0; attempt < 3; attempt++) {
                 const projection = yield* projectionStore.getThreadRecords(threadId, [
                   "providerThreads",
@@ -1344,6 +1345,35 @@ export const layerWithOptions = (
                 input.entry.requestEventPermit.withPermits(1),
               ),
             ),
+            // Record the work before the roster is cleared, so a retry still has the tasks.
+            input.reason === "idle_timeout"
+              ? Effect.exit(
+                  Effect.forEach(
+                    input.releasedBackgroundTasks,
+                    (released) =>
+                      writeLostBackgroundWork(
+                        {
+                          readRuns: (threadId) =>
+                            projectionStore
+                              .getThreadRecords(threadId, ["runs"])
+                              .pipe(Effect.map(({ runs }) => runs)),
+                          eventSink,
+                          allocateEventId: idAllocator.allocate.event({
+                            threadId: released.threadId,
+                            providerSessionId: released.providerSessionId,
+                          }),
+                        },
+                        {
+                          threadId: released.threadId,
+                          providerThreadId: released.providerThreadId,
+                          tasks: released.tasks,
+                          cause: "idle_release",
+                        },
+                      ),
+                    { discard: true },
+                  ),
+                )
+              : Effect.succeed(Exit.void),
             Effect.exit(writeReleasedBackgroundWorkEvents(input.releasedBackgroundTasks)),
           ],
           { concurrency: 1 },
@@ -2786,7 +2816,12 @@ export const layerWithOptions = (
                     providerSessionId: entry.runtime.providerSessionId,
                   }),
                 },
-                event,
+                {
+                  threadId: event.threadId,
+                  providerThreadId: event.providerThreadId,
+                  tasks: event.tasks,
+                  cause: "provider_exit",
+                },
               ).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logWarning("orchestration-v2.lost-background-work-write-failed", {
