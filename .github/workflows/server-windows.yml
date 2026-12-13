@@ -1,4 +1,4 @@
-# Windows server parity, called by the main CI workflow on pull requests and pushes.
+# Windows server parity, called by the main CI workflow on pull requests, pushes and merge groups.
 name: Server (Windows)
 
 on:
