@@ -764,6 +764,8 @@ const SPLIT_WS_RPC_PREFIXES = [
   "provider",
   "orchestration",
   "vcs",
+  "workflows",
+  "houston.workflow",
 ] as const;
 type SplitWsRpc = Extract<
   ServerWsRpc,
@@ -3061,6 +3063,12 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.houstonWorkflowApprovals]: (_input) => workflowDefinitions.approvals,
+        [WS_METHODS.houstonWorkflowApprovalDetail]: (input) =>
+          workflowDefinitions.approvalDetail(input.name),
+        [WS_METHODS.houstonWorkflowApprove]: (input) =>
+          workflowDefinitions.approve(input.name, input.hash),
+        [WS_METHODS.houstonWorkflowRevoke]: (input) => workflowDefinitions.revoke(input.name),
         [WS_METHODS.houstonTerminalShells]: Effect.fn("ws.houstonTerminalShells")(function* () {
           return yield* HoustonTerminalShells.detectTerminalShells({
             fs: yield* FileSystem.FileSystem,

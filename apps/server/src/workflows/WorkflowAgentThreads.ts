@@ -6,6 +6,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type RunId,
+  type ServerProvider,
   ThreadId,
 } from "@houston-app/contracts";
 import {
@@ -58,6 +59,34 @@ const refusalOf = (cause: unknown): string | undefined =>
     : isLaunchError(cause)
       ? refusalOf(cause.cause)
       : undefined;
+
+/**
+ * Why an agent step cannot use the provider it named, or undefined when it can. The step's run
+ * pauses with this text, so it names the provider and what that provider lacks.
+ */
+export const providerProblem = (
+  instanceId: string,
+  model: string,
+  configured: ReadonlyArray<ServerProvider>,
+): string | undefined => {
+  const found = configured.find((provider) => provider.instanceId === instanceId);
+  const used = `so an agent step cannot run model ${model} on it`;
+  if (found === undefined) {
+    const known = configured.map((provider) => provider.instanceId).join(", ") || "none";
+    return `Provider ${instanceId} is not configured on this server (configured: ${known}), ${used}. Add it in Settings, or give the step a \`model\` on a configured provider.`;
+  }
+  const name = `${found.displayName ?? found.driver} (${instanceId})`;
+  if (!found.enabled) {
+    return `Provider ${name} is disabled in Settings, ${used}. Enable it, or give the step a \`model\` on another provider.`;
+  }
+  if (!found.installed) {
+    return `Provider ${name} is not installed, ${used}. Install it, or give the step a \`model\` on another provider.`;
+  }
+  if (found.availability === "unavailable") {
+    return `Provider ${name} is unavailable${found.unavailableReason === undefined ? "" : `: ${found.unavailableReason}`}, ${used}.`;
+  }
+  return undefined;
+};
 
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
@@ -214,6 +243,14 @@ const make = Effect.gen(function* () {
       }
       const projectId = yield* projectIdOf(input.project);
       const defaults = yield* projectDefaults(projectId);
+      if (input.model !== undefined) {
+        const problem = providerProblem(
+          input.model.instanceId,
+          input.model.model,
+          yield* providers.getProviders,
+        );
+        if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
+      }
       const modelSelection: ModelSelection | undefined =
         input.model === undefined
           ? (resolveNewThreadModelSelection({

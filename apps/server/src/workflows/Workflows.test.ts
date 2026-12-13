@@ -1103,7 +1103,8 @@ const harness = Effect.fnUntraced(function* (
     aboutFinder,
   ];
   // One secret store for every engine of this harness, as the one store a server keeps across a restart.
-  const secretStore = HoustonSecrets.layerMemory();
+  const memory = HoustonSecrets.makeMemory();
+  const secretStore = HoustonSecrets.layerMemory(memory);
   const engineOf = (registered: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
@@ -1125,7 +1126,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.scoped(Effect.provide(use, engineOf(registered))),
       Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
     );
-  return { counts, failures, latch, boot, agents, forge, clock, database };
+  return { counts, failures, latch, boot, agents, forge, clock, database, memory };
 });
 
 /** The store the engine writes to, for a test to leave what a crash would have left. */
@@ -2794,7 +2795,7 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
 
 it.effect("a request to a hook starts a run, its retry is the same run, and a bad token none", () =>
   Effect.gen(function* () {
-    const { boot } = yield* harness();
+    const { boot, memory, database } = yield* harness();
     const request = (body: string, delivery: string) => ({
       method: "POST",
       headers: { "x-delivery": delivery },
@@ -2840,6 +2841,22 @@ it.effect("a request to a hook starts a run, its retry is the same run, and a ba
         return token;
       }),
     );
+    // The token is in the secret store alone: not in a table, and not under the hook's own id.
+    const entries = [...memory.entries];
+    assert.lengthOf(entries, 1);
+    assert.match(entries[0]![0], /^workflow-hook-[0-9a-f]{32}$/);
+    assert.equal(entries[0]![1], token);
+    const dumped = yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'workflow%' OR name LIKE 'houston%')
+      `;
+      const rows = yield* Effect.forEach(tables, (table) =>
+        sql.unsafe(`SELECT * FROM "${table.name}"`),
+      );
+      return JSON.stringify(rows);
+    }).pipe(Effect.provide(database));
+    assert.notInclude(dumped, token!);
     // The URL a sender was given still works after a restart.
     yield* boot(
       Effect.gen(function* () {

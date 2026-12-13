@@ -9,10 +9,14 @@ import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 
 import type {
+  HoustonWorkflowApprovalDetail,
+  HoustonWorkflowApprovalResult,
+  HoustonWorkflowApprovals,
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionFiles,
   WorkflowDefinitionProblem,
 } from "@houston-app/contracts";
+import { HoustonWorkflowApprovalError } from "@houston-app/contracts";
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -37,7 +41,9 @@ import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
+import * as Approvals from "../houston/workflows/approvals.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
+import { guardForge, guardWebhooks } from "../houston/workflows/switches.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -79,6 +85,19 @@ export class WorkflowDefinitions extends Context.Service<
     readonly save: (name: string, source: string) => Effect.Effect<WorkflowDefinitionChangeResult>;
     /** Take a file away, unless runs still need what it defines. */
     readonly remove: (name: string) => Effect.Effect<WorkflowDefinitionChangeResult>;
+    /** Where each file stands with the person who owns this machine. */
+    readonly approvals: Effect.Effect<HoustonWorkflowApprovals>;
+    /** One file as it is on disk and as it was approved. */
+    readonly approvalDetail: (
+      name: string,
+    ) => Effect.Effect<HoustonWorkflowApprovalDetail, HoustonWorkflowApprovalError>;
+    /** Approve `name` as the bundle `hash` names, and run it from now on. */
+    readonly approve: (
+      name: string,
+      hash: string,
+    ) => Effect.Effect<HoustonWorkflowApprovalResult, HoustonWorkflowApprovalError>;
+    /** Stop running `name` once its unfinished runs end, until it is approved again. */
+    readonly revoke: (name: string) => Effect.Effect<HoustonWorkflowApprovalResult>;
   }
 >()("@houston-app/cli/workflows/WorkflowRuntime/WorkflowDefinitions") {}
 
@@ -95,7 +114,7 @@ const isDefinition = (value: unknown): value is WorkflowDefinition =>
   (value as WorkflowDefinition).asks !== null;
 
 // The API is handed to a file as globals, which the whole process shares, so files load one at
-// a time. A load that was given up on still runs, so `T3.workflow` registers with the load whose
+// a time. A load that was given up on still runs, so `Houston.workflow` registers with the load whose
 // code calls it, and with none once that load is over.
 const loading = Semaphore.makeUnsafe(1);
 // A file whose top-level code never settles would otherwise hold every later load. Real time,
@@ -165,28 +184,48 @@ const within = <A>(work: Promise<A>, ms: number): Promise<A | undefined> => {
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 };
 
-const evaluate = async (url: string, evaluation: Evaluation): Promise<ReadonlyArray<unknown>> => {
+/**
+ * The authoring globals, defined once and read-only: a file cannot replace what the next file
+ * sees. `workflow` registers with the load whose code calls it, and with none once that load is
+ * over. `T3` is the same object as `Houston`, for files written against the upstream name.
+ */
+const defineGlobals = async () => {
+  if (Object.getOwnPropertyDescriptor(globalThis, "Houston")?.configurable === false) return;
   const api = await import("./api.ts");
-  const { Duration, Effect: effect, Option: option, Schedule, Schema: schema, ...t3 } = api;
+  const { Duration, Effect: effect, Option: option, Schedule, Schema: schema, ...authoring } = api;
   const workflow = ((...input: Parameters<typeof api.workflow>) => {
     const current = evaluating.getStore();
     if (current === undefined || !current.open) {
       throw new Error(
-        "T3.workflow was called after its file finished loading. Call it at the top of the file.",
+        "Houston.workflow was called after its file finished loading. Call it at the top of the file.",
       );
     }
     const definition = api.workflow(...input);
     current.registered.push(definition);
     return definition;
   }) as typeof api.workflow;
-  Object.assign(globalThis, {
-    T3: { ...t3, workflow },
+  const houston = Object.freeze({ ...authoring, workflow });
+  const values: Record<string, unknown> = {
+    Houston: houston,
+    T3: houston,
     Effect: effect,
     Schema: schema,
     Option: option,
     Duration,
     Schedule,
-  });
+  };
+  for (const [name, value] of Object.entries(values)) {
+    Object.defineProperty(globalThis, name, {
+      value,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+  }
+};
+
+const evaluate = async (url: string, evaluation: Evaluation): Promise<ReadonlyArray<unknown>> => {
+  await defineGlobals();
   const loaded = (await evaluating.run(evaluation, () => import(url))) as {
     readonly default?: unknown;
     "module.exports"?: unknown;
@@ -213,14 +252,14 @@ const evaluate = async (url: string, evaluation: Evaluation): Promise<ReadonlyAr
           : undefined;
   if (listed === undefined) {
     throw new Error(
-      "The default export is not a workflow or a list of them. Call T3.workflow(…), or export what it returned.",
+      "The default export is not a workflow or a list of them. Call Houston.workflow(…), or export what it returned.",
     );
   }
   return [...new Set([...evaluation.registered, ...listed])];
 };
 
 /**
- * The workflows a file defines: every `T3.workflow(…)` it calls, and any list it exports.
+ * The workflows a file defines: every `Houston.workflow(…)` it calls, and any list it exports.
  * `load` tells one loading of a file from the next: Node keeps a module by its address, so the
  * same address would give back the file as it was the first time. `imports` collects the local
  * files it imported, including ones it could not find.
@@ -257,7 +296,8 @@ export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(func
   if (!definitions.every(isDefinition)) {
     return yield* new WorkflowDefinitionsLoadError({
       module,
-      cause: "Something it exports is not a workflow. Export only what `T3.workflow` returned.",
+      cause:
+        "Something it exports is not a workflow. Export only what `Houston.workflow` returned.",
     });
   }
   return definitions;
@@ -340,6 +380,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   >,
   where: string,
   kept: Effect.Effect<boolean>,
+  approvals: Approvals.WorkflowApprovals["Service"],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -356,17 +397,10 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   let engineScope: Scope.Closeable | undefined;
   let running: ReadonlyArray<WorkflowDefinition> = [];
   let imported = false;
-  /** Each file and its local imports as last looked at, so one that did not change is not loaded again. */
-  const seen = new Map<string, string>();
-  /** The local files each file imported when it last loaded. */
-  const helpers = new Map<string, ReadonlyArray<string>>();
-  const snapshot = (source: string, files: ReadonlyArray<string>) =>
-    Effect.map(
-      Effect.forEach(files, (file) =>
-        fileSystem.readFileString(file).pipe(Effect.option, Effect.map(Option.getOrNull)),
-      ),
-      (contents) => JSON.stringify([source, ...files.map((file, at) => [file, contents[at]])]),
-    );
+  /** The approved bundle each file was last loaded from, so one that did not change is not loaded again. */
+  const seen = new Map<string, string | null>();
+  /** Files that are not approved as they are on disk, and what the person has to do. */
+  const awaiting = new Map<string, WorkflowDefinitionProblem>();
   /** The last version of each file that loaded, which runs while a newer one does not. */
   const good = new Map<string, ReadonlyArray<WorkflowDefinition>>();
   /** Files that loaded or went away since, kept apart until the change as a whole is taken. */
@@ -385,8 +419,29 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   });
   const told = (problem: WorkflowDefinitionProblem) =>
     problem.file === undefined ? problem.message : `${problem.file}: ${problem.message}`;
+  const unapprovedNote = (
+    name: string,
+    inspected: Approvals.Inspection,
+  ): WorkflowDefinitionProblem | undefined => {
+    if (inspected.state === "approved") return undefined;
+    const why = inspected.problem === null ? "" : ` ${inspected.problem}`;
+    const hash = inspected.hash === null ? "" : ` Its hash is ${inspected.hash}.`;
+    return {
+      file: name,
+      message:
+        inspected.state === "pending"
+          ? `It has not run: it waits for your approval.${hash}${why}`
+          : `It changed since it was approved, so the approved version still runs. Approving the new one replaces it.${hash}${why}`,
+    };
+  };
   const report = Effect.suspend(() => {
-    const problems = [...broken.values(), ...[...held.values()].flat(), ...misnamed, ...between];
+    const problems = [
+      ...broken.values(),
+      ...awaiting.values(),
+      ...[...held.values()].flat(),
+      ...misnamed,
+      ...between,
+    ];
     return SubscriptionRef.update(state, (current) => ({
       revision: current.revision + 1,
       problem: problems.length === 0 ? null : problems.map(told).join("\n"),
@@ -481,20 +536,18 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   /** The workflows the file at `from` defines, or what is wrong with it as the file `name`. */
   const load = Effect.fn("WorkflowRuntime.load")(function* (from: string, name: string) {
     const load = ++loads;
-    const imports = new Set<string>();
-    const definitions = yield* loadDefinitions(from, load, imports).pipe(
+    const definitions = yield* loadDefinitions(from, load).pipe(
       Effect.provideContext(services),
       Effect.result,
     );
-    const helpers = [...imports].toSorted();
     if (definitions._tag === "Failure") {
-      return { problem: loadProblem(definitions.failure, from, name), helpers } as const;
+      return { problem: loadProblem(definitions.failure, from, name) } as const;
     }
     // Alone and with no runs to keep, a file can only be wrong by defining a version twice.
     const twice = definitionProblems([{ name, definitions: definitions.success }], [])[0];
     return twice === undefined
-      ? ({ definitions: definitions.success, helpers } as const)
-      : ({ problem: { ...twice.problem, file: name }, helpers } as const);
+      ? ({ definitions: definitions.success } as const)
+      : ({ problem: { ...twice.problem, file: name } } as const);
   });
   /** What would run with these files, in the folder's order. */
   const gathered = (files: ReadonlyMap<string, ReadonlyArray<WorkflowDefinition>>) =>
@@ -532,15 +585,26 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         );
       }
     }
+    let noted = false;
     for (const name of present) {
-      const file = path.join(directory, name);
-      const source = yield* fileSystem.readFileString(file).pipe(Effect.option);
-      if (Option.isNone(source)) continue;
-      if (seen.get(name) === (yield* snapshot(source.value, helpers.get(name) ?? []))) continue;
+      const inspected = yield* approvals.inspect(directory, name);
+      const note = unapprovedNote(name, inspected);
+      if (told(note ?? { message: "" }) !== told(awaiting.get(name) ?? { message: "" })) {
+        if (note === undefined) awaiting.delete(name);
+        else awaiting.set(name, note);
+        noted = true;
+      }
+      const before = seen.get(name) ?? null;
+      seen.set(name, inspected.approvedHash);
+      if (before === inspected.approvedHash) continue;
       changed = true;
-      const loaded = yield* load(file, name);
-      helpers.set(name, loaded.helpers);
-      seen.set(name, yield* snapshot(source.value, loaded.helpers));
+      if (inspected.entry === null) {
+        // Nothing approved: whatever the file defined before stops with this change.
+        if (good.has(name) || pending.has(name)) pending.set(name, null);
+        broken.delete(name);
+        continue;
+      }
+      const loaded = yield* load(inspected.entry, name);
       if (loaded.definitions === undefined) {
         broken.set(name, loaded.problem);
         pending.delete(name);
@@ -552,14 +616,14 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }
     for (const name of [...seen.keys()].filter((known) => !present.includes(known))) {
       seen.delete(name);
-      helpers.delete(name);
       pending.set(name, null);
       broken.delete(name);
+      if (awaiting.delete(name)) noted = true;
       changed = true;
     }
     // Asked again while something stands between files: the runs that held a version may be over.
     if (!changed && between.length === 0 && held.size === 0) {
-      if (renamed) yield* report;
+      if (renamed || noted) yield* report;
       return true;
     }
     const runs = yield* unfinished;
@@ -798,31 +862,32 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     return {
       changed: true,
       problems: listed
-        ? [...(problem === undefined ? [] : [problem]), ...(held.get(name) ?? []), ...between]
+        ? [
+            ...(problem === undefined ? [] : [problem]),
+            ...(awaiting.has(name) ? [awaiting.get(name)!] : []),
+            ...(held.get(name) ?? []),
+            ...between,
+          ]
         : [{ message: `${directory} could not be read just now, so the change does not run yet.` }],
     };
   });
 
+  /**
+   * Writes the file and nothing more: it is not loaded, and so none of it runs, until its bundle
+   * is approved. A file that was approved keeps running its approved version meanwhile.
+   */
   const save = Effect.fn("WorkflowRuntime.save")(function* (name: string, source: string) {
     const no = refused(name);
     if (no !== undefined) return refusal([no]);
+    const bytes = new TextEncoder().encode(source).length;
+    if (bytes > Approvals.MAX_BUNDLE_BYTES) {
+      return refusal([
+        {
+          message: `${name} is ${bytes} bytes, more than the ${Approvals.MAX_BUNDLE_BYTES} bytes one approval covers.`,
+        },
+      ]);
+    }
     const file = path.join(directory, name);
-    // Beside the real file, so what it imports resolves the same way. The dot keeps it out.
-    const draft = path.join(directory, `.${name}.check-${loads + 1}${path.extname(name)}`);
-    const checked = yield* fileSystem.writeFileString(draft, source).pipe(
-      Effect.andThen(load(draft, name)),
-      Effect.ensuring(Effect.ignore(fileSystem.remove(draft))),
-      Effect.catchTags({
-        PlatformError: (error) =>
-          Effect.succeed({
-            problem: { message: `Could not write in ${directory}: ${text(error)}` },
-          } as const),
-      }),
-    );
-    if (!("definitions" in checked)) return refusal([checked.problem]);
-    const definitions = checked.definitions;
-    const problems = yield* wouldBreak((files) => files.set(name, definitions));
-    if (problems.length > 0) return refusal(problems);
     const written = yield* fileSystem.writeFileString(file, source).pipe(Effect.result);
     if (written._tag === "Failure") {
       return refusal([{ message: `Could not write ${file}: ${text(written.failure)}` }]);
@@ -839,6 +904,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     if (removed._tag === "Failure") {
       return refusal([{ message: `Could not delete ${name}: ${text(removed.failure)}` }]);
     }
+    // A file made again under this name is not the one that was approved.
+    yield* approvals.revoke(name);
     return yield* taken(name);
   });
 
@@ -865,6 +932,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
                     ).map(engineTag),
                     problems: [
                       ...(problem === undefined ? [] : [problem]),
+                      ...(awaiting.has(name) ? [awaiting.get(name)!] : []),
                       ...(held.get(name) ?? []),
                     ],
                   };
@@ -883,6 +951,42 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         }),
         remove: Effect.fn("WorkflowDefinitions.remove")(function* (name) {
           return yield* lock.withPermits(1)(remove(name));
+        }),
+        approvals: Effect.gen(function* () {
+          const files = yield* Effect.forEach(
+            yield* Effect.orElseSucceed(names, () => []),
+            (name) =>
+              Effect.map(approvals.inspect(directory, name), (inspected) => ({
+                name,
+                state: inspected.state,
+                hash: inspected.hash ?? "",
+                files: inspected.files,
+                approvedHash: inspected.approvedHash,
+                approvedAt: inspected.approvedAt,
+              })),
+          );
+          return { directory, files };
+        }),
+        approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* (name) {
+          const no = refused(name);
+          if (no !== undefined)
+            return yield* new HoustonWorkflowApprovalError({ message: no.message });
+          return yield* approvals.detail(directory, name);
+        }),
+        approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash) {
+          const no = refused(name);
+          if (no !== undefined)
+            return yield* new HoustonWorkflowApprovalError({ message: no.message });
+          yield* approvals.approve(directory, name, hash);
+          const outcome = yield* lock.withPermits(1)(taken(name));
+          return { changed: true, problems: outcome.problems };
+        }),
+        revoke: Effect.fn("WorkflowDefinitions.revoke")(function* (name) {
+          const no = refused(name);
+          if (no !== undefined) return refusal([no]);
+          const had = yield* approvals.revoke(name);
+          const outcome = yield* lock.withPermits(1)(taken(name));
+          return { changed: had, problems: outcome.problems };
         }),
       }),
     ),
@@ -921,6 +1025,16 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
       return yield* Effect.succeed({ changed: false, problems: [off] });
     }),
     remove: Effect.fn("WorkflowDefinitions.remove")(function* () {
+      return yield* Effect.succeed({ changed: false, problems: [off] });
+    }),
+    approvals: Effect.succeed({ directory: single ? path.dirname(target) : target, files: [] }),
+    approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* () {
+      return yield* new HoustonWorkflowApprovalError({ message: off.message });
+    }),
+    approve: Effect.fn("WorkflowDefinitions.approve")(function* () {
+      return yield* new HoustonWorkflowApprovalError({ message: off.message });
+    }),
+    revoke: Effect.fn("WorkflowDefinitions.revoke")(function* () {
       return yield* Effect.succeed({ changed: false, problems: [off] });
     }),
   });
@@ -1050,6 +1164,16 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
           remove: Effect.fn("WorkflowDefinitions.remove")(function* (name) {
             return yield* (yield* definitions).remove(name);
           }),
+          approvals: Effect.flatMap(definitions, (files) => files.approvals),
+          approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* (name) {
+            return yield* (yield* definitions).approvalDetail(name);
+          }),
+          approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash) {
+            return yield* (yield* definitions).approve(name, hash);
+          }),
+          revoke: Effect.fn("WorkflowDefinitions.revoke")(function* (name) {
+            return yield* (yield* definitions).revoke(name);
+          }),
         }),
       ),
     ),
@@ -1058,16 +1182,20 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
 
 /**
  * The workflow service for this server, and its definition files: those in the `workflows`
- * folder of the T3 home, or wherever `HOUSTON_WORKFLOWS` points instead. A file that does not
+ * folder of the Houston base directory, or wherever `HOUSTON_WORKFLOWS` points instead. A file that does not
  * load is reported and never stops the server. Nothing runs until `workflowsEnabled` is on.
  */
 export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const override = yield* definitionsOverride;
     const config = yield* ServerConfig.ServerConfig;
-    const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const forge = Layer.succeed(
+      WorkflowForge.WorkflowForge,
+      guardForge(yield* WorkflowForge.WorkflowForge, settings),
+    );
+    const approvals = yield* Approvals.WorkflowApprovals;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
     const gated = yield* gate(
@@ -1088,6 +1216,7 @@ export const layer = Layer.effectContext(
           Effect.map((rows) => rows.length > 0),
           Effect.orElseSucceed(() => true),
         ),
+        approvals,
       ),
       where,
     );
@@ -1096,11 +1225,16 @@ export const layer = Layer.effectContext(
       Effect.orElseSucceed(() => false),
     );
     yield* gated.turn(enabled);
+    const context = Context.add(
+      gated.context,
+      Workflows.Workflows,
+      guardWebhooks(Context.get(gated.context, Workflows.Workflows), settings),
+    );
     yield* changes.pipe(
       Stream.map((current) => current.workflowsEnabled),
       Stream.runForEach(gated.turn),
       Effect.forkScoped,
     );
-    return gated.context;
+    return context;
   }),
 );

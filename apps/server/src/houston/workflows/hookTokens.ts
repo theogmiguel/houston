@@ -43,8 +43,8 @@ export const layer = Layer.effect(
     // One reader at a time, so two looks at a new hook do not each keep a token of their own.
     const lock = yield* Semaphore.make(1);
     return WorkflowHookTokens.of({
-      token: (hookId, fresh) =>
-        lock.withPermits(1)(
+      token: Effect.fn("WorkflowHookTokens.token")(function* (hookId, fresh) {
+        return yield* lock.withPermits(1)(
           Effect.gen(function* () {
             const name = yield* entryName(hookId).pipe(
               Effect.provideService(Digest.Digest, digest),
@@ -54,7 +54,8 @@ export const layer = Layer.effect(
             yield* secrets.set(name, Redacted.make(fresh));
             return fresh;
           }),
-        ),
+        );
+      }),
     });
   }),
 );

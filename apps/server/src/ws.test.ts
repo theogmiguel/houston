@@ -1,3 +1,5 @@
+import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import * as Workflows from "./workflows/Workflows.ts";
 import * as SecretResolver from "@houston-app/secret-provider-core/server/SecretResolver";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -752,6 +754,8 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(HoustonMergeQueueService.HoustonMergeQueueService)({}),
   Layer.mock(HoustonProjectRepositories.HoustonProjectRepositories)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+  Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
+  Layer.mock(Workflows.Workflows)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(SecretResolver.SecretResolver)({}),
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),

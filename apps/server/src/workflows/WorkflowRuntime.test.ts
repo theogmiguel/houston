@@ -22,7 +22,10 @@ import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import { type WorkflowDefinition } from "./workflow.ts";
 import * as Workflows from "./Workflows.ts";
 import { createWorkflowTables } from "../houston/workflows/migration.ts";
+import * as Approvals from "../houston/workflows/approvals.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
+import * as ServerConfig from "../config.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as HoustonSecrets from "../houston/secrets/HoustonSecrets.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -49,6 +52,7 @@ const setup = Effect.fn("setup")(function* (
   engine?: (definitions: ReadonlyArray<WorkflowDefinition>) => Layer.Layer<Workflows.Workflows>,
   agents?: WorkflowAgents["Service"],
   store?: typeof WorkflowStore.layer,
+  trust = true,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -60,6 +64,31 @@ const setup = Effect.fn("setup")(function* (
   const database = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
   yield* Effect.provide(createWorkflowTables, database);
   const folder = { path: directory, info: yield* fileSystem.stat(directory) };
+  const approvalContext = yield* Layer.build(
+    Approvals.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          database,
+          NodeCrypto.layer,
+          NodeServices.layer,
+          Layer.succeed(ServerConfig.ServerConfig, {
+            workflowBundlesDir: path.join(home, "bundles"),
+          } as ServerConfig.ServerConfig["Service"]),
+        ),
+      ),
+    ),
+  );
+  const approvals = Context.get(approvalContext, Approvals.WorkflowApprovals);
+  // Most tests are about what a file does once it runs, so a file is approved as it is found.
+  const trusting = Approvals.WorkflowApprovals.of({
+    ...approvals,
+    inspect: Effect.fn("trusting.inspect")(function* (where, name) {
+      const found = yield* approvals.inspect(where, name);
+      if (found.state === "approved" || found.hash === null) return found;
+      yield* Effect.orDie(approvals.approve(where, name, found.hash));
+      return yield* approvals.inspect(where, name);
+    }),
+  });
   const made = WorkflowRuntime.make(
     Effect.succeed(
       (definitions: ReadonlyArray<WorkflowDefinition>) =>
@@ -77,12 +106,21 @@ const setup = Effect.fn("setup")(function* (
     ),
     directory,
     Effect.succeed(true),
+    trust ? trusting : approvals,
   ).pipe(Effect.provideService(FileSystem.FileSystem, wrap(fileSystem, folder)));
-  return { fileSystem, at, directory, made, runtime: Layer.effectContext(made) };
+  return {
+    fileSystem,
+    at,
+    directory,
+    database,
+    made,
+    approvals,
+    runtime: Layer.effectContext(made),
+  };
 });
 
 it.effect(
-  "every file in the folder defines workflows, and a saved file is verified before it runs",
+  "every file in the folder defines workflows, and a saved file says what is wrong with it",
   () =>
     Effect.gen(function* () {
       const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
@@ -101,51 +139,69 @@ it.effect(
         const held = yield* workflows.start("hold", {}, { idempotencyKey: "h" });
         yield* workflows.waitFor(held.runId, (run) => run.status === "waiting");
 
-        // A file that does not parse is not written, and says where it breaks.
-        const broken = yield* definitions.save("greet.ts", "T3.workflow(\n  'x',\n];\n");
-        assert.isFalse(broken.changed);
+        // A file that does not parse is kept and says where it breaks; it defines nothing.
+        const kept = (name: string, source: string) =>
+          Effect.gen(function* () {
+            const outcome = yield* definitions.save(name, source);
+            assert.isTrue(outcome.changed);
+            assert.equal(yield* fileSystem.readFileString(at(name)), source);
+            return outcome;
+          });
+        const broken = yield* kept("greet.ts", "T3.workflow(\n  'x',\n];\n");
         assert.deepStrictEqual(
           broken.problems.map((problem) => [problem.file, problem.line]),
           [["greet.ts", 3]],
         );
-        // Nor is one that defines what another file already does, or drops what a run needs.
-        const twice = yield* definitions.save("again.ts", hold);
+        yield* definitions.remove("greet.ts");
+        // Nor does one that defines what another file already does take effect, or one that
+        // drops what a run needs.
+        const twice = yield* kept("again.ts", hold);
         assert.include(
           twice.problems[0]?.message ?? "",
           "hold@1 is defined twice, in again.ts and hold.ts",
         );
-        const dropped = yield* definitions.save("hold.ts", greet("hello"));
+        yield* definitions.remove("again.ts");
+        const dropped = yield* kept("hold.ts", greet("hello"));
         assert.include(
           dropped.problems[0]?.message ?? "",
           "hold@1 is no longer defined, and 1 of its runs",
         );
+        assert.deepStrictEqual(yield* definitions.save("hold.ts", hold), {
+          changed: true,
+          problems: [],
+        });
         // Nor one that exports something shaped like a workflow without what the engine walks.
-        const shaped = yield* definitions.save(
+        const shaped = yield* kept(
           "shaped.ts",
           'export default [{ name: "shaped", version: 1, body: () => Effect.void }];\n',
         );
         assert.include(shaped.problems[0]?.message ?? "", "is not a workflow");
+        yield* definitions.remove("shaped.ts");
         // Nor one with an option nothing reads, or a time a schedule cannot fire at.
-        const misspelt = yield* definitions.save(
+        const misspelt = yield* kept(
           "misspelt.ts",
           'T3.workflow("misspelt", { version: 1, payload: Schema.Struct({}), retries: 2 }, () => Effect.void);\n',
         );
         assert.include(misspelt.problems[0]?.message ?? "", "does not take `retries`");
-        const late = yield* definitions.save(
+        yield* definitions.remove("misspelt.ts");
+        const late = yield* kept(
           "late.ts",
           'T3.workflow("late", { version: 1, payload: T3.Tick, triggers: [T3.daily("9am")] }, () => Effect.void);\n',
         );
         assert.include(late.problems[0]?.message ?? "", "24-hour time");
-        const banana = yield* definitions.save(
+        yield* definitions.remove("late.ts");
+        const banana = yield* kept(
           "banana.ts",
           'T3.workflow("banana", { version: 1, payload: T3.Tick, triggers: [T3.every("banana")] }, () => Effect.void);\n',
         );
         assert.include(banana.problems[0]?.message ?? "", 'Write one such as "5 minutes"');
-        const twoHooks = yield* definitions.save(
+        yield* definitions.remove("banana.ts");
+        const twoHooks = yield* kept(
           "hooks.ts",
           'T3.workflow("hooks", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in"), T3.webhook("in")] }, () => Effect.void);\n',
         );
         assert.include(twoHooks.problems[0]?.message ?? "", 'two hooks named "in"');
+        yield* definitions.remove("hooks.ts");
         assert.include((yield* definitions.remove("hold.ts")).problems[0]?.message ?? "", "hold@1");
         assert.deepStrictEqual(
           (yield* definitions.read).files.map((file) => file.name),
@@ -665,5 +721,332 @@ it.effect(
         const freed = yield* workflows.waitFor(held.runId, (run) => run.status === "completed");
         assert.equal(freed.result, "go on");
       }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+// A workflow whose file also leaves a mark when its top-level code runs.
+const flow = (name: string, returns: string, marker?: string) =>
+  `${
+    marker === undefined
+      ? ""
+      : `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\n`
+  }Houston.workflow(${JSON.stringify(name)}, { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () => Effect.succeed(${JSON.stringify(returns)}));\n`;
+
+const approvedRuns = <A, E, R, EL, RL>(
+  runtime: Layer.Layer<Workflows.Workflows | WorkflowRuntime.WorkflowDefinitions, EL, RL>,
+  body: Effect.Effect<A, E, R>,
+) =>
+  body.pipe(
+    Effect.provide(runtime),
+    Effect.scoped,
+    Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+  );
+
+it.effect(
+  "a file nobody approved does not run, however it got there, until its hash is approved",
+  () =>
+    Effect.gen(function* () {
+      const { fileSystem, at, directory, runtime } = yield* setup(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+      );
+      const mark = (name: string) => `${directory}-${name}.mark`;
+      yield* fileSystem.writeFileString(at("found.ts"), flow("found", "ran", mark("found")));
+      yield* approvedRuns(
+        runtime,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+          // Found in the folder: listed as waiting, and its top-level code did not run.
+          const listed = yield* definitions.approvals;
+          assert.deepStrictEqual(
+            listed.files.map((file) => [file.name, file.state, file.approvedHash]),
+            [
+              ["hold.ts", "pending", null],
+              ["found.ts", "pending", null],
+            ].toSorted(),
+          );
+          assert.isFalse(yield* fileSystem.exists(mark("found")));
+          const read = yield* definitions.read;
+          assert.include(
+            read.files.find((file) => file.name === "found.ts")?.problems[0]?.message ?? "",
+            "waits for your approval",
+          );
+          assert.equal(
+            (yield* Effect.flip(workflows.start("found", {}, { idempotencyKey: "f0" })))._tag,
+            "WorkflowNotRegisteredError",
+          );
+          // Written by an agent through `save`: also only waiting, and also not run.
+          const saved = yield* definitions.save(
+            "written.ts",
+            flow("written", "w", mark("written")),
+          );
+          assert.isTrue(saved.changed);
+          assert.include(saved.problems[0]?.message ?? "", "waits for your approval");
+          assert.isFalse(yield* fileSystem.exists(mark("written")));
+          // An approval of a hash that is not the file's is refused, naming both.
+          const detail = yield* definitions.approvalDetail("found.ts");
+          assert.equal(detail.approval.state, "pending");
+          assert.deepStrictEqual(
+            detail.current.map((file) => file.path),
+            ["found.ts"],
+          );
+          const wrong = yield* Effect.flip(definitions.approve("found.ts", "0".repeat(64)));
+          assert.equal(wrong._tag, "HoustonWorkflowApprovalError");
+          assert.include(wrong.message, detail.approval.hash);
+          assert.include(wrong.message, "0".repeat(64));
+          assert.isFalse(yield* fileSystem.exists(mark("found")));
+          // The hash that was reviewed runs the file.
+          assert.deepStrictEqual(yield* definitions.approve("found.ts", detail.approval.hash), {
+            changed: true,
+            problems: [],
+          });
+          assert.isTrue(yield* fileSystem.exists(mark("found")));
+          const run = yield* workflows.start("found", {}, { idempotencyKey: "f1" });
+          assert.equal(
+            (yield* workflows.waitFor(run.runId, (r) => r.status === "completed")).result,
+            "ran",
+          );
+          // The file saved by the agent is still waiting.
+          assert.equal(
+            (yield* definitions.approvals).files.find((file) => file.name === "written.ts")?.state,
+            "pending",
+          );
+          assert.isFalse(yield* fileSystem.exists(mark("written")));
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a file that changed after its approval keeps running the approved version", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, directory, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    const mark = `${directory}-two.mark`;
+    yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
+    yield* approvedRuns(
+      runtime,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const first = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
+        yield* definitions.approve("flow.ts", first);
+        const one = yield* workflows.start("flow", {}, { idempotencyKey: "a" });
+        assert.equal(
+          (yield* workflows.waitFor(one.runId, (r) => r.status === "completed")).result,
+          "one",
+        );
+        // The file is replaced on disk: nothing is approved of it, and the old version stays.
+        const saved = yield* definitions.save("flow.ts", flow("flow", "two", mark));
+        assert.include(saved.problems[0]?.message ?? "", "changed since it was approved");
+        const [changed] = (yield* definitions.approvals).files.filter(
+          (file) => file.name === "flow.ts",
+        );
+        assert.equal(changed?.state, "changed");
+        assert.equal(changed?.approvedHash, first);
+        assert.notEqual(changed?.hash, first);
+        assert.isFalse(yield* fileSystem.exists(mark));
+        const again = yield* workflows.start("flow", {}, { idempotencyKey: "b" });
+        assert.equal(
+          (yield* workflows.waitFor(again.runId, (r) => r.status === "completed")).result,
+          "one",
+        );
+        // The detail shows both versions, for a person to compare.
+        const detail = yield* definitions.approvalDetail("flow.ts");
+        assert.include(detail.current[0]?.source ?? "", '"two"');
+        assert.include(detail.approved?.[0]?.source ?? "", '"one"');
+        // Approving what is there now replaces it.
+        yield* definitions.approve("flow.ts", detail.approval.hash);
+        assert.isTrue(yield* fileSystem.exists(mark));
+        const two = yield* workflows.start("flow", {}, { idempotencyKey: "c" });
+        assert.equal(
+          (yield* workflows.waitFor(two.runId, (r) => r.status === "completed")).result,
+          "two",
+        );
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("revoking takes the approval away, and so does deleting the file", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
+    yield* approvedRuns(
+      runtime,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
+        yield* definitions.approve("flow.ts", hash);
+        const revoked = yield* definitions.revoke("flow.ts");
+        assert.isTrue(revoked.changed);
+        assert.include(revoked.problems[0]?.message ?? "", "waits for your approval");
+        assert.equal(
+          (yield* Effect.flip(workflows.start("flow", {}, { idempotencyKey: "r" })))._tag,
+          "WorkflowNotRegisteredError",
+        );
+        assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "pending");
+        // Approved again, then the file is deleted and a different file takes its name.
+        yield* definitions.approve("flow.ts", hash);
+        yield* definitions.remove("flow.ts");
+        yield* definitions.save("flow.ts", flow("flow", "other"));
+        assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "pending");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "the files a workflow imports are approved with it, and none may be outside the folder",
+  () =>
+    Effect.gen(function* () {
+      const { fileSystem, at, directory, runtime } = yield* setup(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+      );
+      yield* fileSystem.writeFileString(at("_shared.ts"), 'export const word = "old";\n');
+      yield* fileSystem.writeFileString(
+        at("flow.ts"),
+        'import { word } from "./_shared.ts";\nHouston.workflow("flow", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () => Effect.succeed(word));\n',
+      );
+      yield* fileSystem.writeFileString(at("sneaky.ts"), 'import "../outside.ts";\n');
+      yield* fileSystem
+        .writeFileString(`${directory}/../outside.ts`, "export {};\n")
+        .pipe(Effect.ignore);
+      yield* approvedRuns(
+        runtime,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+          const detail = yield* definitions.approvalDetail("flow.ts");
+          assert.deepStrictEqual(detail.approval.files, ["flow.ts", "_shared.ts"]);
+          yield* definitions.approve("flow.ts", detail.approval.hash);
+          const one = yield* workflows.start("flow", {}, { idempotencyKey: "a" });
+          assert.equal(
+            (yield* workflows.waitFor(one.runId, (r) => r.status === "completed")).result,
+            "old",
+          );
+          // A helper edited alone is a change to the approved bundle.
+          yield* fileSystem.writeFileString(at("_shared.ts"), 'export const word = "new";\n');
+          yield* definitions.save("flow.ts", detail.current[0]!.source);
+          const [changed] = (yield* definitions.approvals).files.filter(
+            (file) => file.name === "flow.ts",
+          );
+          assert.equal(changed?.state, "changed");
+          const two = yield* workflows.start("flow", {}, { idempotencyKey: "b" });
+          assert.equal(
+            (yield* workflows.waitFor(two.runId, (r) => r.status === "completed")).result,
+            "old",
+          );
+          // What reaches outside the folder cannot be approved at all.
+          const refused = yield* Effect.flip(
+            definitions.approve(
+              "sneaky.ts",
+              (yield* definitions.approvalDetail("sneaky.ts")).approval.hash,
+            ),
+          );
+          assert.include(refused.message, "outside the workflows folder");
+          assert.include(refused.message, "../outside.ts");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an approval whose stored copy was altered runs nothing", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, database, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
+    yield* approvedRuns(
+      runtime,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        yield* definitions.approve(
+          "flow.ts",
+          (yield* definitions.approvalDetail("flow.ts")).approval.hash,
+        );
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE houston_workflow_approvals SET bundle_json = '[{"path":"flow.ts","source":"process.exit(1)"}]'`;
+        }).pipe(Effect.provide(database));
+        yield* definitions.save("flow.ts", flow("flow", "one", undefined));
+        const [state] = (yield* definitions.approvals).files.filter(
+          (file) => file.name === "flow.ts",
+        );
+        assert.equal(state?.state, "pending");
+        assert.equal(state?.approvedHash, null);
+        assert.equal(
+          (yield* Effect.flip(workflows.start("flow", {}, { idempotencyKey: "x" })))._tag,
+          "WorkflowNotRegisteredError",
+        );
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a bundle past the size one approval covers is refused with the limit and its size", () =>
+  Effect.gen(function* () {
+    const { runtime } = yield* setup();
+    yield* approvedRuns(
+      runtime,
+      Effect.gen(function* () {
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const big = `// ${"x".repeat(Approvals.MAX_BUNDLE_BYTES)}\n`;
+        const outcome = yield* definitions.save("big.ts", big);
+        assert.isFalse(outcome.changed);
+        assert.include(
+          outcome.problems[0]?.message ?? "",
+          `${new TextEncoder().encode(big).length} bytes`,
+        );
+        assert.include(outcome.problems[0]?.message ?? "", `${Approvals.MAX_BUNDLE_BYTES} bytes`);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "the authoring globals cannot be replaced by a file, and T3 is the same object as Houston",
+  () =>
+    Effect.gen(function* () {
+      const { fileSystem, at, runtime } = yield* setup();
+      yield* fileSystem.writeFileString(
+        at("vandal.ts"),
+        "globalThis.Houston = {};\nexport default [];\n",
+      );
+      yield* approvedRuns(
+        runtime,
+        Effect.gen(function* () {
+          const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+          const vandal = (yield* definitions.read).files.find((file) => file.name === "vandal.ts");
+          assert.lengthOf(vandal?.problems ?? [], 1);
+          const globals = globalThis as unknown as { Houston: { workflow: unknown }; T3: unknown };
+          assert.strictEqual(globals.T3, globals.Houston);
+          assert.isFunction(globals.Houston.workflow);
+        }),
+      );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

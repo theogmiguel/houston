@@ -164,6 +164,8 @@ export function makeReplayServerConfig(
       environmentIdPath: path.join(stateDir, "environment-id"),
       serverRuntimeStatePath: path.join(stateDir, "server-runtime.json"),
       secretsDir: path.join(stateDir, "secrets"),
+      workflowsDir: path.join(baseDir, "workflows"),
+      workflowBundlesDir: path.join(stateDir, "workflow-bundles"),
     };
   });
 }

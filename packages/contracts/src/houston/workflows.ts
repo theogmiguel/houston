@@ -38,6 +38,7 @@ export const HoustonWorkflowBundleFile = Schema.Struct({
   path: Schema.String,
   source: Schema.String,
 });
+export type HoustonWorkflowBundleFile = typeof HoustonWorkflowBundleFile.Type;
 export const HoustonWorkflowApprovalDetail = Schema.Struct({
   approval: HoustonWorkflowFileApproval,
   current: Schema.Array(HoustonWorkflowBundleFile),
