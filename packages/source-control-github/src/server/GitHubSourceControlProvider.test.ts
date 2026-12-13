@@ -484,6 +484,24 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
       assert.propertyVal(error.cause, "retryAt", 123_000);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("names the repository when GraphQL answers repository null", () => {
+    const { layer } = harness({
+      remotes,
+      graphql: () => null,
+    });
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      const read = yield* gh
+        .listChangeRequests({ cwd: "/repo", headSelector: "me:feature", state: "open", limit: 1 })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("50 millis");
+      const error = yield* Fiber.join(read).pipe(Effect.flip);
+      assert.include(error.detail, "Repository not found");
+      assert.include(error.detail, "acme/web");
+      assert.isFalse(error.detail.includes("Pull request not found"));
+    }).pipe(Effect.provide(layer));
+  });
 });
 
 describe("GitHubSourceControlProvider.getChangeRequest", () => {
