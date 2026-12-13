@@ -6,6 +6,7 @@ import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import { visibleThreadPullRequests } from "@houston-app/shared/threadPullRequests";
 import {
   CommandId,
+  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   type ThreadId,
   type OrchestrationV2DomainEvent,
@@ -154,6 +155,18 @@ export function isAutoSettlementCandidate(
   if (thread.activityRunStatus != null) return false;
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
   if (threadHasQueuedTurnStart(thread, nowMs)) return false;
+  // An armed child waits for its reset; settling it would cancel the recovery. The
+  // auto-settle handler rechecks under the thread lock for the race with arming.
+  // Only an arm for the latest run counts: a stale arm from an earlier run (the
+  // child was continued by hand before its reset) must not delay settlement.
+  if (
+    isDelegatedAppThread(thread) &&
+    thread.limitRecovery?.runId === thread.latestRunId &&
+    thread.limitRecovery?.autoResume === true
+  ) {
+    const resetAtMs = Date.parse(thread.limitRecovery.resetAt);
+    if (Number.isFinite(resetAtMs) && resetAtMs > nowMs) return false;
+  }
   // Interrupted runs must keep the same snooze protection the sidebar shows.
   return !isSnoozed(thread, nowMs);
 }

@@ -55,6 +55,66 @@ function runClaudeReplayFixture(input: ReplayFixtureCase) {
 describe("Claude Agent SDK replay fixtures", () => {
   itRunsReplayFixtures("claudeAgent", runClaudeReplayFixture);
 
+  // The recorded stream behind Claude's activeSteeringDuringCompaction capability.
+  it.effect("a next steer offered during a compaction leaves it running", () =>
+    Effect.gen(function* () {
+      const transcript = yield* readClaudeTranscriptFixture("claude_compaction_steer");
+      const frames = transcript.entries.map((entry) =>
+        entry.type === "emit_inbound" ? (entry.frame as Record<string, any>) : undefined,
+      );
+      const indexOfFrame = (predicate: (frame: Record<string, any>) => boolean) =>
+        frames.findIndex((frame) => frame !== undefined && predicate(frame));
+
+      const compactionStarted = indexOfFrame(
+        (frame) =>
+          frame.type === "system" && frame.subtype === "status" && frame.status === "compacting",
+      );
+      const steerOffered = transcript.entries.findIndex(
+        (entry) =>
+          entry.type === "expect_outbound" &&
+          entry.label === "prompt.offer:3" &&
+          (entry.frame as any).message?.priority === "next",
+      );
+      const compactionFinished = indexOfFrame(
+        (frame) =>
+          frame.type === "system" &&
+          frame.subtype === "status" &&
+          frame.compact_result === "success",
+      );
+      const boundary = indexOfFrame(
+        (frame) => frame.type === "system" && frame.subtype === "compact_boundary",
+      );
+      const steerAnswered = indexOfFrame(
+        (frame) =>
+          frame.type === "assistant" && JSON.stringify(frame).includes("steer during compaction"),
+      );
+      const compactionResult = frames.findIndex(
+        (frame, index) => index > compactionFinished && frame?.type === "result",
+      );
+
+      assert.isAtLeast(compactionStarted, 0, "fixture must record the compaction starting");
+      assert.isAbove(steerOffered, compactionStarted, "the steer is offered while compacting");
+      assert.isAbove(
+        compactionFinished,
+        steerOffered,
+        "the compaction finishes after the steer is offered",
+      );
+      assert.isAbove(boundary, compactionFinished, "the compaction boundary is recorded");
+      assert.isAtLeast(compactionResult, 0, "the compaction records a result after it finishes");
+      assert.isBelow(
+        compactionResult,
+        steerAnswered,
+        "the compaction result comes before the steer is answered",
+      );
+      assert.isAbove(steerAnswered, boundary, "the steer is answered after the compaction");
+      assert.isFalse(
+        frames.some((frame) => frame?.compact_result === "failed"),
+        "the steer must not fail the compaction",
+      );
+      assert.equal(frames[boundary]?.compact_metadata?.trigger, "manual");
+    }),
+  );
+
   it.effect("refuses messages to a native subagent thread without touching it", () =>
     Effect.gen(function* () {
       const raw = yield* readClaudeTranscriptFixture("subagent");

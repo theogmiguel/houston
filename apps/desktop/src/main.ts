@@ -80,6 +80,7 @@ import * as DesktopBrowserHost from "./preview/DesktopBrowserHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PreviewPasskeys from "./preview/Passkeys.ts";
 import * as DesktopWindow from "./window/DesktopWindow.ts";
+import { markStartup } from "./app/DesktopStartupTrace.ts";
 import * as DesktopNotifications from "./notifications/DesktopNotifications.ts";
 import * as QuickComposer from "./quickComposer/QuickComposer.ts";
 import * as DesktopTray from "./tray/DesktopTray.ts";
@@ -88,6 +89,8 @@ import * as DesktopWslBackend from "./wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "./wsl/DesktopWslEnvironment.ts";
 import * as DesktopWslServerAttachment from "./wsl/DesktopWslServerAttachment.ts";
 import * as DesktopWslServerTree from "./wsl/DesktopWslServerTree.ts";
+
+markStartup("main.module");
 
 if (process.argv.includes("--version")) {
   try {
