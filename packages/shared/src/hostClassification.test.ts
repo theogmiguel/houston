@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isPublicFaviconHost } from "./hostClassification.ts";
+import { formatHostForUrl, isPublicFaviconHost, isWildcardHost } from "./hostClassification.ts";
+
+describe("isWildcardHost and formatHostForUrl", () => {
+  it("recognises wildcard bind hosts", () => {
+    for (const host of ["0.0.0.0", "::", "[::]"]) expect(isWildcardHost(host), host).toBe(true);
+    for (const host of [undefined, "", "127.0.0.1", "::1", "localhost"]) {
+      expect(isWildcardHost(host), String(host)).toBe(false);
+    }
+  });
+
+  it("brackets bare IPv6 hosts for URLs", () => {
+    expect(formatHostForUrl("::1")).toBe("[::1]");
+    expect(formatHostForUrl("[::1]")).toBe("[::1]");
+    expect(formatHostForUrl("127.0.0.1")).toBe("127.0.0.1");
+    expect(formatHostForUrl("localhost")).toBe("localhost");
+  });
+});
 
 describe("isPublicFaviconHost", () => {
   it("treats public hosts as public", () => {
