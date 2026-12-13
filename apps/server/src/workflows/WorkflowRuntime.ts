@@ -3,15 +3,12 @@
 // not keeps its last good version running. With no definitions there is no engine, unless runs
 // from before are kept: then one with nothing registered serves their history.
 import * as NodeAsyncHooks from "node:async_hooks";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- the CommonJS cache is cleared in the same tick as the import.
-import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- the module resolve hook is synchronous and decides on paths.
-import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import type {
   HoustonWorkflowApprovalDetail,
+  HoustonWorkflowApprovalRequested,
   HoustonWorkflowApprovalResult,
   HoustonWorkflowApprovals,
   WorkflowDefinitionChangeResult,
@@ -44,6 +41,7 @@ import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as Approvals from "../houston/workflows/approvals.ts";
+import * as BundleLoader from "../houston/workflows/bundleLoader.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
 import { guardForge, guardWebhooks } from "../houston/workflows/switches.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
@@ -105,10 +103,16 @@ export class WorkflowDefinitions extends Context.Service<
     readonly approvalDetail: (
       name: string,
     ) => Effect.Effect<HoustonWorkflowApprovalDetail, HoustonWorkflowApprovalError>;
-    /** Approve `name` as the bundle `hash` names, and run it from now on. */
+    /** Ask for the approval of `name` as the bundle `hash` names. Approves nothing: a person confirms. */
+    readonly requestApproval: (
+      name: string,
+      hash: string,
+    ) => Effect.Effect<HoustonWorkflowApprovalRequested, HoustonWorkflowApprovalError>;
+    /** A person's confirmation of the request for `name`: approves the bundle `hash` names, and runs it from now on. */
     readonly approve: (
       name: string,
       hash: string,
+      code: string,
     ) => Effect.Effect<HoustonWorkflowApprovalResult, HoustonWorkflowApprovalError>;
     /** Stop running `name` once its unfinished runs end, until it is approved again. */
     readonly revoke: (name: string) => Effect.Effect<HoustonWorkflowApprovalResult>;
@@ -142,102 +146,64 @@ interface Evaluation {
 const evaluating = new NodeAsyncHooks.AsyncLocalStorage<Evaluation>();
 // Counts loads across runtimes: one started again would otherwise get back the modules of the last.
 let loads = 0;
-const required = NodeModule.createRequire(import.meta.url);
 
 // A load's `?n` reaches only the file itself, so a file it imports would keep its first version.
 // Packages keep theirs: they do not change while the server runs.
 let reloadingImports: NodeModule.ModuleHooks | undefined;
-/** Where approved copies live; code loaded from one may import nothing outside its own copy. */
-const bundleRoots = new Set<string>();
-/** The copy `file` is in, when it is in one: the folder a hash names under a bundle root. */
-const bundleOf = (file: string): string | undefined => {
-  for (const root of bundleRoots) {
-    const inside = NodePath.relative(root, file);
-    if (inside !== "" && !inside.startsWith("..") && !NodePath.isAbsolute(inside)) {
-      return NodePath.join(root, inside.split(NodePath.sep)[0]!);
-    }
-  }
-  return undefined;
-};
-/** Code loaded from a copy under `root` may import only files of that copy. */
-export const confineBundlesUnder = (root: string) => {
-  bundleRoots.add(NodePath.resolve(root));
-};
-/** The `?n` a reloaded module's address ends in. */
-const RELOAD_SUFFIX = /\?\d+$/;
-const PATH_SEPARATOR = /[\\/]/;
-const LOCAL_SPECIFIER = /^\.{0,2}\//;
 const STACK_POSITION = /^(\?\d+)?:\d+/;
 const STACK_LINE = /^(?:\?\d+)?:(\d+)/;
+const PATH_SEPARATOR = /[\\/]/;
 const DEFINITION_CANDIDATE = /^[^.].*\.(ts|mts|js|mjs)$/;
-const PATH_LIKE = /^(?:\.{1,2}(?:\/|$)|\/|file:|[A-Za-z]:[\\/])/;
-/** The local files each load imported or failed to find, by its `?n`, so a rescan sees a helper change. */
-const importsOf = new Map<string, Set<string>>();
-const reloadImports = () => {
+
+/**
+ * Hooks that serve approved workflow code from memory (see `bundleLoader.ts`): a file of an
+ * approved bundle imports only the files signed with it, by a relative path, or Node built-ins; and
+ * the loader reads its text from the registry, never from the disk. Everything else is passed
+ * through untouched, at the cost of one prefix test, so the server's own module loading is not
+ * slowed or changed. They are installed with the first load and removed when workflows turn off.
+ */
+const installHooks = () => {
+  if (typeof NodeModule.registerHooks !== "function") {
+    throw new Error(
+      `Workflows need Node's module.registerHooks, which this Node ${process.version} does not have. Use Node 22.15, 23.5 or newer (this server requires ${"^22.16 || ^23.11 || >=24.10"}).`,
+    );
+  }
   reloadingImports ??= NodeModule.registerHooks({
     resolve(specifier, context, next) {
-      const load = context.parentURL?.startsWith("file:")
-        ? RELOAD_SUFFIX.exec(context.parentURL)?.[0]
-        : undefined;
-      const bundle = context.parentURL?.startsWith("file:")
-        ? bundleOf(NodeURL.fileURLToPath(context.parentURL.replace(RELOAD_SUFFIX, "")))
-        : undefined;
-      let resolved: ReturnType<typeof next>;
-      try {
-        resolved = next(specifier, context);
-      } catch (error) {
-        // A local file not created yet: kept with the rest, so creating it reaches the rescan.
-        if (load !== undefined && LOCAL_SPECIFIER.test(specifier)) {
-          importsOf.get(load)?.add(NodeURL.fileURLToPath(new URL(specifier, context.parentURL)));
+      const parentUrl = context.parentURL;
+      const parent = parentUrl === undefined ? undefined : BundleLoader.pathOfUrl(parentUrl);
+      const directory = parent === undefined ? undefined : BundleLoader.bundleOf(parent);
+      if (directory === undefined) {
+        // The runtime asking for an approved entry by its address; any other parent is not ours.
+        const entry = specifier.startsWith("file:") ? BundleLoader.pathOfUrl(specifier) : undefined;
+        if (entry !== undefined && BundleLoader.bundleOf(entry) !== undefined) {
+          return { url: specifier, shortCircuit: true };
         }
-        throw error;
+        return next(specifier, context);
       }
-      if (
-        bundle !== undefined &&
-        !resolved.url.startsWith("file:") &&
-        !resolved.url.startsWith("node:")
-      ) {
-        throw new Error(
-          `"${specifier}" resolves to ${resolved.url.slice(0, 80)}, which is not a file or a Node built-in. A workflow file imports only the files approved with it, by a relative path.`,
-        );
-      }
-      if (bundle !== undefined && resolved.url.startsWith("file:")) {
-        const target = NodeURL.fileURLToPath(resolved.url.replace(RELOAD_SUFFIX, ""));
-        const own = NodePath.relative(bundle, target);
-        const inside = own !== "" && !own.startsWith("..") && !NodePath.isAbsolute(own);
-        // A package is found by its bare name; anything named by a path must be in the copy.
-        if (
-          !inside &&
-          (PATH_LIKE.test(specifier) ||
-            !target.includes(`${NodePath.sep}node_modules${NodePath.sep}`))
-        ) {
-          throw new Error(
-            `"${specifier}" resolves to ${target}, outside the approved copy of this workflow. A workflow file imports only the files approved with it, by a relative path.`,
-          );
-        }
-      }
-      if (
-        load === undefined ||
-        !resolved.url.startsWith("file:") ||
-        resolved.url.includes("?") ||
-        resolved.url.includes("/node_modules/")
-      ) {
-        return resolved;
-      }
-      importsOf.get(load)?.add(NodeURL.fileURLToPath(resolved.url));
-      return { ...resolved, url: resolved.url + load };
+      const load = BundleLoader.RELOAD_SUFFIX.exec(parentUrl!)?.[0] ?? "";
+      const target = BundleLoader.resolveWithin(directory, parent!, specifier);
+      if (target.kind === "builtin") return next(specifier, context);
+      return {
+        url: NodeURL.pathToFileURL(target.path).href + load,
+        format: target.path.endsWith(".json") ? "json" : "module",
+        shortCircuit: true,
+      };
+    },
+    load(url, context, next) {
+      const file = BundleLoader.pathOfUrl(url);
+      const served = file === undefined ? undefined : BundleLoader.sourceOf(file, BundleLoader.stripTypes);
+      if (served === undefined) return next(url, context);
+      return { format: served.format, source: served.source, shortCircuit: true };
     },
   });
 };
 
-/** A file with no `import` or `export` loads as CommonJS, which Node keeps by path, not address. */
-const forget = (file: string) => {
-  delete required.cache[file];
-  try {
-    delete required.cache[NodeFS.realpathSync(file)];
-  } catch {
-    // Gone already, so nothing can be kept under its real path either.
-  }
+/** Takes the hooks away, so with workflows off the module loader is Node's own again. */
+const removeHooks = () => {
+  reloadingImports?.deregister();
+  reloadingImports = undefined;
+  BundleLoader.clearBundles();
 };
 
 const within = <A>(work: Promise<A>, ms: number): Promise<A | undefined> => {
@@ -289,9 +255,21 @@ const defineGlobals = async () => {
   }
 };
 
-const evaluate = async (url: string, evaluation: Evaluation): Promise<ReadonlyArray<unknown>> => {
+/**
+ * How a module address is imported. Node's own `import()` by default: its loader runs the hooks
+ * that serve approved code from memory. A test that runs under a module runner, which loads files
+ * its own way, hands in another.
+ */
+export type ModuleImporter = (url: string) => Promise<unknown>;
+const importWithNode: ModuleImporter = (url) => import(url);
+
+const evaluate = async (
+  url: string,
+  evaluation: Evaluation,
+  importModule: ModuleImporter,
+): Promise<ReadonlyArray<unknown>> => {
   await defineGlobals();
-  const loaded = (await evaluating.run(evaluation, () => import(url))) as {
+  const loaded = (await evaluating.run(evaluation, () => importModule(url))) as {
     readonly default?: unknown;
     "module.exports"?: unknown;
   };
@@ -326,14 +304,15 @@ const evaluate = async (url: string, evaluation: Evaluation): Promise<ReadonlyAr
 /**
  * The workflows a file defines: every `Houston.workflow(…)` it calls, and any list it exports.
  * `load` tells one loading of a file from the next: Node keeps a module by its address, so the
- * same address would give back the file as it was the first time. `imports` collects the local
- * files it imported, including ones it could not find.
+ * same address would give back the file as it was the first time. `module` is the path an
+ * approved bundle's entry is registered under (see `bundleLoader.ts`): its text comes from
+ * memory, and so does every file it imports.
  */
 export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(function* (
   module: string,
   load = 0,
-  imports = new Set<string>(),
   deadlineMs = LOAD_DEADLINE_MS,
+  importModule: ModuleImporter = importWithNode,
 ) {
   const path = yield* Path.Path;
   const file = path.resolve(module);
@@ -341,13 +320,9 @@ export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(func
   const definitions = yield* Effect.tryPromise({
     try: () => {
       const evaluation: Evaluation = { registered: [], open: true };
-      forget(file);
-      reloadImports();
-      importsOf.set(`?${load}`, imports);
-      return within(evaluate(url, evaluation), deadlineMs).finally(() => {
+      installHooks();
+      return within(evaluate(url, evaluation, importModule), deadlineMs).finally(() => {
         evaluation.open = false;
-        importsOf.delete(`?${load}`);
-        forget(file);
       });
     },
     catch: (cause) => new WorkflowDefinitionsLoadError({ module, cause }),
@@ -446,8 +421,10 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   where: string,
   kept: Effect.Effect<boolean>,
   approvals: Approvals.WorkflowApprovals["Service"],
+  importModule?: ModuleImporter,
 ) {
-  confineBundlesUnder(approvals.bundlesDirectory);
+  // Hooks stay for as long as this runtime runs; with workflows off the module loader is Node's.
+  yield* Effect.addFinalizer(() => Effect.sync(removeHooks));
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const target = path.resolve(where);
@@ -494,6 +471,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     const hash = inspected.hash === null ? "" : ` Its hash is ${inspected.hash}.`;
     return {
       file: name,
+      ...(inspected.problemLine === null ? {} : { line: inspected.problemLine }),
       message:
         inspected.state === "pending"
           ? `It has not run: it waits for your approval.${hash}${why}`
@@ -602,7 +580,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   /** The workflows the file at `from` defines, or what is wrong with it as the file `name`. */
   const load = Effect.fn("WorkflowRuntime.load")(function* (from: string, name: string) {
     const load = ++loads;
-    const definitions = yield* loadDefinitions(from, load).pipe(
+    const definitions = yield* loadDefinitions(from, load, LOAD_DEADLINE_MS, importModule).pipe(
       Effect.provideContext(services),
       Effect.result,
     );
@@ -1025,6 +1003,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
                 files: inspected.files,
                 approvedHash: inspected.approvedHash,
                 approvedAt: inspected.approvedAt,
+                runtimeModes: inspected.runtimeModes,
+                pendingRequest: inspected.pendingRequest,
               })),
           );
           return { directory, files };
@@ -1035,11 +1015,17 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
             return yield* new HoustonWorkflowApprovalError({ message: no.message });
           return yield* approvals.detail(directory, name);
         }),
-        approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash) {
+        requestApproval: Effect.fn("WorkflowDefinitions.requestApproval")(function* (name, hash) {
           const no = refused(name);
           if (no !== undefined)
             return yield* new HoustonWorkflowApprovalError({ message: no.message });
-          yield* approvals.approve(directory, name, hash);
+          return yield* approvals.request(directory, name, hash);
+        }),
+        approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash, code) {
+          const no = refused(name);
+          if (no !== undefined)
+            return yield* new HoustonWorkflowApprovalError({ message: no.message });
+          yield* approvals.approve(directory, name, hash, code);
           const outcome = yield* lock.withPermits(1)(taken(name));
           return { changed: true, problems: outcome.problems };
         }),
@@ -1091,6 +1077,9 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     }),
     approvals: Effect.succeed({ directory: single ? path.dirname(target) : target, files: [] }),
     approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* () {
+      return yield* new HoustonWorkflowApprovalError({ message: off.message });
+    }),
+    requestApproval: Effect.fn("WorkflowDefinitions.requestApproval")(function* () {
       return yield* new HoustonWorkflowApprovalError({ message: off.message });
     }),
     approve: Effect.fn("WorkflowDefinitions.approve")(function* () {
@@ -1230,8 +1219,11 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
           approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* (name) {
             return yield* (yield* definitions).approvalDetail(name);
           }),
-          approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash) {
-            return yield* (yield* definitions).approve(name, hash);
+          requestApproval: Effect.fn("WorkflowDefinitions.requestApproval")(function* (name, hash) {
+            return yield* (yield* definitions).requestApproval(name, hash);
+          }),
+          approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash, code) {
+            return yield* (yield* definitions).approve(name, hash, code);
           }),
           revoke: Effect.fn("WorkflowDefinitions.revoke")(function* (name) {
             return yield* (yield* definitions).revoke(name);

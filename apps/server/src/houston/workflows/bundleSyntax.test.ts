@@ -1,0 +1,92 @@
+import { assert, describe, it } from "@effect/vitest";
+
+import { readSyntax, specifierKind } from "./bundleSyntax.ts";
+
+describe("readSyntax", () => {
+  it("finds every import form a TypeScript workflow can use, and not what only looks like one", () => {
+    const syntax = readSyntax(
+      "flow.ts",
+      `
+      import { a } from "./a.ts";
+      import type { Shape } from "./types.ts";
+      import b from '../shared/b.ts';
+      import "./side-effect.ts";
+      export * from "./reexport.ts";
+      const c = await import("./lazy.ts");
+      import fs from "node:fs";
+      const note = 'import("./not-an-import.ts")'; // import("./comment.ts")
+      const pattern = /import\\("\\.\\/regex.ts"\\)/;
+      export const f = <T,>(value: T): T => value;
+      `,
+    );
+    assert.deepStrictEqual(syntax.problems, []);
+    assert.deepStrictEqual(
+      [...syntax.specifiers].toSorted(),
+      ["../shared/b.ts", "./a.ts", "./lazy.ts", "./reexport.ts", "./side-effect.ts", "node:fs"].toSorted(),
+    );
+  });
+
+  it("refuses an import() whose specifier is computed or a template literal", () => {
+    for (const call of ['import(name)', 'import("./a" + ".ts")', "import(`./a.ts`)", "import(`./${name}.ts`)"]) {
+      const syntax = readSyntax("flow.ts", `const m = await ${call};`);
+      assert.lengthOf(syntax.problems, 1, call);
+      assert.include(syntax.problems[0]!, "flow.ts line 1");
+      assert.include(syntax.problems[0]!, call);
+    }
+  });
+
+  it("refuses require, createRequire, registerHooks and Module.register, naming the line", () => {
+    for (const code of [
+      'const fs = require("node:fs");',
+      'const r = createRequire(import.meta.url);',
+      "registerHooks({ load() {} });",
+      'NodeModule.register("./hook.mjs", import.meta.url);',
+    ]) {
+      const syntax = readSyntax("flow.mjs", `\n${code}`);
+      assert.isAbove(syntax.problems.length, 0, code);
+      assert.include(syntax.problems.join("\n"), "flow.mjs line 2");
+    }
+  });
+
+  it("refuses an import of node:module itself", () => {
+    const syntax = readSyntax("flow.ts", 'import { createRequire as make } from "node:module";');
+    assert.include(syntax.problems.join("\n"), 'imports "node:module"');
+  });
+
+  it("does not take a property named require or a longer name for the loader", () => {
+    const syntax = readSyntax("flow.ts", "const a = { require: 1 }; a.require; const requirement = 2;");
+    assert.deepStrictEqual(syntax.problems, []);
+  });
+
+  it("reports TypeScript Node cannot strip instead of guessing at its imports", () => {
+    const syntax = readSyntax("flow.ts", "enum Color { Red }\nimport './x.ts';");
+    assert.include(syntax.problems.join("\n"), "flow.ts is not TypeScript Node can run");
+  });
+
+  it("lists the runtime modes agent steps ask for, and says when one is computed", () => {
+    const literal = readSyntax(
+      "flow.ts",
+      `ctx.agent({ runtimeMode: "full-access" }); ctx.agent({ runtimeMode: 'auto' });`,
+    );
+    assert.deepStrictEqual(literal.runtimeModes, ["auto", "full-access"]);
+    assert.isFalse(literal.runtimeModeComputed);
+    const computed = readSyntax("flow.ts", "ctx.agent({ runtimeMode: pick() });");
+    assert.deepStrictEqual(computed.runtimeModes, []);
+    assert.isTrue(computed.runtimeModeComputed);
+  });
+});
+
+describe("specifierKind", () => {
+  it("tells a path in the bundle from a built-in, an absolute path or URL, and a package", () => {
+    assert.equal(specifierKind("./a.ts"), "relative");
+    assert.equal(specifierKind("../a.ts"), "relative");
+    assert.equal(specifierKind("node:fs"), "builtin");
+    assert.equal(specifierKind("fs"), "builtin");
+    assert.equal(specifierKind("/etc/x.js"), "absolute");
+    assert.equal(specifierKind("file:///x.js"), "absolute");
+    assert.equal(specifierKind("data:text/javascript,1"), "absolute");
+    assert.equal(specifierKind("C:\\x.js"), "absolute");
+    assert.equal(specifierKind("left-pad"), "package");
+    assert.equal(specifierKind("@scope/pkg"), "package");
+  });
+});

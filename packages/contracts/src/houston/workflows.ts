@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { WorkflowDefinitionProblem } from "../workflow.ts";
@@ -10,6 +11,21 @@ import { WorkflowDefinitionProblem } from "../workflow.ts";
 export const HoustonWorkflowApprovalState = Schema.Literals(["approved", "pending", "changed"]);
 export type HoustonWorkflowApprovalState = typeof HoustonWorkflowApprovalState.Type;
 
+/**
+ * An approval someone asked for and a person has not confirmed. The code is what the person
+ * compares with the one the requester printed before they confirm it in the app.
+ */
+export const HoustonWorkflowApprovalRequest = Schema.Struct({
+  name: Schema.String,
+  /** The bundle the request covers: confirming it approves exactly this. */
+  hash: Schema.String,
+  /** One-time: confirming spends it, and it expires at `expiresAt`. */
+  code: Schema.String,
+  requestedAt: Schema.String,
+  expiresAt: Schema.String,
+});
+export type HoustonWorkflowApprovalRequest = typeof HoustonWorkflowApprovalRequest.Type;
+
 export const HoustonWorkflowFileApproval = Schema.Struct({
   /** The file's name in the workflows folder. */
   name: Schema.String,
@@ -21,6 +37,12 @@ export const HoustonWorkflowFileApproval = Schema.Struct({
   /** The hash that runs, when one was approved. */
   approvedHash: Schema.NullOr(Schema.String),
   approvedAt: Schema.NullOr(Schema.String),
+  /** The runtime modes the file's agent steps ask for, by literal, and `computed` when one is not. */
+  runtimeModes: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** An approval someone asked for that waits on a person to confirm it. */
+  pendingRequest: Schema.NullOr(HoustonWorkflowApprovalRequest).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type HoustonWorkflowFileApproval = typeof HoustonWorkflowFileApproval.Type;
 
@@ -34,22 +56,56 @@ export const HoustonWorkflowApprovalsInput = Schema.Struct({});
 
 /** One file's bundle as it is on disk and as it was approved, for a person to compare. */
 export const HoustonWorkflowApprovalDetailInput = Schema.Struct({ name: Schema.String });
+/** A file of a bundle as it is stored: its text exactly, for hashing and for running. */
 export const HoustonWorkflowBundleFile = Schema.Struct({
   path: Schema.String,
   source: Schema.String,
 });
 export type HoustonWorkflowBundleFile = typeof HoustonWorkflowBundleFile.Type;
+/**
+ * A file of a bundle as a person reads it: every character a terminal or a window would act on
+ * instead of showing (escape sequences, carriage returns, bidirectional controls) is written out
+ * as `\u{…}`, and `flags` says which kinds the file held.
+ */
+export const HoustonWorkflowReviewFile = Schema.Struct({
+  path: Schema.String,
+  source: Schema.String,
+  flags: Schema.Array(Schema.String),
+});
+export type HoustonWorkflowReviewFile = typeof HoustonWorkflowReviewFile.Type;
 export const HoustonWorkflowApprovalDetail = Schema.Struct({
   approval: HoustonWorkflowFileApproval,
-  current: Schema.Array(HoustonWorkflowBundleFile),
-  approved: Schema.NullOr(Schema.Array(HoustonWorkflowBundleFile)),
+  current: Schema.Array(HoustonWorkflowReviewFile),
+  approved: Schema.NullOr(Schema.Array(HoustonWorkflowReviewFile)),
+  /** What the person should know before approving, such as hidden characters in a file. */
+  warnings: Schema.Array(Schema.String),
 });
 export type HoustonWorkflowApprovalDetail = typeof HoustonWorkflowApprovalDetail.Type;
 
-/** `hash` is the one the person saw, so a file that changed since is refused, not approved unseen. */
+/**
+ * Asks for the approval of `name` as the bundle `hash` names: the one the requester read. Nothing
+ * runs; a person confirms the request in the app with the code it returns.
+ */
+export const HoustonWorkflowRequestApprovalInput = Schema.Struct({
+  name: Schema.String,
+  hash: Schema.String,
+});
+export const HoustonWorkflowApprovalRequested = Schema.Struct({
+  request: HoustonWorkflowApprovalRequest,
+  files: Schema.Array(Schema.String),
+  runtimeModes: Schema.Array(Schema.String),
+  warnings: Schema.Array(Schema.String),
+});
+export type HoustonWorkflowApprovalRequested = typeof HoustonWorkflowApprovalRequested.Type;
+
+/**
+ * A person's confirmation of a pending request. `hash` and `code` are the request's: a file that
+ * changed since, a code that was not issued for it or one that was spent or expired is refused.
+ */
 export const HoustonWorkflowApproveInput = Schema.Struct({
   name: Schema.String,
   hash: Schema.String,
+  code: Schema.String,
 });
 export const HoustonWorkflowRevokeInput = Schema.Struct({ name: Schema.String });
 export const HoustonWorkflowApprovalResult = Schema.Struct({

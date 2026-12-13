@@ -76,6 +76,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workflowsDeleteDefinition]: "workflows",
   [WS_METHODS.houstonWorkflowApprovals]: "workflows",
   [WS_METHODS.houstonWorkflowApprovalDetail]: "workflows",
+  [WS_METHODS.houstonWorkflowRequestApproval]: "workflows",
   [WS_METHODS.houstonWorkflowApprove]: "workflows",
   [WS_METHODS.houstonWorkflowRevoke]: "workflows",
   [WS_METHODS.houstonTerminalShells]: "terminal",

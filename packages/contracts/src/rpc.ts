@@ -220,10 +220,12 @@ import {
   HoustonWorkflowApprovalDetail,
   HoustonWorkflowApprovalDetailInput,
   HoustonWorkflowApprovalError,
+  HoustonWorkflowApprovalRequested,
   HoustonWorkflowApprovalResult,
   HoustonWorkflowApprovals,
   HoustonWorkflowApprovalsInput,
   HoustonWorkflowApproveInput,
+  HoustonWorkflowRequestApprovalInput,
   HoustonWorkflowRevokeInput,
 } from "./houston/workflows.ts";
 import {
@@ -776,6 +778,7 @@ export const WS_METHODS = {
   workflowsDeleteDefinition: "workflows.deleteDefinition",
   houstonWorkflowApprovals: "houston.workflow.approvals",
   houstonWorkflowApprovalDetail: "houston.workflow.approvalDetail",
+  houstonWorkflowRequestApproval: "houston.workflow.requestApproval",
   houstonWorkflowApprove: "houston.workflow.approve",
   houstonWorkflowRevoke: "houston.workflow.revoke",
   houstonTerminalShells: "houston.terminal.shells",
@@ -1283,6 +1286,12 @@ const WsHoustonWorkflowApprovalsRpc = Rpc.make(WS_METHODS.houstonWorkflowApprova
 const WsHoustonWorkflowApprovalDetailRpc = Rpc.make(WS_METHODS.houstonWorkflowApprovalDetail, {
   payload: HoustonWorkflowApprovalDetailInput,
   success: HoustonWorkflowApprovalDetail,
+  error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonWorkflowRequestApprovalRpc = Rpc.make(WS_METHODS.houstonWorkflowRequestApproval, {
+  payload: HoustonWorkflowRequestApprovalInput,
+  success: HoustonWorkflowApprovalRequested,
   error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
 });
 
@@ -3564,6 +3573,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsHoustonWorkflowApprovalsRpc,
   WsHoustonWorkflowApprovalDetailRpc,
+  WsHoustonWorkflowRequestApprovalRpc,
   WsHoustonWorkflowApproveRpc,
   WsHoustonWorkflowRevokeRpc,
   WsHoustonTerminalShellsRpc,

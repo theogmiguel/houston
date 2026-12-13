@@ -2,6 +2,12 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- an independent hash of what the test forges.
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- a synchronous temporary copy for the module runner.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- a synchronous temporary copy for the module runner.
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -25,6 +31,7 @@ import { type WorkflowDefinition } from "./workflow.ts";
 import * as Workflows from "./Workflows.ts";
 import { createWorkflowTables } from "../houston/workflows/migration.ts";
 import * as Approvals from "../houston/workflows/approvals.ts";
+import * as BundleLoader from "../houston/workflows/bundleLoader.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -60,6 +67,34 @@ const memorySecretStore = Layer.sync(ServerSecretStore.ServerSecretStore, () => 
       }),
     remove: (name) => Effect.sync(() => void stored.delete(name)),
   });
+});
+
+/**
+ * Vitest's module runner loads files its own way and cannot see code that exists only in memory,
+ * so these tests import an approved bundle from a temporary copy of its registered files. Node's
+ * own loader, with the hooks that serve the bundle from memory, is exercised in a child process.
+ */
+const importFromTemporaryCopy: WorkflowRuntime.ModuleImporter = (url) => {
+  const suffix = /\?\d+$/.exec(url)?.[0] ?? "";
+  const entry = NodeURL.fileURLToPath(url.replace(/\?\d+$/, ""));
+  const directory = BundleLoader.bundleOf(entry)!;
+  const copy = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-bundle-"));
+  for (const [relative, source] of BundleLoader.filesOf(directory)) {
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(copy, relative)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(copy, relative), source);
+  }
+  const target = NodePath.join(copy, NodePath.relative(directory, entry));
+  return import(NodeURL.pathToFileURL(target).href + suffix);
+};
+
+/** Asks for the approval of `name` and confirms it as a person's client would, with the code. */
+const confirm = Effect.fn("confirm")(function* (
+  definitions: WorkflowRuntime.WorkflowDefinitions["Service"],
+  name: string,
+  hash: string,
+) {
+  const { request } = yield* definitions.requestApproval(name, hash);
+  return yield* definitions.approve(name, hash, request.code);
 });
 
 /**
@@ -108,7 +143,8 @@ const setup = Effect.fn("setup")(function* (
     inspect: Effect.fn("trusting.inspect")(function* (where, name) {
       const found = yield* approvals.inspect(where, name);
       if (found.state === "approved" || found.hash === null) return found;
-      yield* Effect.orDie(approvals.approve(where, name, found.hash));
+      const { request } = yield* Effect.orDie(approvals.request(where, name, found.hash));
+      yield* Effect.orDie(approvals.approve(where, name, found.hash, request.code));
       return yield* approvals.inspect(where, name);
     }),
   });
@@ -130,6 +166,7 @@ const setup = Effect.fn("setup")(function* (
     directory,
     Effect.succeed(true),
     trust ? trusting : approvals,
+    importFromTemporaryCopy,
   ).pipe(Effect.provideService(FileSystem.FileSystem, wrap(fileSystem, folder)));
   return {
     fileSystem,
@@ -347,88 +384,50 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-// Vitest's module runner loads a file its own way; only Node keeps a CommonJS file by its path.
-it.live("a file without imports or exports loads again after it changes", () =>
-  Effect.gen(function* () {
-    const { at, fileSystem } = yield* setup();
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    yield* fileSystem.writeFileString(at("greet.ts"), greet("hi"));
-    const twice = `
-      import * as NodeFS from "node:fs";
-      import * as NodeServices from "@effect/platform-node/NodeServices";
-      import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
-      import { loadDefinitions } from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
-      const file = process.argv.at(-1);
-      const program = Effect.gen(function* () {
-        const first = yield* loadDefinitions(file, 1);
-        NodeFS.writeFileSync(file, NodeFS.readFileSync(file, "utf8").replace('"hi"', '"hello"'));
-        const second = yield* loadDefinitions(file, 2);
-        return [first.length, second.length];
-      });
-      console.log(JSON.stringify(await Effect.runPromise(Effect.provide(program, NodeServices.layer))));
-    `;
-    const child = yield* spawner.spawn(
-      ChildProcess.make(
-        process.execPath,
-        ["--input-type=module", "--eval", twice, at("greet.ts")],
-        { cwd: import.meta.dirname },
-      ),
-    );
-    const [stdout, stderr] = yield* Effect.all(
-      [
-        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-      ],
-      { concurrency: "unbounded" },
-    );
-    assert.equal(stdout.trim(), "[1,1]", stderr);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+// Node's own loader runs the hooks; Vitest's module runner would load the file its own way.
+const loadInNode = Effect.fn("loadInNode")(function* (script: string) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const child = yield* spawner.spawn(
+    ChildProcess.make(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: import.meta.dirname,
+    }),
+  );
+  const [stdout, stderr] = yield* Effect.all(
+    [
+      child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+    ],
+    { concurrency: "unbounded" },
+  );
+  return { stdout: stdout.trim(), stderr };
+});
+const runtimeModule = JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href);
+const loaderModule = JSON.stringify(
+  new URL("../houston/workflows/bundleLoader.ts", import.meta.url).href,
 );
 
-// Node keeps an imported module by its address, so a helper the file imports must load again too.
-it.live("a file loads again with the current version of the helpers it imports", () =>
+it.live("an approved bundle loads from memory, the entry and its helpers, with nothing on disk", () =>
   Effect.gen(function* () {
-    const { at, fileSystem } = yield* setup();
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    yield* fileSystem.writeFileString(at("_helpers.ts"), 'export const x = "old";\n');
-    yield* fileSystem.writeFileString(
-      at("demo.ts"),
-      'import { x } from "./_helpers.ts";\nT3.workflow("demo", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () => Effect.succeed(x));\n',
-    );
-    const twice = `
-      import * as NodeFS from "node:fs";
-      import * as NodePath from "node:path";
+    const { stdout, stderr } = yield* loadInNode(`
       import * as NodeServices from "@effect/platform-node/NodeServices";
       import * as Effect from "effect/Effect";
-      import { loadDefinitions } from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
-      const file = process.argv.at(-1);
-      const helpers = NodePath.join(NodePath.dirname(file), "_helpers.ts");
-      const program = Effect.gen(function* () {
-        const first = yield* loadDefinitions(file, 1);
-        NodeFS.writeFileSync(helpers, 'export const x = "new";\\nexport const y = "added";\\n');
-        NodeFS.writeFileSync(file, NodeFS.readFileSync(file, "utf8").replace("{ x }", "{ x, y }").replace("version: 1", "version: 2"));
-        const second = yield* loadDefinitions(file, 2).pipe(
-          Effect.map((loaded) => loaded.map((definition) => definition.version)),
-          Effect.catchCause((cause) => Effect.succeed(String(cause))),
-        );
-        return [first.map((definition) => definition.version), second];
-      });
-      console.log(JSON.stringify(await Effect.runPromise(Effect.provide(program, NodeServices.layer))));
-    `;
-    const child = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, ["--input-type=module", "--eval", twice, at("demo.ts")], {
-        cwd: import.meta.dirname,
-      }),
-    );
-    const [stdout, stderr] = yield* Effect.all(
-      [
-        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-      ],
-      { concurrency: "unbounded" },
-    );
-    assert.equal(stdout.trim(), "[[1],[2]]", stderr);
+      import { loadDefinitions } from ${runtimeModule};
+      import { registerBundle } from ${loaderModule};
+      const root = "/nonexistent/houston-bundles";
+      const flow = (word) => 'import { x } from "./_helpers.ts";\\nT3.workflow("demo", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () => Effect.succeed(x + ' + JSON.stringify(word) + '));\\n';
+      const first = registerBundle(root, "one", [
+        { path: "demo.ts", source: flow("a") },
+        { path: "_helpers.ts", source: 'export const x: string = "old";\\n' },
+      ]);
+      const second = registerBundle(root, "two", [
+        { path: "demo.ts", source: flow("b").replace("version: 1", "version: 2") },
+        { path: "_helpers.ts", source: 'export const x: string = "new";\\n' },
+      ]);
+      const versions = async (file, load) =>
+        (await Effect.runPromise(Effect.provide(loadDefinitions(file, load), NodeServices.layer))).map((d) => d.version);
+      console.log(JSON.stringify([await versions(first, 1), await versions(second, 2)]));
+    `);
+    assert.equal(stdout, "[[1],[2]]", stderr);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
@@ -465,65 +464,6 @@ it.effect("a change held back by a run goes in once that run ends, with no furth
       Effect.provide(runtime),
       Effect.scoped,
       Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
-    );
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
-);
-
-// A rescan loads a file again only when it or a helper it imports changed, so a load that fails
-// on a missing helper must count that helper as imported for its creation to be seen.
-it.live("a load that cannot find a helper counts it among the files it imports", () =>
-  Effect.gen(function* () {
-    const { at, fileSystem } = yield* setup();
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    yield* fileSystem.writeFileString(
-      at("demo.ts"),
-      'import { value } from "./helpers/value.ts";\nT3.workflow("demo", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () => Effect.succeed(value));\n',
-    );
-    const twice = `
-      import * as NodeFS from "node:fs";
-      import * as NodePath from "node:path";
-      import * as NodeServices from "@effect/platform-node/NodeServices";
-      import * as Effect from "effect/Effect";
-      import { loadDefinitions } from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
-      const file = process.argv.at(-1);
-      const helpers = NodePath.join(NodePath.dirname(file), "helpers");
-      const program = Effect.gen(function* () {
-        const missing = new Set();
-        const failed = yield* loadDefinitions(file, 1, missing).pipe(Effect.flip);
-        NodeFS.mkdirSync(helpers);
-        NodeFS.writeFileSync(NodePath.join(helpers, "value.ts"), 'export const value = "ready";\\n');
-        const found = new Set();
-        const loaded = yield* loadDefinitions(file, 2, found);
-        return [
-          failed._tag,
-          [...missing].map((path) => NodePath.relative(NodePath.dirname(file), path)),
-          [...found].map((path) => NodePath.relative(NodePath.dirname(file), path)),
-          loaded.length,
-        ];
-      });
-      console.log(JSON.stringify(await Effect.runPromise(Effect.provide(program, NodeServices.layer))));
-    `;
-    const child = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, ["--input-type=module", "--eval", twice, at("demo.ts")], {
-        cwd: import.meta.dirname,
-      }),
-    );
-    const [stdout, stderr] = yield* Effect.all(
-      [
-        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-      ],
-      { concurrency: "unbounded" },
-    );
-    assert.equal(
-      stdout.trim(),
-      JSON.stringify([
-        "WorkflowDefinitionsLoadError",
-        ["helpers/value.ts"],
-        ["helpers/value.ts"],
-        1,
-      ]),
-      stderr,
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -817,13 +757,13 @@ it.effect(
             detail.current.map((file) => file.path),
             ["found.ts"],
           );
-          const wrong = yield* Effect.flip(definitions.approve("found.ts", "0".repeat(64)));
+          const wrong = yield* Effect.flip(confirm(definitions, "found.ts", "0".repeat(64)));
           assert.equal(wrong._tag, "HoustonWorkflowApprovalError");
           assert.include(wrong.message, detail.approval.hash);
           assert.include(wrong.message, "0".repeat(64));
           assert.isFalse(yield* fileSystem.exists(mark("found")));
           // The hash that was reviewed runs the file.
-          assert.deepStrictEqual(yield* definitions.approve("found.ts", detail.approval.hash), {
+          assert.deepStrictEqual(yield* confirm(definitions, "found.ts", detail.approval.hash), {
             changed: true,
             problems: [],
           });
@@ -861,7 +801,7 @@ it.effect("a file that changed after its approval keeps running the approved ver
         const workflows = yield* Workflows.Workflows;
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
         const first = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
-        yield* definitions.approve("flow.ts", first);
+        yield* confirm(definitions, "flow.ts", first);
         const one = yield* workflows.start("flow", {}, { idempotencyKey: "a" });
         assert.equal(
           (yield* workflows.waitFor(one.runId, (r) => r.status === "completed")).result,
@@ -887,7 +827,7 @@ it.effect("a file that changed after its approval keeps running the approved ver
         assert.include(detail.current[0]?.source ?? "", '"two"');
         assert.include(detail.approved?.[0]?.source ?? "", '"one"');
         // Approving what is there now replaces it.
-        yield* definitions.approve("flow.ts", detail.approval.hash);
+        yield* confirm(definitions, "flow.ts", detail.approval.hash);
         assert.isTrue(yield* fileSystem.exists(mark));
         const two = yield* workflows.start("flow", {}, { idempotencyKey: "c" });
         assert.equal(
@@ -915,7 +855,7 @@ it.effect("revoking takes the approval away, and so does deleting the file", () 
         const workflows = yield* Workflows.Workflows;
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
         const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
-        yield* definitions.approve("flow.ts", hash);
+        yield* confirm(definitions, "flow.ts", hash);
         const revoked = yield* definitions.revoke("flow.ts");
         assert.isTrue(revoked.changed);
         assert.include(revoked.problems[0]?.message ?? "", "waits for your approval");
@@ -925,7 +865,7 @@ it.effect("revoking takes the approval away, and so does deleting the file", () 
         );
         assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "pending");
         // Approved again, then the file is deleted and a different file takes its name.
-        yield* definitions.approve("flow.ts", hash);
+        yield* confirm(definitions, "flow.ts", hash);
         yield* definitions.remove("flow.ts");
         yield* definitions.save("flow.ts", flow("flow", "other"));
         assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "pending");
@@ -961,7 +901,7 @@ it.effect(
           const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
           const detail = yield* definitions.approvalDetail("flow.ts");
           assert.deepStrictEqual(detail.approval.files, ["flow.ts", "_shared.ts"]);
-          yield* definitions.approve("flow.ts", detail.approval.hash);
+          yield* confirm(definitions, "flow.ts", detail.approval.hash);
           const one = yield* workflows.start("flow", {}, { idempotencyKey: "a" });
           assert.equal(
             (yield* workflows.waitFor(one.runId, (r) => r.status === "completed")).result,
@@ -981,7 +921,7 @@ it.effect(
           );
           // What reaches outside the folder cannot be approved at all.
           const refused = yield* Effect.flip(
-            definitions.approve(
+            confirm(definitions, 
               "sneaky.ts",
               (yield* definitions.approvalDetail("sneaky.ts")).approval.hash,
             ),
@@ -1008,7 +948,7 @@ it.effect("an approval whose stored copy was altered runs nothing", () =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
-        yield* definitions.approve(
+        yield* confirm(definitions, 
           "flow.ts",
           (yield* definitions.approvalDetail("flow.ts")).approval.hash,
         );
@@ -1077,66 +1017,56 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-// Node's own loader runs the resolve hook; Vitest's module runner would load the file its own way.
-it.live("an approved file cannot reach a file outside its approved copy", () =>
+it.live("an approved file imports only the files signed with it, never what the disk holds", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-confine-" });
     const copy = path.join(home, "bundles", "abc");
     yield* fileSystem.makeDirectory(copy, { recursive: true });
     const outside = path.join(home, "outside.ts");
     yield* fileSystem.writeFileString(outside, "export const reached = true;\n");
-    yield* fileSystem.writeFileString(path.join(copy, "own.ts"), "export const own = 1;\n");
-    // The target is put together at run time, so the approval scan could not have seen it.
-    yield* fileSystem.writeFileString(
-      path.join(copy, "computed.ts"),
-      `const target = ${JSON.stringify(`file://${outside}`)};\nawait import(target);\nexport default [];\n`,
-    );
-    yield* fileSystem.writeFileString(
-      path.join(copy, "inline.ts"),
-      'const source = "data:text/javascript,export default 1";\nawait import(source);\nexport default [];\n',
-    );
-    yield* fileSystem.writeFileString(
-      path.join(copy, "relative.ts"),
-      'import { own } from "./own.ts";\nexport default own === 1 ? [] : [];\n',
-    );
-    const script = `
+    // A file beside the entry on disk, which the bundle does not carry, and a decoy of the entry.
+    yield* fileSystem.writeFileString(path.join(copy, "unsigned.ts"), "export const unsigned = 1;\n");
+    yield* fileSystem.writeFileString(path.join(copy, "entry.ts"), "throw new Error('read from disk');\n");
+    const { stdout, stderr } = yield* loadInNode(`
       import * as NodeServices from "@effect/platform-node/NodeServices";
       import * as Effect from "effect/Effect";
-      import { confineBundlesUnder, loadDefinitions } from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
-      confineBundlesUnder(${JSON.stringify(path.join(home, "bundles"))});
-      const attempt = (file, load) =>
-        Effect.runPromise(
-          Effect.provide(loadDefinitions(file, load), NodeServices.layer).pipe(
+      import { loadDefinitions } from ${runtimeModule};
+      import { registerBundle } from ${loaderModule};
+      const root = ${JSON.stringify(path.join(home, "bundles"))};
+      const bundles = {
+        own: [{ path: "entry.ts", source: 'import { own } from "./own.ts";\\nexport default own === 1 ? [] : [];\\n' }, { path: "own.ts", source: "export const own = 1;\\n" }],
+        unsigned: [{ path: "entry.ts", source: 'import "./unsigned.ts";\\nexport default [];\\n' }],
+        absolute: [{ path: "entry.ts", source: 'await import(${JSON.stringify(`file://${outside}`)}.slice(0));\\nexport default [];\\n' }],
+        literalAbsolute: [{ path: "entry.ts", source: 'import ${JSON.stringify(outside)};\\nexport default [];\\n' }],
+        data: [{ path: "entry.ts", source: 'import "data:text/javascript,export default 1";\\nexport default [];\\n' }],
+        module: [{ path: "entry.ts", source: 'import { createRequire } from "node:module";\\nexport default [];\\n' }],
+        builtin: [{ path: "entry.ts", source: 'import * as fs from "node:fs";\\nexport default fs ? [] : [];\\n' }],
+      };
+      let load = 0;
+      const attempt = (name) => {
+        const entry = registerBundle(root, name, bundles[name]);
+        return Effect.runPromise(
+          Effect.provide(loadDefinitions(entry, ++load), NodeServices.layer).pipe(
             Effect.map(() => "loaded"),
             Effect.catchCause((cause) => Effect.succeed(String(cause))),
           ),
         );
-      console.log(JSON.stringify([
-        await attempt(${JSON.stringify(path.join(copy, "relative.ts"))}, 1),
-        await attempt(${JSON.stringify(path.join(copy, "computed.ts"))}, 2),
-        await attempt(${JSON.stringify(path.join(copy, "inline.ts"))}, 3),
-      ]));
-    `;
-    const child = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, ["--input-type=module", "--eval", script], {
-        cwd: import.meta.dirname,
-      }),
-    );
-    const [stdout, stderr] = yield* Effect.all(
-      [
-        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-      ],
-      { concurrency: "unbounded" },
-    );
-    const [own, computed, inline] = JSON.parse(stdout.trim()) as [string, string, string];
-    assert.equal(own, "loaded", stderr);
-    assert.include(computed, "outside the approved copy");
-    assert.include(computed, outside);
-    assert.include(inline, "not a file or a Node built-in");
+      };
+      const out = {};
+      for (const name of Object.keys(bundles)) out[name] = await attempt(name);
+      console.log(JSON.stringify(out));
+    `);
+    const result = JSON.parse(stdout) as Record<string, string>;
+    assert.equal(result.own, "loaded", stderr);
+    assert.equal(result.builtin, "loaded", stderr);
+    assert.include(result.unsigned!, "is not one of the files approved with this workflow");
+    assert.include(result.unsigned!, "./unsigned.ts");
+    assert.include(result.absolute!, "absolute path or URL");
+    assert.include(result.literalAbsolute!, "absolute path or URL");
+    assert.include(result.data!, "absolute path or URL");
+    assert.include(result.module!, "node:module");
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
@@ -1156,7 +1086,7 @@ it.effect("an absolute import is refused at approval, before it can be approved"
       Effect.gen(function* () {
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
         const direct = yield* definitions.approvalDetail("direct.ts");
-        const refused = yield* Effect.flip(definitions.approve("direct.ts", direct.approval.hash));
+        const refused = yield* Effect.flip(confirm(definitions, "direct.ts", direct.approval.hash));
         assert.include(refused.message, "by an absolute path or URL");
         assert.include(refused.message, outside);
       }),

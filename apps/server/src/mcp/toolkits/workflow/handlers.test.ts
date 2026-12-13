@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as WorkflowRuntime from "../../../workflows/WorkflowRuntime.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -20,6 +21,7 @@ const supervised = { sessionId: "session-2", label: "Bot", access: "approval-req
 const handlersWith = (
   workflows: Partial<Workflows.Workflows["Service"]>,
   scope: Partial<McpInvocationContext.McpInvocationScope> = {},
+  definitions: Partial<WorkflowRuntime.WorkflowDefinitions["Service"]> = {},
 ) =>
   McpToolAccess.HandlersLayer.layer(WorkflowHandlers.layer).pipe(
     Layer.provideMerge(
@@ -36,6 +38,7 @@ const handlersWith = (
           ...scope,
         }),
         Layer.mock(Workflows.Workflows)(workflows),
+        Layer.mock(WorkflowRuntime.WorkflowDefinitions)(definitions),
       ),
     ),
   );
@@ -59,6 +62,8 @@ const changes = [
   { action: "withdraw", runId: "run-1", wait: "review" },
   { action: "store_set", key: "switch", value: true },
   { action: "store_delete", key: "switch" },
+  { action: "request_approval", file: "release.ts", hash: "abc" },
+  { action: "revoke_approval", file: "release.ts" },
 ];
 
 it.effect("a caller below the broadest mode reads runs but does not start or change them", () =>
@@ -93,6 +98,59 @@ it.effect("a caller below the broadest mode reads runs but does not start or cha
     }
     expect(reached).toEqual([]);
     expect(results.slice(changes.length)).toEqual([{ runs: [] }, { questions: [] }]);
+  }),
+);
+
+it.effect("an agent's tool can ask for an approval and never give one", () =>
+  Effect.gen(function* () {
+    const reached: Array<string> = [];
+    const requested = {
+      request: {
+        name: "release.ts",
+        hash: "abc",
+        code: "ABCD-EFGH",
+        requestedAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2026-01-01T00:10:00.000Z",
+      },
+      files: ["release.ts"],
+      runtimeModes: [],
+      warnings: [],
+    };
+    const provided = Effect.provide(
+      handlersWith(
+        {},
+        { client: fullAccess },
+        {
+          requestApproval: (name, hash) =>
+            Effect.sync(() => (reached.push(`request ${name} ${hash}`), requested)),
+          approve: () => Effect.sync(() => (reached.push("approve"), { changed: true, problems: [] })),
+        },
+      ),
+    );
+    expect(yield* call({ action: "request_approval", file: "release.ts", hash: "abc" }).pipe(provided)).toEqual({
+      approvalRequest: requested,
+    });
+    // There is no action that approves, so a call that names one never reaches the service.
+    const refused = yield* call({ action: "approve", file: "release.ts", hash: "abc", code: "ABCD-EFGH" }).pipe(
+      provided,
+      Effect.flip,
+      Effect.map(String),
+      Effect.orElseSucceed(() => "refused"),
+    );
+    expect(refused).toBeTruthy();
+    expect(reached).toEqual(["request release.ts abc"]);
+  }),
+);
+
+it.effect("approvals are read by a caller below the broadest mode, but not asked for", () =>
+  Effect.gen(function* () {
+    const approvals = { directory: "/w", files: [] };
+    const read = yield* call({ action: "approvals" }).pipe(
+      Effect.provide(
+        handlersWith({}, { client: supervised }, { approvals: Effect.succeed(approvals) }),
+      ),
+    );
+    expect(read).toEqual({ approvals });
   }),
 );
 
@@ -201,6 +259,7 @@ it.effect(
             Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
             Layer.provide(NodeCrypto.layer),
             Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+            Layer.provide(Layer.mock(WorkflowRuntime.WorkflowDefinitions)({})),
             Layer.provide(
               Layer.mock(Workflows.Workflows)({
                 signal: (_address, _value, options) =>

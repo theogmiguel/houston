@@ -1,23 +1,13 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 
-import { approvalRefusal } from "./approvalCli.ts";
+import { printable } from "./approvalCli.ts";
 
-describe("approvalRefusal", () => {
-  it("lets an owner's terminal approve", () => {
-    assert.isUndefined(approvalRefusal({}, true));
-  });
+it("what the server sends is printed with no character a terminal would act on", () => {
+  const printed = printable("ok\u001b[2J\rhidden‮");
+  assert.notMatch(printed, /[\u001b\r‮]/);
+  assert.include(printed, "\\u{001B}");
+});
 
-  it("refuses a shell that carries a thread id, even with a terminal", () => {
-    const refusal = approvalRefusal({ HOUSTON_THREAD_ID: "thread-7" }, true);
-    assert.include(refusal ?? "", "thread-7");
-    assert.include(refusal ?? "", "own terminal");
-  });
-
-  it("refuses without an interactive terminal", () => {
-    assert.include(approvalRefusal({}, false) ?? "", "interactive terminal");
-  });
-
-  it("ignores an empty thread id", () => {
-    assert.isUndefined(approvalRefusal({ HOUSTON_THREAD_ID: "  " }, true));
-  });
+it("plain text is printed as it is", () => {
+  assert.equal(printable("release.ts  abc123"), "release.ts  abc123");
 });

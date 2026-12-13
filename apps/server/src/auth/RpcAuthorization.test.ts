@@ -55,6 +55,20 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("keeps approving and asking to approve a workflow file behind the terminal scope an agent's credential never holds", () => {
+    for (const method of [
+      WS_METHODS.houstonWorkflowRequestApproval,
+      WS_METHODS.houstonWorkflowApprove,
+      WS_METHODS.houstonWorkflowRevoke,
+      WS_METHODS.workflowsSaveDefinition,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
+    }
+    for (const access of ["approval-required", "auto", "full-access"] as const) {
+      expect(mcpClientScopes(access)).not.toContain(AuthTerminalOperateScope);
+    }
+  });
+
   it("keeps triage, which seeds an agent that reads logs and the database, behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverPrepareTriage)).toBe(
       AuthOrchestrationOperateScope,
