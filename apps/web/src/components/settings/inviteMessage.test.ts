@@ -40,7 +40,7 @@ describe("inviteMessage", () => {
   it("carries no personal content beyond the fixed message and link", () => {
     for (const locale of ["en", "pt-BR"] as const) {
       const message = inviteMessage(locale);
-      expect(message).not.toMatch(/@|\\d+\\.\\d+\\.\\d+/u);
+      expect(message).not.toMatch(/@|\d+\.\d+\.\d+/u);
       expect(message.split(INVITE_RELEASES_URL)).toHaveLength(2);
     }
   });

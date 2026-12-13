@@ -57,7 +57,7 @@ describe("AboutSettingsPanel invite row (browser host)", () => {
     const fetchSpy = vi.spyOn(window, "fetch");
     fetchSpy.mockClear();
 
-    await screen.getByRole("button", { name: "Copy invite message" }).click();
+    await screen.getByRole("button", { name: "Copy message" }).click();
 
     expect(write).toHaveBeenCalledWith(inviteMessage("en"));
     await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
@@ -73,7 +73,7 @@ describe("AboutSettingsPanel invite row (browser host)", () => {
       .mockRejectedValueOnce(new Error("Permission denied"));
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await screen.getByRole("button", { name: "Copy invite message" }).click();
+    await screen.getByRole("button", { name: "Copy message" }).click();
 
     await expect.element(page.getByText("Could not copy invite message")).toBeVisible();
     await expect.element(page.getByText(/Failed to copy invite message/u)).toBeVisible();
@@ -81,7 +81,7 @@ describe("AboutSettingsPanel invite row (browser host)", () => {
 
     // The panel stays usable: a later click can still copy.
     write.mockResolvedValue(undefined);
-    await screen.getByRole("button", { name: "Copy invite message" }).click();
+    await screen.getByRole("button", { name: "Copy message" }).click();
     await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
   });
 
@@ -109,7 +109,7 @@ describe("AboutSettingsPanel invite row (browser host)", () => {
     const errorToast = page.getByText("Could not copy invite message");
 
     try {
-      await screen.getByRole("button", { name: "Copy invite message" }).click();
+      await screen.getByRole("button", { name: "Copy message" }).click();
 
       await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
       expect(errorToast.elements()).toHaveLength(0);
@@ -129,7 +129,7 @@ describe("AboutSettingsPanel invite row (browser host)", () => {
     const before = getClientSettings();
 
     vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    await screen.getByRole("button", { name: "Copy invite message" }).click();
+    await screen.getByRole("button", { name: "Copy message" }).click();
     await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
 
     expect(getClientSettings()).toEqual(before);

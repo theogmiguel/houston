@@ -280,7 +280,6 @@ function AboutInviteRow() {
           ref={copyButtonRef}
           size="sm"
           variant="outline"
-          aria-label={t("Copy invite message")}
           onClick={() => copyToClipboard(inviteMessage(locale), undefined)}
         >
           {t("Copy message")}

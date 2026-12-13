@@ -60,7 +60,7 @@ describe("AboutSettingsPanel invite row (desktop host)", () => {
     await expect.element(page.getByRole("heading", { name: "Invite someone" })).toBeVisible();
 
     const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    await screen.getByRole("button", { name: "Copy invite message" }).click();
+    await screen.getByRole("button", { name: "Copy message" }).click();
 
     expect(write).toHaveBeenCalledWith(inviteMessage("en"));
     await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
@@ -90,7 +90,7 @@ describe.skipIf(!capturesEnabled)("invite walkthrough captures (desktop host)", 
         .mockImplementation(async (value: string) => {
           copied = value;
         });
-      await screen.getByRole("button", { name: "Copy invite message" }).click();
+      await screen.getByRole("button", { name: "Copy message" }).click();
       await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
       expect(write).toHaveBeenCalledWith(inviteMessage("en"));
       await page.screenshot({ path: `${directory}/02-copied.png` });
@@ -101,7 +101,7 @@ describe.skipIf(!capturesEnabled)("invite walkthrough captures (desktop host)", 
     {
       await using screen = await mountAbout(true);
       const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-      await screen.getByRole("button", { name: "Copy invite message" }).click();
+      await screen.getByRole("button", { name: "Copy message" }).click();
       await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
       expect(write.mock.calls[0]?.[0]).toBe(inviteMessage("en"));
       await page.getByLabelText("Pasted invite message").fill(copied);
@@ -134,7 +134,7 @@ describe.skipIf(!capturesEnabled)("invite walkthrough captures (desktop host)", 
         writable: true,
       });
       try {
-        await screen.getByRole("button", { name: "Copy invite message" }).click();
+        await screen.getByRole("button", { name: "Copy message" }).click();
         await expect.element(page.getByText(/^Copied!$/u)).toBeVisible();
         expect(page.getByText("Could not copy invite message").elements()).toHaveLength(0);
         await page.screenshot({ path: `${directory}/04-fallback-copied.png` });
@@ -153,7 +153,7 @@ describe.skipIf(!capturesEnabled)("invite walkthrough captures (desktop host)", 
         .spyOn(navigator.clipboard, "writeText")
         .mockRejectedValue(new Error("Permission denied"));
       const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-      await screen.getByRole("button", { name: "Copy invite message" }).click();
+      await screen.getByRole("button", { name: "Copy message" }).click();
       await expect.element(page.getByText("Could not copy invite message")).toBeVisible();
       await expect.element(page.getByText(/Failed to copy invite message/u)).toBeVisible();
       let lastX = Number.NaN;
