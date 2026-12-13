@@ -17,6 +17,7 @@ import { getRouter } from "~/router";
 import {
   advertiseCapabilities,
   commandItem,
+  emitThreadEvent,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   setFakeSettings,
@@ -66,14 +67,21 @@ const withCommand = (name: string, fields: Parameters<typeof commandItem>[4]): F
   };
 };
 
-const BEFORE = withCommand("retention-before", { output: FULL_OUTPUT, exitCode: 0 });
-const AFTER = withCommand("retention-after", {
-  output: `${HEAD}${NOTE}${TAIL}`,
-  exitCode: 0,
-  outputTrimmed: { originalBytes: 20_000, trimmedAt: AT },
-});
+const THREAD = "retention-thread";
+const THREAD_ID = ThreadId.make(THREAD);
+// Settled months before the capture, so a one-day retention cutoff makes it eligible.
+const SETTLED = { settledOverride: "settled" as const, settledAt: AT };
+const BEFORE = { ...withCommand(THREAD, { output: FULL_OUTPUT, exitCode: 0 }), ...SETTLED };
+const AFTER = {
+  ...withCommand(THREAD, {
+    output: `${HEAD}${NOTE}${TAIL}`,
+    exitCode: 0,
+    outputTrimmed: { originalBytes: 20_000, trimmedAt: AT },
+  }),
+  ...SETTLED,
+};
 
-installFakeEnvironment([BEFORE, AFTER]);
+installFakeEnvironment([BEFORE]);
 loadEmptyLayout();
 // Desktop-sized, so the settings column and the timeline lay out as in the app.
 await page.viewport(1400, 900);
@@ -83,16 +91,81 @@ __setClientSettingsForTests({
   onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
 });
 
-async function mountApp(path: string) {
+type MountedApp = {
+  screen: Awaited<ReturnType<typeof render>>;
+  router: ReturnType<typeof getRouter>;
+};
+// One app at a time: a leftover container would sit above the next mount in the screenshot.
+let mountedApp: MountedApp | undefined;
+
+async function mountApp(path: string): Promise<MountedApp> {
+  await mountedApp?.screen[Symbol.asyncDispose]();
   const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
   const container = document.createElement("div");
   container.style.cssText = "height: 900px; width: 1400px;";
   const screen = await render(<AppRoot router={router} />, { container, router: false });
-  return { screen, router };
+  mountedApp = { screen, router };
+  return mountedApp;
 }
 
 const TRIM_ROW = "Trim command and tool output of settled threads";
+
+/** Scrolls until the row is inside the viewport and stays there across a layout frame. */
+async function scrollIntoViewSettled(element: Element, block: ScrollLogicalPosition = "center") {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    element.scrollIntoView({ block });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const rect = element.getBoundingClientRect();
+    if (rect.top >= 0 && rect.bottom <= window.innerHeight) return;
+  }
+  throw new Error(`Could not scroll ${element.textContent ?? ""} into view`);
+}
+
+/** The command output panel keeps its own scroll; the timeline scroll stays where it was. */
+async function scrollOutput(text: RegExp, where: "start" | "center") {
+  const element = await page.getByText(text).first().element();
+  const scroller: HTMLElement | null = element.matches(".overflow-auto")
+    ? (element as HTMLElement)
+    : element.closest<HTMLElement>(".overflow-auto");
+  if (!scroller) throw new Error(`No output scroller around ${text}`);
+  let target = 0;
+  if (where === "center") {
+    // The output is one text flow, so locate the note with a Range rather than an element.
+    const needle = text.exec(scroller.textContent ?? "")?.[0];
+    const range = needle ? findTextRange(scroller, needle) : undefined;
+    if (!range) throw new Error(`Could not find ${text} in the output`);
+    const noteRect = range.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    target =
+      scroller.scrollTop +
+      noteRect.top -
+      scrollerRect.top -
+      scroller.clientHeight / 2 +
+      noteRect.height / 2;
+  }
+  // The panel follows new output after every commit until a scroll event says otherwise;
+  // hold the position across a few frames so that listener runs before another commit.
+  for (let frame = 0; frame < 6; frame++) {
+    scroller.scrollTop = target;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+}
+
+function findTextRange(root: Element, needle: string): Range | undefined {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const index = node.textContent?.indexOf(needle) ?? -1;
+    if (index >= 0) {
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + needle.length);
+      return range;
+    }
+  }
+  return undefined;
+}
 
 async function captureStorage(name: string) {
   using _capabilities = advertiseCapabilities({
@@ -100,11 +173,10 @@ async function captureStorage(name: string) {
     storageCleanupRun: true,
     threadOutputRetention: true,
   });
-  await mountApp("/settings/storage");
+  await mountApp("/settings/maintenance");
   const row = page.getByText(TRIM_ROW).first();
   await expect.element(row).toBeVisible();
-  const element = await row.element();
-  element.scrollIntoView({ block: "center" });
+  await scrollIntoViewSettled(await row.element());
   await commands.writeCapture(name);
 }
 
@@ -135,15 +207,23 @@ async function openCommandOutput(threadName: string, expected: RegExp) {
     return found!;
   });
   await act(async () => row.click());
-  await expect.element(page.getByText(expected).first()).toBeVisible();
+  const output = page.getByText(expected).first();
+  await expect.element(output).toBeVisible();
+  // The row stays put when the stored output is rewritten, so both captures share this scroll.
+  await scrollIntoViewSettled(row, "start");
 }
 
-it("Thread: a command row expanded before retention", async () => {
-  await openCommandOutput("retention-before", /line 0:/);
+it("Thread: the same command row before and after retention", async () => {
+  using _settings = setFakeSettings({ storageCleanup: { trimOutputAfterDays: 1 } });
+  installFakeEnvironment([BEFORE]);
+  await openCommandOutput(THREAD, /line 0:/);
+  await scrollOutput(/line 0:/, "start");
   await commands.writeCapture("thread-before");
-});
 
-it("Thread: the same command row after retention", async () => {
-  await openCommandOutput("retention-after", /\[output trimmed: was 20000 bytes/);
+  // The pass rewrites the stored item in place; the open timeline receives the update.
+  const trimmed = AFTER.items.at(-1)!;
+  await emitThreadEvent(THREAD_ID, { type: "turn-item.updated", payload: trimmed });
+  await expect.element(page.getByText(/\[output trimmed: was 20000 bytes/).first()).toBeVisible();
+  await scrollOutput(/\[output trimmed: was 20000 bytes/, "center");
   await commands.writeCapture("thread-after");
 });

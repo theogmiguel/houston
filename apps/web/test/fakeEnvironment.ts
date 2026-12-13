@@ -243,6 +243,9 @@ export interface FakeThread {
   readonly supportsActiveSteering?: boolean;
   /** The active provider thread's context window usage, for the composer and details meters. */
   readonly contextUsage?: ThreadTokenUsageSnapshot;
+  /** Settling state the shell and projection report; a settled thread is eligible for retention. */
+  readonly settledOverride?: "settled" | "active" | null;
+  readonly settledAt?: DateTime.Utc | null;
 }
 
 /** The thread's latest run left these files changed: a ready checkpoint the composer summarises. */
@@ -446,8 +449,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdAt: AT,
     updatedAt: AT,
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
+    settledOverride: thread.settledOverride ?? null,
+    settledAt: thread.settledAt ?? null,
     lastVisitedAt: AT,
     deletedAt: null,
   };
@@ -514,8 +517,8 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       createdAt: AT,
       updatedAt: AT,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
+      settledOverride: thread.settledOverride ?? null,
+      settledAt: thread.settledAt ?? null,
       lastVisitedAt: AT,
       deletedAt: null,
     },
