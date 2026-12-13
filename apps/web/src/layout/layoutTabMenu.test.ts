@@ -118,6 +118,25 @@ describe("runLayoutTabMenuAction", () => {
     ).toEqual([["b"], ["a"], ["c"]]);
   });
 
+  it("moves a chat past the side pane of the chat it shared a pane with", () => {
+    const layout = buildLayout([[[["a", "b"]], [["a-diff"]], [["c"]]]]);
+    const side = layout.workspaces[0]!.columns[1]!.panes[0]!.tabs[0]!;
+    const owner = findLayoutTab(layout, (tab) => tab.id === "a")!.tab.content;
+    if (owner.kind !== "chat" || owner.target.kind !== "server") throw new Error("fixture");
+    side.content = { kind: "surface", threadRef: owner.target.threadRef, surfaceId: "diff" };
+    useLayoutStore.getState().setLayoutFromServer(layout);
+
+    runLayoutTabMenuAction("layout:new-column", "b");
+
+    expect(
+      useLayoutStore
+        .getState()
+        .layout.workspaces[0]!.columns.map((column) =>
+          column.panes.flatMap((p) => p.tabs.map((t) => t.id)),
+        ),
+    ).toEqual([["a"], ["a-diff"], ["b"], ["c"]]);
+  });
+
   it("closes the other tabs of the pane and focuses the kept one", () => {
     useLayoutStore.getState().setLayoutFromServer(buildLayout([[[["a", "b", "c"]]]]));
     runLayoutTabMenuAction("layout:close-other-tabs", "b");

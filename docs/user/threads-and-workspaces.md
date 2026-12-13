@@ -490,6 +490,12 @@ and usage limits. The card starts closed and stays as you leave it.
 
 In the layout a thread's surfaces open as tabs, beside or below its chat as set in the layout
 settings in **Settings ▸ Appearance**, instead of a panel that follows the focused pane.
+A thread's surfaces follow its chat: when another thread's chat takes its place in a pane, by
+any route, the surfaces and terminal that sit where the settings put them hide, and the new
+chat's own show again. Nothing is closed, so pages, logins and shells keep running, and both
+chats on screen at once hide nothing. A tab you moved elsewhere stays where it is while the
+rest still follow. A browser's tab is named after the page it shows, and a chat's
+**Move to a new column** puts it after its neighbour's side panes, not between the two.
 
 A cheap command that needs a real terminal, such as `sudo apt install` or
 `git push --force-with-lease`, can start with `!`: `!sudo apt install foo` opens the

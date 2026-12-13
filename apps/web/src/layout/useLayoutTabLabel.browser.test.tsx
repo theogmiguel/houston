@@ -9,6 +9,11 @@ import type { SidebarProviderEntry } from "../components/sidebar/SidebarProvider
 import { DraftId as DraftIdValue, useComposerDraftStore } from "../composerDraftStore";
 import type { LayoutTab } from "./layoutModel";
 import { ChatTabIcon, useLayoutTabLabel } from "./useLayoutTabLabel";
+import { scopeThreadRef } from "@houston-app/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@houston-app/contracts";
+import { applyPreviewServerSnapshot, resetPreviewStateForTests } from "../previewStateStore";
+import { useRightPanelStore } from "../rightPanelStore";
+import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
@@ -161,5 +166,44 @@ describe("chat tab title", () => {
     const title = screen.container.querySelector<HTMLElement>('[data-title="chat:draft-scratch"]')!;
     expect(title.textContent).toBe("New thread");
     expect(title.dataset.tooltip).toBe("");
+  });
+});
+
+describe("browser tab title", () => {
+  it("names the page the browser shows, not just Browser", async () => {
+    const threadRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-checkout"));
+    using _restore = {
+      [Symbol.dispose]: () => {
+        useRightPanelStore.getState().removeThread(threadRef);
+        resetPreviewStateForTests();
+      },
+    };
+    useRightPanelStore.getState().openBrowser(threadRef, "tab-1");
+    const tab: LayoutTab = {
+      id: "browser-tab",
+      content: { kind: "surface", threadRef, surfaceId: "browser:tab-1" },
+    };
+    function Title() {
+      return <span data-title="">{useLayoutTabLabel()(tab).title}</span>;
+    }
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <Title />
+      </AppAtomRegistryProvider>,
+    );
+    const title = screen.container.querySelector<HTMLElement>("[data-title]")!;
+    expect(title.textContent).toBe("Browser");
+
+    applyPreviewServerSnapshot(threadRef, {
+      tabId: "tab-1",
+      updatedAt: "2026-12-13T00:00:00.000Z",
+      navStatus: {
+        _tag: "Success",
+        url: "http://localhost:5790/checkout",
+        title: "Checkout · Acme",
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(title.textContent).toBe("Checkout · Acme"));
   });
 });

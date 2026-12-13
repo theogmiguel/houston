@@ -448,6 +448,18 @@ describe("layoutChatSwaps", () => {
       swaps: [],
     },
     {
+      case: "a chat swapped for another in a pane showing the first one's own surface tab",
+      before: [[[["A", "t:A!", "D"]]]],
+      after: [[[["A", "t:A", "D!"]]]],
+      swaps: ["A>D"],
+    },
+    {
+      case: "focus moving from a chat to its own surface tab in the same pane",
+      before: [[[["A!", "t:A"]]]],
+      after: [[[["A", "t:A!"]]]],
+      swaps: [],
+    },
+    {
       case: "a ghost opening beside a terminal with no chat",
       before: [[[["t:A!"]]]],
       after: [[[["t:A", "~D!"]]]],
@@ -461,6 +473,32 @@ describe("layoutChatSwaps", () => {
         ({ from, to }) => `${name(from)}>${name(to)}`,
       ),
     ).toEqual(swaps);
+  });
+
+  it("counts a draft chat's own surface tab as that draft still showing", () => {
+    const asDraft = (layout: LayoutState): LayoutState => ({
+      ...layout,
+      workspaces: layout.workspaces.map((workspace) => ({
+        ...workspace,
+        columns: workspace.columns.map((column) => ({
+          ...column,
+          panes: column.panes.map((pane) => ({
+            ...pane,
+            tabs: pane.tabs.map((tab) =>
+              tab.id === "A" ? { ...tab, content: draftOf("draft") } : tab,
+            ),
+          })),
+        })),
+      })),
+    });
+    const threadOf = (target: ThreadRouteTarget) =>
+      target.kind === "server" ? target.threadRef : refOf("A");
+    const swaps = layoutChatSwaps(
+      asDraft(layoutOf([[["A", "t:A!", "D"]]])),
+      asDraft(layoutOf([[["A", "t:A", "D!"]]])),
+      threadOf,
+    );
+    expect(swaps.map(({ from, to }) => `${from.kind}>${to.kind}`)).toEqual(["draft>server"]);
   });
 });
 
