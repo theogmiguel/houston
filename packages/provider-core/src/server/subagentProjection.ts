@@ -168,6 +168,12 @@ export function makeSubagentConversationArtifacts(input: {
   return { message, turnItem };
 }
 
+/** Turn item types `subagentResultForRun` reads; load at least these for its projection. */
+export const SUBAGENT_RESULT_TURN_ITEM_TYPES = [
+  "assistant_message",
+  "error",
+] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
+
 export function subagentResultForRun(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
   run: OrchestrationV2Run,
