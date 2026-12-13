@@ -85,8 +85,8 @@ wait behind a held item. **Send now** starts a held item at once.
 At the reported reset, **Resume after usage limits** starts its continuation first and the held
 items follow in queue order; without it, the held items start at the reset. A reset release does
 not end a **Stop**: after you press Stop, automatic starts still wait for Resume or a message. A limit whose reset
-time the provider does not report is not held, and its error says that the provider did not
-report when the limit resets.
+time the provider does not report is not held or resumed automatically, and its error says
+that the provider did not report when the limit resets.
 
 **Also hold threads that have not hit the limit**, under **Hold until limits reset**, extends the
 hold to every thread on a provider instance whose account is inside a known limit window: a
