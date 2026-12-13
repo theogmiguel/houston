@@ -13745,6 +13745,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : {
               error: {
+                kind: "rejections_limit" as const,
                 message: outputErrorMessage({
                   rejections,
                   limit: RUN_OUTPUT_MAX_REJECTIONS,
@@ -16449,6 +16450,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
           command.type === "subagent.stop" ||
+          // A run that owes nothing more, or is not the end of its chain, is left as it is.
+          command.type === "run.output.settle" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
