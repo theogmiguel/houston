@@ -1027,7 +1027,13 @@ describe("ThreadCard move to workspace", () => {
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
     await userEvent.click(screen.getByRole("button", { name: /Thread actions for/ }));
     await userEvent.hover(page.getByRole("menuitem", { name: "Organise" }));
-    await userEvent.hover(page.getByRole("menuitem", { name: /Move to workspace/ }));
+    const move = page.getByRole("menuitem", { name: /Move to workspace/ });
+    await expect.element(move).toBeVisible();
+    // Near the viewport edge the Organise submenu opens under the pointer, which already opens
+    // the workspace list; hovering the item again would hit that list instead.
+    if (page.getByRole("menuitem", { name: "New workspace" }).elements().length === 0) {
+      await userEvent.hover(move);
+    }
     return screen;
   }
 
