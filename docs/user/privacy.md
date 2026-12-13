@@ -39,7 +39,9 @@ state directory on the machine that runs it.
   and reads contact GitHub through your source-control connection about once a minute, and only
   while `workflowForgePollingEnabled` is on (off by default). Workflows also write to GitHub when
   their code asks: they comment on issues and pull requests, change an issue's state, create
-  issues, and merge, close or mark ready a pull request. Text read from GitHub or a webhook
+  issues, and merge, close or mark ready a pull request, and put a pull request in the merge queue,
+  which merges it through GitHub by the queue's rules. Waits on threads, files and the merge queue
+  send nothing; waits on issues and pull requests read GitHub as above. Text read from GitHub or a webhook
   reaches an agent only bounded and labelled with its source. Approved workflow code is ordinary
   server code with unrestricted network access, so these switches bound only what Houston's own
   APIs send for a workflow, not what the code itself sends. See [Workflows](workflows.md).

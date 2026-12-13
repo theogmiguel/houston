@@ -137,13 +137,16 @@ helpers in a subfolder. Keep an older `version` defined while it has unfinished 
 - `ask` puts a question in front of you; `stop` ends the run early.
 - `within("pool", { limit }, …)` limits how many runs hold a section at once (`limit: 1` is a lock).
   Do not nest it on the same pool name.
+- `threads`, `issues.wait`, `pullRequests.wait`, `fs.wait`, `until` and `mergeQueue` wait on state
+  without spending model tokens; see [Waits that cost no tokens](#waits-that-cost-no-tokens).
 - `invoke` starts another workflow and waits for it.
 - `agent` runs a thread. It accepts `workspace`, `runtimeMode`, `interactionMode`, `title`,
   `returns` (a schema the answer is checked against) and
   `model: { instanceId, model, options }` to pick any configured provider. A provider that is not
   configured, disabled or not installed, or that cannot return a checked result, is refused: the
   run pauses and its detail names the provider and what it lacks.
-- Triggers are `every`, `daily`, `webhook`, `issues.opened` and `pullRequests.opened`.
+- Triggers are `every`, `daily`, `cron`, `webhook`, `issues.opened` and `pullRequests.opened`; see
+  [Schedules](#schedules).
 - `pullRequests.wait(name, { until: "checks" })` reads the checks the host lists at that moment.
   The host reports no placeholder for a required check that has not started, so right after a push
   a pull request can read `passing` before a required check reports, and `none` counts only once
@@ -185,6 +188,111 @@ person is using. An answer from an MCP tool or the CLI is refused with an error 
 signal sent before the question opened is not kept for it, and a message to a channel does not
 reach it. Use it for a question whose answer authorises something. Other questions can still be
 answered with `houston workflow signal`.
+
+## Waits that cost no tokens
+
+A workflow that has to wait for something in Houston should wait in code, not in an agent that
+checks every few minutes. Every wait below is a step of the run: it survives a restart of the
+server, it ends when what it waits on happens, is deleted or gone, and `timeout` gives up with
+`Option.none()`. None of them starts an agent or uses a model.
+
+```ts
+const { workflow, threads } = Houston;
+
+export default workflow(
+  "snooze-until-settled",
+  {
+    version: 1,
+    payload: Schema.Struct({ a: Schema.String, b: Schema.String }),
+    permissions: { threads: "send" },
+  },
+  Effect.fn(function* (payload) {
+    yield* threads.wait("b-settled", payload.b, { until: "settled", for: "5 minutes", timeout: "7 days" });
+    yield* threads.send("wake-a", payload.a, "Thread B is settled. Carry on.");
+  }),
+);
+```
+
+This is the whole job of "wake thread A once thread B is settled": no agent runs while it waits,
+and the wait reacts to B's own events, so it reads nothing in between.
+
+- **Threads.** `threads.wait(name, thread, { until, for?, timeout? })` waits for a thread to be
+  `settled`, `idle` (no turn running, which a failed thread also is) or `failed`; a list of states
+  ends on the first. A thread that is deleted ends every wait on it as `deleted`, whatever `until`
+  said. `for` asks that the state has held that long. `threads.any(name, threads, options)` ends on
+  the first of several threads and `threads.all` when every one is there at once. A thread is its
+  id or what an agent step returned; a thread in a linked environment is refused.
+- **Messages and interrupts.** `threads.send(name, thread, text, { mode? })` and
+  `threads.interrupt(name, thread)` are steps that happen once, however often the step is
+  retried. A message reaches the thread marked as sent by the workflow, with its name and run.
+  They act on threads a step of the same run started without asking; on any other thread the
+  workflow must declare `permissions: { threads: "send" }`, `"interrupt"` or a list of both in its
+  options. The declaration is in the file, so approving the file approves it, and the approval
+  view lists it. Waiting needs no permission.
+- **Issues and pull requests.** `issues.wait(name, issue, { until: "closed" | "reopened" |
+  "labeled", label?, timeout? })` and `pullRequests.wait` with `until` `checks`, `merged`,
+  `closed`, `approved`, `changes-requested` or `commented`. The host is asked about once a minute,
+  and only while `workflowForgePollingEnabled` is on; nothing is read while it is off.
+- **Files.** `fs.wait(name, path, { until: "exists" | "removed" | "changed", timeout? })` watches
+  one absolute path inside a project registered in Houston; any other path is refused with its
+  name. `changed` means written or created after the wait began, so a file that was already there
+  does not end it.
+- **Merge queue.** `mergeQueue.enqueue(name, pullRequest)` puts a pull request in its project's
+  merge queue, which lands it by the project's own rules and settings (an enqueue the queue refuses
+  pauses the run with its reason; one already in line stays). `mergeQueue.wait(name, pullRequest,
+  { until: "merged" | "removed", timeout? })` ends when the pull request is no longer in line;
+  `outcome` says whether the queue merged it or something took it out. A pull request that is not
+  in line counts as removed, and so does one whose project is gone.
+- **Anything else.** `until(name, probe, { returns, every, timeout?, maxProbes })` runs a probe
+  you write between durable sleeps; the probe answers `Option.some(value)` when it found what it
+  looks for. `every` is at least a second, and `maxProbes` is required: a poll that makes that many
+  probes without finding anything fails naming the limit, the count and what was asked for. It
+  costs what the probe does and no model tokens, but prefer an event wait when there is one.
+
+```ts
+const found = yield* Houston.until(
+  "deploy-live",
+  Effect.map(Effect.promise(() => fetch(url).then((r) => r.ok)), (ok) => (ok ? Option.some("up") : Option.none())),
+  { returns: Schema.String, every: "30 seconds", timeout: "1 hour", maxProbes: 120 },
+);
+```
+
+A wait's timeout is a wall-clock deadline. If the machine's clock is set back, a timeout comes
+later; it is never lost and never fires twice.
+
+### Schedules
+
+`cron("30 9 * * 1-5", { timezone: "Europe/Lisbon" })` runs at the times a five-field expression
+names (minute, hour, day of month, month, day of week; names, lists, ranges and steps work, and
+a day of month and a day of week together match either), in the IANA time zone given or the
+server's own. A time the clocks skip does not run that day; one they repeat runs once. A time
+missed by more than ten minutes, because the server was off, is skipped, as for `daily`.
+
+What a trigger does when the previous run from it has not ended is the workflow's `overlap`:
+`"queue"` (the default) starts the new run when the old one ends, holding at most 10 and
+recording a skipped run that names the limit past that; `"skip"` records a skipped run and starts
+nothing; `"allow"` starts it at once.
+
+### Budgets and read-only agents
+
+`budget: { tokens }` in a workflow's options limits the model tokens of the whole run, and in an
+`agent` step the tokens of that step. Tokens are counted from what each turn reports, so a turn
+that ends over the limit fails the step with the limit and the count, and no further agent starts
+for a run that has spent its budget; the tokens of that turn are already spent. Only providers that
+report usage (Codex and Claude) can be budgeted; any other provider, and any linked environment, is
+refused at the start naming it. `agent(...)` gives `{ value, thread, usage }`.
+
+`agent("look", { readOnly: true, … })` starts the thread in the provider's read-only sandbox with
+no user MCP servers: it can read the project and report back, and cannot change files. A provider
+with no read-only mode refuses the step, naming it, and a linked environment cannot enforce it.
+It applies to a new thread only, not to `thread: …`.
+
+### Not available: asking through Slack
+
+`ask` does not take `via: "slack"`. Houston's Slack question belongs to a request that arrived in
+Slack: it is posted in that request's thread and the answer comes back as a message to the agent
+working on it. A workflow has no such request, and posting to a channel of your choice would be a
+new feature that sends data off the machine. Use `ask` (answered in Houston) for now.
 
 ## Run and follow workflows
 
@@ -239,7 +347,7 @@ hook (`429`). Houston serves the hook itself; no relay sits between the sender a
 ## Limits
 
 - Runs advance only while the server that started them is online.
-- A `daily` trigger is skipped if the server was offline more than 10 minutes past its time.
+- A `daily` or `cron` trigger is skipped if the server was offline more than 10 minutes past its time.
 - Issue and pull request triggers poll about once a minute, and only for items opened after the
   workflow first loaded.
 - The CLI asks the server for approvals, so the server must be running; it reads no approval
