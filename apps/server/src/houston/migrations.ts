@@ -17,6 +17,7 @@ import {
   createTimelineReadIndexes,
   createTurnStartReadModels,
 } from "./projectionReadModels.ts";
+import { createWorkflowTables } from "./workflows/migration.ts";
 import { createNativeSessionHistory } from "./nativeSessionHistory.ts";
 import { purgeDeletedThreadHistories } from "./threadHistoryPurge.ts";
 
@@ -1543,6 +1544,7 @@ const houstonMigrationEntries = [
   [36, "CommandReadIndexes", createCommandReadIndexes],
   [37, "MessageOrdinalIndex", createMessageOrdinalIndexes],
   [38, "LayoutThreadRailPosition", LayoutThreadRailPosition],
+  [39, "Workflows", createWorkflowTables],
 ] as const;
 
 /** Every Houston migration id this build knows, for callers that must not run beside an older schema. */
