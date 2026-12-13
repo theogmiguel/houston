@@ -53,6 +53,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@houston-app/contracts";
 import { mcpAppFromToolItem } from "@houston-app/shared/toolOutput";
@@ -2774,6 +2775,33 @@ describe("ClaudeAdapterV2 question parking", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("refuses to publish a park over an answer that already landed", () =>
+    Effect.gen(function* () {
+      const answers = yield* Deferred.make<
+        { readonly type: "answered" } | { readonly type: "parked" },
+        never
+      >();
+      yield* Deferred.succeed(answers, { type: "answered" } as const);
+      let published = false;
+      const refused = yield* ClaudeAdapterV2.publishQuestionPark<
+        { readonly type: "answered" } | { readonly type: "parked" }
+      >({
+        requestId: RuntimeRequestId.make("request-question-answered"),
+        answers,
+        parked: { type: "parked" },
+        publish: Effect.sync(() => {
+          published = true;
+        }),
+      }).pipe(Effect.result);
+      assert.equal(refused._tag, "Failure");
+      assert.equal(
+        refused._tag === "Failure" ? refused.failure._tag : undefined,
+        "ProviderAdapterRuntimeRequestParkError",
+      );
+      assert.isFalse(published);
+    }),
   );
 });
 

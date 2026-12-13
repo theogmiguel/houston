@@ -128,6 +128,7 @@ import {
   type ProviderThreadId,
   type ResolvedMcpServer,
   type RunId,
+  type RuntimeRequestId,
   type ThreadId,
   mcpServerVariableRecord,
   compactCommandInstructions,
@@ -4182,6 +4183,33 @@ const awaitClaudeUserInputAnswers = Effect.fn("awaitClaudeUserInputAnswers")(fun
     return Effect.sync(() => signal.removeEventListener("abort", abort));
   });
   return yield* Effect.raceFirst(Deferred.await(answers), cancellation);
+});
+
+/**
+ * Publishes a parked question only when its answer has not landed first: an answered
+ * question must never be republished as parkable. The answer and the publish share this
+ * claim, so a park that lost the race fails without an update.
+ */
+export const publishQuestionPark = Effect.fn("ClaudeAdapterV2.publishQuestionPark")(function* <
+  A,
+>(input: {
+  readonly requestId: RuntimeRequestId;
+  readonly answers: Deferred.Deferred<A, never>;
+  readonly parked: A;
+  readonly publish: Effect.Effect<void>;
+}) {
+  if (yield* Deferred.isDone(input.answers)) {
+    return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+      driver: CLAUDE_PROVIDER,
+      requestId: input.requestId,
+      cause: new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: CLAUDE_PROVIDER,
+        detail: `Claude question ${input.requestId} was already answered.`,
+      }),
+    });
+  }
+  yield* input.publish;
+  yield* Deferred.succeed(input.answers, input.parked);
 });
 
 function formatClaudeRequestSilence(millis: number): string {
@@ -13378,30 +13406,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }),
                 });
               }
-              // An answer that landed first resolved the callback; publishing pending over it
-              // would bring the answered question back as parkable.
-              if (yield* Deferred.isDone(pending.answers)) {
-                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+              yield* publishQuestionPark({
+                requestId: parkInput.requestId,
+                answers: pending.answers,
+                parked: { type: "parked", notice: parkInput.notice },
+                // The question stays with its row; only its capability moves to message mode.
+                publish: emitProviderEvent({
+                  type: "runtime_request.updated",
                   driver: CLAUDE_PROVIDER,
-                  requestId: parkInput.requestId,
-                  cause: new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: CLAUDE_PROVIDER,
-                    detail: `Claude question ${parkInput.requestId} was already answered.`,
-                  }),
-                });
-              }
-              // The question stays with its row; only its capability moves to message mode.
-              yield* emitProviderEvent({
-                type: "runtime_request.updated",
-                driver: CLAUDE_PROVIDER,
-                runtimeRequest: {
-                  ...pending.request,
-                  responseCapability: { type: "message" },
-                },
-              });
-              yield* Deferred.succeed(pending.answers, {
-                type: "parked",
-                notice: parkInput.notice,
+                  runtimeRequest: {
+                    ...pending.request,
+                    responseCapability: { type: "message" },
+                  },
+                }),
               });
             },
             (effect, parkInput) =>
