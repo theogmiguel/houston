@@ -1,6 +1,5 @@
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
-import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1221,10 +1220,16 @@ export const make = Effect.gen(function* () {
     );
   const prLookupEpochByCwd = new Map<string, number>();
   const prLookupEpoch = (cwd: string) => prLookupEpochByCwd.get(cwd) ?? 0;
+  // A monotonic sequence of explicit refreshes, so a backoff entry can tell a checkout's bump
+  // that happened after it was recorded from one that happened before.
+  let prLookupBumpSeq = 0;
+  const prLookupBumpSeqByCwd = new Map<string, number>();
   const bumpPrLookupEpoch = (cwd: string) =>
     normalizeStatusCacheKey(cwd).pipe(
       Effect.map((cacheKey) => {
         prLookupEpochByCwd.set(cacheKey, prLookupEpoch(cacheKey) + 1);
+        prLookupBumpSeq += 1;
+        prLookupBumpSeqByCwd.set(cacheKey, prLookupBumpSeq);
       }),
     );
   // One config listing serves a status refresh's Git reads within the same tick; GitManager's
@@ -1415,13 +1420,19 @@ export const make = Effect.gen(function* () {
     return prLookupFailureTtl(streak);
   };
   // A provider failure is answered once per repository, not once per branch: later lookups of
-  // the same repository are served from this entry until its window passes, the checkout's
-  // lookup epoch bumps, or a forced refresh asks again. The entry keeps the first failure so a
-  // served lookup fails exactly as the host's answer did, without a host request.
+  // the same repository are served from this entry until its window passes, the checkout asks
+  // after a lookup-epoch bump, or a forced refresh asks again. The entry keeps the first
+  // failure so a served lookup fails exactly as the host's answer did, without a host request.
   interface PrLookupBackoff {
     streak: number;
     readonly untilMs: number;
-    readonly epochByCwd: Map<string, number>;
+    // The bump sequence when this entry was recorded; a checkout bumped afterwards asks.
+    readonly recordedBumpSeq: number;
+    // Per checkout, the last bump sequence its served answer covers. A checkout never seen
+    // during the window is served only while its last bump predates the entry.
+    readonly servedBumpSeqByCwd: Map<string, number>;
+    // Cache entries served from this failure, dropped when a lookup succeeds.
+    readonly servedCacheKeys: Set<string>;
     readonly error: GitManagerServiceError;
   }
   const prLookupBackoffByRepository = new Map<string, PrLookupBackoff>();
@@ -1429,8 +1440,7 @@ export const make = Effect.gen(function* () {
   const forcedPrLookupKeys = new Set<string>();
   const recordPrLookupBackoff = Effect.fn("GitManager.recordPrLookupBackoff")(function* (
     repositoryKey: string,
-    cwd: string,
-    error: unknown,
+    error: GitManagerServiceError,
   ) {
     const previous = prLookupBackoffByRepository.get(repositoryKey);
     if (previous === undefined && prLookupBackoffByRepository.size >= PR_LOOKUP_CACHE_CAPACITY) {
@@ -1438,16 +1448,30 @@ export const make = Effect.gen(function* () {
       if (oldestKey !== undefined) prLookupBackoffByRepository.delete(oldestKey);
     }
     const streak = (previous?.streak ?? 0) + 1;
-    const epochByCwd = new Map(previous?.epochByCwd ?? []);
-    epochByCwd.set(cwd, prLookupEpoch(cwd));
     const now = yield* Clock.currentTimeMillis;
     prLookupBackoffByRepository.set(repositoryKey, {
       streak,
       untilMs: now + Duration.toMillis(prLookupFailureTtl(streak)),
-      epochByCwd,
-      error: error as GitManagerServiceError,
+      recordedBumpSeq: prLookupBumpSeq,
+      servedBumpSeqByCwd: new Map(),
+      // Answers served from the earlier failure are still cached, so a later success drops them too.
+      servedCacheKeys: new Set(previous?.servedCacheKeys ?? []),
+      error,
     });
   });
+  // A success ends the repository's failure, including the answers already served from it:
+  // their cache entries would otherwise keep handing back the old failure until they expire.
+  const clearPrLookupBackoff = (repositoryKey: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const entry = prLookupBackoffByRepository.get(repositoryKey);
+      prLookupBackoffByRepository.delete(repositoryKey);
+      if (entry === undefined || entry.servedCacheKeys.size === 0) return Effect.void;
+      return Effect.forEach(
+        entry.servedCacheKeys,
+        (cacheKey) => Cache.invalidate(prLookupCache, cacheKey),
+        { discard: true },
+      );
+    });
   const pullRequestStateChanges = yield* PubSub.sliding<ThreadPullRequestKey>(64);
   const lookupStates = new Map<
     string,
@@ -1509,10 +1533,12 @@ export const make = Effect.gen(function* () {
             repositoryKey === null ? undefined : prLookupBackoffByRepository.get(repositoryKey);
           if (!forced && backoff !== undefined && repositoryKey !== null) {
             const now = yield* Clock.currentTimeMillis;
-            const epoch = prLookupEpoch(epochCwd);
-            const recordedEpoch = backoff.epochByCwd.get(epochCwd);
-            if (now < backoff.untilMs && (recordedEpoch === undefined || recordedEpoch === epoch)) {
-              backoff.epochByCwd.set(epochCwd, epoch);
+            const lastBumpSeq = prLookupBumpSeqByCwd.get(epochCwd) ?? 0;
+            const servedBumpSeq =
+              backoff.servedBumpSeqByCwd.get(epochCwd) ?? backoff.recordedBumpSeq;
+            if (now < backoff.untilMs && lastBumpSeq <= servedBumpSeq) {
+              backoff.servedBumpSeqByCwd.set(epochCwd, lastBumpSeq);
+              backoff.servedCacheKeys.add(key);
               return {
                 latest: null,
                 headContext,
@@ -1522,18 +1548,14 @@ export const make = Effect.gen(function* () {
           }
           const shared = yield* prLookupGitReads;
           if (isActivePrLookupGitReads(shared, cwd)) shared.queriedProvider = true;
+          // Only an ordinary failure is recorded for the repository: a defect is not an answer
+          // from the host, so it propagates without becoming the served error.
           const latest = yield* findLatestPrForHeadContext(cwd, headContext).pipe(
-            Effect.catchCauseIf(
-              (cause) => !Cause.hasInterruptsOnly(cause),
-              (cause) =>
-                repositoryKey === null
-                  ? Effect.failCause(cause)
-                  : recordPrLookupBackoff(repositoryKey, epochCwd, Cause.squash(cause)).pipe(
-                      Effect.andThen(Effect.failCause(cause)),
-                    ),
+            Effect.tapError((error) =>
+              repositoryKey === null ? Effect.void : recordPrLookupBackoff(repositoryKey, error),
             ),
           );
-          if (repositoryKey !== null) prLookupBackoffByRepository.delete(repositoryKey);
+          if (repositoryKey !== null) yield* clearPrLookupBackoff(repositoryKey);
           if (latest !== null) yield* noteLookupState(latest);
           return { latest, headContext, backedOff: null };
         }),

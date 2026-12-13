@@ -371,12 +371,16 @@ export const make = Effect.gen(function* () {
   // Failures per link, and when its next read may start; both clear as soon as a read succeeds.
   const failedAttempts = new Map<string, number>();
   const nextAttemptAt = new Map<string, number>();
+  // Links whose last failure was not a rate limit. A rate-limited failure keeps its event
+  // request so the read happens once the pause and backoff pass; only a harder failure
+  // leaves that request inert.
+  const hardFailed = new Set<string>();
 
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
     if (readerRequested.has(key)) return true;
     const next = nextAttemptAt.get(key);
     if (next !== undefined && nowMs < next) return false;
-    if (eventRequested.has(key) && !failedAttempts.has(key)) return true;
+    if (eventRequested.has(key) && !hardFailed.has(key)) return true;
     if (retryStacks.has(key)) return true;
     // A snapshot that is still missing is due only while one of its threads is unsettled; a
     // settled thread's missing link is read by its link event above, never on a cadence.
@@ -440,6 +444,7 @@ export const make = Effect.gen(function* () {
     for (const key of eventRequested.keys()) if (!groups.has(key)) eventRequested.delete(key);
     for (const key of failedAttempts.keys()) if (!groups.has(key)) failedAttempts.delete(key);
     for (const key of nextAttemptAt.keys()) if (!groups.has(key)) nextAttemptAt.delete(key);
+    for (const key of hardFailed) if (!groups.has(key)) hardFailed.delete(key);
 
     const linkedThisSweep = new Set<string>();
     // Fresh stack reads by group, so a member flagged by a sibling is compared against what the
@@ -626,6 +631,7 @@ export const make = Effect.gen(function* () {
             eventRequested.delete(key);
             failedAttempts.delete(key);
             nextAttemptAt.delete(key);
+            hardFailed.delete(key);
           }),
         ),
         Effect.catchCause((cause) => {
@@ -633,11 +639,14 @@ export const make = Effect.gen(function* () {
           const retryAt = rateLimitRetryAt(cause);
           if (retryAt !== undefined) {
             pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
+            // A rate limit is not a hard failure: its kept event request stays usable.
+            hardFailed.delete(key);
           } else {
             // Only a rate-limited failure keeps its request; every other failure is consumed
             // by the read it caused, so the backoff below is the only thing that re-reads.
             readerRequested.delete(key);
             eventRequested.delete(key);
+            hardFailed.add(key);
           }
           const attempt = (failedAttempts.get(key) ?? 0) + 1;
           failedAttempts.set(key, attempt);

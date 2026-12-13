@@ -12,6 +12,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -97,6 +98,8 @@ interface FakeProviderScenario {
   failWith?: string;
   failCause?: unknown;
   failAfterCalls?: number;
+  /** Die instead of answering, to prove a defect is not mistaken for the host's answer. */
+  dieWith?: string;
   /** Check out the pull request head from its pull ref: fast-forward only unless forced. */
   syncCheckoutWithPullHead?: boolean;
   /**
@@ -381,6 +384,9 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
   const record = (cwd: string, call: FakeProviderCall) =>
     Effect.suspend(() => {
       calls.push(call);
+      if (scenario.dieWith !== undefined && call.operation === "listChangeRequests") {
+        return Effect.die(new Error(scenario.dieWith));
+      }
       return scenario.failWith && calls.length > (scenario.failAfterCalls ?? 0)
         ? Effect.fail(
             new SourceControlProviderFailure({
@@ -2304,6 +2310,127 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature/repo-a" }),
       ).toBeNull();
       expect(listedCount()).toBe(8);
+    }),
+  );
+
+  it.effect("an explicit refresh on a never-looked-up worktree queries the host", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        repoDir,
+        "origin",
+        "https://github.com/pingdotgg/codething-mvp.git",
+        remoteDir,
+      );
+      for (const branch of ["feature/p-a", "feature/p-b"]) {
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+      }
+      yield* runGit(repoDir, ["checkout", "main"]);
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: { failWith: "The host is signed out." },
+      });
+      yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature/p-a" }).pipe(Effect.flip);
+      expect(listed(providerCalls)).toHaveLength(1);
+      const worktreeDir = `${repoDir}-wt2`;
+      yield* runGit(repoDir, ["worktree", "add", worktreeDir, "feature/p-b"]);
+      yield* manager.invalidateStatus(worktreeDir);
+      yield* manager
+        .branchPullRequest({ cwd: worktreeDir, branch: "feature/p-b" })
+        .pipe(Effect.flip);
+      expect(
+        listed(providerCalls),
+        "explicit refresh on any checkout queries at once",
+      ).toHaveLength(2);
+    }),
+  );
+
+  it.effect("a success drops the failures already served to other branches", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        repoDir,
+        "origin",
+        "https://github.com/pingdotgg/codething-mvp.git",
+        remoteDir,
+      );
+      for (const branch of ["feature/clear-a", "feature/clear-b", "feature/clear-c"]) {
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+      }
+      yield* runGit(repoDir, ["checkout", "main"]);
+      const scenario: FakeProviderScenario = { failWith: "The host is signed out." };
+      const { manager, providerCalls } = yield* makeManager({ providerScenario: scenario });
+      yield* manager
+        .branchPullRequest({ cwd: repoDir, branch: "feature/clear-a" })
+        .pipe(Effect.flip);
+      expect(listed(providerCalls)).toHaveLength(1);
+      // Served from the repository backoff, and cached for the rest of its window.
+      yield* manager
+        .branchPullRequest({ cwd: repoDir, branch: "feature/clear-b" })
+        .pipe(Effect.flip);
+      expect(listed(providerCalls)).toHaveLength(1);
+
+      delete scenario.failWith;
+      expect(
+        yield* manager.branchPullRequest(
+          { cwd: repoDir, branch: "feature/clear-c" },
+          { refresh: true },
+        ),
+      ).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(2);
+
+      // The success also dropped branch b's served answer: it asks the host rather than
+      // replaying the old failure from its cache for the rest of the window.
+      expect(
+        yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature/clear-b" }),
+      ).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(3);
+    }),
+  );
+
+  it.effect("a defect during a lookup is not stored as the repository's failure", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        repoDir,
+        "origin",
+        "https://github.com/pingdotgg/codething-mvp.git",
+        remoteDir,
+      );
+      for (const branch of ["feature/defect-a", "feature/defect-b"]) {
+        yield* runGit(repoDir, ["checkout", "-b", branch]);
+        yield* runGit(repoDir, ["push", "-u", "origin", branch]);
+      }
+      yield* runGit(repoDir, ["checkout", "main"]);
+      const scenario: FakeProviderScenario = { dieWith: "boom" };
+      const { manager, providerCalls } = yield* makeManager({ providerScenario: scenario });
+      const exit = yield* manager
+        .branchPullRequest({ cwd: repoDir, branch: "feature/defect-a" })
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(listed(providerCalls)).toHaveLength(1);
+
+      // The defect is not the host's answer, so no repository backoff serves it to branch b.
+      delete scenario.dieWith;
+      scenario.failWith = "The host is signed out.";
+      const error = yield* manager
+        .branchPullRequest({ cwd: repoDir, branch: "feature/defect-b" })
+        .pipe(Effect.flip);
+      expect(error._tag).toBe("SourceControlProviderError");
+      expect(listed(providerCalls)).toHaveLength(2);
     }),
   );
 
