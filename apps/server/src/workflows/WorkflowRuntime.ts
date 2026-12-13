@@ -163,6 +163,13 @@ const bundleOf = (file: string): string | undefined => {
 export const confineBundlesUnder = (root: string) => {
   bundleRoots.add(NodePath.resolve(root));
 };
+/** The `?n` a reloaded module's address ends in. */
+const RELOAD_SUFFIX = /\?\d+$/;
+const PATH_SEPARATOR = /[\\/]/;
+const LOCAL_SPECIFIER = /^\.{0,2}\//;
+const STACK_POSITION = /^(\?\d+)?:\d+/;
+const STACK_LINE = /^(?:\?\d+)?:(\d+)/;
+const DEFINITION_CANDIDATE = /^[^.].*\.(ts|mts|js|mjs)$/;
 const PATH_LIKE = /^(?:\.{1,2}(?:\/|$)|\/|file:|[A-Za-z]:[\\/])/;
 /** The local files each load imported or failed to find, by its `?n`, so a rescan sees a helper change. */
 const importsOf = new Map<string, Set<string>>();
@@ -170,23 +177,32 @@ const reloadImports = () => {
   reloadingImports ??= NodeModule.registerHooks({
     resolve(specifier, context, next) {
       const load = context.parentURL?.startsWith("file:")
-        ? /\?\d+$/.exec(context.parentURL)?.[0]
+        ? RELOAD_SUFFIX.exec(context.parentURL)?.[0]
         : undefined;
       const bundle = context.parentURL?.startsWith("file:")
-        ? bundleOf(NodeURL.fileURLToPath(context.parentURL.replace(/\?\d+$/, "")))
+        ? bundleOf(NodeURL.fileURLToPath(context.parentURL.replace(RELOAD_SUFFIX, "")))
         : undefined;
       let resolved: ReturnType<typeof next>;
       try {
         resolved = next(specifier, context);
       } catch (error) {
         // A local file not created yet: kept with the rest, so creating it reaches the rescan.
-        if (load !== undefined && /^\.{0,2}\//.test(specifier)) {
+        if (load !== undefined && LOCAL_SPECIFIER.test(specifier)) {
           importsOf.get(load)?.add(NodeURL.fileURLToPath(new URL(specifier, context.parentURL)));
         }
         throw error;
       }
+      if (
+        bundle !== undefined &&
+        !resolved.url.startsWith("file:") &&
+        !resolved.url.startsWith("node:")
+      ) {
+        throw new Error(
+          `"${specifier}" resolves to ${resolved.url.slice(0, 80)}, which is not a file or a Node built-in. A workflow file imports only the files approved with it, by a relative path.`,
+        );
+      }
       if (bundle !== undefined && resolved.url.startsWith("file:")) {
-        const target = NodeURL.fileURLToPath(resolved.url.replace(/\?\d+$/, ""));
+        const target = NodeURL.fileURLToPath(resolved.url.replace(RELOAD_SUFFIX, ""));
         const own = NodePath.relative(bundle, target);
         const inside = own !== "" && !own.startsWith("..") && !NodePath.isAbsolute(own);
         // A package is found by its bare name; anything named by a path must be in the copy.
@@ -360,10 +376,10 @@ const loadProblem = (
 ): WorkflowDefinitionProblem => {
   const cause = error.cause;
   const stack = cause instanceof Error ? (cause.stack ?? "") : "";
-  const name = loadedFrom.split(/[\\/]/).at(-1) ?? loadedFrom;
+  const name = loadedFrom.split(PATH_SEPARATOR).at(-1) ?? loadedFrom;
   // Node names the place as `file:///…/name.ts:12` or `…/name.ts:12:5`, with a `?n` when reloaded.
-  const at = stack.split(name).find((rest) => /^(\?\d+)?:\d+/.test(rest));
-  const line = at === undefined ? undefined : Number(/^(?:\?\d+)?:(\d+)/.exec(at)?.[1]);
+  const at = stack.split(name).find((rest) => STACK_POSITION.test(rest));
+  const line = at === undefined ? undefined : Number(STACK_LINE.exec(at)?.[1]);
   return { message: text(cause), file, ...(line === undefined ? {} : { line }) };
 };
 
@@ -621,7 +637,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     // A leading dot keeps a file out on purpose; any other code file left out is a surprise.
     const wasMisnamed = misnamed;
     misnamed = listed.value
-      .filter((entry) => /^[^.].*\.(ts|mts|js|mjs)$/.test(entry) && !DEFINITION_FILE.test(entry))
+      .filter((entry) => DEFINITION_CANDIDATE.test(entry) && !DEFINITION_FILE.test(entry))
       .map((entry) => ({ message: `It is not loaded. ${NAMING}`, file: entry }));
     const renamed =
       misnamed.map((problem) => problem.file).join("/") !==

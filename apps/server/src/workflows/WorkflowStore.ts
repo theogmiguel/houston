@@ -14,7 +14,6 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -153,11 +152,10 @@ const cutGraphemes = (text: string, maxLength: number): string => {
 // A list shows a run's result as one line, so a larger one is sent as that line alone.
 const LISTED_RESULT_BYTES = 2_000;
 const LISTED_LINE_KEPT = 300;
+const LINE_BREAK = /\r\n|\r|\n/;
+const ANY_LINE_BREAK = /[\r\n]/;
 const listedLine = (text: string, kept = LISTED_LINE_KEPT) => {
-  const line = text
-    .trim()
-    .split(/\r\n|\r|\n/, 1)[0]!
-    .trim();
+  const line = text.trim().split(LINE_BREAK, 1)[0]!.trim();
   if (line.length <= kept) return line;
   // One short of `kept`, so the ellipsis keeps it within.
   return `${cutGraphemes(line, kept - 1)}…`;
@@ -172,7 +170,7 @@ const shortenResult = (result: Schema.Json): Schema.Json => {
   const text = typeof value === "string" ? value : jsonText(value);
   // A list reads it as `label: value`; a label too long for that line is sent as the line alone.
   const room = LISTED_LINE_KEPT - label.length - 2;
-  return /[\r\n]/.test(label) || room <= 0
+  return ANY_LINE_BREAK.test(label) || room <= 0
     ? listedLine(`${label}: ${text}`)
     : { [label]: listedLine(text, room) };
 };
@@ -868,7 +866,7 @@ export const make = Effect.gen(function* () {
     runPaused: Effect.fn("WorkflowStore.runPaused")(function* (runId, detail, held) {
       const at = yield* now;
       const reason = detailCut(detail);
-      const paused = yield* sql
+      yield* sql
         .withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql`

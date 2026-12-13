@@ -49,8 +49,9 @@ and a `file:` address are refused when you approve. `approve` refuses a hash tha
 matches the file, and names both hashes.
 
 Saving a file from Houston writes it and nothing more. An agent can write files into the folder,
-but nothing an agent or an MCP client can call approves one. Approval is a command on the machine
-that runs the server, or the `houston.workflow.approve` call from a client that may operate
+but nothing an agent or an MCP client can call approves one. Approval is a command run from your own
+terminal on the machine that runs the server (it refuses a shell that belongs to an agent thread
+and one without a terminal), or the `houston.workflow.approve` call from a client that may operate
 terminals on it, as saving or deleting a workflow file also requires.
 Revoking a file with unfinished runs takes effect when those runs end; cancel them to stop it now.
 

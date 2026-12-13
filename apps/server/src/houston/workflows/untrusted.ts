@@ -37,6 +37,7 @@ export const boundDeep = <A>(value: A): A => {
 };
 
 /** A fence marker inside the text would end the fence early, so it is shortened. */
+const LINE_BREAKS_AND_CLOSERS = /[\r\n>]+/g;
 const defang = (text: string): string =>
   text.normalize("NFKC").replace(FENCE_OPENING, "<<$1").replace(FENCE_CLOSING, "$1>>");
 
@@ -47,7 +48,7 @@ const defang = (text: string): string =>
 export const quoteUntrusted = (source: string, text: string): string =>
   [
     HOUSTON_ISSUE_UNTRUSTED_LABEL,
-    `<<<HOUSTON-UNTRUSTED from ${defang(source).replace(/[\r\n>]+/g, " ")}>>>`,
+    `<<<HOUSTON-UNTRUSTED from ${defang(source).replace(LINE_BREAKS_AND_CLOSERS, " ")}>>>`,
     defang(boundText(text)),
     "<<<HOUSTON-UNTRUSTED-END>>>",
   ].join("\n");

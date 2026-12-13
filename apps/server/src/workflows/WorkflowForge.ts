@@ -234,13 +234,15 @@ const decodeSubjectPullRequest = Schema.decodeUnknownOption(
 const nonEmpty = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "";
 
+const WEB_PROTOCOL = /^https?:$/;
+
 /**
  * A subject as the reference it is kept and found by. Throws for anything else: a workflow file
  * is not type-checked, and a subject that names nothing would be a run no one can find.
  */
 export const subjectReference = (what: string, subject: SubjectInput) => {
   if (typeof subject === "string") {
-    if (!URL.canParse(subject) || !/^https?:$/.test(new URL(subject).protocol)) {
+    if (!URL.canParse(subject) || !WEB_PROTOCOL.test(new URL(subject).protocol)) {
       throw new Error(`${what} takes ${SUBJECT_EXAMPLE}; "${subject}" is not a web address.`);
     }
     return {

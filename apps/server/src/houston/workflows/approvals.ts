@@ -1,8 +1,7 @@
-// A workflow file is code the server runs with its own authority, so none of it runs until the
-// person who owns the machine has approved its exact content. What is approved is a bundle: the
-// file and the local files it imports, hashed together. A bundle is run from a private copy kept
-// beside the server's state, so the files on disk can change between the approval and the load
-// without the code that runs ever differing from the code that was approved.
+// A workflow file runs with the server's authority, so none of it runs until its owner approves
+// its exact content: a bundle of the file and the local files it imports, hashed together. The
+// bundle runs from a private copy kept beside the server's state, so edits to the files on disk
+// never change the code that runs.
 import type {
   HoustonWorkflowApprovalDetail,
   HoustonWorkflowFileApproval,
@@ -57,6 +56,10 @@ const BundleJson = Schema.fromJsonString(Schema.Array(HoustonWorkflowBundleFile)
 const HashedJson = Schema.fromJsonString(
   Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
 );
+const encodeSigned = Schema.encodeEffect(SignedJson);
+const encodeHashed = Schema.encodeSync(HashedJson);
+const encodeBundle = Schema.encodeEffect(BundleJson);
+const decodeBundle = Schema.decodeEffect(BundleJson);
 
 export const relativeSpecifiers = (source: string): ReadonlyArray<string> => [
   ...new Set([...source.matchAll(RELATIVE_SPECIFIER)].map((match) => match[2]!)),
@@ -123,14 +126,14 @@ export const layer = Layer.effect(
     const config = yield* ServerConfig.ServerConfig;
     const signer = yield* PayloadSigner.make(SIGNING_KEY);
     const macPayload = (name: string, hash: string, json: string) =>
-      Schema.encodeEffect(SignedJson)([name, hash, json]).pipe(Effect.orDie);
+      encodeSigned([name, hash, json]).pipe(Effect.orDie);
 
     const hashOf = (files: ReadonlyArray<HoustonWorkflowBundleFile>) =>
       digest
         .digest(
           Digest.sha256,
           new TextEncoder().encode(
-            Schema.encodeSync(HashedJson)(files.map((file) => [file.path, file.source] as const)),
+            encodeHashed(files.map((file) => [file.path, file.source] as const)),
           ),
         )
         .pipe(Effect.map(Hex.encode), Effect.orDie);
@@ -230,7 +233,7 @@ export const layer = Layer.effect(
     const approvedFiles = Effect.fn("WorkflowApprovals.approvedFiles")(function* (
       approved: ApprovalRow,
     ) {
-      const parsed = yield* Schema.decodeEffect(BundleJson)(approved.bundle_json).pipe(
+      const parsed = yield* decodeBundle(approved.bundle_json).pipe(
         Effect.orElseSucceed(() => null),
       );
       if (parsed === null) return null;
@@ -339,9 +342,7 @@ export const layer = Layer.effect(
           );
         }
         const at = DateTime.formatIso(yield* DateTime.now);
-        const stored = yield* Schema.encodeEffect(BundleJson)(current.bundle.files).pipe(
-          Effect.orDie,
-        );
+        const stored = yield* encodeBundle(current.bundle.files).pipe(Effect.orDie);
         const mac = yield* macPayload(name, hash, stored).pipe(
           Effect.flatMap((payload) => signer.sign(payload)),
           Effect.mapError(

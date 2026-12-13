@@ -15,7 +15,8 @@ const required = <A>(value: A | undefined, name: string) =>
     : Effect.succeed(value);
 const refused = (error: Workflows.WorkflowError) => invalid(error.message);
 /** The URL a sender posts to ends in its secret token; no MCP result carries it. */
-export const withholdToken = (path: string) => path.replace(/[^/]+$/, TOKEN_WITHHELD);
+const LAST_SEGMENT = /[^/]+$/;
+export const withholdToken = (path: string) => path.replace(LAST_SEGMENT, TOKEN_WITHHELD);
 const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number] =>
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
 

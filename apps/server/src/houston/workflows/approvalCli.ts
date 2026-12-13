@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as References from "effect/References";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "../../cli/config.ts";
@@ -21,6 +22,23 @@ import { definitionsFolder } from "../../workflows/WorkflowRuntime.ts";
 import * as HoustonSecrets from "../secrets/HoustonSecrets.ts";
 import * as Approvals from "./approvals.ts";
 import * as HookTokens from "./hookTokens.ts";
+
+/**
+ * Why this process may not approve a workflow file, or undefined. An agent's shell carries its
+ * thread's id and has no terminal; approving what an agent wrote is the owner's act, not its own.
+ */
+export const approvalRefusal = (
+  environment: Readonly<Record<string, string | undefined>>,
+  hasTerminal: boolean,
+): string | undefined => {
+  const thread = environment.HOUSTON_THREAD_ID?.trim();
+  if (thread) {
+    return `This shell belongs to thread ${thread}: an agent does not approve workflow files. Run \`houston workflow approve\` from your own terminal.`;
+  }
+  return hasTerminal
+    ? undefined
+    : "Approving a workflow file needs an interactive terminal on this machine; stdin and stdout here are not one.";
+};
 
 type Flags = { readonly baseDir: Option.Option<string> };
 
@@ -44,6 +62,9 @@ const withLocalState = Effect.fn("cli.workflow.withLocalState")(function* <A, E,
   }).pipe(Effect.provide(layers), Effect.scoped);
 });
 
+const WORKFLOW_FILE = /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/;
+const LAST_SEGMENT = /[^/]+$/;
+
 const nameArgument = Argument.String("file").pipe(
   Argument.withDescription("The file's name in the workflows folder, such as release.ts."),
 );
@@ -62,7 +83,7 @@ const approvalsCommand = Command.make("approvals", {
         const names = (yield* fileSystem
           .readDirectory(directory)
           .pipe(Effect.orElseSucceed(() => [])))
-          .filter((entry) => /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/.test(entry))
+          .filter((entry) => WORKFLOW_FILE.test(entry))
           .toSorted();
         const rows = yield* Effect.forEach(names, (name) =>
           Effect.map(approvals.inspect(directory, name), (found) => ({ name, ...found })),
@@ -118,6 +139,11 @@ const approveCommand = Command.make("approve", {
     withLocalState(
       flags,
       Effect.fn("cli.workflow.approve")(function* (directory) {
+        const refusal = approvalRefusal(
+          yield* HostProcess.Environment,
+          Boolean(process.stdin.isTTY && process.stdout.isTTY),
+        );
+        if (refusal !== undefined) return yield* new ThreadUsageError({ detail: refusal });
         const approvals = yield* Approvals.WorkflowApprovals;
         if (Option.isNone(flags.hash)) {
           return yield* new ThreadUsageError({
@@ -163,7 +189,7 @@ const revokeCommand = Command.make("revoke", { ...projectLocationFlags, file: na
 );
 
 /** A hook's secret token, read from the secret store on this machine. */
-export const revealHookPath = Effect.fn("cli.workflow.revealHookPath")(function* (
+export const revealHookPath = Effect.fn("WorkflowApprovalCli.revealHookPath")(function* (
   flags: Flags,
   path: string,
 ) {
@@ -173,7 +199,7 @@ export const revealHookPath = Effect.fn("cli.workflow.revealHookPath")(function*
   return yield* Effect.gen(function* () {
     const secrets = yield* HoustonSecrets.HoustonSecrets;
     const kept = yield* secrets.get(yield* HookTokens.entryName(hookId));
-    return Option.isSome(kept) ? path.replace(/[^/]+$/, Redacted.value(kept.value)) : path;
+    return Option.isSome(kept) ? path.replace(LAST_SEGMENT, Redacted.value(kept.value)) : path;
   }).pipe(
     Effect.provide(
       HoustonSecrets.layerWithoutImport.pipe(

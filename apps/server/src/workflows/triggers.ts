@@ -79,8 +79,9 @@ const WEEKDAY = /^[0-6]$/;
  * `daily:09:00:3,1,1`), which saved next times and run keys may still carry. Any other id is
  * returned as it is.
  */
+const WRITTEN_DAILY_ID = /^daily:(.*):([^:]*)$/s;
 export const currentScheduleId = (id: string): string => {
-  const written = /^daily:(.*):([^:]*)$/s.exec(id);
+  const written = WRITTEN_DAILY_ID.exec(id);
   const time = written === null ? null : parseTimeOfDay(written[1]!);
   if (written === null || time === null) return id;
   const days = written[2] === "all" || written[2] === "" ? [] : written[2]!.split(",");

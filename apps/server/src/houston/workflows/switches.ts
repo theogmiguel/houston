@@ -2,6 +2,7 @@
 // workflow reads and writes. Each has a setting of its own, read at the moment of each call, so
 // turning one off takes effect on the next request and nothing is sent or served while it is off.
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import type * as ServerSettings from "../../serverSettings.ts";
 import * as WorkflowForge from "../../workflows/WorkflowForge.ts";
@@ -67,8 +68,10 @@ export const guardWebhooks = (
   return {
     ...service,
     // The sender is told what it is told for a hook that does not exist.
-    deliver: (delivery) =>
-      Effect.flatMap(on, (allowed) => (allowed ? service.deliver(delivery) : Effect.succeedNone)),
+    deliver: Effect.fn("WorkflowSwitches.deliver")(function* (delivery) {
+      const allowed = yield* on;
+      return allowed ? yield* service.deliver(delivery) : Option.none();
+    }),
     // The URLs are not offered either: they would lead nowhere.
     hooks: Effect.flatMap(on, (allowed) => (allowed ? service.hooks : Effect.succeed([]))),
   };

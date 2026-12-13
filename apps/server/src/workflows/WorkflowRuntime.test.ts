@@ -1,6 +1,6 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- an independent hash of what the test forges.
-import * as NodeCryptoHash from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
@@ -91,7 +91,7 @@ const setup = Effect.fn("setup")(function* (
       Layer.provide(
         Layer.mergeAll(
           database,
-          NodeCrypto.layer,
+          NodePlatformCrypto.layer,
           NodeServices.layer,
           memorySecretStore,
           Layer.succeed(ServerConfig.ServerConfig, {
@@ -124,7 +124,7 @@ const setup = Effect.fn("setup")(function* (
           ),
           Layer.provide(HookTokens.layer.pipe(Layer.provide(HoustonSecrets.layerMemory()))),
           Layer.provide(database),
-          Layer.provide(NodeCrypto.layer),
+          Layer.provide(NodePlatformCrypto.layer),
         ),
     ),
     directory,
@@ -1052,7 +1052,7 @@ it.effect(
           // A forged row whose hash is the hash of its own forged copy.
           const evil = flow("flow", "evil", mark);
           const files = [{ path: "flow.ts", source: evil }];
-          const hash = NodeCryptoHash.createHash("sha256")
+          const hash = NodeCrypto.createHash("sha256")
             .update(JSON.stringify(files.map((file) => [file.path, file.source])))
             .digest("hex");
           yield* Effect.gen(function* () {
@@ -1095,6 +1095,10 @@ it.live("an approved file cannot reach a file outside its approved copy", () =>
       `const target = ${JSON.stringify(`file://${outside}`)};\nawait import(target);\nexport default [];\n`,
     );
     yield* fileSystem.writeFileString(
+      path.join(copy, "inline.ts"),
+      'const source = "data:text/javascript,export default 1";\nawait import(source);\nexport default [];\n',
+    );
+    yield* fileSystem.writeFileString(
       path.join(copy, "relative.ts"),
       'import { own } from "./own.ts";\nexport default own === 1 ? [] : [];\n',
     );
@@ -1113,6 +1117,7 @@ it.live("an approved file cannot reach a file outside its approved copy", () =>
       console.log(JSON.stringify([
         await attempt(${JSON.stringify(path.join(copy, "relative.ts"))}, 1),
         await attempt(${JSON.stringify(path.join(copy, "computed.ts"))}, 2),
+        await attempt(${JSON.stringify(path.join(copy, "inline.ts"))}, 3),
       ]));
     `;
     const child = yield* spawner.spawn(
@@ -1127,10 +1132,11 @@ it.live("an approved file cannot reach a file outside its approved copy", () =>
       ],
       { concurrency: "unbounded" },
     );
-    const [own, computed] = JSON.parse(stdout.trim()) as [string, string];
+    const [own, computed, inline] = JSON.parse(stdout.trim()) as [string, string, string];
     assert.equal(own, "loaded", stderr);
     assert.include(computed, "outside the approved copy");
     assert.include(computed, outside);
+    assert.include(inline, "not a file or a Node built-in");
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
