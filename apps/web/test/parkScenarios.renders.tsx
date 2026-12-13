@@ -7,6 +7,7 @@ import {
   NodeId,
   ThreadId,
   TurnItemId,
+  type OrchestrationV2CreationSource,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
 } from "@houston-app/contracts";
@@ -78,6 +79,8 @@ type QuestionOverrides = {
     Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>
   >;
   readonly delegated?: boolean;
+  /** How the child was created; `mcp` is a Houston `delegate_task` child. */
+  readonly creationSource?: OrchestrationV2CreationSource;
   readonly extraItems?: ReadonlyArray<OrchestrationV2TurnItem>;
   /** The provider that asked; Park is only offered on Claude. */
   readonly provider?: "codex" | "claude";
@@ -90,7 +93,8 @@ function questionThread(name: string, overrides: QuestionOverrides = {}): FakeTh
   const claude = overrides.provider === "claude";
   return {
     ...base,
-    ...(overrides.delegated === true ? { subagentOf: ThreadId.make("park-parent") } : {}),
+    ...(overrides.delegated === true ? { subagentOf: ThreadId.make(NAMES[0]) } : {}),
+    ...(overrides.creationSource === undefined ? {} : { creationSource: overrides.creationSource }),
     ...(claude ? { providerInstanceId: CLAUDE, modelSelection: CLAUDE_MODEL } : {}),
     runs: claude
       ? base.runs.map((run) => ({
@@ -130,7 +134,8 @@ const errorItem = (threadId: ThreadId, occurredAt: DateTime.Utc): OrchestrationV
     updatedAt: occurredAt,
     failure: {
       class: "transport_error",
-      message: "Houston could not confirm that the park reached the agent.",
+      message:
+        "Houston could not confirm that the park reached the agent. Try again, or answer the question.",
       code: null,
       retryable: null,
     },
@@ -178,8 +183,10 @@ const THREADS: ReadonlyArray<FakeThread> = [
   })(),
   // Codex asks in message mode only; its live question cannot end without an answer.
   questionThread(NAMES[4]),
+  // A Houston delegate_task child, not a provider-native subagent: it keeps its composer.
   questionThread(NAMES[5], {
     delegated: true,
+    creationSource: "mcp",
     provider: "claude",
     request: liveParkable("park-delegated-session"),
   }),
@@ -213,7 +220,7 @@ const captureLabel = (import.meta.env.VITE_E11_CAPTURE_LABEL as string | undefin
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 1_000));
 
 /** Proves the thread behind the capture really is the provider it shows. */
-const expectProvider = async (line: "Claude · Sonnet 4.6" | "Codex · GPT-5.4") => {
+const expectProvider = async (line: "Claude · Default" | "Codex · GPT-5.4") => {
   await expect.element(page.getByText(line).first(), { timeout: 10_000 }).toBeVisible();
 };
 
@@ -255,7 +262,7 @@ it("warm up", async () => {
 it("01 a live question before the change", async () => {
   await using _app = await mountApp(ThreadId.make(NAMES[0]));
   await settle();
-  await expectProvider("Claude · Sonnet 4.6");
+  await expectProvider("Claude · Default");
   await expectPark(false);
   await shot("01-live-question");
 });
@@ -264,7 +271,7 @@ it("02 a live question after the change: Park is offered", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[1]));
   await settle();
-  await expectProvider("Claude · Sonnet 4.6");
+  await expectProvider("Claude · Default");
   // Only the branch offers Park; the before run proves it is absent on main.
   await expectPark(captureLabel === "after");
   await shot("02-live-question");
@@ -274,7 +281,7 @@ it("03 the same question parked and still listed", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[2]));
   await settle();
-  await expectProvider("Claude · Sonnet 4.6");
+  await expectProvider("Claude · Default");
   await expectPark(false);
   await expect
     .element(page.getByRole("button", { name: "Dismiss question without answering" }))
@@ -286,7 +293,7 @@ it("04 the parked question answered as a message", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[3]));
   await settle();
-  await expectProvider("Claude · Sonnet 4.6");
+  await expectProvider("Claude · Default");
   await expectPark(false);
   await vi.waitFor(() => {
     expect(document.querySelector("[data-pending-user-input-toggle]")).toBeNull();
@@ -305,14 +312,15 @@ it("05 a live Codex question has no Park", async () => {
   await shot("05-codex");
 });
 
-// A provider subagent's composer is replaced by the child bar, so its question has no
-// composer panel to carry Park; the guard is covered by the unit test and the server refusal.
-it("06 a delegated task's thread shows no composer question and no Park", async () => {
+// A Houston delegate_task child keeps its composer, unlike a provider-native subagent
+// whose composer is replaced by the child bar. Its question is shown, but a delegated
+// task's question is answered, not parked.
+it("06 a delegated task's thread shows its question with no Park", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[5]));
   await settle();
-  await expect.element(page.getByText("Sonnet 4.6").first()).toBeVisible();
-  await expect.element(page.getByText("Runs on its own")).toBeVisible();
+  await expectProvider("Claude · Default");
+  await expect.element(page.getByText("Which color?").first()).toBeVisible();
   await expectPark(false);
   await shot("06-delegated");
 });
@@ -321,7 +329,7 @@ it("07 a park that could not reach the provider", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[6]));
   await settle();
-  await expectProvider("Claude · Sonnet 4.6");
+  await expectProvider("Claude · Default");
   // The question stays parkable for a retry while the delivery failure is reported.
   await expectPark(captureLabel === "after");
   await expect.element(page.getByText("Which color?").first()).toBeVisible();

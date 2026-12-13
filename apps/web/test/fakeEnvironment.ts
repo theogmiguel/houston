@@ -34,6 +34,7 @@ import {
   type OrchestrationProjectShell,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2Command,
+  type OrchestrationV2CreationSource,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
@@ -82,7 +83,7 @@ const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 /** The second provider a capture needs: a Claude thread the server can really report. */
 export const CLAUDE = ProviderInstanceId.make("claudeAgent");
-export const CLAUDE_MODEL = { instanceId: CLAUDE, model: "claude-sonnet-4-6" };
+export const CLAUDE_MODEL = { instanceId: CLAUDE, model: "default" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
 
 const descriptor = {
@@ -149,7 +150,7 @@ const claudeProvider: ServerProvider = {
   instanceId: CLAUDE,
   driver: ProviderDriverKind.make("claudeAgent"),
   checkedAt: "2026-03-17T19:12:28.000Z",
-  models: [{ slug: CLAUDE_MODEL.model, name: "Sonnet 4.6", isCustom: false, capabilities: null }],
+  models: [{ slug: CLAUDE_MODEL.model, name: "Default", isCustom: false, capabilities: null }],
 };
 
 const project: OrchestrationProjectShell = {
@@ -237,8 +238,13 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Pull requests the thread shell reports as linked. */
   readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink>;
-  /** Makes this a provider subagent started by that thread. */
+  /** Makes this a child thread of that thread. */
   readonly subagentOf?: ThreadId;
+  /**
+   * How the thread was created; defaults to `provider` for a child and `web` otherwise.
+   * A Houston `delegate_task` child is `mcp`, which keeps its composer.
+   */
+  readonly creationSource?: OrchestrationV2CreationSource;
   readonly id: ThreadId;
   readonly title: string;
   /** The checked-out branch the shell reports; defaults to `main`. */
@@ -425,7 +431,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     },
     forkedFrom: null,
     createdBy: "user",
-    creationSource: thread.subagentOf ? "provider" : "web",
+    creationSource: thread.creationSource ?? (thread.subagentOf ? "provider" : "web"),
     latestRunId: latest?.id ?? null,
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
