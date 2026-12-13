@@ -497,19 +497,23 @@ export const layer: Layer.Layer<
       if (settled !== null) return settled;
       // One refresh per instance: the first failure runs it and the others await its reading.
       const shared = yield* Deferred.make<string | null>();
-      const [pending, owner] = yield* Ref.modify(
-        refreshingGoUsage,
-        (
-          map,
-        ): readonly [
-          readonly [Deferred.Deferred<string | null>, boolean],
-          ReadonlyMap<ProviderInstanceId, Deferred.Deferred<string | null>>,
-        ] => {
-          const existing = map.get(input.providerInstanceId);
-          return existing !== undefined
-            ? [[existing, false], map]
-            : [[shared, true], new Map(map).set(input.providerInstanceId, shared)];
-        },
+      // Claiming the entry and inserting it is uninterruptible, so no interrupt can land between
+      // the claim and the block that always completes it.
+      const [pending, owner] = yield* Effect.uninterruptible(
+        Ref.modify(
+          refreshingGoUsage,
+          (
+            map,
+          ): readonly [
+            readonly [Deferred.Deferred<string | null>, boolean],
+            ReadonlyMap<ProviderInstanceId, Deferred.Deferred<string | null>>,
+          ] => {
+            const existing = map.get(input.providerInstanceId);
+            return existing !== undefined
+              ? [[existing, false], map]
+              : [[shared, true], new Map(map).set(input.providerInstanceId, shared)];
+          },
+        ),
       );
       if (!owner) return yield* Deferred.await(pending);
       // From the insert on, every exit path deletes the entry and completes the deferred, so an
