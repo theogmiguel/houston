@@ -581,6 +581,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return true;
     }
     const queued = yield* queuedOf(id);
+    // Nothing before it: it starts as it always did, and no queue is kept.
+    if (running === undefined && queued.length === 0) {
+      return yield* startSlot(definition, id, scheduledAt);
+    }
     if (!queued.includes(scheduledAt) && !(yield* store.runSeen(definition.name, key))) {
       if (queued.length >= QUEUED_SLOTS_MAX) {
         yield* skipSlot(
