@@ -30,6 +30,7 @@ import {
   resolveMacFileExclusions,
   resolveStageDependencies,
   resolveStageDependencyRoots,
+  resolveStageRoot,
   resolveWindowsServerExclusions,
 } from "./build-desktop-artifact.ts";
 import { isDesktopRuntimeExternalDependency } from "./lib/desktop-external-packages.ts";
@@ -396,6 +397,49 @@ NodeTest.test(
       }
     } finally {
       NodeFS.rmSync(stage, { recursive: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the stage root is visible, so the server archive unpacks its native files",
+  async () => {
+    const outputDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-stage-"));
+    try {
+      const stage = NodePath.join(resolveStageRoot(outputDir, "win", "x64"), "app");
+      const dist = NodePath.join(stage, "apps/server/dist");
+      NodeFS.mkdirSync(dist, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dist, "bin.mjs"), "export {};\n");
+      const writePackageFile = (relative) => {
+        const file = NodePath.join(stage, "node_modules", relative);
+        NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+        NodeFS.writeFileSync(file, "payload");
+      };
+      writePackageFile("@cursor/sdk-linux-x64/bin/cursorsandbox");
+      writePackageFile("node-pty/prebuilds/win32-x64/pty.node");
+
+      await stageWindowsServerSidecar(stage, "x64", []);
+
+      const archive = NodePath.join(
+        stage,
+        "apps/desktop/prod-resources/windows-server/server.asar",
+      );
+      const asar = NodeModule.createRequire(import.meta.url)("@electron/asar");
+      // @electron/asar matches the unpack glob against the absolute path with
+      // minimatch's default dot:false, so a hidden stage directory unpacks nothing.
+      for (const entry of [
+        "node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox",
+        "node_modules/node-pty/prebuilds/win32-x64/pty.node",
+      ]) {
+        NodeAssert.equal(asar.statFile(archive, entry).unpacked, true, entry);
+        NodeAssert.equal(
+          NodeFS.existsSync(NodePath.join(`${archive}.unpacked`, ...entry.split("/"))),
+          true,
+          `${entry} is unpacked beside the archive`,
+        );
+      }
+    } finally {
+      NodeFS.rmSync(outputDir, { recursive: true });
     }
   },
 );

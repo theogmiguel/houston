@@ -1146,6 +1146,20 @@ function printArtifacts(outputDir: string): void {
   }
 }
 
+/**
+ * The staging directory for one build. It must stay visible: @electron/asar matches
+ * its unpack globs with minimatch's default `dot: false`, so a dot-prefixed directory
+ * keeps every native file (`*.node`, the Cursor sandbox helper) packed inside the
+ * Windows server archive while the post-packaging check expects it unpacked.
+ */
+export function resolveStageRoot(
+  outputDir: string,
+  platform: BuildPlatform,
+  arch: BuildArch,
+): string {
+  return NodePath.join(outputDir, `stage-${platform}-${arch}`);
+}
+
 export async function main(): Promise<void> {
   const options = resolveBuildOptions();
   const hostPlatform = detectHostPlatform(process.platform);
@@ -1154,7 +1168,7 @@ export async function main(): Promise<void> {
       `Building ${options.platform} artifacts requires a ${options.platform} host; this host is ${hostPlatform}.`,
     );
   }
-  const stageRoot = NodePath.join(options.outputDir, `.stage-${options.platform}-${options.arch}`);
+  const stageRoot = resolveStageRoot(options.outputDir, options.platform, options.arch);
   const stageAppDir = NodePath.join(stageRoot, "app");
   NodeFS.mkdirSync(options.outputDir, { recursive: true });
   NodeFS.rmSync(stageRoot, { recursive: true, force: true });
