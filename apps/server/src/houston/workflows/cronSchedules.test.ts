@@ -9,7 +9,7 @@ import { type WorkflowDefinition, sleep, workflow } from "../../workflows/workfl
 import * as Workflows from "../../workflows/Workflows.ts";
 import { cron } from "../../workflows/triggers.ts";
 import { Tick } from "../../workflows/triggers.ts";
-import { primitivesHarness } from "./workflowTestkit.ts";
+import { primitivesHarness } from "./primitives.testkit.ts";
 
 const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);

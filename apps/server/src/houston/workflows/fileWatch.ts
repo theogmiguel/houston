@@ -109,7 +109,7 @@ const resolveExisting = Effect.fnUntraced(function* (path: string) {
  * the folders of the registered projects. A path anywhere else is refused, so a workflow file
  * that was approved for one project cannot be made to watch another part of the machine.
  */
-export const resolveWatchable = Effect.fn("fileWatch.resolveWatchable")(function* (
+export const resolveWatchable = Effect.fn("FileWatch.resolveWatchable")(function* (
   roots: ReadonlyArray<string>,
   input: string,
 ) {
@@ -154,6 +154,7 @@ const nearestFolder = Effect.fnUntraced(function* (path: string) {
  * moves down as the missing folders appear. The watcher is opened before the file is looked at,
  * so a change in between is not lost.
  */
+// oxlint-disable-next-line houston/require-traced-definition -- it returns a stream fed by the native watcher; there is no single operation to span
 export const fileStates = (path: string): Stream.Stream<FileState, WorkflowHoustonError> =>
   Stream.callback<FileState, WorkflowHoustonError>((queue) =>
     Effect.gen(function* () {

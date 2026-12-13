@@ -17,6 +17,7 @@ export const fs = {
    * began. The path is absolute and inside a project registered in Houston; any other is refused.
    * Gives the file's state, or nothing after `timeout`.
    */
+  // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
   wait: (
     name: string,
     path: string,

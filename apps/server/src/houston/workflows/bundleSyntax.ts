@@ -4,6 +4,8 @@
 import * as NodeModule from "node:module";
 import { parse } from "es-module-lexer/js";
 
+const SPACE_OR_COMMA = /[\s,]/g;
+const SPACE_COMMA_OR_BRACKET = /[\s,[\]]/g;
 const TYPESCRIPT_FILE = /\.m?ts$/;
 const CODE_FILE = /\.(?:m?ts|m?js)$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
@@ -82,14 +84,14 @@ const permissionsOf = (code: string): ReadonlyArray<string> => {
       continue;
     }
     const pairs = [...body.slice(1, -1).matchAll(THREADS_PAIR)];
-    const rest = body.slice(1, -1).replace(THREADS_PAIR, "").replace(/[\s,]/g, "");
+    const rest = body.slice(1, -1).replace(THREADS_PAIR, "").replace(SPACE_OR_COMMA, "");
     if (rest !== "") {
       found.add("computed");
       continue;
     }
     for (const pair of pairs) {
       const words = [...pair[1]!.matchAll(QUOTED_WORD)].map((word) => word[2]!);
-      const spelled = pair[1]!.replace(QUOTED_WORD, "").replace(/[\s,[\]]/g, "") === "";
+      const spelled = pair[1]!.replace(QUOTED_WORD, "").replace(SPACE_COMMA_OR_BRACKET, "") === "";
       if (!spelled || words.length === 0) found.add("computed");
       for (const word of words) found.add(`threads:${word}`);
     }

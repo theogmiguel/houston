@@ -419,7 +419,7 @@ it.effect(
       });
       yield* withAgents(there, (agents) => agents.start(readOnlyStart())).pipe(Effect.flip);
       assert.lengthOf(markedAtLaunch ?? [], 1);
-      assert.equal((markedAtLaunch?.[0] as { run_id: string }).run_id, "run-1");
+      assert.equal((markedAtLaunch?.[0] as { run_id: string } | undefined)?.run_id, "run-1");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

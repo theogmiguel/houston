@@ -120,13 +120,9 @@ const Interrupted = Schema.Struct({ status: Schema.Literals(["stopped", "ended"]
 
 export const threads = {
   /**
-   * Wait until a thread gets where `until` says, with no model tokens spent meanwhile. It reacts
-   * to the thread's own events, so a thread that is already there ends it at once and one that is
-   * deleted ends it as `deleted`. Gives which state it reached and since when, or nothing after
-   * `timeout`.
-   *
-   * `settled` is the thread being settled, `idle` no turn running (also after a failure),
-   * `failed` its last turn having failed.
+   * Wait until a thread gets where `until` says, on the thread's own events and no model tokens.
+   * A thread already there ends it at once; a deleted one ends it as `deleted`. `idle` is no turn
+   * running (also after a failure). Gives the state reached, or nothing after `timeout`.
    */
   wait: (name: string, thread: ThreadAddress, options: ThreadWaitOptions) =>
     waiting(
@@ -157,6 +153,7 @@ export const threads = {
    * `permissions: { threads: "send" }` in the workflow's options. `queue` (the default) waits for
    * the thread's turn to end; `steer` joins a turn in progress.
    */
+  // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
   send: (
     name: string,
     thread: ThreadAddress,
@@ -183,6 +180,7 @@ export const threads = {
    * Stop whatever turn a thread has running, as a step. A thread that no step of this run started
    * needs `permissions: { threads: "interrupt" }`. Gives `stopped`, or `ended` when it was idle.
    */
+  // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
   interrupt: (
     name: string,
     thread: ThreadAddress,

@@ -21,13 +21,9 @@ import {
   WorkflowHoustonError,
 } from "./houstonServices.ts";
 
-/**
- * How long a pull request that is neither in line nor in the log is given to show up as merged.
- * The queue takes the row out when GitHub has merged it and writes the merge to its log only after
- * it has read the base branch from the remote, which is a network call; a wait that decided in
- * between would call a landed pull request removed. Thirty seconds is several times a remote read
- * and short next to the hours a pull request spends in line.
- */
+// How long a pull request that is neither in line nor in the log may take to show up as merged:
+// the queue drops the row, then reads the base branch from the remote, then logs the merge. Thirty
+// seconds is several times a remote read and short next to the hours a pull request spends in line.
 export const MERGE_LOG_GRACE = Duration.seconds(30);
 // How often the log is read again while that grace runs.
 const MERGE_LOG_LOOK = Duration.seconds(2);
@@ -125,6 +121,7 @@ export const makeMergeQueue = (
         .enqueue({ projectId, pullRequest: pullRequest.url })
         .pipe(Effect.mapError(queueFailure(`The merge queue refused ${pullRequest.url}`)));
     }),
+    // oxlint-disable-next-line houston/require-traced-definition -- it returns a stream of reads whose own services open the spans
     positions: (pullRequest) =>
       Stream.unwrap(
         Effect.gen(function* () {

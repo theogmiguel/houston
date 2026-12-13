@@ -2,6 +2,9 @@
 // falls in an hour the clocks skip does not fire that day, and one in an hour they repeat fires
 // once, the first time it comes.
 
+const DIGITS = /^\d+$/;
+const WHITESPACE = /\s+/;
+
 const FIELDS = [
   { name: "minute", min: 0, max: 59 },
   { name: "hour", min: 0, max: 23 },
@@ -58,7 +61,7 @@ const parseField = (expression: string, index: number, text: string): Set<number
   const number = (part: string, value: string): number => {
     const named = names?.indexOf(value.toLowerCase());
     if (named !== undefined && named >= 0) return named + offset;
-    if (!/^\d+$/.test(value))
+    if (!DIGITS.test(value))
       return bad(expression, field, part, `${JSON.stringify(value)}, which is not a number,`);
     const parsed = Number(value);
     if (parsed < field.min || parsed > field.max) {
@@ -73,7 +76,7 @@ const parseField = (expression: string, index: number, text: string): Set<number
     if (extra.length > 0) return bad(expression, field, part, "more than one step");
     let stepBy = 1;
     if (step !== undefined) {
-      if (!/^\d+$/.test(step) || Number(step) < 1) {
+      if (!DIGITS.test(step) || Number(step) < 1) {
         return bad(
           expression,
           field,
@@ -111,7 +114,7 @@ export const parseCron = (expression: string): Cron => {
   if (typeof expression !== "string") {
     throw new Error(`cron needs its expression as text, not ${typeof expression}.`);
   }
-  const parts = expression.trim().split(/\s+/);
+  const parts = expression.trim().split(WHITESPACE);
   if (parts.length !== 5 || parts[0] === "") {
     throw new Error(
       `cron("${expression}") has ${parts[0] === "" ? 0 : parts.length} fields; it takes 5: minute hour day-of-month month day-of-week, as in "30 9 * * 1-5".`,

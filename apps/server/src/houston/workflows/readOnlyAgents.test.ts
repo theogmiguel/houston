@@ -31,7 +31,7 @@ import { workflow } from "../../workflows/workflow.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
 import { layerReadOnlyThreads } from "../tasks/TaskRuns.ts";
 import { markReadOnlyThread } from "./readOnlyThreads.ts";
-import { primitivesHarness } from "./workflowTestkit.ts";
+import { primitivesHarness } from "./primitives.testkit.ts";
 
 const READ_ONLY = {
   interactionMode: "default",

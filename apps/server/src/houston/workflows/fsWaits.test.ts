@@ -5,10 +5,10 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -17,7 +17,7 @@ import * as Workflows from "../../workflows/Workflows.ts";
 import { workflow } from "../../workflows/workflow.ts";
 import { fileStates, resolveWatchable } from "./fileWatch.ts";
 import { fs } from "./fsApi.ts";
-import { fakeHouston, primitivesHarness } from "./workflowTestkit.ts";
+import { fakeHouston, primitivesHarness } from "./primitives.testkit.ts";
 
 const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
@@ -71,7 +71,7 @@ const scenario = <A, E>(
 it.effect("a file wait for existence ends when the file appears, with no polling", () =>
   scenario("exists", ({ houston, workflows, runId }) =>
     Effect.gen(function* () {
-      while (houston.counts.fileSubscriptions < 1) yield* Effect.yieldNow;
+      yield* houston.first.fileSubscription;
       yield* TestClock.adjust("30 minutes");
       assert.equal((yield* workflows.get(runId)).run.status, "waiting");
       assert.equal(houston.counts.fileSubscriptions, 1, "one subscription, not one per sweep");
@@ -220,23 +220,24 @@ it.live("the file system watcher reports a file appearing, changing and going", 
     const base = NodeFS.mkdtempSync(NodePath.join(ROOT, "houston-fs-live-"));
     const path = NodePath.join(base, "deep", "er", "file.txt");
     try {
-      const seen: Array<boolean> = [];
+      const seen = yield* Queue.unbounded<boolean>();
+      // The next report of the file that says `expected`, or a failure after five real seconds.
       const reachedAt = (expected: boolean) =>
         Effect.gen(function* () {
-          const deadline = (yield* Clock.currentTimeMillis) + 5_000;
-          while (seen.at(-1) !== expected) {
-            if ((yield* Clock.currentTimeMillis) > deadline)
-              assert.fail(`never saw exists=${expected}; saw ${seen}`);
-            yield* Effect.sleep("20 millis");
-          }
-        });
-      yield* Stream.runForEach(fileStates(path), (state) =>
-        Effect.sync(() => void seen.push(state.exists)),
-      ).pipe(Effect.forkScoped);
+          let latest: boolean | undefined;
+          while (latest !== expected) latest = yield* Queue.take(seen);
+        }).pipe(
+          Effect.timeout("5 seconds"),
+          Effect.catchTags({
+            TimeoutError: () => Effect.sync(() => assert.fail(`never saw exists=${expected}`)),
+          }),
+        );
+      yield* Stream.runForEach(fileStates(path), (state) => Queue.offer(seen, state.exists)).pipe(
+        Effect.forkScoped,
+      );
       yield* reachedAt(false);
       // Folders that do not exist yet when watching starts: watching moves down as they appear.
       NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-      yield* Effect.sleep("300 millis");
       NodeFS.writeFileSync(path, "one");
       yield* reachedAt(true);
       NodeFS.rmSync(path);

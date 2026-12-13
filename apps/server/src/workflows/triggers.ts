@@ -125,11 +125,9 @@ export const daily = (
 };
 
 /**
- * A run at every time a five-field cron expression names (`"30 9 * * 1-5"`: 09:30 on weekdays), in
- * `timezone` (an IANA name) or the server's own. A time missed by more than ten minutes, for a
- * server that was down, is skipped, as for `daily`. A time the clocks skip does not run that day;
- * one they repeat runs once. What happens when a run is still going at the next time is the
- * workflow's `overlap`.
+ * A run at each time a five-field cron expression names, in `timezone` (an IANA name) or the
+ * server's own. A time missed by over ten minutes is skipped, as for `daily`; a time the clocks
+ * skip does not run, one they repeat runs once. A run still going is the workflow's `overlap`.
  */
 export const cron = (
   expression: string,

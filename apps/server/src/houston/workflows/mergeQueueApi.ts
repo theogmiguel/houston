@@ -25,6 +25,7 @@ export const mergeQueue = {
    * it is. Gives the pull request, or pauses the run with the queue's refusal (a pull request that
    * is closed, a full queue, a queue paused) written out.
    */
+  // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
   enqueue: (
     name: string,
     pullRequest: PullRequestAddress,
@@ -44,6 +45,7 @@ export const mergeQueue = {
    * what comes back says which: `merged` when the queue landed it, `removed` when anything else
    * took it out, it was never in line, or its project is gone. Gives nothing after `timeout`.
    */
+  // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
   wait: (
     name: string,
     pullRequest: PullRequestAddress,

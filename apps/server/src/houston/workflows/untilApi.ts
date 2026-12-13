@@ -68,14 +68,11 @@ const bounds = (what: string, options: UntilOptions<unknown, unknown>) => {
 };
 
 /**
- * Probe until the probe finds something. `probe` is the code of a step and gives `Some(value)`
- * when it has found what it looks for, and `None` to be asked again after `every`. Gives
- * `Some(value)`, or `None` when `timeout` passes first. A poll that reaches `maxProbes` without
- * finding anything fails with the limit, how many probes it made and what it asked for.
- *
- * Probing costs whatever the probe does and no model tokens; a wait Houston can see through its
- * own events (`threads.wait`, `fs.wait`) is cheaper and quicker.
+ * Probe until `probe`, the code of a step, gives `Some(value)`; `None` asks again after `every`.
+ * Gives `Some(value)`, or `None` when `timeout` passes. Reaching `maxProbes` fails naming the limit
+ * and the count. It costs no model tokens, but an event wait (`threads.wait`, `fs.wait`) is cheaper.
  */
+// oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
 export const until = <A, I, E>(
   name: string,
   probe: Effect.Effect<Option.Option<A>, E, InStep>,

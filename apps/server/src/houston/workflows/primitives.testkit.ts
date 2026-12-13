@@ -44,6 +44,12 @@ export const fakeHouston = Effect.gen(function* () {
   const sent: Array<{ threadId: string; key: string; text: string; mode: string }> = [];
   const interrupted: Array<{ threadId: string; key: string; reason: string }> = [];
   const counts = { reads: 0, subscriptions: 0, fileSubscriptions: 0, queueSubscriptions: 0 };
+  // Opened by the first read, file subscription and queue subscription, for a test to await.
+  const first = {
+    read: yield* Latch.make(false),
+    fileSubscription: yield* Latch.make(false),
+    queueSubscription: yield* Latch.make(false),
+  };
   const files = new Map<string, FileState>();
   const fileChanges = yield* PubSub.unbounded<string>();
   const nowIso = () => DateTime.formatIso(DateTime.makeUnsafe(0));
@@ -54,9 +60,10 @@ export const fakeHouston = Effect.gen(function* () {
       : { threadId, holds: [...thread.holds], since: { ...thread.since } };
   };
   const read = (threadId: string) =>
-    Effect.sync(() => {
+    Effect.suspend(() => {
       counts.reads++;
-      return stateOf(threadId);
+      first.read.openUnsafe();
+      return Effect.succeed(stateOf(threadId));
     });
   const keyOf = (pr: HoustonPullRequestAddress) => `${pr.project}/${pr.repository}#${pr.number}`;
   const enqueued: Array<HoustonPullRequestAddress> = [];
@@ -99,6 +106,7 @@ export const fakeHouston = Effect.gen(function* () {
           Effect.gen(function* () {
             const events = yield* PubSub.subscribe(fileChanges);
             counts.fileSubscriptions++;
+            first.fileSubscription.openUnsafe();
             const read = Effect.sync(() => files.get(path) ?? { exists: false, modifiedMs: null });
             return Stream.concat(
               Stream.fromEffect(read),
@@ -124,6 +132,7 @@ export const fakeHouston = Effect.gen(function* () {
         Stream.unwrap(
           Effect.map(PubSub.subscribe(queueChanges), (events) => {
             counts.queueSubscriptions++;
+            first.queueSubscription.openUnsafe();
             return Stream.concat(
               Stream.sync(() => positionOf(pr)),
               Stream.fromSubscription(events).pipe(
@@ -166,6 +175,12 @@ export const fakeHouston = Effect.gen(function* () {
         threads.delete(threadId);
         yield* PubSub.publish(threadChanges, threadId);
       }),
+    /** Each resolves once the first read, file subscription or queue subscription has happened. */
+    first: {
+      read: first.read.await,
+      fileSubscription: first.fileSubscription.await,
+      queueSubscription: first.queueSubscription.await,
+    },
     /** The pull requests workflows put in the queue, in order. */
     enqueued,
     /** While `reason` is set the queue refuses every pull request with it. */

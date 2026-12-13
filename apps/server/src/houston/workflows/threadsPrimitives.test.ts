@@ -11,7 +11,7 @@ import { type WorkflowRun } from "../../workflows/WorkflowStore.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
 import { workflow } from "../../workflows/workflow.ts";
 import { threads } from "./threadsApi.ts";
-import { fakeHouston, primitivesHarness } from "./workflowTestkit.ts";
+import { fakeHouston, primitivesHarness } from "./primitives.testkit.ts";
 
 const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
@@ -55,7 +55,7 @@ it.effect("snoozing A until B settles spends nothing while it waits, then sends 
           // A day passes with the clock held; only these steps move it.
           yield* clock.close;
           // Its first look at the thread is the only read there is.
-          while (houston.counts.reads < 1) yield* Effect.yieldNow;
+          yield* houston.first.read;
           const readsWhenOpened = houston.counts.reads;
           for (let hour = 0; hour < 24; hour++) yield* TestClock.adjust("1 hour");
           assert.equal(

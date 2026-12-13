@@ -149,12 +149,9 @@ export const pullRequests = {
     return forge("pull request", (all) => all.pullRequests.act(pullRequest, action, options));
   },
   /**
-   * Wait in the body until the pull request gets somewhere: `checks` until none is still running
-   * (a required check not yet reported is not listed, so `passing` can come early), `merged` or
-   * `closed` until it is no longer open, `approved` or `changes-requested` until the reviews add
-   * up to that, `commented` until someone comments after the wait began. Any ends once it is
-   * merged or closed. Gives where it stands, or nothing after `timeout`. The host is asked about
-   * once a minute.
+   * Wait until the pull request gets where `until` says: `checks` none running, `merged`, `closed`,
+   * `approved`, `changes-requested`, or `commented` after the wait began. Merged or closed ends
+   * any of them. Gives where it stands, or nothing after `timeout`; the host is asked each minute.
    */
   wait: (
     name: string,

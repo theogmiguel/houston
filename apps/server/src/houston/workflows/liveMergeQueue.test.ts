@@ -6,6 +6,7 @@ import {
 } from "@houston-app/contracts/houston/mergeQueue";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -61,13 +62,14 @@ const fakeQueue = Effect.gen(function* () {
   const published = yield* Queue.unbounded<HoustonMergeQueueSnapshot>();
   let latest = snapshot([entry(12)]);
   const enqueued: Array<unknown> = [];
-  const counts = { subscriptions: 0 };
+  const firstSnapshot = yield* Latch.make(false);
   const service = {
     subscribe: () =>
-      Stream.suspend(() => {
-        counts.subscriptions += 1;
-        return Stream.concat(Stream.succeed(latest), Stream.fromQueue(published));
-      }),
+      Stream.suspend(() =>
+        Stream.concat(Stream.succeed(latest), Stream.fromQueue(published)).pipe(
+          Stream.tap(() => firstSnapshot.open),
+        ),
+      ),
     get: () => Effect.sync(() => latest),
     enqueue: (input: unknown) =>
       Effect.sync(() => {
@@ -78,7 +80,8 @@ const fakeQueue = Effect.gen(function* () {
   return {
     service,
     enqueued,
-    counts,
+    /** Resolves once a reader has taken the snapshot a subscription starts with. */
+    firstSnapshot: firstSnapshot.await,
     publish: (next: HoustonMergeQueueSnapshot) =>
       Effect.suspend(() => {
         latest = next;
@@ -108,7 +111,7 @@ const linked = (queue: HoustonMergeQueueService["Service"]) =>
 
 /** Reads `count` positions on a fiber, once the queue has been subscribed to. */
 const collect = Effect.fnUntraced(function* (
-  queue: { readonly counts: { readonly subscriptions: number } },
+  queue: { readonly firstSnapshot: Effect.Effect<void> },
   stream: Stream.Stream<MergeQueuePosition, WorkflowHoustonError>,
   count: number,
 ) {
@@ -119,9 +122,7 @@ const collect = Effect.fnUntraced(function* (
     Effect.ensuring(Effect.sync(() => void (state.done = true))),
     Effect.forkChild,
   );
-  while (queue.counts.subscriptions < 1) yield* Effect.yieldNow;
-  // The first snapshot is read once the subscription is open.
-  for (let turn = 0; turn < 10; turn += 1) yield* Effect.yieldNow;
+  yield* queue.firstSnapshot;
   return { fiber, state };
 });
 
@@ -129,7 +130,7 @@ it.effect("positions follow the queue's snapshots, and repeat nothing", () =>
   Effect.gen(function* () {
     const queue = yield* fakeQueue;
     const houston = yield* linked(queue.service);
-    const { fiber, state } = yield* collect(queue, houston.positions(PULL_REQUEST), 2);
+    const { fiber } = yield* collect(queue, houston.positions(PULL_REQUEST), 2);
     yield* queue.publish(snapshot([entry(12)]));
     yield* queue.publish(snapshot([entry(13), entry(12)]));
     yield* queue.publish(snapshot([entry(13)], [merged(12)]));
@@ -143,7 +144,7 @@ it.effect(
     Effect.gen(function* () {
       const queue = yield* fakeQueue;
       const houston = yield* linked(queue.service);
-      const { fiber, state } = yield* collect(queue, houston.positions(PULL_REQUEST), 2);
+      const { fiber } = yield* collect(queue, houston.positions(PULL_REQUEST), 2);
       // The row is gone, and the merge is written to the log only a moment later.
       yield* queue.publish(snapshot([]));
       yield* TestClock.adjust("2 seconds");

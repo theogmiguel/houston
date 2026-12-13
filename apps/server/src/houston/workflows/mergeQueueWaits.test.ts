@@ -12,7 +12,7 @@ import { workflow } from "../../workflows/workflow.ts";
 import type { HoustonPullRequestAddress } from "./houstonServices.ts";
 import { mergeQueue } from "./mergeQueueApi.ts";
 import { mergeQueueAddress } from "./mergeQueueWatch.ts";
-import { countingAgents, fakeHouston, primitivesHarness } from "./workflowTestkit.ts";
+import { countingAgents, fakeHouston, primitivesHarness } from "./primitives.testkit.ts";
 
 const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
@@ -83,7 +83,7 @@ it.effect(
     scenario("merged", ({ houston, workflows, runId, agents }) =>
       Effect.gen(function* () {
         assert.deepStrictEqual(houston.enqueued, [ADDRESS]);
-        while (houston.counts.queueSubscriptions < 1) yield* Effect.yieldNow;
+        yield* houston.first.queueSubscription;
         // Hours of sweeps with the line not moving open no further subscription and start nothing.
         yield* TestClock.adjust("30 minutes");
         assert.equal((yield* workflows.get(runId)).run.status, "waiting");

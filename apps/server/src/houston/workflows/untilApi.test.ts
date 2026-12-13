@@ -3,12 +3,11 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as TestClock from "effect/testing/TestClock";
 
 import { type WorkflowRun } from "../../workflows/WorkflowStore.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
 import { workflow } from "../../workflows/workflow.ts";
-import { primitivesHarness } from "./workflowTestkit.ts";
+import { primitivesHarness } from "./primitives.testkit.ts";
 import { until } from "./untilApi.ts";
 
 const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -150,7 +149,7 @@ it.effect(
               { foundAt: 4, maxProbes: 10 },
               { idempotencyKey: "r" },
             );
-            while (probes.calls < 2) yield* Effect.yieldNow;
+            yield* workflows.waitFor(runId, () => probes.calls >= 2);
             yield* clock.close;
             return runId;
           }),

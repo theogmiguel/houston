@@ -114,6 +114,7 @@ const make = Effect.gen(function* () {
   return WorkflowHouston.of({
     threads: {
       read,
+      // oxlint-disable-next-line houston/require-traced-definition -- it returns a stream of reads whose own services open the spans
       states: (threadId) =>
         Stream.unwrap(
           Effect.gen(function* () {
@@ -174,6 +175,7 @@ const make = Effect.gen(function* () {
       return shells.map((project) => project.workspaceRoot);
     }).pipe(Effect.mapError(failure("Could not list the registered projects"))),
     files: {
+      // oxlint-disable-next-line houston/require-traced-definition -- it forwards to a service function that opens its span
       resolve: (path) =>
         Effect.flatMap(
           Effect.mapError(projects.listShells(), failure("Could not list the registered projects")),

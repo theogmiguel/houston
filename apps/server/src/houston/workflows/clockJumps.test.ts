@@ -7,7 +7,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { wait, workflow } from "../../workflows/workflow.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
-import { primitivesHarness } from "./workflowTestkit.ts";
+import { primitivesHarness } from "./primitives.testkit.ts";
 
 const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);

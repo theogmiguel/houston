@@ -10,7 +10,7 @@ import { type WorkflowRun } from "../../workflows/WorkflowStore.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
 import { workflow } from "../../workflows/workflow.ts";
 import { type IssueDetail, unavailable, WorkflowForge } from "../../workflows/WorkflowForge.ts";
-import { primitivesHarness } from "./workflowTestkit.ts";
+import { primitivesHarness } from "./primitives.testkit.ts";
 
 const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
