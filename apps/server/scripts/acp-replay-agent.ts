@@ -57,36 +57,23 @@ function sleepSyncMillis(milliseconds: number): void {
 /**
  * A recording can span processes: a `runtime_exit` mid-transcript marks where
  * one agent process ended, and a respawned replay agent continues from the
- * cursor the previous one left in the status file. Wait for that publish
- * instead of restarting from zero, which wedges the parent on unmatched frames.
+ * cursor the previous one left in the status file. Status writes are atomic
+ * renames, so a single read suffices; any read or parse failure starts at 0.
  */
 function resumedCursor(): number {
-  for (let attempt = 0; attempt < 250; attempt += 1) {
-    let raw: string;
-    try {
-      raw = NodeFS.readFileSync(statusPath ?? "", "utf8");
-    } catch (cause) {
-      // No status file yet is a first process. Any other read failure is a
-      // replacement in flight on Windows; retry until the writer publishes.
-      if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
-      sleepSyncMillis(20);
-      continue;
-    }
-    try {
-      const previous = JSON.parse(raw) as {
-        readonly cursor?: unknown;
-        readonly failure?: unknown;
-      };
-      if (previous.failure !== undefined) return 0;
-      const resumeAt = typeof previous.cursor === "number" ? previous.cursor : 0;
-      if (transcript.entries[resumeAt - 1]?.type === "runtime_exit") return resumeAt;
-      // The previous process is still replaying toward its recorded exit.
-      sleepSyncMillis(20);
-    } catch {
-      sleepSyncMillis(20);
-    }
+  try {
+    const previous = JSON.parse(NodeFS.readFileSync(statusPath ?? "", "utf8")) as {
+      readonly cursor?: unknown;
+      readonly failure?: unknown;
+    };
+    const resumeAt = typeof previous.cursor === "number" ? previous.cursor : 0;
+    return previous.failure === undefined &&
+      transcript.entries[resumeAt - 1]?.type === "runtime_exit"
+      ? resumeAt
+      : 0;
+  } catch {
+    return 0;
   }
-  return 0;
 }
 let cursor = resumedCursor();
 let stopped = false;
@@ -192,9 +179,9 @@ function stopWithFailure(detail: string, actual?: unknown): void {
     // The parent reads the failure from stderr/exit below even if the status
     // publish itself could not complete.
   }
-  // Exit explicitly: pausing stdin can leave this process alive holding its
-  // stdio pipes open, which wedges the parent until the test timeout instead
-  // of failing at the mismatch.
+  // Exit explicitly: a replay agent that hit a frame mismatch can stay alive
+  // on Windows after pausing stdin, holding its stdio pipes open and wedging
+  // teardown. Ending the process fails the mismatch promptly instead.
   process.stderr.write(`ACP replay mismatch: ${JSON.stringify(failure)}\n`, () => process.exit(1));
 }
 
@@ -282,9 +269,8 @@ function inboundMessage(recorded: LogicalFrame): JsonRpcMessage | undefined {
 function flushInbound(): void {
   const messages: Array<JsonRpcMessage> = [];
   // A recorded runtime exit ends this process; later frames belong to the next
-  // one. Exit once the batch is written rather than lingering for the parent
-  // to kill this process, which is slow and unreliable on Windows and can
-  // stall the respawn behind it.
+  // one. Exit once the batch is written so this process ends at the recorded
+  // point instead of lingering past it.
   let processEnded = false;
   while (!stopped) {
     const entry = transcript.entries[cursor];
