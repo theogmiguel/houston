@@ -6,6 +6,7 @@ import {
   ThreadId,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   type PullRequestActivity,
+  type PullRequestComment,
   type PullRequestDetail,
   type PullRequestRef,
   type ThreadPullRequestLink,
@@ -171,6 +172,17 @@ const emptyActivity = {
   reviewThreads: [],
   commits: [],
 };
+
+const newRemark = (createdAt: string): PullRequestComment => ({
+  id: `remark-${createdAt}`,
+  kind: "review-comment",
+  author: { login: "reviewer", name: null, avatarUrl: null },
+  body: "Please rename this.",
+  createdAt,
+  url: null,
+  path: null,
+  reviewState: null,
+});
 
 const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   options: HarnessOptions = {},
@@ -366,8 +378,8 @@ describe("PullRequestWatchReactor rate-limit pause", () => {
 
           const fingerprintCalls = yield* Ref.get(fixture.fingerprintCalls);
           const bypasses = fingerprintCalls.filter((options) => options?.allowPaused === true);
-          // One bypass sweep per 15 minutes over the hour, never one per sweep.
-          assert.isTrue(bypasses.length >= 3 && bypasses.length <= 5);
+          // Exactly one bypass sweep per 15 minutes over the hour, never one per sweep.
+          assert.strictEqual(bypasses.length, 4);
           assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), []);
 
           const wakes = yield* wakesOf(fixture);
@@ -378,6 +390,123 @@ describe("PullRequestWatchReactor rate-limit pause", () => {
           assert.isDefined(wakes[0]?.watch);
           const [link] = yield* Ref.get(fixture.links);
           assert.isDefined(link?.watch);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("bounds bypass sweeps and wakes once for a long pause without a fingerprint", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const fixture = yield* makeHarness({
+          link: makeLink({
+            host: "bitbucket.org",
+            repository: "acme/web",
+            url: "https://bitbucket.org/acme/web/pull-requests/7",
+          }),
+          fingerprint: () => Effect.succeed(null),
+          detail: () =>
+            Effect.gen(function* () {
+              const now = yield* Clock.currentTimeMillis;
+              return yield* rateLimited("detail", now + 120_000);
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
+          for (let index = 0; index < 31; index += 1) {
+            yield* reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+            yield* TestClock.adjust("2 minutes");
+          }
+          const detailCalls = yield* Ref.get(fixture.detailCalls);
+          const bypasses = detailCalls.filter((options) => options?.allowPaused === true);
+          // One bypass sweep per 15 minutes over the hour, each preceded by a normal read.
+          assert.strictEqual(bypasses.length, 4);
+          assert.isTrue(detailCalls.length > bypasses.length);
+          const wakes = yield* wakesOf(fixture);
+          assert.strictEqual(wakes.length, 1);
+          assert.include(wakes[0]?.text ?? "", "bitbucket.org");
+          const [link] = yield* Ref.get(fixture.links);
+          assert.isDefined(link?.watch);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("wakes once on a new remark in a bypass sweep", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const fixture = yield* makeHarness({
+          fingerprint: (_input, options) =>
+            Effect.gen(function* () {
+              if (options?.allowPaused === true) return { status: "open pending", remarks: "none" };
+              const now = yield* Clock.currentTimeMillis;
+              return yield* rateLimited("watchFingerprint", now + 120_000);
+            }),
+          detail: () => Effect.succeed(makeDetail()),
+          activity: () =>
+            Effect.succeed({
+              ...emptyActivity,
+              commentCount: 1,
+              comments: [newRemark("2026-08-28T11:30:00.000Z")],
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
+          yield* reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+          assert.deepStrictEqual(yield* wakesOf(fixture), []);
+          yield* TestClock.adjust("2 minutes");
+          yield* reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+          const wakes = yield* wakesOf(fixture);
+          assert.strictEqual(wakes.length, 1);
+          assert.include(wakes[0]?.text ?? "", "new comment");
+          assert.isDefined(wakes[0]?.watch);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("wakes once on a moved head in a bypass sweep", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const fixture = yield* makeHarness({
+          fingerprint: (_input, options) =>
+            Effect.gen(function* () {
+              if (options?.allowPaused === true) return { status: "open pending", remarks: "none" };
+              const now = yield* Clock.currentTimeMillis;
+              return yield* rateLimited("watchFingerprint", now + 120_000);
+            }),
+          detail: () =>
+            Effect.succeed(
+              makeDetail({
+                headSha: "9999999aaa",
+                checks: [
+                  {
+                    name: "build",
+                    status: "success",
+                    description: null,
+                    url: null,
+                    required: true,
+                  },
+                ],
+              }),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
+          yield* reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+          assert.deepStrictEqual(yield* wakesOf(fixture), []);
+          yield* TestClock.adjust("2 minutes");
+          yield* reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+          const wakes = yield* wakesOf(fixture);
+          assert.strictEqual(wakes.length, 1);
+          assert.include(wakes[0]?.text ?? "", "9999999");
+          assert.isDefined(wakes[0]?.watch);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
@@ -418,6 +547,10 @@ describe("PullRequestWatchReactor rate-limit pause", () => {
             yield* TestClock.adjust("2 minutes");
           }
           assert.strictEqual((yield* wakesOf(fixture)).length, 1);
+          // A read after the pause ended is a normal read, never one under the allowance.
+          assert.isTrue(
+            (yield* Ref.get(fixture.detailCalls)).every((options) => options === undefined),
+          );
 
           // A new pause, unread for 15 minutes, wakes once more.
           phase = "paused";
@@ -431,11 +564,118 @@ describe("PullRequestWatchReactor rate-limit pause", () => {
     ),
   );
 
-  it.effect("reads a watch with no fingerprint under the allowance once the pause ends", () =>
+  it.effect(
+    "reads a watch with no fingerprint under the allowance while the pause is renewed",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse(NOW));
+          const retryAt = Date.parse(NOW) + 240_000;
+          const fixture = yield* makeHarness({
+            link: makeLink({
+              host: "bitbucket.org",
+              repository: "acme/web",
+              url: "https://bitbucket.org/acme/web/pull-requests/7",
+            }),
+            fingerprint: () => Effect.succeed(null),
+            detail: (_input, options) =>
+              options?.allowPaused === true
+                ? Effect.succeed(
+                    makeDetail({
+                      provider: SourceControlProviderKind.make("bitbucket"),
+                      repository: "acme/web",
+                      url: "https://bitbucket.org/acme/web/pull-requests/7",
+                      checks: [
+                        {
+                          name: "build",
+                          status: "failure",
+                          description: null,
+                          url: null,
+                          required: true,
+                        },
+                      ],
+                    }),
+                  )
+                : Effect.fail(rateLimited("detail", retryAt)),
+          });
+
+          yield* Effect.gen(function* () {
+            const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
+            const run = () => reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+            yield* run();
+            assert.deepStrictEqual(yield* wakesOf(fixture), []);
+            yield* TestClock.adjust("2 minutes");
+            yield* run();
+            assert.deepStrictEqual(yield* wakesOf(fixture), []);
+            // At the retry time the renewed pause is read normally first, then under the
+            // allowance, and the failed check wakes the thread.
+            yield* TestClock.adjust("2 minutes");
+            yield* run();
+            assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), [
+              undefined,
+              undefined,
+              undefined,
+              { allowPaused: true },
+            ]);
+            const wakes = yield* wakesOf(fixture);
+            assert.strictEqual(wakes.length, 1);
+            assert.include(wakes[0]?.text ?? "", "Checks failed");
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
+  );
+
+  it.effect("reads a pause that ended normally instead of spending the bypass", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
-        const retryAt = Date.parse(NOW) + 240_000;
+        let phase: "paused" | "open" = "paused";
+        const fixture = yield* makeHarness({
+          fingerprint: (_input, options) =>
+            Effect.gen(function* () {
+              if (options?.allowPaused === true) {
+                return { status: "open pending", remarks: "none" };
+              }
+              if (phase === "open") return { status: "open pending", remarks: "none" };
+              const now = yield* Clock.currentTimeMillis;
+              return yield* rateLimited("watchFingerprint", now + 120_000);
+            }),
+          detail: () => Effect.succeed(makeDetail()),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
+          const run = () => reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+          yield* run();
+          assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), []);
+
+          // The pause ends at the first retry time: the read is normal, not under the
+          // allowance, so the bypass slot stays unspent.
+          yield* TestClock.adjust("2 minutes");
+          phase = "open";
+          yield* run();
+          assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), [undefined]);
+
+          // A renewed pause gets its bypass at the next retry time, not 15 minutes later.
+          yield* TestClock.adjust("2 minutes");
+          phase = "paused";
+          yield* run();
+          yield* TestClock.adjust("2 minutes");
+          yield* run();
+          assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), [
+            undefined,
+            { allowPaused: true },
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("reads a pause that ended normally for a host without a fingerprint", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        let paused = true;
         const fixture = yield* makeHarness({
           link: makeLink({
             host: "bitbucket.org",
@@ -444,45 +684,40 @@ describe("PullRequestWatchReactor rate-limit pause", () => {
           }),
           fingerprint: () => Effect.succeed(null),
           detail: (_input, options) =>
-            options?.allowPaused === true
-              ? Effect.succeed(
-                  makeDetail({
-                    provider: SourceControlProviderKind.make("bitbucket"),
-                    repository: "acme/web",
-                    url: "https://bitbucket.org/acme/web/pull-requests/7",
-                    checks: [
-                      {
-                        name: "build",
-                        status: "failure",
-                        description: null,
-                        url: null,
-                        required: true,
-                      },
-                    ],
-                  }),
-                )
-              : Effect.fail(rateLimited("detail", retryAt)),
+            Effect.gen(function* () {
+              if (options?.allowPaused === true) return yield* Effect.succeed(passedDetail());
+              if (paused) {
+                const now = yield* Clock.currentTimeMillis;
+                return yield* rateLimited("detail", now + 120_000);
+              }
+              // A pending check keeps the next sweep reading, as a host without a fingerprint does.
+              return yield* Effect.succeed(makeDetail());
+            }),
         });
 
         yield* Effect.gen(function* () {
           const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
           const run = () => reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
           yield* run();
-          assert.deepStrictEqual(yield* wakesOf(fixture), []);
+          yield* TestClock.adjust("2 minutes");
+          paused = false;
+          yield* run();
+          // The plain read succeeds, so no allowance read is made.
+          assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), [undefined, undefined]);
+
+          // The unspent bypass still fires at once when the pause returns.
+          yield* TestClock.adjust("2 minutes");
+          paused = true;
+          yield* run();
           yield* TestClock.adjust("2 minutes");
           yield* run();
-          assert.deepStrictEqual(yield* wakesOf(fixture), []);
-          // At the retry time the bypass read goes out and wakes on the failed check.
-          yield* TestClock.adjust("2 minutes");
-          yield* run();
-          const detailCalls = yield* Ref.get(fixture.detailCalls);
-          assert.deepStrictEqual(
-            detailCalls.filter((options) => options?.allowPaused === true),
-            [{ allowPaused: true }],
-          );
-          const wakes = yield* wakesOf(fixture);
-          assert.strictEqual(wakes.length, 1);
-          assert.include(wakes[0]?.text ?? "", "Checks failed");
+          assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), [
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { allowPaused: true },
+          ]);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

@@ -531,7 +531,7 @@ export const make = Effect.gen(function* () {
         fallbackWoken.has(watchKey(target))
           ? Effect.void
           : record(target, target.watch, {
-              text: `Houston has not been able to read pull request #${target.link.number} (${target.link.url}) from ${target.link.host} for ${minutes(now - episode.since)} minutes because the host is rate-limiting requests. The watch stays on, and Houston will wake this thread when the pull request changes or a read succeeds again. Check the pull request yourself, and end your turn until then.`,
+              text: `Houston has not been able to read pull request #${target.link.number} (${target.link.url}) from ${target.link.host} for ${minutes(now - episode.since)} minutes because the host is rate-limiting requests. The watch stays on, and Houston will wake this thread when a read finds a change. Check the pull request yourself, and end your turn until then.`,
               notification: {
                 source: { kind: "monitor" },
                 outcome: "failed",
@@ -802,16 +802,17 @@ export const make = Effect.gen(function* () {
         yield* fallbackWakeIfDue(group, now);
         return;
       }
-      // A watch with no fingerprint surfaces its pause from the detail read, so a due bypass
-      // sweep goes straight to the allowance reads once the first retry time has passed.
-      if (bypassDue(group.key, now)) {
-        lastBypassAt.set(group.key, now);
-        yield* runRead(group, fingerprint, { allowPaused: true, force: true });
-        yield* fallbackWakeIfDue(group, now);
-        return;
-      }
+      // A pause that has ended reads normally: a paused read is refused locally without a
+      // request, so only a read the host actually refused earns the one bounded allowance
+      // sweep, and only that sweep spends the group's bypass slot.
       const outcome = yield* runRead(group, fingerprint);
-      if (outcome === "rate-limited") yield* fallbackWakeIfDue(group, now);
+      if (outcome === "rate-limited") {
+        if (bypassDue(group.key, now)) {
+          lastBypassAt.set(group.key, now);
+          yield* runRead(group, fingerprint, { allowPaused: true, force: true });
+        }
+        yield* fallbackWakeIfDue(group, now);
+      }
     });
     yield* Effect.forEach(groups, checkGroup, { concurrency: "unbounded", discard: true });
   }).pipe(
