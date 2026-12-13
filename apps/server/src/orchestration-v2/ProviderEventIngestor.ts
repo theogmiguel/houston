@@ -490,32 +490,56 @@ export const layer: Layer.Layer<
         );
       });
       const published = yield* read;
-      if (published !== null || instance.snapshot.refreshUsage === undefined) return published;
-      // refreshUsage returns at once when another refresh is queued, so two failures
-      // landing together share one reading instead of racing it.
-      const pending = (yield* Ref.get(refreshingGoUsage)).get(input.providerInstanceId);
-      if (pending !== undefined) return yield* Deferred.await(pending);
+      const refresh = instance.snapshot.refreshUsageLimits ?? instance.snapshot.refreshUsage;
+      if (published !== null || refresh === undefined) return published;
       // A refresh that finished between the read above and this lookup has published already.
       const settled = yield* read;
       if (settled !== null) return settled;
+      // One refresh per instance: the first failure runs it and the others await its reading.
       const shared = yield* Deferred.make<string | null>();
-      yield* Ref.update(refreshingGoUsage, (map) =>
-        new Map(map).set(input.providerInstanceId, shared),
+      const [pending, owner] = yield* Ref.modify(
+        refreshingGoUsage,
+        (
+          map,
+        ): readonly [
+          readonly [Deferred.Deferred<string | null>, boolean],
+          ReadonlyMap<ProviderInstanceId, Deferred.Deferred<string | null>>,
+        ] => {
+          const existing = map.get(input.providerInstanceId);
+          return existing !== undefined
+            ? [[existing, false], map]
+            : [[shared, true], new Map(map).set(input.providerInstanceId, shared)];
+        },
       );
-      yield* Effect.gen(function* () {
-        yield* instance.snapshot.refreshUsage!.pipe(Effect.ignoreCause({ log: true }));
-        yield* Deferred.succeed(shared, yield* read);
-      }).pipe(
-        Effect.ensuring(
-          Ref.update(refreshingGoUsage, (map) => {
-            const next = new Map(map);
-            next.delete(input.providerInstanceId);
-            return next;
-          }).pipe(Effect.andThen(Deferred.succeed(shared, null)), Effect.ignore),
+      if (!owner) return yield* Deferred.await(pending);
+      // From the insert on, every exit path deletes the entry and completes the deferred, so an
+      // interrupt cannot leave a later failure awaiting forever.
+      yield* Effect.uninterruptibleMask((restore) =>
+        restore(refresh.pipe(Effect.ignoreCause({ log: true }))).pipe(
+          Effect.andThen(read),
+          Effect.flatMap((reading) => Deferred.succeed(shared, reading)),
+          Effect.ensuring(
+            Ref.update(refreshingGoUsage, (map) => {
+              const next = new Map(map);
+              next.delete(input.providerInstanceId);
+              return next;
+            }).pipe(Effect.andThen(Deferred.succeed(shared, null)), Effect.ignore),
+          ),
         ),
       );
       return yield* Deferred.await(shared);
     });
+
+    // The persisted failure is what every consumer reads: it carries the resolved reset.
+    const storedUsageFailure = (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+      storedEvents
+        .flatMap((stored) =>
+          stored.event.type === "turn-item.updated" && stored.event.payload.type === "error"
+            ? [stored.event.payload.failure]
+            : [],
+        )
+        .filter((failure) => failure.class === "usage_limit")
+        .at(-1);
 
     const normalizeEvent: (
       input: ProviderEventIngestInput,
@@ -842,9 +866,17 @@ export const layer: Layer.Layer<
           },
           (effect, input) =>
             effect.pipe(
-              Effect.tap((storedEvents) =>
-                reportTurnTerminal(readinessLedger, input, storedEvents),
-              ),
+              Effect.tap((storedEvents) => {
+                const storedFailure = storedUsageFailure(storedEvents);
+                // Readiness gets the failure the item persisted, reset included, not the raw event.
+                const reported =
+                  storedFailure === undefined ||
+                  input.event.type !== "turn.terminal" ||
+                  input.event.status !== "failed"
+                    ? input
+                    : { ...input, event: { ...input.event, failure: storedFailure } };
+                return reportTurnTerminal(readinessLedger, reported, storedEvents);
+              }),
               Effect.tap((storedEvents) =>
                 Option.isNone(deliveries) ||
                 (storedEvents.length === 0 && input.event.type !== "message.delivery")
@@ -866,21 +898,15 @@ export const layer: Layer.Layer<
                   )
                     return;
                   const instance = yield* instances.getInstance(input.providerInstanceId);
-                  if (!instance?.snapshot.refreshUsage) return;
-                  yield* instance.snapshot.refreshUsage.pipe(
+                  const refresh =
+                    instance?.snapshot.refreshUsageLimits ?? instance?.snapshot.refreshUsage;
+                  if (refresh === undefined) return;
+                  yield* refresh.pipe(
                     Effect.ignoreCause({ log: true }),
                     Effect.forkIn(scope, { startImmediately: true }),
                   );
                   // The persisted failure carries the reset the item was stamped with.
-                  const storedFailure = storedEvents
-                    .flatMap((stored) =>
-                      stored.event.type === "turn-item.updated" &&
-                      stored.event.payload.type === "error"
-                        ? [stored.event.payload.failure]
-                        : [],
-                    )
-                    .filter((failure) => failure.class === "usage_limit")
-                    .at(-1);
+                  const storedFailure = storedUsageFailure(storedEvents);
                   // Remember the account window so other threads on the instance wait too. A limit
                   // on some models holds no account window; the refreshed usage reports its scope.
                   const registry = yield* Effect.serviceOption(LimitWindowRegistry);

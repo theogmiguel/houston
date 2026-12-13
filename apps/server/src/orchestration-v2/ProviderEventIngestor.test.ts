@@ -53,7 +53,11 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as LimitWindowRegistry from "../houston/runStart/LimitWindowRegistry.ts";
-import { CLAUDE_MODEL_USAGE_LIMIT_CODE } from "../houston/providerReadiness.ts";
+import {
+  CLAUDE_MODEL_USAGE_LIMIT_CODE,
+  layerReadinessLedger,
+  ReadinessLedger,
+} from "../houston/providerReadiness.ts";
 import { accountLimitHold } from "../houston/runStart/LimitsAdmission.ts";
 import { recordReportedWindows } from "../houston/runStart/AccountLimitHoldWorker.ts";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
@@ -84,11 +88,12 @@ const layerEmptyInstances = Layer.mock(ProviderInstanceRegistry.ProviderInstance
   // @effect-diagnostics-next-line effectSucceedWithVoid:off - Optional instances require undefined rather than void.
   getInstance: () => Effect.succeed(undefined),
 });
-const makeLayerTest = <E>(
+const makeIngestorLayer = <E, Extra>(
   ingestorEventSink: Layer.Layer<EventSink.EventSinkV2, E>,
   instances = layerEmptyInstances,
+  // Services the ingestor reads optionally at build, also exposed to the test body.
   // An extra dependency forces a fresh ingestor: a memoized one keeps the context of its first build.
-  extra?: Layer.Layer<never>,
+  extra?: Layer.Layer<Extra>,
 ) => {
   const dependencies = Layer.mergeAll(
     instances,
@@ -109,9 +114,15 @@ const makeLayerTest = <E>(
     IdAllocator.layer,
     ThreadCommandExecutor.layer,
     layerGit,
+    ...(extra === undefined ? [] : [extra]),
     ingestorLayer.pipe(Layer.provide(dependencies)),
   );
 };
+const makeLayerTest = <E>(
+  ingestorEventSink: Layer.Layer<EventSink.EventSinkV2, E>,
+  instances = layerEmptyInstances,
+  extra?: Layer.Layer<never>,
+) => makeIngestorLayer(ingestorEventSink, instances, extra);
 const layerTest = makeLayerTest(layerTestEventSink);
 const layerLimitRegistry = LimitWindowRegistry.layer.pipe(
   Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
@@ -248,6 +259,7 @@ const makeUsageLimitInstance = Effect.fn("makeUsageLimitInstance")(function* (
   refreshUsage: NonNullable<ProviderInstance["snapshot"]["refreshUsage"]>,
   getSnapshot: ProviderInstance["snapshot"]["getSnapshot"] = Effect.die("unused"),
   driverKind = ProviderDriverKind.make("cursor"),
+  refreshUsageLimits?: NonNullable<ProviderInstance["snapshot"]["refreshUsageLimits"]>,
 ) {
   const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
     Effect.provide(
@@ -277,6 +289,7 @@ const makeUsageLimitInstance = Effect.fn("makeUsageLimitInstance")(function* (
     },
     snapshot: {
       refreshUsage,
+      ...(refreshUsageLimits === undefined ? {} : { refreshUsageLimits }),
       getSnapshot,
       refresh: Effect.die("unused"),
       resolveMaintenance: () => Effect.die("unused"),
@@ -712,6 +725,48 @@ it.effect("stamps a Go limit with its exhausted Go window and holds the same res
   ),
 );
 
+it.effect("reports the Go window reset to provider readiness", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const goReset = DateTime.formatIso(DateTime.add(now, { hours: 2 }));
+      const instance = yield* makeUsageLimitInstance(
+        Effect.void,
+        Effect.succeed(goReading([{ id: "go_rolling", usedPercent: 100, resetsAt: goReset }])),
+        openCodeDriver,
+      );
+      const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const ledger = yield* ReadinessLedger;
+        const threadEvent = yield* threadCreatedEvent(now);
+        yield* eventSink.write({ events: [threadEvent] });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+        });
+        yield* ingestLimitFailure({
+          providerSessionId,
+          providerInstanceId: instance.instanceId,
+          threadId: threadEvent.threadId,
+          nativeTurnId: "go-readiness",
+          code: GO_LIMIT,
+        });
+        // Readiness must carry the same reset as the item, not the unstamped failure's null.
+        const entry = (yield* ledger.entries).get(instance.instanceId);
+        assert.equal(entry?.state, "outOfUsage");
+        assert.equal(entry?.state === "outOfUsage" ? entry.resetsAt : undefined, goReset);
+      }).pipe(
+        Effect.provide(makeIngestorLayer(layerTestEventSink, instances, layerReadinessLedger)),
+      );
+    }),
+  ),
+);
+
 it.effect("chooses the Go reset by the same rule the usage reading records", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -797,12 +852,13 @@ it.effect("refreshes once for a Go limit with no exhausted window and keeps a nu
       );
       let refreshes = 0;
       const instance = yield* makeUsageLimitInstance(
+        Effect.die("a Go limit reads usage, not the full provider probe"),
+        Ref.get(snapshot),
+        openCodeDriver,
         // The refresh still reports a spent window: it cannot supply a reset.
         Effect.sync(() => {
           refreshes += 1;
         }),
-        Ref.get(snapshot),
-        openCodeDriver,
       );
       const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
@@ -849,6 +905,9 @@ it.effect("two Go limits landing together share one refresh and both carry its r
       const release = yield* Deferred.make<void>();
       let refreshes = 0;
       const instance = yield* makeUsageLimitInstance(
+        Effect.die("a Go limit reads usage, not the full provider probe"),
+        Ref.get(snapshot),
+        openCodeDriver,
         Effect.gen(function* () {
           refreshes += 1;
           yield* Deferred.succeed(refreshing, undefined);
@@ -858,8 +917,6 @@ it.effect("two Go limits landing together share one refresh and both carry its r
             goReading([{ id: "go_rolling", usedPercent: 100, resetsAt: goReset }]),
           );
         }),
-        Ref.get(snapshot),
-        openCodeDriver,
       );
       const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
