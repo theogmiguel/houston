@@ -57,6 +57,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   BugIcon,
+  AppWindowIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
   CpuIcon,
@@ -112,6 +113,7 @@ import {
 import { useClientSettings } from "../hooks/useSettings";
 import { useDebouncedValue } from "../state/queries";
 import { useT } from "~/i18n/useT";
+import { isRunningCustomFrontend } from "~/lib/customFrontend";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import {
@@ -1748,6 +1750,44 @@ function OpenCommandPaletteDialog(props: {
               await navigate({ to: "/tasks", search: { task: task.key } });
             },
           })),
+        },
+      ],
+    });
+  }
+
+  const hostBridge = window.hostBridge;
+  if (hostBridge?.chooseCustomFrontend && hostBridge.restoreBundledFrontend) {
+    const { chooseCustomFrontend, restoreBundledFrontend } = hostBridge;
+    actionItems.push({
+      kind: "submenu",
+      value: "action:custom-frontend",
+      searchTerms: ["custom frontend", "development server", "build folder", "fork", "bundled"],
+      title: t("Custom frontend"),
+      icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <AppWindowIcon className={ADDON_ICON_CLASS} />,
+      groups: [
+        {
+          value: "custom-frontend",
+          label: t("Custom frontend"),
+          items: [
+            {
+              kind: "action",
+              value: "action:use-custom-frontend",
+              searchTerms: ["configure", "use", "choose", "development server", "build folder"],
+              title: t("Configure…"),
+              icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+              run: () => chooseCustomFrontend(),
+            },
+            {
+              kind: "action",
+              value: "action:restore-bundled-frontend",
+              searchTerms: ["restore", "bundled", "default", "reset"],
+              title: t("Restore bundled frontend"),
+              disabled: !isRunningCustomFrontend(),
+              icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+              run: () => restoreBundledFrontend(),
+            },
+          ],
         },
       ],
     });

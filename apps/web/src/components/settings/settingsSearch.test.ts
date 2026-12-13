@@ -8,6 +8,7 @@ import { UNKNOWN_SOURCE_CONTROL_CLIENT } from "@houston-app/client-runtime/sourc
 import * as Schema from "effect/Schema";
 
 import {
+  canChooseCustomFrontend,
   filterAvailableSettingsSearchItems,
   getSettingsSearchTargetScope,
   getThreadAutoSettlementSearchAvailability,
@@ -464,5 +465,22 @@ describe("the Providers page", () => {
     expect(searchSettings("providers", SETTINGS_SEARCH_ITEMS).map((item) => item.id)).toContain(
       "providers",
     );
+  });
+
+  it("lists the custom frontend setting only where the host can open the picker", () => {
+    const item = SETTINGS_SEARCH_ITEMS.find((candidate) => candidate.id === "custom-frontend");
+    expect(item?.desktopOnly).toBe(true);
+    expect(item?.customFrontendOnly).toBe(true);
+
+    try {
+      vi.stubGlobal("window", { hostBridge: {} });
+      expect(canChooseCustomFrontend()).toBe(false);
+      vi.stubGlobal("window", { hostBridge: { chooseCustomFrontend: () => Promise.resolve() } });
+      expect(canChooseCustomFrontend()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Without a window at all (a plain web build server-side) the picker is unavailable.
+    expect(canChooseCustomFrontend()).toBe(false);
   });
 });

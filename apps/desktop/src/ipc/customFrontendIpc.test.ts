@@ -13,8 +13,16 @@ import * as IpcChannels from "./channels.ts";
 import { isCustomFrontend, restoreBundledFrontend } from "./methods/window.ts";
 
 // The IPC methods through which the renderer may touch custom frontends, and nothing else.
-const FRONTEND_CHANNELS = ["IS_CUSTOM_FRONTEND_CHANNEL", "RESTORE_BUNDLED_FRONTEND_CHANNEL"];
-const FRONTEND_BRIDGE_METHODS = ["isCustomFrontend", "restoreBundledFrontend"];
+const FRONTEND_CHANNELS = [
+  "CHOOSE_CUSTOM_FRONTEND_CHANNEL",
+  "IS_CUSTOM_FRONTEND_CHANNEL",
+  "RESTORE_BUNDLED_FRONTEND_CHANNEL",
+];
+const FRONTEND_BRIDGE_METHODS = [
+  "chooseCustomFrontend",
+  "isCustomFrontend",
+  "restoreBundledFrontend",
+];
 
 function fakeIpcMain() {
   const invokeHandlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
@@ -74,7 +82,7 @@ describe("custom frontend IPC", () => {
   });
 
   it.effect(
-    "exposes exactly two custom frontend channels and no bridge method that picks a source",
+    "exposes exactly three custom frontend channels and no bridge method that picks a source",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -91,9 +99,9 @@ describe("custom frontend IPC", () => {
         );
         assert.deepEqual(bridgeMethods.toSorted(), FRONTEND_BRIDGE_METHODS);
 
-        // The picker opens from the native side: the method that acts takes no argument.
+        // The picker opens from the native side: neither method that acts takes an argument.
         const methods = yield* read("./methods/window.ts");
-        for (const name of ["isCustomFrontend", "restoreBundledFrontend"]) {
+        for (const name of ["isCustomFrontend", "restoreBundledFrontend", "chooseCustomFrontend"]) {
           const declaration = methods
             .slice(methods.indexOf(`export const ${name} =`))
             .split("\n});")[0]!;

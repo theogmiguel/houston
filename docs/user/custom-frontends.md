@@ -14,9 +14,11 @@ tailnet is a fetch you chose, from an address you typed; Houston sends no teleme
 
 ## Choose a frontend
 
-Open **View ▸ Use Custom Frontend…** in the desktop app. Paste a development server URL or a build
-folder path, then choose **Trust and Use**. Houston remembers this choice on this device. Only
-this native window can choose a frontend; the page it loads cannot.
+Open **Settings ▸ Appearance ▸ Custom frontend** in the desktop app and choose **Choose…**. The
+command palette offers the same picker as **Custom frontend ▸ Configure…**, and the **View** menu
+as **Use Custom Frontend…**. Paste a development server URL or a build folder path, then choose
+**Trust and Use**. Houston remembers this choice on this device. Only this native window can
+choose a frontend; the page it loads cannot.
 
 - **Live edits**: in a Houston checkout, run `pnpm dev:web` and paste the **Local** URL. React and
   CSS changes usually appear without a page reload. Changes outside a component can reload the
@@ -40,8 +42,8 @@ Send me the exact Local URL as soon as Vite is ready, and keep Vite
 running while you work.
 ```
 
-**If you're an agent following this guide**, send the URL with instructions to open **View ▸ Use
-Custom Frontend…** in the desktop app, paste the URL, and choose **Trust and Use** if the user
+**If you're an agent following this guide**, send the URL with instructions to open **Settings ▸
+Appearance ▸ Custom frontend ▸ Choose…** in the desktop app, paste the URL, and choose **Trust and Use** if the user
 trusts the checkout. For [Tailscale or LAN](#connect-over-tailscale-or-a-lan), also send the
 fingerprint that the server terminal prints so the user can compare it before confirming.
 
@@ -58,7 +60,8 @@ pnpm install
 pnpm --filter @houston-app/web dev:built
 ```
 
-After the first build, choose **View ▸ Use Custom Frontend…** and browse to `apps/web/dist`.
+After the first build, choose **Settings ▸ Appearance ▸ Custom frontend ▸ Choose…** and browse to
+`apps/web/dist`.
 Leave the command running to rebuild on edits. For a one-off build, run `pnpm --filter
 @houston-app/web exec vp build`.
 
@@ -86,8 +89,10 @@ again.
 
 ## Switch back or recover
 
-**View ▸ Restore Bundled Frontend** clears your saved choice. The desktop app owns this menu, so
-you can use it even when the custom page is blank or stuck. Houston's own crash screen and the
+While a custom frontend runs, **Use bundled** in **Settings ▸ Appearance ▸ Custom frontend** and
+**Custom frontend ▸ Restore bundled frontend** in the command palette clear your saved choice.
+**View ▸ Restore Bundled Frontend** does the same. The desktop app owns the menu, so you can use it
+even when the custom page is blank or stuck. Houston's own crash screen and the
 load error page also offer **Use bundled frontend**. Restoring works even when the settings file
 cannot be written.
 

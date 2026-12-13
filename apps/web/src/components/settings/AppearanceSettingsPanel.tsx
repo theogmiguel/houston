@@ -36,7 +36,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { canChooseCustomFrontend, searchableSetting } from "./settingsSearch";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { LayoutSettingsSection } from "../../layout/LayoutSettingsSection";
 import { TypographySection, WordWrapRow } from "./TypographySettings";
@@ -53,6 +53,42 @@ const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string> = {
   label: "Word",
   bars: "Bars",
 };
+
+function CustomFrontendRow() {
+  // Switching frontends reloads the window, so one read per mount cannot go stale.
+  const [isCustom] = useState(() => window.hostBridge?.isCustomFrontend?.() === true);
+  const bridge = window.hostBridge;
+  if (!canChooseCustomFrontend() || !bridge?.chooseCustomFrontend) return null;
+  const { chooseCustomFrontend, restoreBundledFrontend } = bridge;
+  return (
+    <SettingsRow
+      {...searchableSetting("custom-frontend")}
+      description="Load the interface from a Vite dev server or a build folder. Only use code you trust."
+      control={
+        <div className="flex w-full gap-2 sm:w-auto">
+          {isCustom && restoreBundledFrontend ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void restoreBundledFrontend()}
+            >
+              Use bundled
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void chooseCustomFrontend()}
+          >
+            Choose…
+          </Button>
+        </div>
+      }
+    />
+  );
+}
 
 export function AppearanceSettingsPanel() {
   const {
@@ -265,6 +301,7 @@ export function AppearanceSettingsPanel() {
             </Button>
           }
         />
+        <CustomFrontendRow />
       </SettingsSection>
 
       <Dialog open={isCustomThemesOpen} onOpenChange={setIsCustomThemesOpen}>
