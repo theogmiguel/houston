@@ -4,7 +4,12 @@ import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@houston-app/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
-import { WorkflowHoustonError, type WorkflowHouston } from "./houstonServices.ts";
+import {
+  type HoustonPullRequestAddress,
+  WorkflowHoustonError,
+  type WorkflowHouston,
+} from "./houstonServices.ts";
+import type { MergeQueueEntered } from "./mergeQueueWatch.ts";
 import { type ThreadPermission, type WorkflowPermissions } from "./permissions.ts";
 
 export class HoustonStep extends Context.Service<
@@ -20,6 +25,10 @@ export class HoustonStep extends Context.Service<
     ) => Effect.Effect<"stopped" | "ended", WorkflowHoustonError>;
     /** The path a file wait may watch, or why it may not. */
     readonly watchablePath: (path: string) => Effect.Effect<string, WorkflowHoustonError>;
+    /** Puts the pull request in its project's merge queue. */
+    readonly enqueueInMergeQueue: (
+      pullRequest: HoustonPullRequestAddress,
+    ) => Effect.Effect<MergeQueueEntered, WorkflowHoustonError>;
   }
 >()("@houston-app/cli/houston/workflows/houstonStep") {}
 
@@ -72,6 +81,19 @@ export const makeHoustonStep = (input: {
         });
       }
       return yield* houston.files.resolve(path);
+    }),
+    enqueueInMergeQueue: Effect.fn("HoustonStep.enqueueInMergeQueue")(function* (pullRequest) {
+      if (houston === undefined) {
+        return yield* new WorkflowHoustonError({
+          reason: `Step "${step}" of run ${runId} cannot enqueue ${pullRequest.url}: this server has no Houston services for workflows.`,
+        });
+      }
+      yield* houston.mergeQueue.enqueue(pullRequest);
+      return {
+        number: pullRequest.number,
+        repository: pullRequest.repository,
+        url: pullRequest.url,
+      };
     }),
     sendToThread: Effect.fn("HoustonStep.sendToThread")(function* (threadId, text, mode) {
       const target = yield* allowed("send", threadId, `send to thread ${threadId}`);

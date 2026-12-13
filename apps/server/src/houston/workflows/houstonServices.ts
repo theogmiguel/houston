@@ -33,13 +33,17 @@ export interface ThreadState {
   readonly since: Readonly<Partial<Record<ThreadUntil, string>>>;
 }
 
-export type MergeQueuePosition = "queued" | "merged" | "removed" | "absent";
+/** Where a pull request is as far as the merge queue goes: in line, landed by it, or out of it. */
+export type MergeQueuePosition = "queued" | "merged" | "removed";
 
+/** A pull request the merge queue of a project is asked about. */
 export interface HoustonPullRequestAddress {
-  readonly projectId: string;
-  readonly host: string;
-  readonly repository: string;
+  /** The project's id or its folder, as a workflow gave it. */
+  readonly project: string;
   readonly number: number;
+  /** `owner/name`; an entry of another repository with the same number is not this pull request. */
+  readonly repository: string;
+  readonly url: string;
 }
 
 /** What the engine and the workflow primitives use of Houston. */
@@ -76,15 +80,18 @@ export class WorkflowHouston extends Context.Service<
       readonly states: (path: string) => Stream.Stream<FileState, WorkflowHoustonError>;
     };
     readonly mergeQueue: {
+      /** Puts the pull request in the project's merge queue; one that is in it already stays. */
       readonly enqueue: (
         pullRequest: HoustonPullRequestAddress,
-      ) => Effect.Effect<MergeQueuePosition, WorkflowHoustonError>;
-      /** Where the pull request is in the queue now. */
-      readonly position: (
+      ) => Effect.Effect<void, WorkflowHoustonError>;
+      /**
+       * Where the pull request is now, then again each time that changes. Driven by the queue's
+       * own events: it reads nothing while nothing happens. A pull request that is not in line and
+       * was not landed is `removed`, and so is one whose project is gone.
+       */
+      readonly positions: (
         pullRequest: HoustonPullRequestAddress,
-      ) => Effect.Effect<MergeQueuePosition, WorkflowHoustonError>;
-      /** Each change to the queue; a reader asks `position` again on each. */
-      readonly changes: Stream.Stream<void, WorkflowHoustonError>;
+      ) => Stream.Stream<MergeQueuePosition, WorkflowHoustonError>;
     };
   }
 >()("@houston-app/cli/houston/workflows/houstonServices/WorkflowHouston") {}

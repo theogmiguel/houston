@@ -38,12 +38,12 @@ export const fakeHouston = Effect.gen(function* () {
     { holds: Set<ThreadUntil>; since: Partial<Record<ThreadUntil, string>> }
   >();
   const threadChanges = yield* PubSub.unbounded<string>();
-  const queueChanges = yield* PubSub.unbounded<void>();
+  const queueChanges = yield* PubSub.unbounded<string>();
   const queue = new Map<string, MergeQueuePosition>();
   const roots: Array<string> = [];
   const sent: Array<{ threadId: string; key: string; text: string; mode: string }> = [];
   const interrupted: Array<{ threadId: string; key: string; reason: string }> = [];
-  const counts = { reads: 0, subscriptions: 0, fileSubscriptions: 0 };
+  const counts = { reads: 0, subscriptions: 0, fileSubscriptions: 0, queueSubscriptions: 0 };
   const files = new Map<string, FileState>();
   const fileChanges = yield* PubSub.unbounded<string>();
   const nowIso = () => DateTime.formatIso(DateTime.makeUnsafe(0));
@@ -58,8 +58,10 @@ export const fakeHouston = Effect.gen(function* () {
       counts.reads++;
       return stateOf(threadId);
     });
-  const keyOf = (pr: HoustonPullRequestAddress) =>
-    `${pr.projectId}/${pr.host}/${pr.repository}#${pr.number}`;
+  const keyOf = (pr: HoustonPullRequestAddress) => `${pr.project}/${pr.repository}#${pr.number}`;
+  const enqueued: Array<HoustonPullRequestAddress> = [];
+  const queueRefusal: { reason?: string } = {};
+  const positionOf = (pr: HoustonPullRequestAddress) => queue.get(keyOf(pr)) ?? "removed";
   const service = WorkflowHouston.of({
     threads: {
       read,
@@ -112,14 +114,27 @@ export const fakeHouston = Effect.gen(function* () {
     },
     mergeQueue: {
       enqueue: (pr) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
+          if (queueRefusal.reason !== undefined) {
+            return Effect.fail(new WorkflowHoustonError({ reason: queueRefusal.reason }));
+          }
+          enqueued.push(pr);
           if (!queue.has(keyOf(pr))) queue.set(keyOf(pr), "queued");
-          return queue.get(keyOf(pr))!;
+          return Effect.void;
         }),
-      position: (pr) => Effect.sync(() => queue.get(keyOf(pr)) ?? "absent"),
-      changes: Stream.unwrap(
-        Effect.map(PubSub.subscribe(queueChanges), (events) => Stream.fromSubscription(events)),
-      ),
+      positions: (pr) =>
+        Stream.unwrap(
+          Effect.map(PubSub.subscribe(queueChanges), (events) => {
+            counts.queueSubscriptions++;
+            return Stream.concat(
+              Stream.sync(() => positionOf(pr)),
+              Stream.fromSubscription(events).pipe(
+                Stream.filter((changed) => changed === keyOf(pr)),
+                Stream.map(() => positionOf(pr)),
+              ),
+            );
+          }),
+        ),
     },
   });
   return {
@@ -153,10 +168,15 @@ export const fakeHouston = Effect.gen(function* () {
         threads.delete(threadId);
         yield* PubSub.publish(threadChanges, threadId);
       }),
+    /** The pull requests workflows put in the queue, in order. */
+    enqueued,
+    /** While `reason` is set the queue refuses every pull request with it. */
+    queueRefusal,
+    /** Moves a pull request in the queue, as the queue's events would report it. */
     setQueue: (pr: HoustonPullRequestAddress, position: MergeQueuePosition): Effect.Effect<void> =>
       Effect.gen(function* () {
         queue.set(keyOf(pr), position);
-        yield* PubSub.publish(queueChanges, undefined);
+        yield* PubSub.publish(queueChanges, keyOf(pr));
       }),
   };
 });

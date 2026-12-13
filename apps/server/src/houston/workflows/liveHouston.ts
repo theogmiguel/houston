@@ -14,6 +14,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { MergeQueueLink, makeMergeQueue } from "./liveMergeQueue.ts";
 import { fileStates, resolveWatchable } from "./fileWatch.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -85,6 +86,7 @@ const make = Effect.gen(function* () {
   const orchestrator = threadManagement;
   const projects = yield* ProjectService.ProjectService;
   const digest = yield* Digest.Digest;
+  const mergeQueueLink = yield* MergeQueueLink;
 
   const read = (threadId: string) =>
     orchestrator.getThreadShell(ThreadId.make(threadId)).pipe(
@@ -182,13 +184,7 @@ const make = Effect.gen(function* () {
         ),
       states: fileStates,
     },
-    mergeQueue: {
-      enqueue: () =>
-        Effect.fail(new WorkflowHoustonError({ reason: "The merge queue is not wired yet." })),
-      position: () =>
-        Effect.fail(new WorkflowHoustonError({ reason: "The merge queue is not wired yet." })),
-      changes: Stream.fail(new WorkflowHoustonError({ reason: "The merge queue is not wired yet." })),
-    },
+    mergeQueue: makeMergeQueue(mergeQueueLink, projects),
   });
 });
 

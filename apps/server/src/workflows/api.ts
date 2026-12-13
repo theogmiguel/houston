@@ -34,5 +34,6 @@ export {
 } from "./workflow.ts";
 export { agent, ask } from "./workflowAgent.ts";
 export { fs } from "../houston/workflows/fsApi.ts";
+export { mergeQueue } from "../houston/workflows/mergeQueueApi.ts";
 export { until } from "../houston/workflows/untilApi.ts";
 export { threads } from "../houston/workflows/threadsApi.ts";

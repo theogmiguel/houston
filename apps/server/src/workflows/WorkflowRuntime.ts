@@ -44,6 +44,7 @@ import * as Approvals from "../houston/workflows/approvals.ts";
 import * as BundleLoader from "../houston/workflows/bundleLoader.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
 import * as LiveWorkflowHouston from "../houston/workflows/liveHouston.ts";
+import { MergeQueueLink, makeMergeQueueLink } from "../houston/workflows/liveMergeQueue.ts";
 import { guardForge, guardWebhooks } from "../houston/workflows/switches.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as Workflows from "./Workflows.ts";
@@ -1291,6 +1292,7 @@ export const layer = Layer.effectContext(
       guardForge(yield* WorkflowForge.WorkflowForge, settings),
     );
     const approvals = yield* Approvals.WorkflowApprovals;
+    const mergeQueueLink = yield* makeMergeQueueLink;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
     const gated = yield* gate(
@@ -1303,6 +1305,7 @@ export const layer = Layer.effectContext(
               .pipe(
                 Layer.provide(WorkflowAgentThreads.layer),
                 Layer.provide(LiveWorkflowHouston.layer),
+                Layer.provide(Layer.succeed(MergeQueueLink, mergeQueueLink)),
                 Layer.provide(forge),
                 Layer.provide(HookTokens.layer),
               ),
@@ -1322,9 +1325,13 @@ export const layer = Layer.effectContext(
     );
     yield* gated.turn(enabled);
     const context = Context.add(
-      gated.context,
-      Workflows.Workflows,
-      guardWebhooks(Context.get(gated.context, Workflows.Workflows), settings),
+      Context.add(
+        gated.context,
+        Workflows.Workflows,
+        guardWebhooks(Context.get(gated.context, Workflows.Workflows), settings),
+      ),
+      MergeQueueLink,
+      mergeQueueLink,
     );
     yield* changes.pipe(
       Stream.map((current) => current.workflowsEnabled),

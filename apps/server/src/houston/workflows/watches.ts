@@ -13,13 +13,15 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 
 import { type FileWatch, FILE_UNTIL, fileReached, fileReachedOf } from "./fileWatch.ts";
 import { type ThreadState, type WorkflowHouston, WorkflowHoustonError } from "./houstonServices.ts";
+import { MergeQueueWatch, mergeQueueReached } from "./mergeQueueWatch.ts";
 import { judgeThreads, ThreadWatch } from "./threadWatch.ts";
 
 /** Every kind of wait that is ended by events, and so is not looked at on the sweep's timer. */
-export const EVENT_WATCH_KINDS = ["thread", "fs"] as const;
+export const EVENT_WATCH_KINDS = ["thread", "fs", "mergeQueue"] as const;
 
 export const isEventWatch = (watch: unknown): watch is { readonly kind: string } =>
   typeof watch === "object" &&
@@ -29,6 +31,7 @@ export const isEventWatch = (watch: unknown): watch is { readonly kind: string }
   (EVENT_WATCH_KINDS as ReadonlyArray<string>).includes(watch.kind);
 
 const decodeThreadWatch = Schema.decodeUnknownEffect(ThreadWatch);
+const decodeMergeQueueWatch = Schema.decodeUnknownEffect(MergeQueueWatch);
 
 const lost = (what: string) => new WorkflowHoustonError({ reason: `${what} ended unexpectedly` });
 
@@ -109,6 +112,22 @@ const watchFile = Effect.fn("WorkflowWatches.file")(function* (
   return yield* settle(fileReachedOf(watch, reached.value) as unknown as Schema.Json);
 });
 
+const watchMergeQueue = Effect.fn("WorkflowWatches.mergeQueue")(function* (
+  watch: MergeQueueWatch,
+  houston: WorkflowHouston["Service"],
+  settle: (value: Schema.Json) => Effect.Effect<void>,
+) {
+  const left = yield* houston.mergeQueue.positions(watch.pullRequest).pipe(
+    Stream.filterMap((position) => {
+      const reached = mergeQueueReached(watch, position);
+      return reached === undefined ? Result.failVoid : Result.succeed(reached);
+    }),
+    Stream.runHead,
+  );
+  if (Option.isNone(left)) return yield* lost(`The merge queue's events for #${watch.pullRequest.number}`);
+  return yield* settle(left.value as unknown as Schema.Json);
+});
+
 /**
  * Sees the wait `watch` through: calls `settle` with what it ends with, once, and returns. A
  * failure of the source returns too, with the reason; the engine starts the watch again on its
@@ -148,6 +167,15 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
     // the wait opened no longer lets it be watched.
     const path = yield* houston.files.resolve(decoded.path);
     return yield* watchFile({ ...decoded, path }, openedAtMs, houston, settle);
+  }
+  if (kind === "mergeQueue") {
+    const decoded = yield* decodeMergeQueueWatch(watch).pipe(
+      Effect.mapError(
+        (error) =>
+          new WorkflowHoustonError({ reason: `A merge queue wait was stored unreadably: ${error}` }),
+      ),
+    );
+    return yield* watchMergeQueue(decoded, houston, settle);
   }
   return yield* new WorkflowHoustonError({
     reason: `The wait kind ${String(kind)} is not one the engine ends by events.`,

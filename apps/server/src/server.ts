@@ -151,6 +151,8 @@ import * as HoustonSlackStore from "./houston/slack/Store.ts";
 import * as HoustonNativeSessionHistory from "./houston/nativeSessionHistory.ts";
 import * as SlackWebApi from "./houston/slack/WebApi.ts";
 import { layerMergeQueue } from "./houston/mergeQueue/layer.ts";
+import { HoustonMergeQueueService } from "./houston/mergeQueue/Service.ts";
+import { MergeQueueLink } from "./houston/workflows/liveMergeQueue.ts";
 import * as InferenceDiscovery from "./houston/inference/InferenceDiscovery.ts";
 import * as InferenceServerRegistry from "./houston/inference/InferenceServerRegistry.ts";
 import * as InferenceAdmission from "./houston/inference/InferenceAdmission.ts";
@@ -723,6 +725,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
   Layer.effectDiscard(HoustonTaskProjectSweep.sweep),
   Layer.effectDiscard(HoustonSlackStore.sweep),
+  // Workflows reach the merge queue through a link, since the queue is built above their engine.
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const link = yield* MergeQueueLink;
+      yield* link.set(yield* HoustonMergeQueueService);
+    }),
+  ),
   Layer.effectDiscard(HoustonProjectRepositoriesSweep.sweep),
   Layer.effectDiscard(HoustonNativeSessionHistory.startNativeSessionBackfill),
   HoustonLayoutWorkspaces.layer,
