@@ -8,6 +8,7 @@ import {
   withMessageContext,
   deriveAvailableRevertTurnCounts,
   deriveWorkspaceMutationId,
+  resolveComposerSendDisabledReason,
   resolveInterruptPending,
   shouldClearInterruptRequest,
 } from "./ChatView.logic";
@@ -671,6 +672,60 @@ describe("resolveComposerProviderSelection", () => {
     });
 
     expect(selection.selectedProviderEntry).toBeUndefined();
+  });
+});
+
+describe("resolveComposerSendDisabledReason", () => {
+  const t = (key: string) => key;
+  const base = {
+    canOperateThread: true,
+    isEnvironmentChanging: false,
+    isRevertingCheckpoint: false,
+    feedbackUploading: false,
+    threadDetailLoading: false,
+    repositorySendBlockReason: null,
+    worktreeSetupBlocksSend: false,
+    isUpdatingCheckout: false,
+    projectCloneSendBlockReason: null,
+  };
+
+  it("names the checkout update while the pre-turn pull blocks the send", () => {
+    expect(
+      resolveComposerSendDisabledReason(t, {
+        ...base,
+        worktreeSetupBlocksSend: true,
+        isUpdatingCheckout: true,
+      }),
+    ).toBe("Updating checkout…");
+    expect(resolveComposerSendDisabledReason(t, { ...base, worktreeSetupBlocksSend: true })).toBe(
+      "Preparing worktree",
+    );
+  });
+
+  it("keeps the earlier reasons ahead of the setup one", () => {
+    expect(
+      resolveComposerSendDisabledReason(t, {
+        ...base,
+        canOperateThread: false,
+        worktreeSetupBlocksSend: true,
+        isUpdatingCheckout: true,
+      }),
+    ).toBe("This connection cannot change threads.");
+    expect(
+      resolveComposerSendDisabledReason(t, {
+        ...base,
+        repositorySendBlockReason: "Repository is busy",
+        worktreeSetupBlocksSend: true,
+        isUpdatingCheckout: true,
+      }),
+    ).toBe("Repository is busy");
+  });
+
+  it("returns the clone reason, or nothing when the send is allowed", () => {
+    expect(resolveComposerSendDisabledReason(t, base)).toBeNull();
+    expect(
+      resolveComposerSendDisabledReason(t, { ...base, projectCloneSendBlockReason: "Cloning" }),
+    ).toBe("Cloning");
   });
 });
 

@@ -1482,6 +1482,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  const currentUpstream: GitVcsDriver.GitVcsDriver["Service"]["currentUpstream"] = Effect.fn(
+    "currentUpstream",
+  )(function* (cwd) {
+    const headRef = yield* runGitStdout(
+      "GitVcsDriver.currentUpstream.head",
+      cwd,
+      ["symbolic-ref", "--quiet", "HEAD"],
+      true,
+    );
+    const branchName = branchNameFromHeadRef(headRef);
+    if (branchName === null) return null;
+    const upstream = yield* resolveCurrentUpstream(cwd);
+    if (upstream === null) return null;
+    return {
+      branchName,
+      remoteName: upstream.remoteName,
+      upstreamRef: upstream.upstreamRef,
+    };
+  });
+
   const fetchRemoteForStatus = Effect.fn("GitVcsDriver.fetchRemoteForStatus.wait")(function* (
     gitCommonDir: string,
     remoteName: string,
@@ -4189,6 +4209,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  const fastForwardToUpstream: GitVcsDriver.GitVcsDriver["Service"]["fastForwardToUpstream"] =
+    Effect.fn("fastForwardToUpstream")(function* (cwd) {
+      // The upstream was fetched by the caller: this only moves the checkout, so no timeout may
+      // kill Git mid-update. A checkout filter (Git LFS smudge) can still reach the network.
+      yield* runGit(
+        "GitVcsDriver.fastForwardToUpstream",
+        cwd,
+        ["merge", "--ff-only", "--quiet", "--no-stat", "@{upstream}"],
+        {
+          timeoutMs: null,
+          env: { ...confinedGitEnv(process.env, hostPlatform), ...STATUS_UPSTREAM_REFRESH_ENV },
+        },
+      );
+    });
+
   const readRangeContext: GitVcsDriver.GitVcsDriver["Service"]["readRangeContext"] = Effect.fn(
     "readRangeContext",
   )(function* (cwd, baseRef) {
@@ -6601,6 +6636,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     resolvePrimaryRemoteName,
     resolveDefaultBranchName,
+    currentUpstream,
+    fastForwardToUpstream,
     fetchRemote: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(
         input.cwd,

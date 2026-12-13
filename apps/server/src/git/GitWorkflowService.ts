@@ -138,6 +138,14 @@ export class GitWorkflowService extends Context.Service<
       readonly remoteName: string;
       readonly refName?: string;
     }) => Effect.Effect<void, GitCommandError>;
+    readonly currentUpstream: (
+      cwd: string,
+    ) => Effect.Effect<GitVcsDriver.GitCurrentUpstream | null, GitCommandError>;
+    readonly statusDetailsRemote: (
+      cwd: string,
+      options?: GitVcsDriver.GitRemoteStatusOptions,
+    ) => Effect.Effect<GitVcsDriver.GitRemoteStatusDetails, GitCommandError>;
+    readonly fastForwardToUpstream: (cwd: string) => Effect.Effect<void, GitCommandError>;
     readonly remoteExists: (input: {
       readonly cwd: string;
       readonly remoteName: string;
@@ -651,6 +659,23 @@ export const make = Effect.gen(function* () {
     fetchRemote: Effect.fn("GitWorkflowService.fetchRemote")(function (input) {
       return ensureGitCommand("GitWorkflowService.fetchRemote", input.cwd).pipe(
         Effect.andThen(git.fetchRemote(input)),
+      );
+    }),
+    currentUpstream: Effect.fn("GitWorkflowService.currentUpstream")(function (cwd) {
+      return ensureGitCommand("GitWorkflowService.currentUpstream", cwd).pipe(
+        Effect.andThen(git.currentUpstream(cwd)),
+      );
+    }),
+    statusDetailsRemote: Effect.fn("GitWorkflowService.statusDetailsRemote")(
+      function (cwd, options) {
+        return ensureGitCommand("GitWorkflowService.statusDetailsRemote", cwd).pipe(
+          Effect.andThen(git.statusDetailsRemote(cwd, options)),
+        );
+      },
+    ),
+    fastForwardToUpstream: Effect.fn("GitWorkflowService.fastForwardToUpstream")(function (cwd) {
+      return ensureGitCommand("GitWorkflowService.fastForwardToUpstream", cwd).pipe(
+        Effect.andThen(git.fastForwardToUpstream(cwd)),
       );
     }),
     remoteExists: Effect.fn("GitWorkflowService.remoteExists")(function (input) {

@@ -14,6 +14,7 @@ import {
   deriveThreadPendingBackgroundTasks,
   deriveWorkspaceMutationId,
   presentThreadShellFromProjection,
+  resolveComposerSendDisabledReason,
   resolveInterruptPending,
   shouldClearInterruptRequest,
 } from "./ChatView.logic";
@@ -1740,6 +1741,7 @@ export default function ChatView(props: ChatViewProps) {
   const {
     worktreeSetup,
     isPreparingWorktree,
+    isUpdatingCheckout,
     blocksSend: worktreeSetupBlocksSend,
     retryableRunIds: retryableWorkspacePreparationRunIds,
     begin: beginWorktreeSetup,
@@ -3931,6 +3933,7 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                   isPreparingWorktree={isPreparingWorktree}
+                  isUpdatingCheckout={isUpdatingCheckout}
                   footer={timelineFooter}
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
@@ -4248,23 +4251,17 @@ export default function ChatView(props: ChatViewProps) {
                               }
                               canResume={resumableRunId !== null || hasHeldQueuedRuns}
                               isRevertingCheckpoint={isRevertingCheckpoint}
-                              sendDisabledReason={
-                                !canOperateThread
-                                  ? t("This connection cannot change threads.")
-                                  : isEnvironmentChanging
-                                    ? t("Preparing machine")
-                                    : isRevertingCheckpoint
-                                      ? t("Rewinding conversation")
-                                      : feedbackUploading
-                                        ? t("Sending feedback")
-                                        : threadDetailLoading
-                                          ? t("Messages loading")
-                                          : repositorySendBlockReason
-                                            ? t(repositorySendBlockReason)
-                                            : worktreeSetupBlocksSend
-                                              ? t("Preparing worktree")
-                                              : projectCloneSendBlockReason
-                              }
+                              sendDisabledReason={resolveComposerSendDisabledReason(t, {
+                                canOperateThread,
+                                isEnvironmentChanging,
+                                isRevertingCheckpoint,
+                                feedbackUploading,
+                                threadDetailLoading,
+                                repositorySendBlockReason,
+                                worktreeSetupBlocksSend,
+                                isUpdatingCheckout,
+                                projectCloneSendBlockReason,
+                              })}
                               isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                               bannerItems={isDraftHeroState ? [] : shownInlineComposerBanners}
                               resumeCompactionTokens={resumeCompactionTokens}

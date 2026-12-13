@@ -300,6 +300,32 @@ export function shouldReleaseTimelineAnchorForToolActivity(input: {
 
 export { resolveVisibleWorktreeSetup } from "@houston-app/client-runtime/worktree-setup";
 
+/** The composer's send-blocked reason, in precedence order; null means send is allowed. */
+export function resolveComposerSendDisabledReason(
+  t: (key: string) => string,
+  input: {
+    readonly canOperateThread: boolean;
+    readonly isEnvironmentChanging: boolean;
+    readonly isRevertingCheckpoint: boolean;
+    readonly feedbackUploading: boolean;
+    readonly threadDetailLoading: boolean;
+    readonly repositorySendBlockReason: string | null;
+    readonly worktreeSetupBlocksSend: boolean;
+    readonly isUpdatingCheckout: boolean;
+    readonly projectCloneSendBlockReason: string | null;
+  },
+): string | null {
+  if (!input.canOperateThread) return t("This connection cannot change threads.");
+  if (input.isEnvironmentChanging) return t("Preparing machine");
+  if (input.isRevertingCheckpoint) return t("Rewinding conversation");
+  if (input.feedbackUploading) return t("Sending feedback");
+  if (input.threadDetailLoading) return t("Messages loading");
+  if (input.repositorySendBlockReason) return t(input.repositorySendBlockReason);
+  if (input.worktreeSetupBlocksSend)
+    return t(input.isUpdatingCheckout ? "Updating checkout…" : "Preparing worktree");
+  return input.projectCloneSendBlockReason;
+}
+
 export function resolveWorktreeSetupProgress(input: {
   threadId: ThreadId;
   localPreparing: boolean;

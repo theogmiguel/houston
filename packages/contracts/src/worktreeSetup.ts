@@ -8,6 +8,7 @@ export const WORKTREE_SETUP_TAIL_LINE_MAX_LENGTH = 400;
 export const WORKTREE_SETUP_ERROR_MAX_LENGTH = 1000;
 
 export const WorktreeSetupStageId = Schema.Literals([
+  "pull",
   "fetch",
   "checkout",
   "submodules",
@@ -15,6 +16,24 @@ export const WorktreeSetupStageId = Schema.Literals([
   "agent",
 ]);
 export type WorktreeSetupStageId = typeof WorktreeSetupStageId.Type;
+
+/**
+ * The outcome of the pre-turn pull in a project checkout. The pull stage's detail is
+ * exactly one literal of this vocabulary; the renderer turns it into text.
+ */
+export const LaunchAutoPullOutcome = Schema.Literals([
+  "pulled",
+  "up-to-date",
+  "skipped:disabled",
+  "skipped:not-a-repository",
+  "skipped:not-on-default-branch",
+  "skipped:no-upstream",
+  "skipped:working-tree-changes",
+  "skipped:local-commits-ahead",
+  "failed",
+  "timed-out",
+]);
+export type LaunchAutoPullOutcome = typeof LaunchAutoPullOutcome.Type;
 
 export const WorktreeSetupStageStatus = Schema.Literals([
   "pending",
@@ -80,6 +99,7 @@ export const WorktreeSetupCancelResult = Schema.Struct({
 export type WorktreeSetupCancelResult = typeof WorktreeSetupCancelResult.Type;
 
 export const WORKTREE_SETUP_STAGE_ORDER: ReadonlyArray<WorktreeSetupStageId> = [
+  "pull",
   "fetch",
   "checkout",
   "submodules",
@@ -89,6 +109,8 @@ export const WORKTREE_SETUP_STAGE_ORDER: ReadonlyArray<WorktreeSetupStageId> = [
 
 export function worktreeSetupStageLabel(id: WorktreeSetupStageId): string {
   switch (id) {
+    case "pull":
+      return "Update checkout";
     case "fetch":
       return "Fetch base branch";
     case "checkout":

@@ -217,6 +217,11 @@ with an integration token, then bind each project to a team or data source and m
 properties), repository conventions, generated change description and pull request text,
 review guides (beta), automatic pull and the default merge method.
 
+With automatic pull on, a new thread in the project checkout fast-forwards to its upstream
+before its first turn. The launch waits at most 10 seconds for the fetch and the checks; an
+update already started finishes past that. The thread shows the outcome, and a skipped,
+failed or timed-out update still starts the turn.
+
 ## Worktrees
 
 Worktree location (an absolute folder; empty uses Houston's data folder), whether new

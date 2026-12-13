@@ -17,7 +17,11 @@ import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import type { Thread } from "../../types";
 import { focusTerminal } from "../../lib/terminalFocus";
 import { resolveVisibleWorktreeSetup, resolveWorktreeSetupProgress } from "../ChatView.logic";
-import { worktreeSetupAgentStarted } from "@houston-app/client-runtime/worktree-setup";
+import {
+  worktreeSetupAgentStarted,
+  hasPullStage,
+  resolveHeldWorktreeSetup,
+} from "@houston-app/client-runtime/worktree-setup";
 
 // Share in-flight preparation retries across ChatView instances.
 const retryingWorkspacePreparationRunIds = new Set<RunId>();
@@ -65,7 +69,10 @@ export function useWorktreeSetup(input: {
   const snapshotQuery = useEnvironmentQuery(
     started ||
       (activeThread?.id === routeThreadRef.threadId &&
-        (localPreparing || runPreparing || activeThread.worktreePath !== null))
+        (localPreparing || runPreparing || activeThread.worktreePath !== null)) ||
+      // The pull's finished snapshot is held for the server's retention; keep reading until it
+      // publishes null so the held copy is dropped when it expires.
+      hasPullStage(heldSnapshot)
       ? vcsEnvironment.worktreeSetup({
           environmentId: target.environmentId,
           input: { threadId: target.threadId },
@@ -80,15 +87,9 @@ export function useWorktreeSetup(input: {
   if (heldFor.routeThreadRef !== routeThreadRef || heldFor.latestSnapshot !== latestSnapshot) {
     const routeChanged = heldFor.routeThreadRef !== routeThreadRef;
     setHeldFor({ routeThreadRef, latestSnapshot });
-    if (routeChanged) {
-      setHeldSnapshot(null);
-    } else if (latestSnapshot) {
-      setHeldSnapshot((current) =>
-        current?.threadId === latestSnapshot.threadId && current.sequence > latestSnapshot.sequence
-          ? current
-          : latestSnapshot,
-      );
-    }
+    setHeldSnapshot((current) =>
+      resolveHeldWorktreeSetup({ held: current, latest: latestSnapshot, routeChanged }),
+    );
   }
   const { snapshot: liveSnapshot, isPreparingWorktree } = resolveWorktreeSetupProgress({
     threadId: target.threadId,
@@ -103,6 +104,8 @@ export function useWorktreeSetup(input: {
     turnStarted: activityRun?.startedAt != null,
     followUpSent,
   });
+  const isUpdatingCheckout =
+    worktreeSetup !== null && worktreeSetup.phase === "running" && hasPullStage(worktreeSetup);
   // After agent handoff, sends queue behind setup without awaiting its scripts.
   const blocksSend =
     !sendQueuesBehindSetup &&
@@ -160,6 +163,7 @@ export function useWorktreeSetup(input: {
   return {
     worktreeSetup,
     isPreparingWorktree,
+    isUpdatingCheckout,
     blocksSend,
     retryableRunIds: retryableRunIds.ids,
     begin,

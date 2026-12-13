@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -14,12 +15,14 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import type {
   GitManagerServiceError,
+  LaunchAutoPullOutcome,
   VcsStatusInput,
   VcsStatusLocalResult,
   VcsStatusRemoteResult,
   VcsStatusResult,
   VcsStatusStreamEvent,
   VcsStatusSubscriptionInput,
+  WorktreeSetupStageStatus,
 } from "@houston-app/contracts";
 import { DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL } from "@houston-app/contracts";
 import { resolveServerBackgroundActivitySettings } from "@houston-app/shared/backgroundActivitySettings";
@@ -34,6 +37,8 @@ import * as ServerSettings from "../serverSettings.ts";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
+/** The most a launch waits on the fetch and its checks; a merge already started runs past it. */
+const AUTO_PULL_LAUNCH_BOUND = Duration.seconds(10);
 // Eight fetch loops at the 30s interval keep a project's repositories refreshed without opening a
 // remote read more often than once per four seconds on average.
 const VCS_STATUS_MAX_REMOTE_POLLERS = 8;
@@ -272,6 +277,41 @@ export const layerAutoPullPolicy = Layer.effect(
   }),
 );
 
+interface AutoPullRemoteState {
+  readonly hasUpstream: boolean;
+  readonly aheadCount: number;
+  readonly behindCount: number;
+}
+
+interface AutoPullLocalState {
+  readonly isRepo: boolean;
+  readonly isDefaultRef: boolean;
+  readonly hasWorkingTreeChanges: boolean;
+}
+
+/**
+ * The one eligibility order for an automatic pull. Null means the checkout is behind and may be
+ * fast-forwarded; every other value is the outcome to record without pulling.
+ */
+export function autoPullEligibility(
+  remote: AutoPullRemoteState | null,
+  local: AutoPullLocalState,
+  enabled: boolean,
+): LaunchAutoPullOutcome | null {
+  if (!enabled) return "skipped:disabled";
+  if (!local.isRepo) return "skipped:not-a-repository";
+  if (!local.isDefaultRef) return "skipped:not-on-default-branch";
+  if (remote === null || !remote.hasUpstream) return "skipped:no-upstream";
+  if (local.hasWorkingTreeChanges) return "skipped:working-tree-changes";
+  if (remote.aheadCount > 0) return "skipped:local-commits-ahead";
+  if (remote.behindCount <= 0) return "up-to-date";
+  return null;
+}
+
+function autoPullStageStatus(outcome: LaunchAutoPullOutcome): WorktreeSetupStageStatus {
+  return outcome === "pulled" || outcome === "up-to-date" ? "done" : "warning";
+}
+
 function remoteRefreshFailureDelay(
   consecutiveFailures: number,
   configuredInterval: Duration.Duration,
@@ -315,6 +355,19 @@ export class VcsStatusBroadcaster extends Context.Service<
     readonly streamStatus: (
       input: VcsStatusSubscriptionInput,
     ) => Stream.Stream<VcsStatusStreamEvent, GitManagerServiceError>;
+    /** Whether automatic pull is enabled for the project at this workspace root. */
+    readonly isAutoPullEnabled: (cwd: string) => Effect.Effect<boolean>;
+    /**
+     * The bounded pre-turn pull for a project-root launch. Writes the pull stage through the
+     * callback and resolves to the outcome; it never fails, and a merge already started finishes.
+     */
+    readonly autoPullForLaunch: (
+      cwd: string,
+      onPullStage?: (
+        status: WorktreeSetupStageStatus,
+        detail: LaunchAutoPullOutcome,
+      ) => Effect.Effect<void>,
+    ) => Effect.Effect<LaunchAutoPullOutcome>;
   }
 >()("@houston-app/cli/vcs/VcsStatusBroadcaster") {}
 
@@ -566,13 +619,8 @@ export const make = Effect.gen(function* () {
 
       yield* workflow.invalidateLocalStatus(cwd);
       const local = yield* workflow.localStatus({ cwd });
-      if (
-        !local.isRepo ||
-        !local.isDefaultRef ||
-        local.hasWorkingTreeChanges ||
-        local.refName !== remoteRead?.branch
-      )
-        return null;
+      if (local.refName !== remoteRead?.branch) return null;
+      if (autoPullEligibility(remote, local, true) !== null) return null;
 
       pullAttempted = true;
       yield* workflow.pullCurrentBranch(cwd);
@@ -597,6 +645,128 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
+  });
+
+  const isAutoPullEnabled: VcsStatusBroadcaster["Service"]["isAutoPullEnabled"] = (cwd) =>
+    autoPullPolicy.isEnabled(cwd);
+
+  const autoPullForLaunch: VcsStatusBroadcaster["Service"]["autoPullForLaunch"] = Effect.fn(
+    "VcsStatusBroadcaster.autoPullForLaunch",
+  )(function* (cwd, onPullStage) {
+    const writeStage = (outcome: LaunchAutoPullOutcome) =>
+      onPullStage === undefined ? Effect.void : onPullStage(autoPullStageStatus(outcome), outcome);
+    const logOutcome = (
+      outcome: LaunchAutoPullOutcome,
+      fields: {
+        readonly reason?: string | null;
+        readonly beforeSha?: string;
+        readonly afterSha?: string;
+      } = {},
+    ) =>
+      Effect.logInfo("Automatic pull before the first turn", {
+        outcome,
+        ...(fields.reason === undefined || fields.reason === null ? {} : { reason: fields.reason }),
+        ...(fields.beforeSha === undefined ? {} : { beforeSha: fields.beforeSha }),
+        ...(fields.afterSha === undefined ? {} : { afterSha: fields.afterSha }),
+        cwdLength: cwd.length,
+      });
+    const shortHead = workflow.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+      Effect.map((commit) => commit.commitSha.slice(0, 7)),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const mergeOutcome = yield* Ref.make<LaunchAutoPullOutcome | null>(null);
+    const failureReason = yield* Ref.make<string | null>(null);
+    // The policy reads the raw workspace root; the lock is keyed like every other remote write.
+    const lockCwd = yield* withFileSystem(normalizeCwd(cwd));
+
+    const attempt = withRemoteWriteLock(
+      lockCwd,
+      Effect.gen(function* () {
+        const enabled = yield* autoPullPolicy.isEnabled(cwd);
+        if (!enabled) return "skipped:disabled" as const;
+        yield* workflow.invalidateLocalStatus(cwd);
+        const local = yield* workflow.localStatus({ cwd });
+        if (!local.isRepo) return "skipped:not-a-repository" as const;
+        if (!local.isDefaultRef) return "skipped:not-on-default-branch" as const;
+        const upstream = yield* workflow.currentUpstream(cwd);
+        if (upstream === null) return "skipped:no-upstream" as const;
+        yield* workflow.fetchRemote({ cwd, remoteName: upstream.remoteName });
+        const remote = yield* workflow.statusDetailsRemote(cwd, { refreshUpstream: false });
+        // The fetch may take up to the bound; a working-tree edit made meanwhile must still
+        // block the fast-forward, so read the local state again instead of the pre-fetch copy.
+        yield* workflow.invalidateLocalStatus(cwd);
+        const localAfterFetch = yield* workflow.localStatus({ cwd });
+        const reason = autoPullEligibility(remote, localAfterFetch, true);
+        if (reason !== null) return reason;
+        return yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const beforeSha = yield* shortHead;
+            const mergeError = yield* workflow.fastForwardToUpstream(cwd).pipe(
+              Effect.as(null),
+              Effect.catchTags({
+                GitCommandError: (error) => Effect.succeed(error),
+              }),
+            );
+            if (mergeError !== null) {
+              yield* Ref.set(failureReason, mergeError.reason ?? mergeError._tag);
+              yield* Ref.set(mergeOutcome, "failed");
+              yield* writeStage("failed");
+              yield* logOutcome("failed", {
+                reason: mergeError.reason ?? mergeError._tag,
+                ...(beforeSha === undefined ? {} : { beforeSha }),
+              });
+              return "failed" as const;
+            }
+            yield* workflow.invalidateStatus(cwd).pipe(Effect.ignore);
+            yield* refreshLocalStatusCore(cwd).pipe(Effect.ignore);
+            const refreshedRemote = yield* readRemoteStatus(cwd, {
+              refreshUpstream: false,
+            }).pipe(Effect.orElseSucceed(() => null));
+            yield* updateCachedRemoteStatus(cwd, refreshedRemote, { publish: true }).pipe(
+              Effect.ignore,
+            );
+            const afterSha = yield* shortHead;
+            yield* Ref.set(mergeOutcome, "pulled");
+            yield* writeStage("pulled");
+            yield* logOutcome("pulled", {
+              ...(beforeSha === undefined ? {} : { beforeSha }),
+              ...(afterSha === undefined ? {} : { afterSha }),
+            });
+            return "pulled" as const;
+          }),
+        );
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            const tagged = error as { readonly _tag?: unknown; readonly reason?: unknown };
+            yield* Ref.set(
+              failureReason,
+              typeof tagged.reason === "string"
+                ? tagged.reason
+                : typeof tagged._tag === "string"
+                  ? tagged._tag
+                  : "unknown",
+            );
+            return "failed" as const;
+          }),
+        ),
+      ),
+    );
+
+    const bounded = yield* attempt.pipe(Effect.timeoutOption(AUTO_PULL_LAUNCH_BOUND));
+    if (Option.isSome(bounded)) {
+      const outcome = bounded.value;
+      if ((yield* Ref.get(mergeOutcome)) === null) {
+        yield* writeStage(outcome);
+        yield* logOutcome(outcome, { reason: yield* Ref.get(failureReason) });
+      }
+      return outcome;
+    }
+    const merged = yield* Ref.get(mergeOutcome);
+    if (merged !== null) return merged;
+    yield* writeStage("timed-out");
+    yield* logOutcome("timed-out");
+    return "timed-out";
   });
 
   const refreshRemoteStatus = Effect.fn("VcsStatusBroadcaster.refreshRemoteStatus")(function* (
@@ -907,6 +1077,8 @@ export const make = Effect.gen(function* () {
     refreshStatus,
     refreshPullRequestStatus,
     streamStatus,
+    isAutoPullEnabled,
+    autoPullForLaunch,
   });
 });
 
