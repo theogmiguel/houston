@@ -991,6 +991,9 @@ export const make = Effect.gen(function* () {
         remoteName,
         remoteBranch: pullRequest.headBranch,
       });
+      // The checkout writes a remote and the branch's upstream: no read after it may reuse the
+      // config listing taken before the write.
+      yield* forgetRetainedConfigSnapshot(cwd);
     },
   );
 
@@ -1106,6 +1109,9 @@ export const make = Effect.gen(function* () {
         remoteName,
         remoteBranch: pullRequest.headBranch,
       });
+      // The checkout writes a remote and the branch's upstream: no read after it may reuse the
+      // config listing taken before the write.
+      yield* forgetRetainedConfigSnapshot(cwd);
     },
   );
 

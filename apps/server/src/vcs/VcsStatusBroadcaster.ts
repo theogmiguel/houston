@@ -534,7 +534,9 @@ export const make = Effect.gen(function* () {
     const cached = yield* getCachedStatus(cwd);
     if (branch !== null && cached?.local != null && cached.local.value.refName !== branch) {
       // The checkout moved outside a turn: publish the new branch's remote part in this tick,
-      // not one poll later, once the local read agrees with what the remote read saw.
+      // not one poll later, once the local read agrees with what the remote read saw. A remote
+      // read that already saw the previous branch keeps that branch's own part until the next
+      // local refresh; the pair is never mixed, so the display is at most one refresh late.
       const local = yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
       if (local.refName !== branch) return null;
     }
