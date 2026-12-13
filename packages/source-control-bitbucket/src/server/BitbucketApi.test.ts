@@ -10,6 +10,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
@@ -1028,6 +1029,141 @@ it.effect("cuts a response short rather than reading an unbounded diff into memo
     ),
   ),
 );
+
+it.effect("holds anonymous background reads after a 429 without a shared pause", () => {
+  const { execute, layer } = makeLayer({
+    response: () =>
+      execute.mock.calls.length === 1
+        ? new Response("Rate limit exceeded", { status: 429, headers: { "retry-after": "60" } })
+        : new Response("ok", { status: 200 }),
+    env: { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const read = bitbucket.request({
+      method: "GET",
+      url: "/repositories/acme/web/pullrequests/1",
+    });
+
+    const first = yield* Effect.flip(read);
+    assert.deepInclude(first, {
+      _tag: "BitbucketResponseError",
+      status: 429,
+      anonymous: true,
+      retryAt: 60_000,
+    });
+    assert.strictEqual(execute.mock.calls.length, 1);
+
+    // Held in memory: the same anonymous 429 comes back with no request and no shared pause
+    // reclassifying it, until Bitbucket's retry-after passes.
+    const held = yield* Effect.flip(read);
+    assert.deepInclude(held, {
+      _tag: "BitbucketResponseError",
+      status: 429,
+      anonymous: true,
+      retryAt: 60_000,
+    });
+    assert.strictEqual(execute.mock.calls.length, 1);
+
+    yield* TestClock.adjust("60 seconds");
+    assert.strictEqual((yield* read).body, "ok");
+    assert.strictEqual(execute.mock.calls.length, 2);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("doubles the anonymous fallback cooldown when Bitbucket names no retry time", () => {
+  let answered = 0;
+  const { execute, layer } = makeLayer({
+    response: () => {
+      answered += 1;
+      return answered <= 2
+        ? new Response("Rate limit exceeded", { status: 429 })
+        : new Response("ok", { status: 200 });
+    },
+    env: { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const read = bitbucket.request({
+      method: "GET",
+      url: "/repositories/acme/web/pullrequests/1",
+    });
+
+    // No retry-after: the fallback cooldown is 30 s, then doubles to 60 s. The first error
+    // carries no retry time; the hold answers the next read with the cooldown's retry time.
+    const first = yield* Effect.flip(read);
+    assert.deepInclude(first, { status: 429, anonymous: true });
+    const held = yield* Effect.flip(read);
+    assert.deepInclude(held, { status: 429, anonymous: true, retryAt: 30_000 });
+    assert.strictEqual(execute.mock.calls.length, 1);
+
+    yield* TestClock.adjust("30 seconds");
+    const second = yield* Effect.flip(read);
+    assert.deepInclude(second, { status: 429, anonymous: true });
+    const heldAgain = yield* Effect.flip(read);
+    assert.deepInclude(heldAgain, { status: 429, anonymous: true, retryAt: 90_000 });
+    assert.strictEqual(execute.mock.calls.length, 2);
+
+    yield* TestClock.adjust("60 seconds");
+    assert.strictEqual((yield* read).body, "ok");
+    assert.strictEqual(execute.mock.calls.length, 3);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("does not warn again for an anonymous rate limit", () => {
+  const messages: Array<unknown> = [];
+  const logger = Logger.make(({ message }) => messages.push(message));
+  const { layer } = makeLayer({
+    response: () => new Response("Rate limit exceeded", { status: 429 }),
+    env: { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const failed = yield* Effect.flip(
+      afterBatchWindow(
+        bitbucket.listPullRequests({ cwd: "/repo", headSelector: "feature/a", state: "all" }),
+      ),
+    );
+    assert.deepInclude(failed, { status: 429, anonymous: true });
+    // The reader is told to add credentials; a per-lookup warning would only repeat it.
+    assert.deepStrictEqual(
+      messages
+        .map((message) => String(message))
+        .filter((text) => text.includes("rate limit reached")),
+      [],
+    );
+  }).pipe(Effect.provide(Layer.merge(layer, Logger.layer([logger], { mergeWithExisting: false }))));
+});
+
+it.effect("marks a failed body read of an anonymous 429 as anonymous", () => {
+  const { layer } = makeLayer({
+    response: () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("body read failed"));
+          },
+        }),
+        { status: 429 },
+      ),
+    env: { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" },
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const failed = yield* Effect.flip(
+      bitbucket.request({ method: "GET", url: "/repositories/acme/web/pullrequests/1" }),
+    );
+    assert.deepInclude(failed, {
+      _tag: "BitbucketResponseBodyReadError",
+      status: 429,
+      anonymous: true,
+    });
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("pauses background reads after a 429 until Bitbucket's retry-after passes", () => {
   let answered = 0;
