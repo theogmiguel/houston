@@ -157,6 +157,18 @@ export function agentMemoryLimitBytes(limit: AgentMemoryLimit): number | undefin
   return (limit === "auto" ? AGENT_MEMORY_LIMIT_AUTO_GIB : limit) * GIB;
 }
 
+/** Stops the largest agent scope under sustained machine memory pressure: `auto` runs it. */
+export const AgentMemoryPressureStop = Schema.Union([
+  Schema.Literal("auto"),
+  Schema.Literal("off"),
+]);
+export type AgentMemoryPressureStop = typeof AgentMemoryPressureStop.Type;
+/**
+ * Off until the testbed measurement gate passes (no stops in ordinary use, stops under
+ * synthetic overcommit): a kill can lose work and 10% `some` is within reach of ordinary peaks.
+ */
+export const DEFAULT_AGENT_MEMORY_PRESSURE_STOP: AgentMemoryPressureStop = "off";
+
 /** "8 GiB", "26.5 GiB": whole tenths at most, so a limit reads as the number that was set. */
 export function formatMemoryGiB(bytes: number): string {
   const gib = Math.round((bytes / GIB) * 10) / 10;
@@ -1567,6 +1579,9 @@ export const ServerSettings = Schema.Struct({
   agentMemoryLimit: AgentMemoryLimit.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_MEMORY_LIMIT)),
   ),
+  agentMemoryPressureStop: AgentMemoryPressureStop.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_MEMORY_PRESSURE_STOP)),
+  ),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
@@ -2056,6 +2071,7 @@ export const ServerSettingsPatch = Schema.Struct({
   holdNewSubagentsUnderLoad: Schema.optionalKey(Schema.Boolean),
   concurrentRuns: Schema.optionalKey(ConcurrentRuns),
   agentMemoryLimit: Schema.optionalKey(AgentMemoryLimit),
+  agentMemoryPressureStop: Schema.optionalKey(AgentMemoryPressureStop),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),

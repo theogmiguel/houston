@@ -24,8 +24,11 @@ import {
 } from "@houston-app/contracts/settings";
 import {
   AGENT_MEMORY_LIMIT_AUTO_GIB,
+  DEFAULT_AGENT_MEMORY_PRESSURE_STOP,
   type AgentMemoryLimit,
   type AgentMemoryLimitStatus,
+  type AgentMemoryPressureStop,
+  type AgentMemoryPressureStopStatus,
   MAX_AGENT_MEMORY_LIMIT_GIB,
   MIN_AGENT_MEMORY_LIMIT_GIB,
 } from "@houston-app/contracts";
@@ -300,6 +303,7 @@ export function settingsRestoreDefaultsPatch() {
     holdNewSubagentsUnderLoad: DEFAULT_UNIFIED_SETTINGS.holdNewSubagentsUnderLoad,
     concurrentRuns: DEFAULT_UNIFIED_SETTINGS.concurrentRuns,
     agentMemoryLimit: DEFAULT_UNIFIED_SETTINGS.agentMemoryLimit,
+    agentMemoryPressureStop: DEFAULT_UNIFIED_SETTINGS.agentMemoryPressureStop,
     snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
     responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
     enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
@@ -1535,6 +1539,68 @@ export function AgentMemoryLimitRow() {
   );
 }
 
+/** The row's second line for a pressure stop that cannot run here, or undefined when available. */
+export function agentMemoryPressureStatusText(
+  status: AgentMemoryPressureStopStatus | undefined,
+): string | undefined {
+  if (status === undefined || status.state === "available") return undefined;
+  switch (status.reason) {
+    case "windows":
+      return "Not available on Windows";
+    case "no-pressure-files":
+      return "Not available: this system does not report memory pressure";
+    default:
+      return "Not available on this system";
+  }
+}
+
+export function agentMemoryPressureStopLabel(value: AgentMemoryPressureStop): string {
+  return value === "off" ? "Off" : "On";
+}
+
+export function AgentMemoryPressureRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { environment } = useSettingsScope();
+  const pressureStatus = environment?.serverConfig?.agentMemoryStatus?.pressureStop;
+  const statusText = agentMemoryPressureStatusText(pressureStatus);
+  const value = settings.agentMemoryPressureStop;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("agent-memory-pressure-stop")}
+      settingKeys={["agentMemoryPressureStop"]}
+      description={`Stops the largest agent when memory pressure stays above 10% for 60 s.${
+        DEFAULT_AGENT_MEMORY_PRESSURE_STOP === "off"
+          ? " Ships off until a measurement shows it stops only under synthetic overcommit."
+          : ""
+      }${statusText === undefined ? "" : ` ${statusText}.`}`}
+      control={
+        <Select
+          value={value}
+          onValueChange={(next) => {
+            if (next === "auto" || next === "off") {
+              updateSettings({ agentMemoryPressureStop: next });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-32" aria-label="Stop agents under memory pressure">
+            <SelectValue>{agentMemoryPressureStopLabel(value)}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value="auto">
+              On
+            </SelectItem>
+            <SelectItem hideIndicator value="off">
+              Off
+            </SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 export function ThreadsSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -1775,6 +1841,7 @@ export function ThreadsSettingsPanel() {
           }
         />
         <AgentMemoryLimitRow />
+        <AgentMemoryPressureRow />
         <SettingsRow
           serverScoped
           {...searchableSetting("release-idle-agent-sessions")}
