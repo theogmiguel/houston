@@ -257,8 +257,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             <Button
               render={<span role="button" tabIndex={0} />}
               size="xs"
-              variant="ghost"
-              className="text-muted-foreground"
+              variant="ghost-muted"
               disabled={isResponding}
               data-pending-user-input-park
               onClick={(event) => {

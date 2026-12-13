@@ -7,6 +7,7 @@ import { threadContextRecord } from "@houston-app/shared/composerContextReferenc
 import {
   carryDisplacedCustomAnswerIntoPrompt,
   derivePendingUserInputProgress,
+  parkedUserInputIsResponding,
   projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
 } from "./pendingUserInput";
@@ -114,6 +115,43 @@ describe("pending user input question progress", () => {
       isComplete: false,
       canAdvance: true,
     });
+  });
+});
+
+describe("parkedUserInputIsResponding", () => {
+  const requestId = "question-park";
+
+  it("locks a live question while its park is in flight", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailed: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("releases the question once the parked capability arrives", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "message",
+        parkingRequestIds: [requestId],
+        deliveryFailed: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("releases the question for a retry after a delivery failure", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailed: true,
+      }),
+    ).toBe(false);
   });
 });
 

@@ -35,6 +35,7 @@ import {
 import {
   carryDisplacedCustomAnswerIntoPrompt,
   derivePendingUserInputProgress,
+  parkedUserInputIsResponding,
   projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
 } from "../../pendingUserInput";
@@ -43,6 +44,7 @@ import {
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import {
+  canParkPendingUserInput,
   derivePendingApprovals,
   derivePendingUserInputs,
   type PendingUserInput,
@@ -153,6 +155,11 @@ export function usePendingThreadRequests(input: {
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
     RuntimeRequestId[]
   >([]);
+  // A park runs as an effect after its command returns, so its request stays locked
+  // while the question is live; a recorded delivery failure releases it for a retry.
+  const [parkingUserInputRequestIds, setParkingUserInputRequestIds] = useState<RuntimeRequestId[]>(
+    [],
+  );
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
   const pendingRequests =
@@ -258,9 +265,24 @@ export function usePendingThreadRequests(input: {
   const activePendingResolvedAnswers = activePendingUserInput
     ? buildPendingUserInputAnswers(activePendingUserInput.questions, activePendingDraftAnswers)
     : null;
+  const userInputDeliveryFailed = (requestId: RuntimeRequestId): boolean => {
+    const items = serverProjection?.turnItems ?? [];
+    const nodeId = items.findLast(
+      (item) => item.type === "user_input_request" && item.requestId === requestId,
+    )?.nodeId;
+    return (
+      nodeId !== undefined && items.some((item) => item.type === "error" && item.nodeId === nodeId)
+    );
+  };
   const activePendingIsResponding = activePendingUserInput
     ? activePendingUserInput.responseCapability === "not_resumable" ||
-      respondingUserInputRequestIds.includes(activePendingUserInput.requestId)
+      respondingUserInputRequestIds.includes(activePendingUserInput.requestId) ||
+      parkedUserInputIsResponding({
+        requestId: activePendingUserInput.requestId,
+        responseCapability: activePendingUserInput.responseCapability,
+        parkingRequestIds: parkingUserInputRequestIds,
+        deliveryFailed: userInputDeliveryFailed(activePendingUserInput.requestId),
+      })
     : false;
   const activePendingApproval = pendingApprovals[0] ?? null;
 
@@ -390,9 +412,14 @@ export function usePendingThreadRequests(input: {
 
   const onParkUserInput = async (requestId: RuntimeRequestId) => {
     if (!activeThreadId) return;
-    setRespondingUserInputRequestIds((existing) =>
-      existing.includes(requestId) ? existing : [...existing, requestId],
-    );
+    setParkingUserInputRequestIds((existing) => [
+      ...existing.filter((id) =>
+        pendingUserInputs.some(
+          (input) => input.requestId === id && input.responseCapability === "live",
+        ),
+      ),
+      requestId,
+    ]);
     const result = await parkThreadUserInput({
       environmentId,
       input: { threadId: activeThreadId, requestId },
@@ -403,8 +430,8 @@ export function usePendingThreadRequests(input: {
         activeThreadId,
         error instanceof Error ? error.message : "Failed to park the question.",
       );
+      setParkingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
     }
-    setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
     return result;
   };
   const onParkUserInputStable = useStableCallback(onParkUserInput);
@@ -413,11 +440,11 @@ export function usePendingThreadRequests(input: {
   // and this live request's provider can end the question without an answer.
   const questionParkingSupported =
     useServerConfigs().get(environmentId)?.environment.capabilities.questionParking === true;
-  const canParkActivePendingUserInput =
-    questionParkingSupported &&
-    activePendingUserInput?.supportsPark === true &&
-    activePendingUserInput.responseCapability === "live" &&
-    !(serverProjection !== null && isDelegatedAppThread(serverProjection.thread));
+  const canParkActivePendingUserInput = canParkPendingUserInput({
+    questionParkingSupported,
+    pending: activePendingUserInput,
+    delegated: serverProjection !== null && isDelegatedAppThread(serverProjection.thread),
+  });
 
   const setActivePendingUserInputQuestionIndex = (nextQuestionIndex: number) => {
     if (!activePendingUserInput) {
