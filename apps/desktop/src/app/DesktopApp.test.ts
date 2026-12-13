@@ -7,6 +7,7 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   acquireDesktopSingleInstanceLock,
   isUpdateRelaunchLaunch,
+  openFirstWindowWhileFrontendStarts,
   runPrimaryLaunch,
 } from "./DesktopApp.ts";
 
@@ -44,6 +45,27 @@ describe("primary launch sequence", () => {
         "wsl",
       ]);
     }),
+  );
+});
+
+describe("saved custom frontend at launch", () => {
+  it.effect("opens the first window without waiting for a saved server that never answers", () =>
+    Effect.gen(function* () {
+      const order: string[] = [];
+      const record = (name: string) => Effect.sync(() => void order.push(name));
+      const probe = yield* Deferred.make<void>();
+
+      // The probe is still pending when the window opens: ordering, not wall-clock time.
+      const launch = yield* openFirstWindowWhileFrontendStarts(
+        record("probe-started").pipe(Effect.andThen(Deferred.await(probe))),
+        record("window"),
+      ).pipe(Effect.forkChild);
+      for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+      assert.deepStrictEqual(order, ["probe-started", "window"]);
+      assert.isTrue(launch.pollUnsafe() !== undefined, "the launch step itself has finished");
+
+      yield* Deferred.succeed(probe, undefined);
+    }).pipe(Effect.scoped),
   );
 });
 

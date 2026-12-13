@@ -32,6 +32,10 @@ dictation. The security-sensitive surfaces include:
 - **Remote access** — the opt-in listener for paired devices: pairing codes, per-device
   sessions, the Host and Origin checks, and the optional Tailscale HTTPS address. A way to
   obtain a paired device's access without pairing is in scope.
+- **Custom frontends** — a frontend explicitly selected in the native desktop menu is trusted
+  app code, including its future edits, until the user clears or replaces it. Loading a
+  frontend without that choice, or accepting a different server identity at a saved address
+  without approval, is in scope.
 - **Writes into another CLI's own config** — the managed-marker blocks Houston installs
   into an agent CLI's hooks or MCP configuration.
 

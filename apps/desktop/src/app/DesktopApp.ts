@@ -33,6 +33,7 @@ import * as DesktopPreReadyPlatform from "./DesktopPreReadyPlatform.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import * as DesktopCustomFrontend from "../houston/customFrontend/DesktopCustomFrontend.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopStartupRecovery from "./DesktopStartupRecovery.ts";
 import * as DesktopState from "./DesktopState.ts";
@@ -226,6 +227,16 @@ export interface PrimaryLaunchSteps<R = never> {
  * "starting" is published before the window exists, so its first read never says
  * that no server is running.
  */
+/**
+ * Starts the saved custom frontend in the background and opens the first window at once. The
+ * window loads the bundle; `start` reloads it once the saved frontend answers, so a server that
+ * never does costs the switch a probe timeout instead of delaying the window and the backend.
+ */
+export const openFirstWindowWhileFrontendStarts = <E, R, E2, R2>(
+  startFrontend: Effect.Effect<void, E, R>,
+  openWindow: Effect.Effect<void, E2, R2>,
+) => Effect.forkScoped(startFrontend, { startImmediately: true }).pipe(Effect.andThen(openWindow));
+
 export const runPrimaryLaunch = Effect.fn("desktop.app.runPrimaryLaunch")(function* <R>(
   steps: PrimaryLaunchSteps<R>,
 ): Effect.fn.Return<void, never, R> {
@@ -260,8 +271,11 @@ const bootstrap = Effect.gen(function* () {
 
   const settings = yield* desktopSettings.get;
   const electronProtocol = yield* ElectronProtocol.ElectronProtocol;
+  const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
   yield* electronProtocol.registerDesktopProtocol({
     scheme: ElectronProtocol.getDesktopScheme(environment.isDevelopment),
+    custom: frontend.current,
+    unavailablePage: frontend.unavailablePage,
     ...(environment.isDevelopment
       ? { targetOrigin: Option.getOrThrow(environment.devServerUrl) }
       : { assetDirectory: environment.clientAssetsDir }),
@@ -278,7 +292,10 @@ const bootstrap = Effect.gen(function* () {
   if (!settings.localEnvironmentEnabled) {
     yield* logBootstrapInfo("bootstrap skipping local environment (disabled in settings)");
     if (!(yield* Ref.get(state.quitting))) {
-      yield* desktopWindow.createMainIfBackendReady;
+      yield* openFirstWindowWhileFrontendStarts(
+        frontend.start,
+        desktopWindow.createMainIfBackendReady,
+      );
     }
     return;
   }
@@ -338,7 +355,10 @@ const bootstrap = Effect.gen(function* () {
         baseDir: environment.baseDir,
         logPath: DesktopBackendPool.primaryServerLogFilePath(environment),
       }),
-      createMainWindow: desktopWindow.createMainEarly.pipe(
+      createMainWindow: openFirstWindowWhileFrontendStarts(
+        frontend.start,
+        desktopWindow.createMainEarly,
+      ).pipe(
         Effect.catch((error) =>
           logStartupError("failed to open the main window before the server", { error }),
         ),

@@ -36,6 +36,13 @@ focuses the running instance instead of loading the rebuilt renderer.
   that channel's v1 hook entries from the agent CLI configs. The `houston` MCP entries v1 shared
   across channels leave only while no other channel's v1 daemon runs.
 
+## Custom frontend plugin
+
+`desktopFrontendPlugin` in `apps/web/vite/desktopFrontend.ts` lets the desktop app load a
+checkout's dev server as its frontend (see `docs/user/custom-frontends.md`). It signs every
+response with a per-checkout key kept in `~/.houston-dev/frontend-keys`, outside the served tree
+and outside `~/.houston`, and prints the key's fingerprint when the desktop connects.
+
 ## Disk usage
 
 Never run two Cargo workloads concurrently, shielded or not: `scripts/oom-shield.sh` bounds one

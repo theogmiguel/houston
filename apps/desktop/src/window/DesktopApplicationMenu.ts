@@ -9,7 +9,12 @@ import type * as Electron from "electron";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
+import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopCustomFrontend from "../houston/customFrontend/DesktopCustomFrontend.ts";
+import { pickCustomFrontend } from "../houston/customFrontend/DesktopFrontendPicker.ts";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import { resolveDesktopLocale, translateDesktop } from "../i18n/translate.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
@@ -38,6 +43,9 @@ type DesktopApplicationMenuRuntimeServices =
   | DesktopClientSettings.DesktopClientSettings
   | DesktopUpdates.DesktopUpdates
   | DesktopWindow.DesktopWindow
+  | DesktopEnvironment.DesktopEnvironment
+  | ElectronShell.ElectronShell
+  | ElectronWindow.ElectronWindow
   | ElectronDialog.ElectronDialog;
 
 const { logInfo: logUpdaterInfo } = makeComponentLogger("desktop-updater");
@@ -120,6 +128,8 @@ export const make = Effect.gen(function* () {
   const electronMenu = yield* ElectronMenu.ElectronMenu;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const clientSettings = yield* DesktopClientSettings.DesktopClientSettings;
+  const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+  const settings = yield* DesktopAppSettings.DesktopAppSettings;
   const context = yield* Effect.context<DesktopApplicationMenuRuntimeServices>();
   const runPromise = Effect.runPromiseWith(context);
 
@@ -144,6 +154,14 @@ export const make = Effect.gen(function* () {
     const locale = resolveDesktopLocale(Option.getOrNull(storedSettings)?.language);
     const t = (source: string, params?: Readonly<Record<string, string | number>>) =>
       translateDesktop(locale, source, params);
+    const savedFrontend = (yield* settings.get).customFrontend;
+    const frontendActive = frontend.current() !== undefined;
+    const frontendSource =
+      savedFrontend && ("server" in savedFrontend ? savedFrontend.server : savedFrontend.directory);
+    const chooseFrontend = pickCustomFrontend(
+      settings.get.pipe(Effect.map((current) => current.customFrontend)),
+      frontend.choose,
+    );
     const checkForUpdatesClick = () => {
       runMenuEffect("check-for-updates", handleCheckForUpdatesMenuClick);
     };
@@ -257,6 +275,24 @@ export const make = Effect.gen(function* () {
             accelerator: environment.platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
             click: mainContentsClick("toggleDevTools"),
           },
+          {
+            label: t("Use Custom Frontend…"),
+            click: () => runMenuEffect("use-custom-frontend", chooseFrontend),
+          },
+          ...(frontendSource
+            ? [
+                { label: frontendSource.replaceAll("&", "&&"), enabled: false },
+                ...(!frontendActive
+                  ? [{ label: t("Saved frontend unavailable"), enabled: false }]
+                  : []),
+                {
+                  label: environment.isDevelopment
+                    ? t("Restore Default Frontend")
+                    : t("Restore Bundled Frontend"),
+                  click: () => runMenuEffect("restore-frontend", frontend.restore),
+                },
+              ]
+            : []),
           { type: "separator" },
           { label: t("Actual Size"), accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
           { label: t("Zoom In"), accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
@@ -324,6 +360,11 @@ export const make = Effect.gen(function* () {
 
     yield* electronMenu.setApplicationMenu(template);
   }).pipe(Effect.withSpan("desktop.menu.configure"));
+
+  // The View submenu shows the saved source and its state, so it rebuilds when they change.
+  yield* frontend.onChange(() => {
+    void runPromise(configure);
+  });
 
   return DesktopApplicationMenu.of({
     configure,
