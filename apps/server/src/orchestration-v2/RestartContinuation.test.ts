@@ -278,6 +278,7 @@ it.effect("names an idle release in the continuation summary", () =>
     ]);
     assert.lengthOf(commands, 1);
     const idle = commands[0]!;
+    assert.equal(idle.type, "message.dispatch");
     if (idle.type === "message.dispatch") {
       assert.equal(
         idle.notification?.summary,
@@ -294,6 +295,7 @@ it.effect("names an idle release in the continuation summary", () =>
     ]);
     assert.lengthOf(commands, 2);
     const mixed = commands[1]!;
+    assert.equal(mixed.type, "message.dispatch");
     if (mixed.type === "message.dispatch") {
       assert.include(mixed.notification?.summary ?? "", "exited");
       assert.include(mixed.notification?.summary ?? "", "released the idle session");

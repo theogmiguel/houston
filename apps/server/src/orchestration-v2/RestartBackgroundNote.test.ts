@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  cancelledWorkCauses,
   isAwaitedWork,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
@@ -172,6 +173,18 @@ it("names each cause in the cancelled-work note", () => {
   const restartAndIdleNote = restartCancelledBackgroundWorkNote(restartAndIdle);
   assert.include(restartAndIdleNote, "the Houston server restarted");
   assert.include(restartAndIdleNote, "Houston released your idle agent session");
+});
+
+it("lists the causes present in one fixed order for the note and the summary", () => {
+  assert.deepEqual(
+    cancelledWorkCauses([
+      { kind: "shell", label: "idle", cause: "idle_release" },
+      { kind: "shell", label: "legacy" },
+      { kind: "shell", label: "exit", cause: "provider_exit" },
+    ]),
+    ["server_restart", "provider_exit", "idle_release"],
+  );
+  assert.deepEqual(cancelledWorkCauses([]), []);
 });
 
 it("does not repeat the note when a steer restarts the run on a new attempt", () => {

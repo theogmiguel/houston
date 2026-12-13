@@ -21,11 +21,13 @@ import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  cancelledWorkCauses,
   continuationFailedBeforePrompt,
   isAwaitedWork,
   isRestartContinuationSource,
   cancelledBeforeStart,
   isRestartNoteSource,
+  joinCancelledWorkCauses,
   neverStarted,
   restartCancelledBackgroundWorkNote,
   restartContinuationNote,
@@ -116,18 +118,15 @@ function cancelledWorkSummary(
   work: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>,
   settled: boolean,
 ): string {
-  const causes = new Set(work.map((entry) => entry.cause ?? "server_restart"));
-  const subjects = [
-    ...(causes.has("server_restart") ? ["Houston restarted"] : []),
-    ...(causes.has("provider_exit") ? ["the agent process exited"] : []),
-    ...(causes.has("idle_release") ? ["Houston released the idle session"] : []),
-  ];
-  const joined =
-    subjects.length === 0
-      ? "Houston restarted"
-      : subjects.length === 1
-        ? subjects[0]!
-        : `${subjects.slice(0, -1).join(", ")} or ${subjects.at(-1)}`;
+  const subjects = {
+    server_restart: "Houston restarted",
+    provider_exit: "the agent process exited",
+    idle_release: "Houston released the idle session",
+  } as const;
+  const joined = joinCancelledWorkCauses(
+    cancelledWorkCauses(work).map((cause) => subjects[cause]),
+    "Houston restarted",
+  );
   const subject = `${joined.charAt(0).toUpperCase()}${joined.slice(1)}`;
   return settled ? `${subject} and stopped background work` : `${subject} and resumed this turn`;
 }

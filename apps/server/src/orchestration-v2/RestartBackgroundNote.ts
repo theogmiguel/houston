@@ -127,23 +127,33 @@ export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTa
 
 const MAX_NOTE_ENTRIES = 10;
 
-/** True when every entry was lost to a provider process exit rather than a server restart. */
-export function lostToProviderExit(work: ReadonlyArray<Work>): boolean {
-  return work.length > 0 && work.every((entry) => entry.cause === "provider_exit");
+type CancelledWorkCause = "server_restart" | "provider_exit" | "idle_release";
+
+/** The causes present in the work, in one fixed order shared by the note and the summary. */
+export function cancelledWorkCauses(work: ReadonlyArray<Work>): ReadonlyArray<CancelledWorkCause> {
+  const causes = new Set(work.map((entry) => entry.cause ?? "server_restart"));
+  return (["server_restart", "provider_exit", "idle_release"] as const).filter((cause) =>
+    causes.has(cause),
+  );
+}
+
+/** Joins the cause phrases as "a", "a or b", "a, b or c"; the fallback covers no cause. */
+export function joinCancelledWorkCauses(phrases: ReadonlyArray<string>, fallback: string): string {
+  if (phrases.length <= 1) return phrases[0] ?? fallback;
+  return `${phrases.slice(0, -1).join(", ")} or ${phrases.at(-1)}`;
 }
 
 /** The note's reason phrase, naming every cause present in the work. */
-export function restartCancelledBackgroundWorkReason(work: ReadonlyArray<Work>): string {
-  if (lostToProviderExit(work)) return "your agent process exited";
-  const causes = new Set(work.map((entry) => entry.cause ?? "server_restart"));
-  const reasons = [
-    ...(causes.has("server_restart") ? ["the Houston server restarted"] : []),
-    ...(causes.has("provider_exit") ? ["your agent process exited"] : []),
-    ...(causes.has("idle_release") ? ["Houston released your idle agent session"] : []),
-  ];
-  return reasons.length <= 1
-    ? (reasons[0] ?? "the Houston server restarted")
-    : `${reasons.slice(0, -1).join(", ")} or ${reasons.at(-1)}`;
+function restartCancelledBackgroundWorkReason(work: ReadonlyArray<Work>): string {
+  const phrases = {
+    server_restart: "the Houston server restarted",
+    provider_exit: "your agent process exited",
+    idle_release: "Houston released your idle agent session",
+  } as const;
+  return joinCancelledWorkCauses(
+    cancelledWorkCauses(work).map((cause) => phrases[cause]),
+    "the Houston server restarted",
+  );
 }
 
 /** Bounds entries and labels to protect the context budget. */
