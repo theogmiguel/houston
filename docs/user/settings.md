@@ -174,11 +174,11 @@ per-agent bound. An agent that reaches it is stopped while other agents and the 
 keep working. The row shows the value that applies and, when the host cannot enforce it,
 why not. A change applies to the next launch. See [Usage](usage.md#agent-memory-limits).
 
-**Stop agents under memory pressure** stops the largest eligible agent when memory
-pressure stays high. **On** runs it and **Off** (the default) disables it; the row shows
-the current value and, when the system cannot report pressure, why not. It ships off
-until a measurement shows it stops only under synthetic overcommit. See
-[Usage](usage.md#agent-memory-limits).
+**Stop agents under memory pressure** stops an eligible agent when memory
+pressure stays high, preferring one that is idle. **On** runs it and **Off** (the default)
+disables it; the row shows the current value and, when the system cannot report pressure,
+why not. It ships off until a measurement shows it stops only under synthetic overcommit.
+See [Usage](usage.md#agent-memory-limits).
 
 **Add project base directory** is the folder the Add folder browser searches after the
 parents of registered projects. Empty means your home folder.
