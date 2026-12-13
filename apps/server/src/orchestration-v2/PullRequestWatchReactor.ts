@@ -51,6 +51,10 @@ const GROUP_READS = 4;
 const QUIET_REREAD_MS = 10 * 60_000;
 /** Reread despite unchanged fingerprints; they miss review-thread comment edits. */
 const FINGERPRINT_REREAD_MS = 30 * 60_000;
+/** While a host pause persists, one bypass sweep per watch group per this interval. */
+const PAUSED_BYPASS_SWEEP_MS = 15 * 60_000;
+/** Unread this long during a pause, a watch wakes its thread once until a read succeeds. */
+const PAUSED_FALLBACK_WAKE_MS = 15 * 60_000;
 
 const isProviderError = Schema.is(PullRequestProviderError);
 
@@ -78,6 +82,28 @@ const logFailure =
     Cause.hasInterruptsOnly(cause)
       ? Effect.interrupt
       : Effect.logWarning(message, { ...fields, cause });
+
+/** The host's stated retry time on a rate-limited service failure, when it gave one. */
+const rateLimitRetryAt = (cause: Cause.Cause<PullRequestService.PullRequestError>) =>
+  Option.match(Cause.findErrorOption(cause), {
+    onNone: () => undefined,
+    onSome: (error) => {
+      if (!isProviderError(error.cause)) return undefined;
+      if (error.cause.retryAt !== undefined) return error.cause.retryAt;
+      const nested = error.cause.cause;
+      return typeof nested === "object" &&
+        nested !== null &&
+        "retryAt" in nested &&
+        typeof nested.retryAt === "number"
+        ? nested.retryAt
+        : undefined;
+    },
+  });
+
+interface PauseEpisode {
+  readonly since: number;
+  readonly retryAt: number;
+}
 
 interface WatchTarget {
   readonly thread: ProjectionStore.ProjectionThreadPullRequests;
@@ -261,6 +287,28 @@ export const make = Effect.gen(function* () {
 
   const readFailures = new Map<string, number>();
   const lastReads = new Map<string, LastRead>();
+  // A pause episode per watch group: when it was first seen unread and the first retry time
+  // the host gave, which a bypass sweep may not precede even if the pause is later renewed.
+  const pauseEpisodes = new Map<string, PauseEpisode>();
+  const lastBypassAt = new Map<string, number>();
+  const fallbackWoken = new Set<string>();
+
+  const notePaused = (groupKey: string, retryAt: number | undefined, now: number) => {
+    if (!pauseEpisodes.has(groupKey)) {
+      pauseEpisodes.set(groupKey, { since: now, retryAt: retryAt ?? now });
+    }
+  };
+  const clearPauseFor = (group: WatchGroup) =>
+    Effect.sync(() => {
+      pauseEpisodes.delete(group.key);
+      for (const target of group.targets) fallbackWoken.delete(watchKey(target));
+    });
+  const bypassDue = (groupKey: string, now: number) => {
+    const episode = pauseEpisodes.get(groupKey);
+    if (episode === undefined || now < episode.retryAt) return false;
+    const last = lastBypassAt.get(groupKey);
+    return last === undefined || now - last >= PAUSED_BYPASS_SWEEP_MS;
+  };
   const threadTails = new Map<
     string,
     {
@@ -344,6 +392,7 @@ export const make = Effect.gen(function* () {
       activity: PullRequestActivity,
       now: number,
       rereadMs: number,
+      allowPaused = false,
     ) {
       // Comment cursors cannot account for missing threads. Only finish a truncated read
       // when the host confirms that every thread was listed.
@@ -382,11 +431,14 @@ export const make = Effect.gen(function* () {
           while (cursor !== null) {
             if (cursors.has(cursor)) return null;
             cursors.add(cursor);
-            const page: PullRequestThreadCommentsResult = yield* pullRequests.threadComments({
-              ...reference,
-              threadId: thread.id,
-              cursor,
-            });
+            const page: PullRequestThreadCommentsResult = yield* pullRequests.threadComments(
+              {
+                ...reference,
+                threadId: thread.id,
+                cursor,
+              },
+              allowPaused ? { allowPaused: true } : undefined,
+            );
             for (const comment of page.comments) {
               comments.set(comment.id, {
                 ...comment,
@@ -465,34 +517,75 @@ export const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.map((landed) => landed.every(Boolean)));
 
+  /**
+   * A watch unread for the fallback interval wakes its thread once, naming the host and the
+   * pause; the watch stays on and no second wake fires until a read succeeds and re-arms it.
+   */
+  const fallbackWakeIfDue = (group: WatchGroup, now: number) =>
+    Effect.suspend(() => {
+      const episode = pauseEpisodes.get(group.key);
+      if (episode === undefined || now - episode.since < PAUSED_FALLBACK_WAKE_MS) {
+        return Effect.void;
+      }
+      return eachTarget(group, (target) =>
+        fallbackWoken.has(watchKey(target))
+          ? Effect.void
+          : record(target, target.watch, {
+              text: `Houston has not been able to read pull request #${target.link.number} (${target.link.url}) from ${target.link.host} for ${minutes(now - episode.since)} minutes because the host is rate-limiting requests. The watch stays on, and Houston will wake this thread when the pull request changes or a read succeeds again. Check the pull request yourself, and end your turn until then.`,
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "failed",
+                summary: `#${target.link.number}: rate-limited, watch stays on`,
+              },
+            }).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  fallbackWoken.add(watchKey(target));
+                }),
+              ),
+              Effect.tap(() => woke(target)),
+            ),
+      ).pipe(Effect.asVoid);
+    });
+
   const referenceOf = (group: WatchGroup) => {
     const first = group.targets[0]!;
     return { projectId: first.thread.projectId, ...identityOf(first.link) };
   };
 
-  const fingerprintOf = (group: WatchGroup) =>
-    pullRequests.watchFingerprint(referenceOf(group)).pipe(
-      Effect.catchCause(
-        (cause): Effect.Effect<ProviderChangeRequestWatchFingerprint | null | "paused"> =>
+  type FingerprintRead =
+    | ProviderChangeRequestWatchFingerprint
+    | null
+    | { readonly paused: true; readonly retryAt: number | undefined };
+
+  const fingerprintOf = (group: WatchGroup, allowPaused = false): Effect.Effect<FingerprintRead> =>
+    pullRequests
+      .watchFingerprint(referenceOf(group), allowPaused ? { allowPaused: true } : undefined)
+      .pipe(
+        Effect.catchCause((cause): Effect.Effect<FingerprintRead> =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : providerFailureReason(cause) === "rate-limited"
-              ? Effect.succeed("paused")
+              ? Effect.succeed({ paused: true, retryAt: rateLimitRetryAt(cause) })
               : Effect.logDebug("pull request watch fingerprint failed", {
                   pullRequest: group.key,
                   cause,
-                }).pipe(Effect.as(null)),
-      ),
-    );
+                }).pipe(Effect.as<FingerprintRead>(null)),
+        ),
+      );
 
   const readGroup = Effect.fn("PullRequestWatchReactor.readGroup")(function* (
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
+    options?: { readonly allowPaused?: boolean; readonly force?: boolean },
   ) {
     const now = yield* Clock.currentTimeMillis;
     const last = lastReads.get(group.key);
-    const plan = planRead(group, last, fingerprint, now);
-    if (!plan.detail) return;
+    const plan =
+      options?.force === true
+        ? { detail: true, activity: true }
+        : planRead(group, last, fingerprint, now);
+    if (!plan.detail) return "skipped" as const;
     if (
       last === undefined ||
       group.targets.some((target) => !last.watches.has(watchKey(target))) ||
@@ -504,12 +597,13 @@ export const make = Effect.gen(function* () {
     const reference = referenceOf(group);
     // Invalidate cached reads before using the newer fingerprint; clients receive no notification.
     if (fingerprint !== null) yield* pullRequests.invalidate({ reference });
+    const pausedOptions = options?.allowPaused === true ? { allowPaused: true } : undefined;
     const [detailRead, activityRead] = yield* Effect.all(
       [
-        Effect.exit(pullRequests.detail({ ...reference, allowStale: false })),
+        Effect.exit(pullRequests.detail({ ...reference, allowStale: false }, pausedOptions)),
         Effect.exit(
           plan.activity
-            ? pullRequests.activity(reference).pipe(Effect.asSome)
+            ? pullRequests.activity(reference, pausedOptions).pipe(Effect.asSome)
             : Effect.succeed(Option.none<PullRequestActivity>()),
         ),
       ],
@@ -525,7 +619,10 @@ export const make = Effect.gen(function* () {
       if (Cause.hasInterruptsOnly(read.cause)) return yield* Effect.failCause(read.cause);
       lastReads.delete(group.key);
       const reason = providerFailureReason(read.cause);
-      if (reason === "rate-limited") return;
+      if (reason === "rate-limited") {
+        notePaused(group.key, rateLimitRetryAt(read.cause), now);
+        return "rate-limited" as const;
+      }
       // Missing or rejected credentials do not recover by retrying; say so on the first read.
       const requirement = unusableHostRequirement(read.cause);
       if (requirement !== null) {
@@ -546,6 +643,7 @@ export const make = Effect.gen(function* () {
       return yield* Effect.failCause(read.cause);
     }
     readFailures.delete(group.key);
+    yield* clearPauseFor(group);
     const [detail, activity] = read.value;
     for (const target of group.targets) {
       const life = lifeOf(target);
@@ -562,11 +660,12 @@ export const make = Effect.gen(function* () {
     }
     if (detail.state !== "open") {
       lastReads.delete(group.key);
-      return yield* eachTarget(group, (target) =>
+      yield* eachTarget(group, (target) =>
         detail.state === "closed"
           ? closed(target)
           : record(target, null).pipe(Effect.tap(() => ended(target, "merged"))),
       );
+      return "read" as const;
     }
 
     // Never advance the remark watermark past comments an incomplete read could have missed.
@@ -577,6 +676,7 @@ export const make = Effect.gen(function* () {
           activity.value,
           now,
           fingerprint === null ? QUIET_REREAD_MS : FINGERPRINT_REREAD_MS,
+          options?.allowPaused === true,
         )
       : null;
     lastReads.set(group.key, {
@@ -615,6 +715,7 @@ export const make = Effect.gen(function* () {
       }
       return watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next);
     });
+    return "read" as const;
   });
 
   const sweep = Effect.gen(function* () {
@@ -648,9 +749,11 @@ export const make = Effect.gen(function* () {
       targets: members,
       fingerprint: [...new Set(members.map(snapshotFingerprint))].toSorted().join("\n"),
     }));
-    for (const cache of [readFailures, lastReads, threadTails]) {
+    for (const cache of [readFailures, lastReads, threadTails, pauseEpisodes, lastBypassAt]) {
       for (const key of cache.keys()) if (!byPullRequest.has(key)) cache.delete(key);
     }
+    const presentWatches = new Set(targets.map(watchKey));
+    for (const key of fallbackWoken) if (!presentWatches.has(key)) fallbackWoken.delete(key);
     yield* Effect.forEach(
       ending,
       ([target, reason]) =>
@@ -668,24 +771,49 @@ export const make = Effect.gen(function* () {
     // Every fingerprint is asked for at once so the host can batch them, and each group reads
     // as soon as its own answer lands rather than waiting on the slowest host.
     const reads = yield* Semaphore.make(GROUP_READS);
-    yield* Effect.forEach(
-      groups,
-      (group) =>
-        fingerprintOf(group).pipe(
-          Effect.flatMap((fingerprint) =>
-            fingerprint === "paused"
-              ? Effect.void
-              : reads.withPermit(
-                  readGroup(group, fingerprint).pipe(
-                    Effect.catchCause(
-                      logFailure("pull request watch check failed", { pullRequest: group.key }),
-                    ),
-                  ),
-                ),
+    const runRead = (
+      group: WatchGroup,
+      fingerprint: ProviderChangeRequestWatchFingerprint | null,
+      options?: { readonly allowPaused?: boolean; readonly force?: boolean },
+    ) =>
+      reads.withPermit(
+        readGroup(group, fingerprint, options).pipe(
+          Effect.catchCause((cause) =>
+            logFailure("pull request watch check failed", { pullRequest: group.key })(cause).pipe(
+              Effect.as("failed" as const),
+            ),
           ),
         ),
-      { concurrency: "unbounded", discard: true },
-    );
+      );
+    const checkGroup = Effect.fn("PullRequestWatchReactor.checkGroup")(function* (
+      group: WatchGroup,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+      const fingerprint = yield* fingerprintOf(group);
+      if (typeof fingerprint === "object" && fingerprint !== null && "paused" in fingerprint) {
+        notePaused(group.key, fingerprint.retryAt, now);
+        if (bypassDue(group.key, now)) {
+          lastBypassAt.set(group.key, now);
+          const allowed = yield* fingerprintOf(group, true);
+          if (!(typeof allowed === "object" && allowed !== null && "paused" in allowed)) {
+            yield* runRead(group, allowed, { allowPaused: true, force: true });
+          }
+        }
+        yield* fallbackWakeIfDue(group, now);
+        return;
+      }
+      // A watch with no fingerprint surfaces its pause from the detail read, so a due bypass
+      // sweep goes straight to the allowance reads once the first retry time has passed.
+      if (bypassDue(group.key, now)) {
+        lastBypassAt.set(group.key, now);
+        yield* runRead(group, fingerprint, { allowPaused: true, force: true });
+        yield* fallbackWakeIfDue(group, now);
+        return;
+      }
+      const outcome = yield* runRead(group, fingerprint);
+      if (outcome === "rate-limited") yield* fallbackWakeIfDue(group, now);
+    });
+    yield* Effect.forEach(groups, checkGroup, { concurrency: "unbounded", discard: true });
   }).pipe(
     Effect.catchCause(logFailure("pull request watch sweep failed", {})),
     Effect.withSpan("PullRequestWatchReactor.sweep"),
