@@ -52,7 +52,7 @@ const modelSelection = { instanceId, model: "claude-test" };
 // A delegated child that fails on a usage limit is armed to continue at the reset.
 // Once its parent cancels the task, nothing is waiting for that continuation.
 it.effect.each([
-  { cancel: "after its limit", cancelStatus: "failed", resumed: false },
+  { cancel: "after its limit", cancelStatus: "cancelled", resumed: false },
   { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
   { cancel: "never", cancelStatus: null, resumed: true },
 ] as const)(
@@ -342,6 +342,17 @@ it.effect.each([
           yield* sweep;
           if (cancel === "after its limit") cancelled = yield* cancelTask;
           assert.equal(cancelled, cancelStatus);
+          if (cancelled === "cancelled") {
+            const taskAfter = (yield* orchestrator.getThreadProjection(
+              parentThreadId,
+            )).subagents.find((row) => row.id === task.id)!;
+            // The parent hears cancelled, and the task it left behind is terminal, not a wait.
+            assert.isNotNull(taskAfter.result);
+            assert.equal(taskAfter.completionDelivery?.state, "disposed");
+            const statusAfter = yield* service.taskStatus(scope, task.id);
+            assert.isNull(statusAfter.usageLimitResetAt);
+            assert.notEqual(statusAfter.status, "waiting");
+          }
 
           yield* TestClock.adjust("1 minute");
           yield* sweep;

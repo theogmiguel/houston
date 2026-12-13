@@ -36,6 +36,28 @@ describe("Houston orchestration instructions", () => {
       for (const rule of ORCHESTRATION_RULES) assert.include(text, rule, delivery);
     }
   });
+  it("tell a parent not to cancel or relaunch a delegate waiting out a usage limit", () => {
+    const deliveries = [
+      houstonOrchestrationSystemPrompt(true, false) ?? "",
+      houstonOrchestrationPrompt({
+        prompt: "Run the suite.",
+        hasHoustonMcp: true,
+        hasDeviceTools: false,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+      }),
+      houstonAcpPromptWithInstructions({
+        prompt: "Run the suite.",
+        state: { interactionMode: "default", hasHoustonMcp: true, hasDeviceTools: false },
+      }),
+    ];
+    for (const text of deliveries) {
+      assert.include(
+        text,
+        "A delegate waiting for a usage-limit reset resumes itself; do not cancel or relaunch it.",
+      );
+    }
+  });
 });
 
 describe("Houston device instructions", () => {

@@ -6,6 +6,8 @@ import {
   type ModelSelection,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  ORCHESTRATOR_MCP_WAITING_TASK_NEXT,
+  ORCHESTRATOR_MCP_NO_RESET_TASK_NEXT,
   TurnItemId,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -70,7 +72,11 @@ import {
   getProviderOptionCurrentValue,
   withLegacyUltracodeEffort,
 } from "@houston-app/shared/model";
-import { runRanAfter } from "@houston-app/shared/orchestrationV2ThreadError";
+import {
+  runRanAfter,
+  latestExecutedRun,
+  latestRootProviderFailure,
+} from "@houston-app/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import { formatThreadLink } from "@houston-app/shared/threadLinks";
 import {
@@ -109,6 +115,10 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
+import {
+  limitRecoveryCandidate,
+  limitRecoveryWait,
+} from "../orchestration-v2/usageLimitRecovery.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { repositoriesOf } from "../project/threadRepositories.ts";
@@ -1151,6 +1161,46 @@ const make = Effect.gen(function* () {
         ),
       );
 
+  // The wait a delegated child's latest run is in; a pending request does not end it.
+  const readLimitRecoveryWait = Effect.fn("OrchestratorMcpService.readLimitRecoveryWait")(
+    function* (
+      threadId: ThreadId,
+      runs?: ReadonlyArray<OrchestrationV2Run>,
+    ): Effect.fn.Return<{ readonly resetAt: string } | null, OrchestratorMcpFailure> {
+      const threadRuns = runs ?? (yield* loadThreadRecords(threadId, ["runs"])).runs;
+      const latest = latestExecutedRun(threadRuns);
+      if (latest === null || latest.status !== "failed") return null;
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError((error) =>
+          failure("orchestration_error", `Unable to read settings: ${errorMessage(error)}`),
+        ),
+      );
+      const now = yield* DateTime.now;
+      const shell = yield* threadManagement
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      if (
+        shell === null ||
+        shell.deletedAt !== null ||
+        latest.providerInstanceId !== shell.providerInstanceId
+      )
+        return null;
+      const { turnItems } = yield* loadThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["error", "run_interrupt_request"],
+        turnItemRunIds: [latest.id],
+      });
+      const limitFailure = latestRootProviderFailure(latest, turnItems);
+      if (limitFailure?.class !== "usage_limit" || shell.lastErrorClass !== "usage_limit")
+        return null;
+      return limitRecoveryWait(
+        limitRecoveryCandidate(shell, latest),
+        settings.autoResumeLimitedThreads,
+        DateTime.toEpochMillis(now),
+        turnItems.some((item) => item.type === "run_interrupt_request"),
+      );
+    },
+  );
+
   const loadProjectThread = (
     projectId: OrchestrationV2ThreadProjection["thread"]["projectId"],
     threadId: ThreadId,
@@ -1694,10 +1744,37 @@ const make = Effect.gen(function* () {
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
+    const limitWait =
+      task.result === null && task.completionDelivery?.state !== "disposed"
+        ? yield* readLimitRecoveryWait(task.childThreadId, childControls.runs)
+        : null;
+    const terminalFailure =
+      effectiveResultRun?.status === "failed"
+        ? latestRootProviderFailure(effectiveResultRun, childProjection.turnItems)
+        : null;
+    const limitedWithoutReset =
+      limitWait === null &&
+      terminalFailure?.class === "usage_limit" &&
+      terminalFailure.resetAt == null;
     const response: OrchestratorMcpDelegateTaskResult =
-      endsTaskWait(result) || task.completionDelivery?.state === "disposed"
-        ? result
-        : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
+      limitWait !== null
+        ? {
+            ...result,
+            status: "waiting",
+            workState: "working",
+            usageLimitResetAt: limitWait.resetAt,
+            latestTerminalStatus: null,
+            next: ORCHESTRATOR_MCP_WAITING_TASK_NEXT,
+          }
+        : {
+            ...result,
+            usageLimitResetAt: null,
+            ...(limitedWithoutReset
+              ? { next: ORCHESTRATOR_MCP_NO_RESET_TASK_NEXT }
+              : endsTaskWait(result) || task.completionDelivery?.state === "disposed"
+                ? {}
+                : { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT }),
+          };
     if (
       acknowledgeTerminal &&
       isTerminalTaskStatus(status) &&
@@ -2883,6 +2960,36 @@ const make = Effect.gen(function* () {
       const child = yield* loadThreadRecords(childThreadId, ["runs"], {
         runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
       });
+      // A child waiting out a limit has no active run, so without this branch the
+      // check below refuses to cancel it. `task_status` marks a limit wait with its
+      // reset; a load hold reports "waiting" without one.
+      const waitingOutLimit = current.status === "waiting" && current.usageLimitResetAt != null;
+      if (
+        waitingOutLimit &&
+        current.workState !== "waiting_for_children" &&
+        ThreadManagementService.latestActiveRun(child) === undefined &&
+        !child.runs.some(
+          (run) =>
+            run.status === "queued" &&
+            (run.delegatedTaskId === input.taskId || run.id === current.childRunId),
+        )
+      ) {
+        // Dispose first: the Stop below releases the wait, and a released wait must
+        // not wake the parent that asked for this cancel.
+        yield* disposeCompletionDelivery.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestrator-mcp.cancel-task.delivery-dispose-failed", {
+              taskId: input.taskId,
+              cause,
+            }),
+          ),
+        );
+        yield* stopWithinLimit;
+        return {
+          taskId: input.taskId,
+          status: "cancelled",
+        } satisfies OrchestratorMcpTaskCancelResult;
+      }
       if (
         current.workState !== "waiting_for_children" &&
         ThreadManagementService.latestActiveRun(child) === undefined &&
