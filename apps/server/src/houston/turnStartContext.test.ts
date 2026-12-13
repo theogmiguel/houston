@@ -60,6 +60,22 @@ describe("the turn-start context", () => {
       ]) {
         assert.notInclude((yield* plan(fragment)).join("\n"), "TEMP B-TREE", fragment);
       }
+      const subagents = (yield* plan("FROM orchestration_v2_projection_subagents")).join("\n");
+      assert.include(subagents, "orchestration_v2_projection_subagents_settled_idx");
+      assert.include(subagents, "(thread_id=? AND status=?)");
+      assert.notInclude(subagents, "SCAN orchestration_v2_projection_subagents");
+      const transfers = (yield* plan("FROM orchestration_v2_projection_context_transfers")).join(
+        "\n",
+      );
+      assert.include(transfers, "orchestration_v2_projection_context_transfers_target_thread_idx");
+      assert.include(transfers, "(target_thread_id=?)");
+      assert.notInclude(transfers, "SCAN orchestration_v2_projection_context_transfers");
+      const handoffs = (yield* plan("FROM orchestration_v2_projection_context_handoffs")).join(
+        "\n",
+      );
+      assert.include(handoffs, "orchestration_v2_projection_context_handoffs_thread_idx");
+      assert.include(handoffs, "(thread_id=?)");
+      assert.notInclude(handoffs, "SCAN orchestration_v2_projection_context_handoffs");
     }).pipe(
       Effect.provide(
         Layer.fresh(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),

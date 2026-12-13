@@ -211,7 +211,7 @@ import {
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCandidate, limitRecoveryWait } from "./usageLimitRecovery.ts";
 import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import { repositoriesOf } from "../project/threadRepositories.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -7202,9 +7202,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection = applyToProjection(projection, event);
     }
 
-    const continuedTaskId = projection.runs.find(
-      (run) => run.id === command.restartContinuationOfRunId,
-    )?.delegatedTaskId;
+    const continuedRun = projection.runs.find(
+      (run) =>
+        run.id === command.restartContinuationOfRunId ||
+        run.id === command.usageLimitContinuationOfRunId,
+    );
+    // A usage-limit continuation stays on its task only while the task has no result;
+    // after a release the continuation is new work, reported as a new tracked task.
+    // Delegated task rows live on the parent, not on this child's projection.
+    let continuedTaskId = continuedRun?.delegatedTaskId;
+    const continuedParentThreadId = projection.thread.lineage.parentThreadId;
+    if (
+      continuedTaskId !== undefined &&
+      command.usageLimitContinuationOfRunId !== undefined &&
+      continuedParentThreadId !== null
+    ) {
+      const continuedTask = yield* projectionStore
+        .getThreadRecords(continuedParentThreadId, ["subagents"], {
+          subagentIds: [continuedTaskId],
+        })
+        .pipe(
+          Effect.map((records) => records.subagents.find((task) => task.id === continuedTaskId)),
+          Effect.catchTags({
+            ProjectionStoreThreadNotFoundError: () => Effect.void,
+          }),
+          mapDispatchError(command),
+        );
+      if (continuedTask?.result != null) continuedTaskId = undefined;
+    }
 
     if (projection.thread.settledOverride !== null) {
       const now = yield* DateTime.now;
@@ -14672,6 +14697,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   /**
+   * The wait a delegated child's latest run is in, as the shared limit-recovery
+   * decision sees it. A pending runtime request does not end it.
+   */
+  const readLimitRecoveryWait = Effect.fn("Orchestrator.readLimitRecoveryWait")(function* (
+    threadId: ThreadId,
+  ) {
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+    const latest = latestExecutedRun(runs);
+    if (latest === null || latest.status !== "failed") return null;
+    const thread = yield* projectionStore.getThreadShell(threadId);
+    if (
+      thread === null ||
+      thread.deletedAt !== null ||
+      latest.providerInstanceId !== thread.providerInstanceId
+    )
+      return null;
+    const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["error", "run_interrupt_request"],
+      turnItemRunIds: [latest.id],
+    });
+    const failure = latestRootProviderFailure(latest, turnItems);
+    if (failure?.class !== "usage_limit" || thread.lastErrorClass !== "usage_limit") return null;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const now = yield* DateTime.now;
+    return limitRecoveryWait(
+      limitRecoveryCandidate(thread, latest),
+      settings.autoResumeLimitedThreads,
+      DateTime.toEpochMillis(now),
+      turnItems.some((item) => item.type === "run_interrupt_request"),
+    );
+  });
+
+  /**
    * Callers must hold the parent thread's dispatch lock: wake-policy updates the same
    * subagent row with full-row payloads, so unserialized writers clobber policy or terminal status.
    */
@@ -14783,6 +14841,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
         return;
       }
+      const latestRun = latestExecutedRun(childControls.runs);
+      if (
+        terminalStatus === "failed" &&
+        latestRun?.id === childRun.id &&
+        (yield* readLimitRecoveryWait(childThreadId)) !== null
+      ) {
+        // The child waits out a usage limit: its parent hears at the continuation's
+        // result (or when the wait is released), not at this failure.
+        return;
+      }
+      // A usage-limit continuation that is still working supersedes this run; report at
+      // its end. Any other newer run is unrelated work and must not delay this report.
+      if (
+        latestRun !== null &&
+        latestRun.id !== childRun.id &&
+        isActiveRun(latestRun) &&
+        latestRun.usageLimitContinuationOfRunId === childRun.id
+      )
+        return;
       if (
         yield* childAwaitsRestartContinuation(
           taskRuns.length === 0 ? childControls.runs : taskRuns,
@@ -14995,11 +15072,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     );
     for (const task of parent.subagents) {
+      // The spawn task's own open row keeps progress at "waiting_for_children";
+      // judge that task by the rest of the child's work, not by itself.
+      const progressWithoutTask =
+        task.id === childControls.thread.forkedFrom.nodeId
+          ? delegatedTaskProgress({
+              ...childControls,
+              subagents: childControls.subagents.filter((candidate) => candidate.id !== task.id),
+            })
+          : progress;
       if (
         task.origin !== "app_owned" ||
         task.childThreadId !== childThreadId ||
         (task.id === childControls.thread.forkedFrom.nodeId &&
-          progress.state !== "result_available") ||
+          progressWithoutTask.state !== "result_available") ||
         (task.result !== null &&
           parent.contextTransfers.some(
             (transfer) =>
@@ -15414,23 +15500,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               })
               .pipe(mapDispatchError(command));
             const recovery = recoveries[0];
-            const arm =
-              recovery &&
-              limitRecoveryCommand(
+            const latestRunId = recovery?.latestRunId ?? null;
+            const stopReached =
+              latestRunId !== null && (yield* stopReachedRun(command, thread.id, latestRunId));
+            if (
+              recovery !== undefined &&
+              limitRecoveryWait(
                 recovery,
                 settings.autoResumeLimitedThreads,
                 DateTime.toEpochMillis(now),
-                settings.snoozeLimitedThreads,
-              );
-            const armed =
-              recovery?.limitRecovery?.autoResume &&
-              recovery.limitRecovery.runId === recovery.latestRunId &&
-              recovery.limitRecovery.resetAt === recovery.usageLimitResetAt;
-            if (
-              armed ||
-              (arm?.type === "thread.metadata.update" &&
-                arm.limitRecovery?.autoResume &&
-                !(yield* stopReachedRun(command, thread.id, arm.limitRecovery.runId)))
+                stopReached,
+              ) !== null
             ) {
               return yield* new OrchestratorDispatchError({
                 commandId: command.commandId,
@@ -16438,27 +16518,204 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     return providerThreadsWithBackgroundWork.delete(event.payload.id);
   };
-  yield* Stream.merge(
-    eventSink.stream({
-      afterSequence: terminalEventsAfterSequence,
-      eventType: "provider-thread.updated",
-    }),
-    eventSink.stream({ afterSequence: terminalEventsAfterSequence, eventType: "subagent.updated" }),
-  ).pipe(
-    Stream.filter(settlesChildWork),
-    Stream.runForEach((stored) =>
-      Effect.gen(function* () {
+  const waitReleasingEventTypes = new Set<OrchestrationV2DomainEvent["type"]>([
+    "thread.metadata-updated",
+    "thread.settled",
+    "thread.unsettled",
+    "thread.archived",
+    "thread.unarchived",
+    "thread.deleted",
+    "thread.provider-switched",
+    "thread.model-selection-updated",
+  ]);
+
+  // A delegated child waiting out a usage limit still owes its parent one terminal
+  // report when the wait loses eligibility (settle, archive, delete, provider switch,
+  // a cleared arm). Repeated calls are safe: finalization skips a task whose result
+  // transfer already exists.
+  /** A deleted child has no records left to finalize from; the parent still hears once. */
+  const releaseDeletedChild = Effect.fn("Orchestrator.releaseDeletedChild")(function* (
+    parentThreadId: ThreadId,
+    childThreadId: ThreadId,
+  ) {
+    const parent = yield* projectionStore.getThreadRecords(parentThreadId, [
+      "runs",
+      "messages",
+      "subagents",
+      "providerTurns",
+    ]);
+    const now = yield* DateTime.now;
+    for (const task of parent.subagents) {
+      if (
+        task.origin !== "app_owned" ||
+        task.childThreadId !== childThreadId ||
+        task.result !== null ||
+        task.completionDelivery?.state === "acknowledged" ||
+        task.completionDelivery?.state === "delivered" ||
+        task.completionDelivery?.state === "disposed"
+      )
+        continue;
+      const updatedTask: OrchestrationV2Subagent = {
+        ...task,
+        status: "cancelled",
+        holdReason: null,
+        result: "The delegated thread was deleted.",
+        completedAt: now,
+        updatedAt: now,
+      };
+      const parentRun =
+        task.runId === null ? undefined : parent.runs.find((run) => run.id === task.runId);
+      const plan = yield* planDelegatedCompletionDelivery({
+        parentProjection: parent,
+        parentRun,
+        task,
+        updatedTask,
+        now,
+      });
+      yield* writeSystemEvents(
+        [
+          {
+            type: "subagent.updated",
+            threadId: parentThreadId,
+            ...(task.runId === null ? {} : { runId: task.runId }),
+            nodeId: task.id,
+            driver: task.driver,
+            occurredAt: now,
+            payload: plan.task,
+          },
+          ...delegatedCompletionPlanEvents(
+            parentThreadId,
+            plan,
+            parent.thread.providerInstanceId,
+            now,
+          ),
+        ],
+        [],
+        { updateDelegatedCompletionOnly: true },
+      );
+      if (plan.offer && plan.parentRun !== undefined) {
+        yield* offerDelegatedCompletionDelivery(parentThreadId, plan.parentRun.id);
+      }
+    }
+  });
+
+  const releaseDelegatedWait = Effect.fn("Orchestrator.releaseDelegatedWait")(function* (
+    childThreadId: ThreadId,
+    knownParentThreadId?: ThreadId | null,
+    heldWait?: boolean,
+  ) {
+    yield* Effect.gen(function* () {
+      const child = yield* projectionStore.getThreadShell(childThreadId).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+        }),
+      );
+      const parentThreadId = child?.lineage.parentThreadId ?? knownParentThreadId;
+      if (parentThreadId == null) return;
+      if (child === null || child.deletedAt !== null) {
+        // Without a held wait the parent stays silent, as it did before this release path.
+        if (heldWait === false) return;
+        yield* threadDispatch.withLock(
+          parentThreadId,
+          releaseDeletedChild(parentThreadId, childThreadId),
+        );
+        return;
+      }
+      if (
+        child.lineage.relationshipToParent !== "subagent" ||
+        // A continuation that started supersedes the wait; its own terminal event reports.
+        child.activeRunId !== null ||
+        child.status === "queued"
+      )
+        return;
+      yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(childThreadId));
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to release a delegated usage-limit wait", {
+          threadId: childThreadId,
+          cause,
+        }),
+      ),
+    );
+  });
+
+  // One subscription for the event-driven finalization and release work: a subscription
+  // per event type costs a latestSequence read each, which the span-volume guard rejects.
+  // A wait-releasing event on a thread with no parent cannot belong to a delegated child.
+  const payloadLineage = (stored: OrchestrationV2StoredEvent) =>
+    "lineage" in stored.event.payload ? stored.event.payload.lineage : null;
+  // A deleted child's records are gone; its last payload says whether a limit arm held the wait.
+  const payloadHeldWait = (stored: OrchestrationV2StoredEvent) =>
+    stored.event.type === "thread.deleted" &&
+    "limitRecovery" in stored.event.payload &&
+    stored.event.payload.limitRecovery != null;
+  yield* eventSink.stream({ afterSequence: terminalEventsAfterSequence }).pipe(
+    Stream.map((stored) => ({ stored, settles: settlesChildWork(stored) })),
+    Stream.filter(
+      ({ stored, settles }) =>
+        settles ||
+        (waitReleasingEventTypes.has(stored.event.type) &&
+          (payloadLineage(stored)?.relationshipToParent === "subagent" ||
+            payloadLineage(stored)?.parentThreadId != null)),
+    ),
+    Stream.runForEach(({ stored, settles }) => {
+      if (settles) {
         const childThreadId = stored.event.threadId;
-        const parentThreadId = yield* appOwnedSubagentParentThreadId(childThreadId);
-        if (parentThreadId === undefined) return;
-        yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(childThreadId));
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to finalize a delegated child after its work settled", {
-            threadId: stored.event.threadId,
-            sequence: stored.sequence,
-            cause,
-          }),
+        return Effect.gen(function* () {
+          const parentThreadId = yield* appOwnedSubagentParentThreadId(childThreadId);
+          if (parentThreadId === undefined) return;
+          yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(childThreadId));
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to finalize a delegated child after its work settled", {
+              threadId: stored.event.threadId,
+              sequence: stored.sequence,
+              cause,
+            }),
+          ),
+        );
+      }
+      return releaseDelegatedWait(
+        stored.event.threadId,
+        payloadLineage(stored)?.parentThreadId ?? null,
+        payloadHeldWait(stored),
+      );
+    }),
+    Effect.forkScoped,
+  );
+
+  // Turning automatic resume off releases every wait that only the setting kept alive
+  // (a thread with its own autoResume arm keeps waiting: the arm is an explicit choice).
+  const resumeSettingWasOn = yield* Ref.make(true);
+  const releaseWaitsWithoutArm = Effect.fn("Orchestrator.releaseWaitsWithoutArm")(function* () {
+    const now = yield* DateTime.now;
+    const candidates = yield* projectionStore.getLimitRecoveryCandidates({
+      now,
+      autoResume: true,
+      snooze: true,
+      includePendingResumes: true,
+      // A pending question does not end the wait, so the sweep must still see it.
+      includePendingRequests: true,
+    });
+    yield* Effect.forEach(
+      candidates,
+      (candidate) =>
+        releaseDelegatedWait(candidate.id).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to release a delegated wait after a setting change", {
+              threadId: candidate.id,
+              cause,
+            }),
+          ),
+        ),
+      { concurrency: 4, discard: true },
+    );
+  });
+  yield* serverSettings.streamChanges.pipe(
+    Stream.runForEach((next) =>
+      Ref.getAndSet(resumeSettingWasOn, next.autoResumeLimitedThreads).pipe(
+        Effect.flatMap((wasOn) =>
+          wasOn && !next.autoResumeLimitedThreads ? releaseWaitsWithoutArm() : Effect.void,
         ),
       ),
     ),

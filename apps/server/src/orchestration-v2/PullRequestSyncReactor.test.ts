@@ -1,6 +1,7 @@
 import * as NodeV8 from "node:v8";
 
 import { SourceControlProviderKind } from "@houston-app/contracts";
+import { PullRequestProviderError } from "@houston-app/source-control-core/server/PullRequestProvider";
 import * as Stream from "effect/Stream";
 import {
   EventId,
@@ -21,6 +22,7 @@ import {
   type ThreadPullRequestKey,
   type ThreadPullRequestLink,
   type ThreadPullRequestSnapshot,
+  type ThreadPullRequestStack,
 } from "@houston-app/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Cache from "effect/Cache";
@@ -41,7 +43,7 @@ import * as ServerActivation from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestSyncReactor from "./PullRequestSyncReactor.ts";
-import type { PullRequestTestThread } from "./testkit/pullRequestFixtures.ts";
+import { v2PullRequestThread, type PullRequestTestThread } from "./testkit/pullRequestFixtures.ts";
 
 const NOW = "2026-08-28T12:00:00.000Z";
 const PROJECT_ID = ProjectId.make("sync-project");
@@ -746,11 +748,26 @@ describe("PullRequestSyncReactor", () => {
             yield* Ref.update(fixture.snapshots, (snapshot) => applySync(snapshot, commands));
             failing = false;
             yield* sweepAgain(fixture, reactor);
-            assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+            if (operation === "summary") {
+              // The failed read consumed its reader request, and a final merged link is never
+              // sweep-due, so only a fresh reader request retries it.
+              assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+              yield* reactor.requestSync(link);
+              yield* Queue.take(fixture.snapshotReads);
+              yield* reactor.drain;
+            }
+            // The summary retry is a host-level reader refresh, so the healthy project is
+            // read again in the same sweep; the stack retry stays in its own project.
             assert.strictEqual(
-              (yield* Ref.get(fixture.summaryCalls)).at(-1)?.projectId,
-              PROJECT_ID,
+              (yield* Ref.get(fixture.summaryCalls)).length,
+              operation === "summary" ? 4 : 3,
             );
+            if (operation !== "summary") {
+              assert.strictEqual(
+                (yield* Ref.get(fixture.summaryCalls)).at(-1)?.projectId,
+                PROJECT_ID,
+              );
+            }
             const retried = (yield* Ref.get(fixture.syncCommands)).at(-1);
             assert.strictEqual(retried?.threadId, ThreadId.make("failing"));
             assert.strictEqual(retried?.snapshot.title, PROJECT_ID);
@@ -1533,6 +1550,264 @@ describe("PullRequestSyncReactor", () => {
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
+  );
+
+  it.effect("a missing pull request is held by the failure backoff against events and sweeps", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        let available = false;
+        const invalidated = yield* Ref.make<ReadonlyArray<number>>([]);
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([makeThread("missing", { pullRequests: [makeLink(9)] })]),
+          invalidate: ({ reference }) =>
+            Ref.update(invalidated, (numbers) => [...numbers, reference?.number ?? -1]),
+          summary: (input) =>
+            available
+              ? Effect.succeed(makeSummary(input, { updatedAt: NOW }))
+              : Effect.fail(
+                  new PullRequestOperationError({ operation: "summary", detail: "not found" }),
+                ),
+        });
+        const reads = () =>
+          Ref.get(fixture.summaryCalls).pipe(
+            Effect.map((calls) => calls.filter((call) => call.number === 9).length),
+          );
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          const offerEvent = (event: OrchestrationV2DomainEvent) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(fixture.domainEvents, event);
+              yield* Queue.take(fixture.snapshotReads);
+              yield* reactor.drain;
+            });
+          assert.strictEqual(yield* reads(), 1, "the first sweep reads the missing link once");
+
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual(yield* reads(), 1, "the next sweep waits out the backoff");
+
+          // A sibling sync and a link update are events: neither bypasses the backoff.
+          const thread = makeThread("missing", { pullRequests: [makeLink(9)] });
+          yield* offerEvent({
+            id: EventId.make("event:sibling-sync"),
+            type: "thread.pull-request-synced",
+            threadId: thread.id,
+            occurredAt: DateTime.makeUnsafe(NOW),
+            payload: { ...v2PullRequestThread(thread), lastVisitedAt: null },
+          });
+          assert.strictEqual(yield* reads(), 1, "a sibling sync reads nothing during backoff");
+
+          yield* offerEvent({
+            id: EventId.make("event:link-updated"),
+            type: "thread.pull-request-link-updated",
+            threadId: thread.id,
+            occurredAt: DateTime.makeUnsafe(NOW),
+            payload: makeLink(9),
+          });
+          assert.strictEqual(yield* reads(), 1, "a link update reads nothing during backoff");
+
+          // A reader refresh reads at once, invalidates the cached summary first, and is
+          // consumed by that read: the following sweeps stay quiet until the next backoff step.
+          yield* reactor.requestSync({
+            host: "github.com",
+            repository: "owner/repository",
+            number: 9,
+          });
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.strictEqual(yield* reads(), 2, "a reader refresh reads despite the backoff");
+          assert.deepStrictEqual(yield* Ref.get(invalidated), [9]);
+
+          yield* sweepAgain(fixture, reactor);
+          yield* sweepAgain(fixture, reactor);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual(yield* reads(), 2, "the consumed reader request does not re-read");
+
+          // The second failure doubled the wait to four minutes; the read at its end finds the
+          // pull request, and the normal cadence resumes.
+          available = true;
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual(yield* reads(), 3, "the backoff expiry reads the link again");
+          yield* applyRecordedSyncs(fixture);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual(yield* reads(), 4, "a found pull request returns to the cadence");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("a settled thread's missing link is read by its link event once, then left alone", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([
+            makeThread("settled", {
+              settledOverride: "settled",
+              settledAt: "2026-08-21T00:00:00.000Z",
+              pullRequests: [makeLink(9)],
+            }),
+          ]),
+          summary: (input) => Effect.succeed(makeSummary(input, { updatedAt: NOW })),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          for (let index = 0; index < 3; index += 1) yield* sweepAgain(fixture, reactor);
+          assert.deepStrictEqual(
+            yield* Ref.get(fixture.summaryCalls),
+            [],
+            "a null snapshot on a settled thread alone is never due",
+          );
+
+          yield* Queue.offer(fixture.domainEvents, {
+            id: EventId.make("event:settled-link-updated"),
+            type: "thread.pull-request-link-updated",
+            threadId: ThreadId.make("settled"),
+            occurredAt: DateTime.makeUnsafe(NOW),
+            payload: makeLink(9),
+          });
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.strictEqual(
+            (yield* Ref.get(fixture.summaryCalls)).length,
+            1,
+            "the link event reads it once when no failure is recorded",
+          );
+          yield* applyRecordedSyncs(fixture);
+
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+
+          yield* Ref.update(fixture.snapshots, (snapshot) => ({
+            ...snapshot,
+            threads: snapshot.threads.map((thread) => ({
+              ...thread,
+              settledOverride: null,
+              settledAt: null,
+            })),
+          }));
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual(
+            (yield* Ref.get(fixture.summaryCalls)).length,
+            2,
+            "unsettling the thread makes the link due again",
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("a pending stack retry does not bypass a missing link's failure backoff", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const savedStack: ThreadPullRequestStack = {
+          kind: "native",
+          id: "stack-80",
+          number: 80,
+          url: "https://github.com/owner/repository/stack/80",
+          base: "main",
+          layers: [{ number: 20, headBranch: "layer-20", state: "open" }],
+        };
+        const grownStack: PullRequestStack = {
+          id: "stack-80",
+          number: 80,
+          url: "https://github.com/owner/repository/stack/80",
+          base: "main",
+          layers: [
+            { number: 18, headBranch: "layer-18", state: "open" },
+            { number: 20, headBranch: "layer-20", state: "open" },
+          ],
+        };
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([
+            makeThread("retrying", { pullRequests: [makeLink(20, null, { stack: savedStack })] }),
+            makeThread("sibling", { pullRequests: [makeLink(18)] }),
+          ]),
+          summary: (input) =>
+            input.number === 20
+              ? Effect.fail(
+                  new PullRequestOperationError({ operation: "summary", detail: "not found" }),
+                )
+              : Effect.succeed(makeSummary(input)),
+          stack: () => Effect.succeed(grownStack),
+        });
+        const reads = (number: number) =>
+          Ref.get(fixture.summaryCalls).pipe(
+            Effect.map((calls) => calls.filter((call) => call.number === number).length),
+          );
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual(yield* reads(20), 1, "the first sweep reads the missing link");
+
+          // The sibling's stack read finds a grown layer list, which flags #20 for a retry.
+          // The recorded failure still holds it until its backoff passes.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual(yield* reads(20), 1, "a pending stack retry waits for the backoff");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect(
+    "a settled missing link whose link-event read is rate-limited is read after the pause",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse(NOW));
+          let limited = true;
+          const fixture = yield* makeHarness({
+            snapshot: makeSnapshot([
+              makeThread("settled", {
+                settledOverride: "settled",
+                settledAt: "2026-08-21T00:00:00.000Z",
+                pullRequests: [makeLink(9)],
+              }),
+            ]),
+            summary: (input) =>
+              limited
+                ? Effect.fail(
+                    new PullRequestOperationError({
+                      operation: "summary",
+                      detail: "paused",
+                      cause: new PullRequestProviderError({
+                        provider: SourceControlProviderKind.make("github"),
+                        operation: "summary",
+                        reason: "rate-limited",
+                        detail: "paused",
+                        retryAt: Date.parse(NOW) + 30_000,
+                      }),
+                    }),
+                  )
+                : Effect.succeed(makeSummary(input, { updatedAt: NOW })),
+          });
+          yield* Effect.gen(function* () {
+            const reactor = yield* startAndSweep(fixture);
+            yield* Queue.offer(fixture.domainEvents, {
+              id: EventId.make("event:settled-link-updated"),
+              type: "thread.pull-request-link-updated",
+              threadId: ThreadId.make("settled"),
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: makeLink(9),
+            });
+            yield* Queue.take(fixture.snapshotReads);
+            yield* reactor.drain;
+            assert.strictEqual(
+              (yield* Ref.get(fixture.summaryCalls)).length,
+              1,
+              "rate-limited read",
+            );
+            limited = false;
+            for (let index = 0; index < 10; index += 1) yield* sweepAgain(fixture, reactor);
+            assert.strictEqual(
+              (yield* Ref.get(fixture.summaryCalls)).length,
+              2,
+              "the kept event request reads once the pause and backoff pass",
+            );
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ),
   );
 
   it.effect("keeps existing snapshots and continues when the host fails", () =>

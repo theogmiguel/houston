@@ -67,6 +67,16 @@ export function bitbucketProviderFailure(
   if (error._tag === "BitbucketResponseError" && error.status === 404 && error.anonymous === true) {
     return { reason: "missing-tool" };
   }
+  // An anonymous 429 is the same setup gap: its requirement says to add API credentials,
+  // while the `unauthenticated` one says configured credentials were rejected. Without a
+  // credential the limit never resolves, so it is not reported as a pause that will end.
+  if (
+    (error._tag === "BitbucketResponseError" || error._tag === "BitbucketResponseBodyReadError") &&
+    error.status === 429 &&
+    error.anonymous === true
+  ) {
+    return { reason: "missing-tool" };
+  }
   if (
     (error._tag === "BitbucketResponseError" && error.status === 401) ||
     error._tag === "SettingsSecretUnresolvedError"

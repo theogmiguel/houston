@@ -8,6 +8,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import {
+  THREAD_HISTORY_PAGE_POLICY,
+  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+} from "../orchestration-v2/threadHistoryPaging.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { replayedTurnEvents } from "./shellReads.testkit.ts";
 
@@ -42,6 +46,20 @@ const plansOf = <A, E, R>(marker: string, read: Effect.Effect<A, E, R>) =>
       plans.push(plan.map((row) => row.detail.trim()));
     }
     return plans;
+  });
+
+/** Runs `read`, then returns the compiled SQL of each statement it ran that mentions `marker`. */
+const statementsOf = <A, E, R>(marker: string, read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const statements: Array<string> = [];
+    const record: Statement.Transformer = (statement) => {
+      const [query] = statement.compile();
+      if (query.includes(marker)) statements.push(query);
+      return Effect.succeed(statement);
+    };
+    yield* read.pipe(Effect.provideService(Statement.CurrentTransformer, record));
+    assert.isNotEmpty(statements, `a statement mentions ${marker}`);
+    return statements;
   });
 
 /** Each plan searches `alias` `count` times, each through an index that `index` matches. */
@@ -235,6 +253,108 @@ describe("item reads filtered by status or type use their partial index", () => 
           .filter((item) => item.status === "running" || item.status === "failed")
           .map((item) => item.id),
       );
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("the thread window seeks its retained rows", () => {
+  const OPEN = {
+    rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+    userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+    deferWork: true,
+  } as const;
+  const detailsOf = (plans: ReadonlyArray<ReadonlyArray<string>>) => plans.flat().join(" | ");
+
+  it.effect("the tail reads conversation rows from their partial index and live rows by run", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const plans = yield* plansOf("visible_tail", store.getThreadSnapshotWindow(threadId, OPEN));
+      const details = detailsOf(plans);
+      const itemSearches = plans
+        .flat()
+        .filter((detail) => /^SEARCH item USING (COVERING )?INDEX /u.test(detail));
+      assert.lengthOf(itemSearches, 2, details);
+      // The literal type predicate is what lets the partial conversation index match.
+      assert.match(
+        itemSearches[0]!,
+        new RegExp(
+          `INDEX ${CONVERSATION_INDEX} \\(thread_id=\\? AND ordinal>\\? AND ordinal<\\?\\)`,
+        ),
+      );
+      assert.match(
+        itemSearches[1]!,
+        /INDEX orchestration_v2_projection_turn_items_run_ordinal_idx \(run_id=\? AND ordinal>\?/,
+      );
+      // Neither branch walks the thread through the covering timeline index.
+      assert.notInclude(details, `SEARCH item USING COVERING INDEX ${TIMELINE_INDEX}`);
+      // Both seeks of the live-run branch bind the thread: the run and the item.
+      for (const query of yield* statementsOf(
+        "visible_tail",
+        store.getThreadSnapshotWindow(threadId, OPEN),
+      )) {
+        assert.include(query, "live_run.thread_id = ?");
+        assert.include(query, "+item.thread_id = ?");
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("the long-turn detection counts conversation rows through the conversation index", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const details = detailsOf(
+        yield* plansOf("FROM long_turn", store.getThreadSnapshotWindow(threadId, OPEN)),
+      );
+      assert.include(
+        details,
+        `SEARCH item USING INDEX ${CONVERSATION_INDEX} (thread_id=? AND ordinal>? AND ordinal<?)`,
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("the live-node seed and the plans read keep their index", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const nodes = detailsOf(
+        yield* plansOf("WITH RECURSIVE retained", store.getThreadSnapshotWindow(threadId, OPEN)),
+      );
+      assert.include(
+        nodes,
+        "SEARCH live USING INDEX orchestration_v2_projection_nodes_live_idx (thread_id=?)",
+      );
+      const plans = detailsOf(
+        yield* plansOf(
+          "payload_json FROM orchestration_v2_projection_plans AS plan",
+          store.getThreadSnapshotWindow(threadId, OPEN),
+        ),
+      );
+      assert.include(
+        plans,
+        "SEARCH plan USING INDEX orchestration_v2_projection_plans_thread_idx (thread_id=?)",
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("messages are looked up by key and by run, never filtered thread-wide", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const plans = yield* plansOf(
+        "orchestration_v2_projection_messages AS message",
+        store.getThreadSnapshotWindow(threadId, OPEN),
+      );
+      const details = detailsOf(plans);
+      assert.include(
+        details,
+        "SEARCH message USING INDEX sqlite_autoindex_orchestration_v2_projection_messages_1 (message_id=?)",
+      );
+      assert.include(
+        details,
+        "SEARCH message USING INDEX orchestration_v2_projection_messages_run_idx (run_id=?)",
+      );
+      assert.notInclude(details, `SCAN message`);
     }).pipe(Effect.provide(layer)),
   );
 });
