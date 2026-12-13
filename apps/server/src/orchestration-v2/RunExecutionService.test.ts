@@ -14,7 +14,7 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
-  type OrchestrationV2Subagent,
+  OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -54,6 +54,7 @@ import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import { ROUTABLE_SUBAGENT_STATUSES } from "./TurnStartReads.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const rootAppThread = (id: ThreadId) =>
@@ -703,6 +704,23 @@ it("selects only live background items from non-completed settled prior runs", (
     { id: failedItemId, runId: failedRunId },
     { id: cancelledItemId, runId: cancelledRunId },
   ]);
+});
+
+it("routes exactly the subagent statuses in the exported routable list", () => {
+  const statuses: ReadonlyArray<OrchestrationV2Subagent["status"]> =
+    OrchestrationV2Subagent.fields.status.literals;
+  const routable: ReadonlyArray<OrchestrationV2Subagent["status"]> = ROUTABLE_SUBAGENT_STATUSES;
+  assert.deepEqual(
+    statuses.filter((status) => routable.includes(status)).toSorted(),
+    [...ROUTABLE_SUBAGENT_STATUSES].toSorted(),
+  );
+  for (const status of statuses) {
+    assert.equal(
+      RunExecutionService.canRouteRelatedSubagent(status),
+      routable.includes(status),
+      status,
+    );
+  }
 });
 
 it("does not carry interrupted or still-running child ownership into later attempts", () => {

@@ -281,8 +281,7 @@ export function makeSideChatContext(input: {
 }
 
 /** Side chat context is prepended to the provider prompt, never replayed as budgeted history. */
-export const isSideChatContextHandoff = (handoff: OrchestrationV2ContextHandoff): boolean =>
-  handoff.strategy === "manual_context" && handoff.transferId != null;
+export { isSideChatContextHandoff } from "./TurnStartReads.ts";
 
 const WHITESPACE_CHAR = /\s/;
 

@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  ContextHandoffId,
   ContextTransferId,
   NodeId,
   EventId,
@@ -8,11 +9,17 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+  OrchestrationV2Subagent,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ContextTransfer,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
@@ -21,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as TurnStartReads from "./TurnStartReads.ts";
 
 const layerDatabase = Layer.mergeAll(
   SqlitePersistence.layerMemory,
@@ -553,5 +561,705 @@ it.effect(
       yield* userMessage(forkId, forkRunId, "/compact");
 
       assert.isTrue((yield* store.getTurnStartContext(forkId, forkRunId)).hasConversation);
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect(
+  "narrows the turn-start context to the rows its decisions read without changing a decision",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const instanceId = ProviderInstanceId.make("codex");
+      const driver = ProviderDriverKind.make("codex");
+      const projectId = ProjectId.make("project:turn-start-reads");
+      const modelSelection = { instanceId, model: "test" };
+
+      const threadFor = (
+        id: ThreadId,
+        overrides: Partial<OrchestrationV2AppThread> = {},
+      ): OrchestrationV2AppThread => ({
+        id,
+        projectId,
+        title: `Thread ${id}`,
+        providerInstanceId: instanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+        forkedFrom: null,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+        ...overrides,
+      });
+
+      const runFor = (
+        threadId: ThreadId,
+        id: RunId,
+        ordinal: number,
+        status: OrchestrationV2Run["status"],
+        providerThreadId: ProviderThreadId,
+        userMessageId: MessageId,
+      ): OrchestrationV2Run => ({
+        id,
+        threadId,
+        ordinal,
+        providerInstanceId: instanceId,
+        modelSelection,
+        providerThreadId,
+        userMessageId,
+        rootNodeId: NodeId.make(`node:${id}`),
+        activeAttemptId: null,
+        status,
+        requestedAt: now,
+        startedAt: null,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      });
+
+      const messageFor = (
+        threadId: ThreadId,
+        runId: RunId,
+        id: MessageId,
+        text: string,
+      ): OrchestrationV2ConversationMessage => ({
+        id,
+        threadId,
+        runId,
+        nodeId: null,
+        role: "user",
+        text,
+        attachments: [],
+        streaming: false,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const providerThreadFor = (
+        id: ProviderThreadId,
+        appThreadId: ThreadId,
+        nativeId: string,
+      ): OrchestrationV2ProviderThread => ({
+        id,
+        driver,
+        providerInstanceId: instanceId,
+        providerSessionId: null,
+        appThreadId,
+        ownerNodeId: null,
+        nativeThreadRef: { driver, nativeId, strength: "strong" },
+        nativeConversationHeadRef: null,
+        status: "active",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const put = (event: Parameters<typeof store.apply>[0]) => store.apply(event);
+
+      const putThread = (thread: OrchestrationV2AppThread) =>
+        put({
+          id: EventId.make(`event:thread:${thread.id}`),
+          type: "thread.created",
+          threadId: thread.id,
+          occurredAt: now,
+          payload: thread,
+        });
+      const putRun = (run: OrchestrationV2Run) =>
+        put({
+          id: EventId.make(`event:run:${run.id}:${run.status}`),
+          type: "run.updated",
+          threadId: run.threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: run,
+        });
+      const putMessage = (message: OrchestrationV2ConversationMessage) =>
+        put({
+          id: EventId.make(`event:message:${message.id}`),
+          type: "message.updated",
+          threadId: message.threadId,
+          runId: message.runId ?? undefined,
+          occurredAt: now,
+          payload: message,
+        });
+      const putProviderThread = (providerThread: OrchestrationV2ProviderThread) =>
+        put({
+          id: EventId.make(`event:provider-thread:${providerThread.id}`),
+          type: "provider-thread.updated",
+          threadId: providerThread.appThreadId!,
+          driver,
+          providerInstanceId: instanceId,
+          occurredAt: now,
+          payload: providerThread,
+        });
+      const putTransfer = (transfer: OrchestrationV2ContextTransfer) =>
+        put({
+          id: EventId.make(`event:transfer:${transfer.id}`),
+          type: "context-transfer.created",
+          threadId: transfer.targetThreadId,
+          occurredAt: now,
+          payload: transfer,
+        });
+      const putHandoff = (handoff: OrchestrationV2ContextHandoff) =>
+        put({
+          id: EventId.make(`event:handoff:${handoff.id}`),
+          type: "context-handoff.updated",
+          threadId: handoff.threadId,
+          occurredAt: now,
+          payload: handoff,
+        });
+
+      const subagentFor = (
+        threadId: ThreadId,
+        status: OrchestrationV2Subagent["status"],
+      ): OrchestrationV2Subagent => ({
+        id: NodeId.make(`subagent:${threadId}:${status}`),
+        threadId,
+        runId: null,
+        parentNodeId: NodeId.make(`node:${threadId}`),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver,
+        providerInstanceId: instanceId,
+        providerThreadId:
+          status === "completed"
+            ? ProviderThreadId.make(`provider-thread:subagent:${threadId}`)
+            : null,
+        childThreadId: status === "completed" ? ThreadId.make(`thread:subagent:${threadId}`) : null,
+        nativeTaskRef: null,
+        prompt: `Task ${status}`,
+        title: null,
+        model: null,
+        status,
+        result: null,
+        startedAt: now,
+        completedAt: status === "completed" ? now : null,
+        updatedAt: now,
+      });
+
+      const transferFor = (
+        id: ContextTransferId,
+        type: OrchestrationV2ContextTransfer["type"],
+        targetThreadId: ThreadId,
+        overrides: Partial<OrchestrationV2ContextTransfer> = {},
+      ): OrchestrationV2ContextTransfer => ({
+        id,
+        type,
+        sourceThreadId: ThreadId.make("thread:elsewhere"),
+        targetThreadId,
+        sourcePoint: { threadId: ThreadId.make("thread:elsewhere") },
+        basePoint: null,
+        sourceProviderInstanceId: instanceId,
+        targetProviderInstanceId: instanceId,
+        targetRunId: null,
+        status: "consumed",
+        resolution: null,
+        createdBy: "system",
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+        consumedAt: now,
+        ...overrides,
+      });
+
+      const handoffFor = (
+        id: ContextHandoffId,
+        threadId: ThreadId,
+        targetRunId: RunId,
+        toProviderThreadId: ProviderThreadId,
+        overrides: Partial<OrchestrationV2ContextHandoff> = {},
+      ): OrchestrationV2ContextHandoff => ({
+        id,
+        threadId,
+        targetRunId,
+        fromProviderThreadIds: [],
+        toProviderThreadId,
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "delta_since_target_last_seen",
+        status: "ready",
+        summaryMessageId: null,
+        summaryText: "summary",
+        createdByProviderInstanceId: instanceId,
+        createdAt: now,
+        updatedAt: now,
+        ...overrides,
+      });
+
+      const subagentStatuses: ReadonlyArray<OrchestrationV2Subagent["status"]> =
+        OrchestrationV2Subagent.fields.status.literals;
+
+      const mainId = ThreadId.make("thread:turn-start-reads");
+      const mainProviderThreadId = ProviderThreadId.make("provider-thread:turn-start-reads");
+      const mainNativeId = "native:turn-start-reads";
+      const mainRunId = RunId.make("run:turn-start-reads");
+      const mainMessageId = MessageId.make("message:turn-start-reads");
+      const failedRunId = RunId.make("run:turn-start-reads:failed");
+      const failedMessageId = MessageId.make("message:turn-start-reads:failed");
+      const completedRunId = RunId.make("run:turn-start-reads:completed");
+      const completedMessageId = MessageId.make("message:turn-start-reads:completed");
+      const subagentResultTransferId = ContextTransferId.make("transfer:main:subagent-result");
+      const pendingForkTransferId = ContextTransferId.make("transfer:main:fork-pending");
+      const sideChatHandoffId = ContextHandoffId.make("handoff:main:side-chat");
+      const readyHandoffId = ContextHandoffId.make("handoff:main:ready");
+      const failedHandoffId = ContextHandoffId.make("handoff:main:failed");
+      const pendingHandoffId = ContextHandoffId.make("handoff:main:pending");
+      const settledHandoffId = ContextHandoffId.make("handoff:main:settled");
+      const deliveredHandoffId = ContextHandoffId.make("handoff:main:delivered-source");
+      const subagentResultHandoffId = ContextHandoffId.make("handoff:main:subagent-result");
+
+      yield* putThread(
+        threadFor(mainId, {
+          activeProviderThreadId: mainProviderThreadId,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: mainId,
+            sideChat: true,
+          },
+        }),
+      );
+      yield* putProviderThread(providerThreadFor(mainProviderThreadId, mainId, mainNativeId));
+      yield* putRun(
+        runFor(mainId, failedRunId, 1, "failed", mainProviderThreadId, failedMessageId),
+      );
+      yield* putRun(
+        runFor(mainId, completedRunId, 2, "completed", mainProviderThreadId, completedMessageId),
+      );
+      yield* putRun(runFor(mainId, mainRunId, 3, "starting", mainProviderThreadId, mainMessageId));
+      yield* putMessage(messageFor(mainId, mainRunId, mainMessageId, "Start the turn"));
+      yield* putMessage(messageFor(mainId, failedRunId, failedMessageId, "A failed turn"));
+      yield* putMessage(messageFor(mainId, completedRunId, completedMessageId, "A completed turn"));
+
+      for (const status of subagentStatuses) {
+        yield* put({
+          id: EventId.make(`event:subagent:${status}`),
+          type: "subagent.updated",
+          threadId: mainId,
+          occurredAt: now,
+          payload: subagentFor(mainId, status),
+        });
+      }
+
+      const otherThreadId = ThreadId.make("thread:turn-start-reads:other");
+      yield* putThread(threadFor(otherThreadId));
+      for (const [id, type] of [
+        [ContextTransferId.make("transfer:main:provider-handoff"), "provider_handoff"],
+        [ContextTransferId.make("transfer:main:merge-back"), "merge_back"],
+        [ContextTransferId.make("transfer:main:subagent-spawn"), "subagent_spawn"],
+      ] as const) {
+        yield* putTransfer(transferFor(id, type, mainId));
+      }
+      yield* putTransfer(transferFor(subagentResultTransferId, "subagent_result", mainId));
+      yield* putTransfer(
+        transferFor(ContextTransferId.make("transfer:main:fork-source"), "fork", otherThreadId, {
+          sourceThreadId: mainId,
+          sourcePoint: { threadId: mainId },
+        }),
+      );
+      yield* putTransfer(
+        transferFor(pendingForkTransferId, "fork", mainId, {
+          status: "pending",
+          targetRunId: mainRunId,
+          consumedAt: null,
+        }),
+      );
+
+      yield* putHandoff(handoffFor(readyHandoffId, mainId, mainRunId, mainProviderThreadId));
+      yield* putHandoff(handoffFor(failedHandoffId, mainId, failedRunId, mainProviderThreadId));
+      yield* putHandoff(
+        handoffFor(sideChatHandoffId, mainId, mainRunId, mainProviderThreadId, {
+          strategy: "manual_context",
+          transferId: ContextTransferId.make("transfer:main:side-chat"),
+        }),
+      );
+      yield* putHandoff(
+        handoffFor(subagentResultHandoffId, mainId, mainRunId, mainProviderThreadId, {
+          transferId: subagentResultTransferId,
+        }),
+      );
+      yield* putHandoff(
+        handoffFor(deliveredHandoffId, mainId, completedRunId, mainProviderThreadId, {
+          delivery: {
+            nativeThreadId: "native:elsewhere",
+            status: "injected",
+            itemIds: [TurnItemId.make("item:other")],
+          },
+        }),
+      );
+      yield* putHandoff(
+        handoffFor(pendingHandoffId, mainId, completedRunId, mainProviderThreadId, {
+          delivery: { nativeThreadId: mainNativeId, status: "pending", itemIds: [] },
+        }),
+      );
+      yield* putHandoff(
+        handoffFor(settledHandoffId, mainId, completedRunId, mainProviderThreadId, {
+          delivery: {
+            nativeThreadId: mainNativeId,
+            status: "injected",
+            itemIds: [TurnItemId.make("item:delivered")],
+            omittedItemIds: [TurnItemId.make("item:omitted")],
+          },
+        }),
+      );
+
+      type ForkCase = {
+        readonly name: string;
+        readonly threadId: ThreadId;
+        readonly runId: RunId;
+        readonly providerThreadId: ProviderThreadId;
+        readonly nativeId: string;
+        readonly expectedInherits: boolean;
+        readonly expectedNativeFork: boolean;
+        readonly transferId: ContextTransferId | null;
+      };
+
+      const forkCases: Array<ForkCase> = [];
+      const forkBase = (name: string) => ({
+        threadId: ThreadId.make(`thread:fork:${name}`),
+        runId: RunId.make(`run:fork:${name}`),
+        providerThreadId: ProviderThreadId.make(`provider-thread:fork:${name}`),
+        nativeId: `native:fork:${name}`,
+      });
+
+      const addForkCase = function* (input: {
+        readonly name: string;
+        readonly expectedInherits: boolean;
+        readonly expectedNativeFork: boolean;
+        readonly forkedFromRun: boolean;
+        readonly transfer?: {
+          readonly status: OrchestrationV2ContextTransfer["status"];
+          readonly resolution: OrchestrationV2ContextTransfer["resolution"];
+          readonly targetRunId?: RunId | null;
+        };
+        readonly handoff?: OrchestrationV2ContextHandoff;
+        readonly otherRun?: boolean;
+      }) {
+        const base = forkBase(input.name);
+        const thread = threadFor(base.threadId, {
+          activeProviderThreadId: base.providerThreadId,
+          lineage: {
+            parentThreadId: mainId,
+            relationshipToParent: "fork",
+            rootThreadId: mainId,
+          },
+          forkedFrom: input.forkedFromRun
+            ? { type: "run", threadId: mainId, runId: mainRunId }
+            : null,
+        });
+        yield* putThread(thread);
+        yield* putProviderThread(
+          providerThreadFor(base.providerThreadId, base.threadId, base.nativeId),
+        );
+        const messageId = MessageId.make(`message:fork:${input.name}`);
+        yield* putRun(
+          runFor(base.threadId, base.runId, 1, "starting", base.providerThreadId, messageId),
+        );
+        yield* putMessage(messageFor(base.threadId, base.runId, messageId, "/compact"));
+        const otherRunId = RunId.make(`run:fork:${input.name}:other`);
+        if (input.otherRun === true) {
+          yield* putRun(
+            runFor(
+              base.threadId,
+              otherRunId,
+              2,
+              "starting",
+              base.providerThreadId,
+              MessageId.make(`message:fork:${input.name}:other`),
+            ),
+          );
+        }
+        let transferId: ContextTransferId | null = null;
+        if (input.transfer !== undefined) {
+          transferId = ContextTransferId.make(`transfer:fork:${input.name}`);
+          yield* putTransfer(
+            transferFor(transferId, "fork", base.threadId, {
+              sourceThreadId: mainId,
+              sourcePoint: { threadId: mainId },
+              status: input.transfer.status,
+              resolution: input.transfer.resolution,
+              targetRunId:
+                input.transfer.targetRunId === undefined ? base.runId : input.transfer.targetRunId,
+              consumedAt: input.transfer.status === "pending" ? null : now,
+            }),
+          );
+        }
+        if (input.handoff !== undefined) yield* putHandoff(input.handoff);
+        forkCases.push({
+          name: input.name,
+          ...base,
+          expectedInherits: input.expectedInherits,
+          expectedNativeFork: input.expectedNativeFork,
+          transferId,
+        });
+      };
+
+      const nativeResolution: OrchestrationV2ContextTransfer["resolution"] = {
+        strategy: "native_fork",
+        providerThreadRef: { driver, nativeId: "native:fork:native", strength: "strong" },
+      };
+      const portableHistoryHandoffId = ContextHandoffId.make("handoff:fork:portable-history");
+      const portableEmptyHandoffId = ContextHandoffId.make("handoff:fork:portable-empty");
+      const historyMessage = {
+        role: "user" as const,
+        text: "Earlier history",
+        threadId: mainId,
+        runId: mainRunId,
+        itemId: TurnItemId.make("item:fork:history"),
+        providerThreadId: null,
+        status: "completed",
+        kind: "user_message",
+      };
+
+      yield* addForkCase({
+        name: "pending-native",
+        expectedInherits: true,
+        expectedNativeFork: true,
+        forkedFromRun: true,
+        transfer: { status: "pending", resolution: null },
+      });
+      yield* addForkCase({
+        name: "resolved-native",
+        expectedInherits: true,
+        expectedNativeFork: false,
+        forkedFromRun: true,
+        transfer: { status: "consumed", resolution: nativeResolution },
+      });
+      yield* addForkCase({
+        name: "portable-history",
+        expectedInherits: true,
+        expectedNativeFork: false,
+        forkedFromRun: true,
+        transfer: {
+          status: "consumed",
+          resolution: { strategy: "portable_context", contextHandoffId: portableHistoryHandoffId },
+        },
+        handoff: handoffFor(
+          portableHistoryHandoffId,
+          ThreadId.make("thread:fork:portable-history"),
+          RunId.make("run:fork:portable-history"),
+          ProviderThreadId.make("provider-thread:fork:portable-history"),
+          {
+            history: {
+              messages: [historyMessage],
+              coverage: "one message",
+              omittedItems: 0,
+            },
+          },
+        ),
+      });
+      yield* addForkCase({
+        name: "portable-empty",
+        expectedInherits: false,
+        expectedNativeFork: false,
+        forkedFromRun: true,
+        transfer: {
+          status: "consumed",
+          resolution: { strategy: "portable_context", contextHandoffId: portableEmptyHandoffId },
+        },
+        handoff: handoffFor(
+          portableEmptyHandoffId,
+          ThreadId.make("thread:fork:portable-empty"),
+          RunId.make("run:fork:portable-empty"),
+          ProviderThreadId.make("provider-thread:fork:portable-empty"),
+          {
+            history: {
+              messages: [],
+              coverage: "no message",
+              omittedItems: 2,
+            },
+          },
+        ),
+      });
+      yield* addForkCase({
+        name: "not-a-fork",
+        expectedInherits: false,
+        expectedNativeFork: false,
+        forkedFromRun: false,
+      });
+      yield* addForkCase({
+        name: "other-run-fork",
+        expectedInherits: true,
+        expectedNativeFork: false,
+        forkedFromRun: true,
+        transfer: {
+          status: "pending",
+          resolution: null,
+          targetRunId: RunId.make("run:fork:other-run-fork:other"),
+        },
+        otherRun: true,
+      });
+
+      const deriveDecisions = (
+        context: {
+          readonly thread: OrchestrationV2AppThread;
+          readonly runs: ReadonlyArray<OrchestrationV2Run>;
+          readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+          readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+          readonly contextHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;
+          readonly contextTransfers: ReadonlyArray<OrchestrationV2ContextTransfer>;
+        },
+        runId: RunId,
+        providerThreadId: ProviderThreadId,
+        nativeThreadId: string,
+      ) => {
+        const run = context.runs.find((candidate) => candidate.id === runId)!;
+        const routableSubagents = context.subagents.filter(TurnStartReads.isRoutableSubagent);
+        const settledHandoffs = TurnStartReads.settledHandoffsFor({
+          handoffs: context.contextHandoffs,
+          providerThreadId,
+          nativeThreadId,
+        });
+        return {
+          inheritsForkConversation: TurnStartReads.inheritsForkConversation({
+            thread: context.thread,
+            contextTransfers: context.contextTransfers,
+            contextHandoffs: context.contextHandoffs,
+          }),
+          nativeForkTransferId:
+            TurnStartReads.nativeForkTransferFor({
+              transfers: context.contextTransfers,
+              threadId: context.thread.id,
+              runId,
+            })?.id ?? null,
+          handoffIds: TurnStartReads.handoffsToDeliver({
+            handoffs: context.contextHandoffs,
+            subagentResultTransferIds: TurnStartReads.subagentResultTransferIdsOf(
+              context.contextTransfers,
+            ),
+            run,
+            runs: context.runs,
+            messages: context.messages,
+            thread: context.thread,
+          }).map((handoff) => handoff.id),
+          sideChatHandoffId:
+            TurnStartReads.sideChatHandoffFor({
+              handoffs: context.contextHandoffs,
+              run,
+              runs: context.runs,
+              messages: context.messages,
+              thread: context.thread,
+            })?.id ?? null,
+          deliveredItemIds: [...TurnStartReads.deliveredItemIdsOf(settledHandoffs)].toSorted(),
+          coveredItemIds: [...TurnStartReads.coveredItemIdsOf(settledHandoffs)].toSorted(),
+          uncertainDelivery: TurnStartReads.uncertainDeliveryFor({
+            handoffs: context.contextHandoffs,
+            providerThreadId,
+            nativeThreadId,
+          }),
+          relatedThreadIds: TurnStartReads.relatedThreadIdsOf(routableSubagents),
+          relatedProviderThreadIds: TurnStartReads.relatedProviderThreadIdsOf(routableSubagents),
+        };
+      };
+
+      const compareThread = (input: {
+        readonly threadId: ThreadId;
+        readonly runId: RunId;
+        readonly providerThreadId: ProviderThreadId;
+        readonly nativeId: string;
+      }) =>
+        Effect.gen(function* () {
+          const narrowed = yield* store.getTurnStartContext(input.threadId, input.runId);
+          const full = yield* store.getThreadProjection(input.threadId);
+          assert.deepEqual(
+            narrowed.subagents,
+            full.subagents.filter(TurnStartReads.isRoutableSubagent),
+            `${input.threadId} subagents`,
+          );
+          assert.deepEqual(
+            narrowed.contextTransfers,
+            full.contextTransfers.filter((transfer) =>
+              TurnStartReads.isTurnStartContextTransfer(transfer, input.threadId),
+            ),
+            `${input.threadId} transfers`,
+          );
+          assert.deepEqual(
+            narrowed.contextHandoffs,
+            full.contextHandoffs,
+            `${input.threadId} handoffs`,
+          );
+          assert.deepEqual(
+            deriveDecisions(narrowed, input.runId, input.providerThreadId, input.nativeId),
+            deriveDecisions(full, input.runId, input.providerThreadId, input.nativeId),
+            `${input.threadId} decisions`,
+          );
+          return {
+            narrowed,
+            decisions: deriveDecisions(
+              narrowed,
+              input.runId,
+              input.providerThreadId,
+              input.nativeId,
+            ),
+          };
+        });
+
+      const main = yield* compareThread({
+        threadId: mainId,
+        runId: mainRunId,
+        providerThreadId: mainProviderThreadId,
+        nativeId: mainNativeId,
+      });
+      assert.isTrue(main.narrowed.hasConversation);
+      assert.deepEqual(
+        main.narrowed.subagents.map((subagent) => subagent.status),
+        ["completed"],
+      );
+      assert.deepEqual(
+        main.narrowed.contextTransfers.map((transfer) => transfer.id).toSorted(),
+        [subagentResultTransferId, pendingForkTransferId].toSorted(),
+      );
+      assert.equal(main.narrowed.contextHandoffs.length, 7);
+      assert.equal(main.decisions.nativeForkTransferId, pendingForkTransferId);
+      assert.deepEqual(main.decisions.handoffIds, [readyHandoffId, failedHandoffId]);
+      assert.equal(main.decisions.sideChatHandoffId, sideChatHandoffId);
+      assert.deepEqual(main.decisions.deliveredItemIds, ["item:delivered"]);
+      assert.deepEqual(main.decisions.coveredItemIds, ["item:delivered", "item:omitted"]);
+      assert.isTrue(main.decisions.uncertainDelivery);
+      assert.deepEqual(main.decisions.relatedThreadIds, [
+        ThreadId.make(`thread:subagent:${mainId}`),
+      ]);
+      assert.deepEqual(main.decisions.relatedProviderThreadIds, [
+        ProviderThreadId.make(`provider-thread:subagent:${mainId}`),
+      ]);
+
+      for (const forkCase of forkCases) {
+        const result = yield* compareThread({
+          threadId: forkCase.threadId,
+          runId: forkCase.runId,
+          providerThreadId: forkCase.providerThreadId,
+          nativeId: forkCase.nativeId,
+        });
+        assert.equal(
+          result.decisions.nativeForkTransferId,
+          forkCase.expectedNativeFork ? forkCase.transferId : null,
+          `${forkCase.name} native fork`,
+        );
+        assert.equal(
+          result.decisions.inheritsForkConversation,
+          forkCase.expectedInherits,
+          `${forkCase.name} inherits`,
+        );
+        assert.equal(
+          result.narrowed.hasConversation,
+          forkCase.expectedInherits,
+          `${forkCase.name} hasConversation`,
+        );
+      }
     }).pipe(Effect.provide(layerDatabase)),
 );
