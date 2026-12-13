@@ -541,22 +541,45 @@ each thread's `workspaceId`. The earlier `houston_grid_*` tools, the `grid` laun
 
 `houston_thread_launch` and `houston_thread_send` take an `outputSchema`, a JSON Schema (draft
 2020-12) of at most 32,000 characters. The run is told to finish by calling `houston_submit_output`
-with a JSON value. Houston checks the value against the schema, and a value that does not match
+with a JSON value of at most 64,000 characters; a larger result is better written to a file and
+its path submitted. Houston checks the value against the schema, and a value that does not match
 goes back to the agent with the reason so it can try again. A valid value is stored on the run as
-`output`; `houston_thread_read` and `houston_thread_wait` return it. `houston_thread_wait` with
-`untilOutput` returns once the run has an `output` or an `outputError`, not when the turn merely
-ends.
+`output`; `houston_thread_read` and `houston_thread_wait` return it.
 
-A run accepts at most 5 rejected submissions. The fifth rejection stops the run from taking
-more: it records an `outputError` that names the limit, the number of rejections and the last
-reason, and the run keeps no `output`. A run that was asked for a result is never steered into:
-a message sent with `outputSchema` queues behind the active run, and a queued run that has a
-schema cannot be promoted to a steer.
+`houston_thread_wait` with `untilOutput` returns once the run has ended and holds either an
+`output` or an `outputError` that says why there is none, so a waiter is never left hanging on a
+run that cannot answer. A restart that continues the run, and the re-prompt below, count as the
+same run: the wait follows them and returns the one result.
+
+A run keeps no `output` and records an `outputError` when:
+
+- it used up its rejected submissions. A run accepts at most 5; the fifth rejection stops it from
+  taking more, and the error names the limit, the number of rejections and the last reason;
+- it ended without calling `houston_submit_output`. Houston first sends one automatic follow-up
+  turn that restates the tool and the schema; if that turn also ends without a submission, the
+  error says the run ended 2 times without one and names that limit of 2;
+- it failed, was cancelled or was interrupted before it submitted, and the error names that status;
+- its provider cannot receive the result.
+
+A schema supports the common JSON Schema keywords: `type`, `properties`, `required`,
+`additionalProperties`, `items`, `enum`, `const` (a string, number, boolean or null), the numeric
+and string length bounds, `minItems`, `uniqueItems`, `oneOf`, `anyOf`, `allOf` and `$ref`.
+`pattern`, `patternProperties` and `format` are not supported, so a schema that uses one is
+refused with a message that names the keyword and where it was found; remove it, or describe the
+format in the property's `description`. `if`/`then`, `contains`, `not` and `dependentRequired` are
+refused for the same reason.
+
+A run that was asked for a result is never steered into: a message sent with `outputSchema` queues
+behind the active run, and a queued run that has a schema cannot be promoted to a steer. A
+message that continues a run whose result is still owed carries the same request; once the run
+has its `output` or `outputError`, a later message is not asked again.
 
 A provider whose agent cannot call tools refuses the request and names the provider and the
-missing capability (`tools.supportsMcpTools`); the thread is not started with a result it could
-not deliver. A read-only thread can still submit its result. Commands the provider handles itself,
-such as `/compact`, `/logout` and `/goal`, cannot be sent with an `outputSchema`.
+missing capability (`tools.supportsMcpTools`), before any thread is created, so a refused launch
+leaves nothing behind. OpenCode offers Houston's tools only on the server Houston starts itself,
+not on one you connect to, and a run that was asked for a result there is refused. A read-only
+thread, and the planner or reviewer of a task, can still submit their result. Commands the provider
+handles itself, such as `/compact`, `/logout` and `/goal`, cannot be sent with an `outputSchema`.
 
 ## Closing
 
