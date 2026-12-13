@@ -26,6 +26,14 @@ state directory on the machine that runs it.
   comments and people the bound data source holds, and writes the title, body, labels, assignees,
   state, pull request URL and comment you ask for. Remove the token under **Settings ? Source
   control** to disconnect it, after which Houston sends nothing to Notion.
+- **Workflows.** Workflows are off by default; while off, Houston reads no workflow file and sends
+  nothing for one. When on, an agent step sends its prompt to the provider you chose for it. A
+  workflow's webhook URLs accept requests from outside the machine only while
+  `workflowWebhooksEnabled` is on, and the secret token in each URL stays in the secret store.
+  Issue and pull request triggers and reads contact GitHub through your source-control
+  connection about once a minute, and only while `workflowForgePollingEnabled` is on; text read
+  from GitHub reaches an agent only bounded and labelled with its source. See
+  [Workflows](workflows.md).
 - **Linked environments.** When **Settings ▸ Labs ▸ Linked environments** is on, a command
   palette search sends the text you typed to each machine you linked and nothing else: no
   files, thread contents or credentials. Each machine answers with matching thread titles and
