@@ -636,17 +636,15 @@ export const layer = Layer.effect(
         }),
         commentTimes: Effect.fn("WorkflowForge.pullRequests.commentTimes")(function* (pullRequest) {
           const ref = yield* pullRequestRef(pullRequest);
-          const activity = yield* pullRequests
-            .activity(ref)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkflowForgeError({
-                    reason: "Could not read the pull request's comments",
-                    cause,
-                  }),
-              ),
-            );
+          const activity = yield* pullRequests.activity(ref).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkflowForgeError({
+                  reason: "Could not read the pull request's comments",
+                  cause,
+                }),
+            ),
+          );
           return activity.comments.map((comment) => comment.createdAt);
         }),
         act: Effect.fn("WorkflowForge.pullRequests.act")(function* (pullRequest, action, options) {
