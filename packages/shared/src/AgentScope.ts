@@ -28,6 +28,41 @@ export function agentMemoryKillMessage(kill: AgentMemoryKill): string {
   }
 }
 
+/** The pressure stop's fixed window; the setting exposes no duration. */
+export const MEMORY_PRESSURE_STOP_SECONDS = 60;
+
+/** A scope Houston stopped for machine memory pressure, recorded per thread it served. */
+export interface AgentMemoryPressureStop {
+  readonly unit: string;
+  readonly measurePercent: number;
+  readonly thresholdPercent: number;
+}
+
+/** The failure text names the measure and the threshold, so the user knows why the agent ended. */
+export function agentMemoryPressureStopMessage(stop: AgentMemoryPressureStop): string {
+  return `Stopped for machine memory pressure: memory pressure was ${stop.measurePercent}% for ${MEMORY_PRESSURE_STOP_SECONDS} s (threshold ${stop.thresholdPercent}%).`;
+}
+
+/**
+ * One launched unit as the pressure watcher sees it. A unit serving several threads is a
+ * shared server, and `memoryLimitNone` marks the launches exempt from the per-agent limit.
+ */
+export interface AgentScopePressureCandidate {
+  readonly unit: string;
+  readonly threadIds: ReadonlyArray<string>;
+  readonly memoryLimitNone: boolean;
+  /** `anon` + `shmem` from the scope's memory.stat: what a kill frees with swap off. */
+  readonly reclaimableBytes: number;
+}
+
+export interface AgentScopePressureStopInput {
+  readonly unit: string;
+  readonly measurePercent: number;
+  readonly thresholdPercent: number;
+  /** Which stop this is in the episode, for the one log line. */
+  readonly stopCount: number;
+}
+
 export interface AgentScopeShape {
   readonly wrap: (input: {
     readonly command: string;
@@ -58,6 +93,18 @@ export interface AgentScopeShape {
   readonly setMemoryLimit: (limit: AgentMemoryLimit) => Effect.Effect<void>;
   /** Whether the per-agent limit can be enforced on this host, and why not. */
   readonly memoryStatus: Effect.Effect<AgentMemoryStatus>;
+  /** `some avg10` of the agents slice's memory.pressure, or undefined when it cannot be read. */
+  readonly slicePressure: Effect.Effect<number | undefined>;
+  /** Every launched unit with the threads it serves and its reclaimable memory. */
+  readonly pressureCandidates: Effect.Effect<ReadonlyArray<AgentScopePressureCandidate>>;
+  /**
+   * Kills the unit through the existing cgroup.kill path and records the stop for every thread
+   * it served. Unlike `kill`, it does not refuse a shared unit by identity: choosing a victim is
+   * the watcher's rule, and a recorded stop reaches each thread of a shared unit.
+   */
+  readonly stopForPressure: (input: AgentScopePressureStopInput) => Effect.Effect<boolean>;
+  /** The recorded pressure stop for a thread, read once and dropped so a later failure is clean. */
+  readonly pressureStop: (threadId: string) => Effect.Effect<AgentMemoryPressureStop | undefined>;
   /**
    * Reaps processes left after the owning agent exits, including setsid
    * descendants outside its process group. Preserves systemd OOM diagnosis.
@@ -94,7 +141,12 @@ export const AgentScope = Context.Reference<AgentScopeShape>("@houston-app/share
     setMemoryLimit: () => Effect.void,
     memoryStatus: Effect.succeed({
       limit: { state: "not-enforced", reason: "no-user-manager" },
+      pressureStop: { state: "not-available", reason: "no-pressure-files" },
     }),
+    slicePressure: Effect.as(Effect.void, undefined),
+    pressureCandidates: Effect.succeed([]),
+    stopForPressure: () => Effect.succeed(false),
+    pressureStop: () => Effect.as(Effect.void, undefined),
     stop: () => Effect.void,
     kill: () => Effect.succeed(false),
     clear: () => Effect.void,

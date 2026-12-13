@@ -9,6 +9,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   AGENT_OOM_SCORE_ADJ,
   agentMemoryKillMessage,
+  agentMemoryPressureStopMessage,
   agentScopeCommand,
   agentScopeLauncherScript,
 } from "./AgentScope.ts";
@@ -29,6 +30,20 @@ describe("agentMemoryKillMessage", () => {
       "Killed: out of memory while running this turn. The machine ran out of memory.",
     );
     expect(agentMemoryKillMessage({ kind: "unbounded" })).toBe("Killed: out of memory.");
+  });
+});
+
+describe("agentMemoryPressureStopMessage", () => {
+  it("names the measure and the threshold that stopped the scope", () => {
+    expect(
+      agentMemoryPressureStopMessage({
+        unit: "houston-claude-abcd1234.scope",
+        measurePercent: 42,
+        thresholdPercent: 10,
+      }),
+    ).toBe(
+      "Stopped for machine memory pressure: memory pressure was 42% for 60 s (threshold 10%).",
+    );
   });
 });
 
