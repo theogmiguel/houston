@@ -43,6 +43,7 @@ import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as Approvals from "../houston/workflows/approvals.ts";
 import * as BundleLoader from "../houston/workflows/bundleLoader.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
+import * as LiveWorkflowHouston from "../houston/workflows/liveHouston.ts";
 import { guardForge, guardWebhooks } from "../houston/workflows/switches.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as Workflows from "./Workflows.ts";
@@ -1040,6 +1041,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
                 approvedHash: inspected.approvedHash,
                 approvedAt: inspected.approvedAt,
                 runtimeModes: inspected.runtimeModes,
+                permissions: inspected.permissions,
                 pendingRequest: inspected.pendingRequest,
               })),
           );
@@ -1300,6 +1302,7 @@ export const layer = Layer.effectContext(
               .layer(definitions)
               .pipe(
                 Layer.provide(WorkflowAgentThreads.layer),
+                Layer.provide(LiveWorkflowHouston.layer),
                 Layer.provide(forge),
                 Layer.provide(HookTokens.layer),
               ),

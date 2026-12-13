@@ -18,6 +18,10 @@ const STRIPPER_LINE = /^:(\d+)/;
 const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
 const RUNTIME_MODE = /\bruntimeMode\s*:\s*(?:(["'`])([\w-]+)\1)?/g;
+// `permissions: { threads: "send" }`: the declaration that lets a workflow act on threads.
+const PERMISSIONS = /\bpermissions\s*:\s*(\{[^}]*\}|[^,}\s]+)/g;
+const THREADS_PERMISSION = /\bthreads\s*:\s*(\[[^\]]*\]|[^,}\s]+)/;
+const QUOTED_WORD = /(["'`])([\w-]+)\1/g;
 
 export type SpecifierKind = "relative" | "builtin" | "absolute" | "package";
 
@@ -42,6 +46,8 @@ export interface FileSyntax {
   readonly runtimeModes: ReadonlyArray<string>;
   /** An agent step sets `runtimeMode` to something that is not a literal. */
   readonly runtimeModeComputed: boolean;
+  /** What the file declares it may do, as `threads:send`, and `computed` for what it does not spell out. */
+  readonly permissions: ReadonlyArray<string>;
 }
 
 const lineOf = (code: string, index: number) => code.slice(0, index).split("\n").length;
@@ -55,10 +61,39 @@ const asJavaScript = (file: string, source: string): string => {
   return TYPESCRIPT_FILE.test(file) ? stripped : source;
 };
 
+/** The permissions the code declares by literal, and `computed` for a declaration it does not spell out. */
+const permissionsOf = (code: string): ReadonlyArray<string> => {
+  const found = new Set<string>();
+  for (const match of code.matchAll(PERMISSIONS)) {
+    const body = match[1]!;
+    if (!body.startsWith("{") || body.includes("...")) {
+      found.add("computed");
+      continue;
+    }
+    const threads = THREADS_PERMISSION.exec(body.slice(1, -1));
+    if (threads === null) {
+      // Nothing literal inside: an empty declaration grants nothing, any other key is not ours.
+      if (body.slice(1, -1).trim() !== "" && !/\w+\s*:/.test(body)) found.add("computed");
+      continue;
+    }
+    const words = [...threads[1]!.matchAll(QUOTED_WORD)].map((word) => word[2]!);
+    const spelled = threads[1]!.replace(QUOTED_WORD, "").replace(/[\s,[\]]/g, "") === "";
+    if (!spelled || words.length === 0) found.add("computed");
+    for (const word of words) found.add(`threads:${word}`);
+  }
+  return [...found].toSorted();
+};
+
 /** Reads `source`, the content of `file` in a bundle, for what it imports and what it must not. */
 export const readSyntax = (file: string, source: string): FileSyntax => {
   if (!CODE_FILE.test(file)) {
-    return { specifiers: [], problems: [], runtimeModes: [], runtimeModeComputed: false };
+    return {
+      specifiers: [],
+      problems: [],
+      runtimeModes: [],
+      runtimeModeComputed: false,
+      permissions: [],
+    };
   }
   let code: string;
   try {
@@ -75,6 +110,7 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       ],
       runtimeModes: [],
       runtimeModeComputed: false,
+      permissions: [],
     };
   }
   const problems: Array<string> = [];
@@ -131,5 +167,6 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     problems,
     runtimeModes: [...runtimeModes].toSorted(),
     runtimeModeComputed,
+    permissions: permissionsOf(code),
   };
 };

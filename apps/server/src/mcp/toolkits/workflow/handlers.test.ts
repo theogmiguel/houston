@@ -114,6 +114,7 @@ it.effect("an agent's tool can ask for an approval and never give one", () =>
       },
       files: ["release.ts"],
       runtimeModes: [],
+      permissions: [],
       warnings: [],
     };
     const provided = Effect.provide(

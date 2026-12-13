@@ -84,6 +84,8 @@ import {
 } from "./Workflows.ts";
 import { withUntrusted } from "../houston/workflows/untrusted.ts";
 import { WorkflowHookTokens } from "../houston/workflows/hookTokens.ts";
+import { WorkflowHouston } from "../houston/workflows/houstonServices.ts";
+import { isEventWatch, watchByEvents } from "../houston/workflows/watches.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@houston-app/shared/observability";
 
@@ -138,6 +140,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
   const trackers = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+  const houston = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowHouston));
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
@@ -285,9 +288,41 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.forkIn(scope),
     );
   });
+  // Waits ended by Houston's own events, by run and wait. As with turns, the fibers live in the
+  // engine's scope and the next engine starts them again from the open waits.
+  const watchingEvents = new Set<string>();
+  const seeEvents = Effect.fn("WorkflowEngine.seeEvents")(function* (
+    wait: WorkflowStore.WaitRow,
+    watch: unknown,
+  ) {
+    const id = `${wait.run_id}/${wait.name}`;
+    if (watchingEvents.has(id)) return;
+    watchingEvents.add(id);
+    yield* watchByEvents(watch, houston, (value) => {
+      const woke = { expired: false, value };
+      return Effect.flatMap(store.waitSignalled(wait.run_id, wait.name, woke), (claimed) =>
+        claimed ? wake(wait, woke) : Effect.void,
+      );
+    }).pipe(
+      Effect.provideService(SqlClient.SafeIntegers, false),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logWarning("A workflow could not see a wait on Houston state through", {
+              wait: id,
+              cause: Cause.pretty(cause),
+            }),
+      ),
+      Effect.ensuring(Effect.sync(() => watchingEvents.delete(id))),
+      Effect.forkIn(scope),
+    );
+  });
   const watchTurn = Effect.fn("WorkflowEngine.watchTurn")(function* (runId: string, name: string) {
     const wait = yield* store.waitAt({ runId, wait: name });
-    if (wait !== undefined) yield* seeTurn(wait);
+    if (wait === undefined) return;
+    const watched = WorkflowStore.jsonValue(wait.watch_json ?? "null");
+    if (isEventWatch(watched)) yield* seeEvents(wait, watched);
+    else yield* seeTurn(wait);
   });
 
   // A start cut off between its row and the engine left a run nothing executes. Executing one
@@ -661,6 +696,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* seeTurn(wait);
         continue;
       }
+      // So is a wait on what Houston itself reports: it looks now and subscribes, never polls.
+      if (isEventWatch(watched)) {
+        yield* seeEvents(wait, watched);
+        continue;
+      }
       const id = `watch:${wait.run_id}/${wait.name}`;
       const last = lookedAt.get(id);
       if (last !== undefined && now - last < Duration.toMillis(LOOK_EVERY)) continue;
@@ -926,7 +966,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             }),
           ),
         ),
-        Effect.provideContext(forStep(store, keyValues, link, forge, row.run_id, END_STEP)),
+        Effect.provideContext(
+          forStep(store, keyValues, link, forge, row.run_id, END_STEP, {
+            service: houston,
+            workflow: definition.name,
+            permissions: definition.permissions,
+          }),
+        ),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.
         Effect.provideService(SqlClient.SafeIntegers, false),
         Effect.matchCauseEffect({

@@ -1,0 +1,183 @@
+// Houston's own services behind `WorkflowHouston`: thread state from the orchestration projection
+// and its event stream, messages and interrupts through thread management, the registered
+// projects' folders.
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2ThreadShell,
+  ThreadId,
+} from "@houston-app/contracts";
+import * as Digest from "effect/crypto/Digest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import {
+  type ThreadState,
+  type ThreadUntil,
+  WorkflowHouston,
+  WorkflowHoustonError,
+} from "./houstonServices.ts";
+
+// A turn that has not ended: the shell reports it as the thread's status.
+const LIVE_STATUSES: ReadonlySet<string> = new Set([
+  "queued",
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+// What changes whether a thread is idle, failed, settled or deleted; the rest of its traffic
+// (messages, tool calls, titles) changes none of them.
+const STATE_EVENTS = [
+  "run.created",
+  "run.updated",
+  "thread.settled",
+  "thread.unsettled",
+  "thread.deleted",
+] as const;
+
+type ShellFields = Pick<
+  OrchestrationV2ThreadShell,
+  "status" | "settledOverride" | "settledAt" | "updatedAt" | "deletedAt"
+>;
+
+const iso = (at: DateTime.Utc) => DateTime.formatIso(at);
+
+/**
+ * A thread's state from its shell. `idle` is no turn running, which a failed thread is too;
+ * `failed` is its last turn having failed; a thread without a shell, or marked deleted, is
+ * `deleted` and nothing else.
+ */
+export const threadStateOf = (threadId: string, shell: ShellFields | null): ThreadState => {
+  if (shell === null || shell.deletedAt !== null) {
+    return {
+      threadId,
+      holds: ["deleted"],
+      since: shell?.deletedAt == null ? {} : { deleted: iso(shell.deletedAt) },
+    };
+  }
+  const holds: Array<ThreadUntil> = [];
+  const since: Partial<Record<ThreadUntil, string>> = {};
+  const hold = (what: ThreadUntil, at: DateTime.Utc) => {
+    holds.push(what);
+    since[what] = iso(at);
+  };
+  if (shell.settledOverride === "settled") hold("settled", shell.settledAt ?? shell.updatedAt);
+  if (!LIVE_STATUSES.has(shell.status)) hold("idle", shell.updatedAt);
+  if (shell.status === "failed") hold("failed", shell.updatedAt);
+  return { threadId, holds, since };
+};
+
+const failure = (what: string) => (cause: unknown) =>
+  new WorkflowHoustonError({
+    reason: `${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
+  });
+
+const make = Effect.gen(function* () {
+  const threadManagement = yield* ThreadManagement.ThreadManagementService;
+  const orchestrator = threadManagement;
+  const projects = yield* ProjectService.ProjectService;
+  const digest = yield* Digest.Digest;
+
+  const read = (threadId: string) =>
+    orchestrator.getThreadShell(ThreadId.make(threadId)).pipe(
+      Effect.map((shell) => threadStateOf(threadId, shell)),
+      Effect.mapError(failure(`Could not read thread ${threadId}`)),
+    );
+
+  const idOf = Effect.fn("WorkflowHouston.idOf")(function* (key: string) {
+    const hash = yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(key))
+      .pipe(Effect.mapError(failure("Could not derive a message id")));
+    return `workflow:${Hex.encode(hash)}`;
+  });
+
+  const shellOf = Effect.fn("WorkflowHouston.shellOf")(function* (threadId: string) {
+    const shell = yield* orchestrator
+      .getThreadShell(ThreadId.make(threadId))
+      .pipe(Effect.mapError(failure(`Could not read thread ${threadId}`)));
+    if (shell === null || shell.deletedAt !== null) {
+      return yield* new WorkflowHoustonError({ reason: `Thread ${threadId} no longer exists.` });
+    }
+    return shell;
+  });
+
+  return WorkflowHouston.of({
+    threads: {
+      read,
+      states: (threadId) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            // The sequence is taken before the first read, so a change in between replays.
+            const afterSequence = yield* orchestrator
+              .getThreadEventSequence(ThreadId.make(threadId))
+              .pipe(Effect.mapError(failure(`Could not follow thread ${threadId}`)));
+            const events = Stream.mergeAll(
+              STATE_EVENTS.map((eventType) =>
+                orchestrator.streamStoredEventsFrom({
+                  threadId: ThreadId.make(threadId),
+                  afterSequence,
+                  eventType,
+                }),
+              ),
+              { concurrency: "unbounded" },
+            ).pipe(Stream.mapError(failure(`Could not follow thread ${threadId}`)));
+            return Stream.concat(
+              Stream.fromEffect(read(threadId)),
+              Stream.mapEffect(events, () => read(threadId)),
+            );
+          }),
+        ),
+      send: Effect.fn("WorkflowHouston.send")(function* (input) {
+        const shell = yield* shellOf(input.threadId);
+        const id = yield* idOf(input.key);
+        const sent = yield* threadManagement
+          .sendToThread({
+            projectId: shell.projectId,
+            commandId: CommandId.make(id),
+            threadId: shell.id,
+            messageId: MessageId.make(id),
+            text: input.text,
+            attachments: [],
+            mode: input.mode,
+            createdBy: "system",
+            creationSource: "server",
+          })
+          .pipe(Effect.mapError(failure(`Could not send to thread ${input.threadId}`)));
+        return { runId: sent.run.id };
+      }),
+      interrupt: Effect.fn("WorkflowHouston.interrupt")(function* (input) {
+        const shell = yield* shellOf(input.threadId);
+        const id = yield* idOf(input.key);
+        const stopped = yield* threadManagement
+          .interruptThread({
+            projectId: shell.projectId,
+            commandId: CommandId.make(id),
+            threadId: shell.id,
+            reason: input.reason,
+          })
+          .pipe(Effect.mapError(failure(`Could not interrupt thread ${input.threadId}`)));
+        return stopped.type === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
+      }),
+    },
+    projectRoots: Effect.gen(function* () {
+      const shells = yield* projects.listShells();
+      return shells.map((project) => project.workspaceRoot);
+    }).pipe(Effect.mapError(failure("Could not list the registered projects"))),
+    mergeQueue: {
+      enqueue: () =>
+        Effect.fail(new WorkflowHoustonError({ reason: "The merge queue is not wired yet." })),
+      position: () =>
+        Effect.fail(new WorkflowHoustonError({ reason: "The merge queue is not wired yet." })),
+      changes: Stream.fail(new WorkflowHoustonError({ reason: "The merge queue is not wired yet." })),
+    },
+  });
+});
+
+export const layer = Layer.effect(WorkflowHouston, make);

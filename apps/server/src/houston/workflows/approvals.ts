@@ -140,6 +140,8 @@ export interface Inspection {
   readonly problemLine: number | null;
   /** Runtime modes the bundle on disk asks for by literal, and `computed` for one that is not. */
   readonly runtimeModes: ReadonlyArray<string>;
+  /** What the bundle on disk declares it may do beyond its own run, and `computed` for what it does not spell out. */
+  readonly permissions: ReadonlyArray<string>;
   /** An approval asked for and not yet confirmed by a person. */
   readonly pendingRequest: HoustonWorkflowApprovalRequest | null;
 }
@@ -201,6 +203,10 @@ const modesOf = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) =>
       ...(syntaxes.some((syntax) => syntax.runtimeModeComputed) ? ["computed"] : []),
     ]),
   ].toSorted();
+
+/** Every permission the files declare, once each, in a stable order. */
+const permissionsOfBundle = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) =>
+  [...new Set(syntaxes.flatMap((syntax) => syntax.permissions))].toSorted();
 
 export const layer = Layer.effect(
   WorkflowApprovals,
@@ -334,6 +340,7 @@ export const layer = Layer.effect(
       return {
         bundle: { files, hash: yield* hashOf(files) } satisfies Bundle,
         runtimeModes: modesOf(syntaxes),
+        permissions: permissionsOfBundle(syntaxes),
       } as const;
     });
 
@@ -465,6 +472,7 @@ export const layer = Layer.effect(
       const problem = "problem" in current ? current.problem : null;
       const problemLine = ("problem" in current && current.problemLine) || null;
       const runtimeModes = ("bundle" in current && current.runtimeModes) || [];
+      const permissions = ("bundle" in current && current.permissions) || [];
       const waiting = yield* livePending(name);
       const pendingRequest =
         waiting === null
@@ -491,6 +499,7 @@ export const layer = Layer.effect(
           problem,
           problemLine,
           runtimeModes,
+          permissions,
           pendingRequest,
         } satisfies Inspection;
       }
@@ -510,6 +519,7 @@ export const layer = Layer.effect(
             : `The approved copy of ${name} was altered outside an approval, so it does not run. Approve it again.`,
         problemLine,
         runtimeModes,
+        permissions,
         pendingRequest,
       } satisfies Inspection;
     });
@@ -547,6 +557,7 @@ export const layer = Layer.effect(
             approvedHash: state.approvedHash,
             approvedAt: state.approvedAt,
             runtimeModes: state.runtimeModes,
+            permissions: state.permissions,
             pendingRequest: state.pendingRequest,
           },
           current: currentFiles,
@@ -593,6 +604,7 @@ export const layer = Layer.effect(
           request,
           files: current.bundle.files.map((file) => file.path),
           runtimeModes: current.runtimeModes ?? [],
+          permissions: current.permissions ?? [],
           warnings: review
             .filter((file) => file.flags.length > 0)
             .map((file) => `${file.path} holds ${file.flags.join(", ")}.`),

@@ -371,6 +371,21 @@ it.effect("the runtime modes agent steps ask for are listed for the approval", (
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("the permissions a workflow declares are listed for the approval", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    yield* write(
+      "flow.ts",
+      `${flow}Houston.workflow("b", { version: 1, payload: Schema.Struct({}), permissions: { threads: "send" } }, () => ctx.agent({}));\n`,
+    );
+    const detail = yield* approvals.detail(directory, "flow.ts");
+    assert.deepStrictEqual(detail.approval.permissions, ["threads:send"]);
+    const found = yield* approvals.inspect(directory, "flow.ts");
+    const { permissions } = yield* approvals.request(directory, "flow.ts", found.hash!);
+    assert.deepStrictEqual(permissions, ["threads:send"]);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect(
   "a file's line endings do not change what was approved, and a lone carriage return does",
   () =>

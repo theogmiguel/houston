@@ -91,6 +91,28 @@ describe("readSyntax", () => {
   });
 });
 
+describe("permissions", () => {
+  it("lists what a file declares by literal, and says when a declaration is not spelled out", () => {
+    const one = readSyntax("flow.ts", 'workflow("a", { permissions: { threads: "send" } }, body);');
+    assert.deepStrictEqual(one.permissions, ["threads:send"]);
+    const several = readSyntax(
+      "flow.ts",
+      "workflow('a', { permissions: { threads: ['send', \"interrupt\"] } }, body);",
+    );
+    assert.deepStrictEqual(several.permissions, ["threads:interrupt", "threads:send"]);
+    const none = readSyntax("flow.ts", 'workflow("a", { version: 1 }, body);');
+    assert.deepStrictEqual(none.permissions, []);
+    for (const source of [
+      "workflow('a', { permissions: granted }, body);",
+      "workflow('a', { permissions: { threads: level } }, body);",
+      "workflow('a', { permissions: { ...granted } }, body);",
+      "workflow('a', { permissions: { threads: [level] } }, body);",
+    ]) {
+      assert.deepStrictEqual(readSyntax("flow.ts", source).permissions, ["computed"], source);
+    }
+  });
+});
+
 describe("syntax errors", () => {
   it("are reported with their line for TypeScript and for JavaScript files alike", () => {
     for (const [file, source, kind, line] of [

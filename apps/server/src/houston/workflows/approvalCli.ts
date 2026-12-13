@@ -96,6 +96,11 @@ const inspectCommand = Command.make("inspect", {
             `Agent steps ask for runtime mode: ${detail.approval.runtimeModes.map(printable).join(", ")}`,
           );
         }
+        if (detail.approval.permissions.length > 0) {
+          yield* Console.log(
+            `Declares permissions: ${detail.approval.permissions.map(printable).join(", ")}`,
+          );
+        }
         for (const warning of detail.warnings) yield* Console.log(`WARNING: ${printable(warning)}`);
         for (const file of detail.current) {
           yield* Console.log(`\n--- ${printable(file.path)} ---\n${printable(file.source)}`);
@@ -149,6 +154,11 @@ const approveCommand = Command.make("approve", {
           if (approvalRequest.runtimeModes.length > 0) {
             yield* Console.log(
               `Its agent steps ask for runtime mode: ${approvalRequest.runtimeModes.map(printable).join(", ")}`,
+            );
+          }
+          if (approvalRequest.permissions.length > 0) {
+            yield* Console.log(
+              `It declares permissions: ${approvalRequest.permissions.map(printable).join(", ")}`,
             );
           }
           for (const warning of approvalRequest.warnings) {

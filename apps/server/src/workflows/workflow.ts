@@ -15,6 +15,11 @@ import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Activity, DurableClock, DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
 
+import { WorkflowHouston } from "../houston/workflows/houstonServices.ts";
+import {
+  readPermissions,
+  type WorkflowPermissions,
+} from "../houston/workflows/permissions.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import {
   EngineLink,
@@ -74,6 +79,10 @@ export class RunContext extends Context.Service<
     readonly names: Set<string>;
     /** What the code of the step `name` may use. */
     readonly forStep: (name: string) => Context.Context<InStep>;
+    /** Houston's own services, where this server has them. */
+    readonly houston: WorkflowHouston["Service"] | undefined;
+    /** What the workflow declared it may do beyond its own run. */
+    readonly permissions: WorkflowPermissions;
     /** The steps running now, which a cancelled run's cleanup waits for. */
     readonly inFlight: InFlight;
     /** Have the engine see the agent turn behind the open wait `wait` through, and wake it. */
@@ -624,6 +633,8 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         watchJson: options.watch === undefined ? null : WorkflowStore.jsonText(options.watch),
         deadline,
       });
+      // Ended by the engine from outside the run: it starts looking as soon as the wait is open.
+      if (options.watch !== undefined) yield* run.watchTurn(name);
       if (options.pool !== undefined) {
         yield* run.store.stepDetail(run.runId, name, options.pool.name);
         yield* run.placeAsked(name, options.pool.name, options.pool.size);
@@ -697,6 +708,26 @@ const PoolsHeld = Context.Reference<ReadonlyMap<string, "within" | "concurrency"
   "t3/workflows/workflow/PoolsHeld",
   { defaultValue: () => new Map() },
 );
+
+const OVERLAPS: ReadonlyArray<Overlap> = ["queue", "skip", "allow"];
+const checkOverlap = (workflow: string, overlap: unknown) => {
+  if (overlap === undefined || OVERLAPS.includes(overlap as Overlap)) return;
+  throw new Error(
+    `workflow("${workflow}")'s overlap is "queue", "skip" or "allow", not ${JSON.stringify(overlap)}.`,
+  );
+};
+
+/** A budget is `{ tokens }` with a whole number of tokens above zero. */
+export const checkBudget = (what: string, budget: unknown) => {
+  if (budget === undefined) return;
+  checkOptions(what, budget as object, ["tokens"]);
+  const tokens = (budget as { readonly tokens?: unknown } | null)?.tokens;
+  if (typeof tokens !== "number" || !Number.isInteger(tokens) || tokens < 1) {
+    throw new Error(
+      `${what} is { tokens: n } with a whole number of tokens of 1 or more, not ${JSON.stringify(budget)}.`,
+    );
+  }
+};
 
 const checkLimit = (what: string, limit: unknown) => {
   if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1) {
@@ -904,6 +935,12 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   readonly asks: AskKinds;
   /** How many of its runs may go on at once; undefined for no limit. */
   readonly concurrency: number | undefined;
+  /** What it declared it may do beyond its own run; shown when its file is approved. */
+  readonly permissions: WorkflowPermissions;
+  /** What a trigger does when a run of this workflow is still going. */
+  readonly overlap: Overlap;
+  /** The most model tokens the whole run may use; undefined for no limit. */
+  readonly budget: { readonly tokens: number } | undefined;
   /** Fails with the reason as text: by here nothing reads the error but a person. */
   readonly onEnd:
     | ((payload: never, end: RunEnd) => Effect.Effect<void, string, InStep>)
@@ -914,6 +951,9 @@ export interface WorkflowDefinition<P = never, A = unknown> {
     run: { readonly id: string },
   ) => Effect.Effect<unknown, StepFailed | WorkflowStop, InRun>;
 }
+
+/** What a trigger does when it fires while a run of the workflow is still going. */
+export type Overlap = "queue" | "skip" | "allow";
 
 /** How a run ended, as its `onEnd` is told. A paused run has not ended. */
 export interface RunEnd {
@@ -1026,6 +1066,19 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     /** How many runs of this workflow go on at once, across its versions. Later ones queue. */
     readonly concurrency?: number;
     /**
+     * What it may do beyond its own run, as in `{ threads: "send" }`: message or interrupt threads
+     * that no step of the run started. The file's approval covers it, and the approval view lists it.
+     */
+    readonly permissions?: { readonly threads?: ThreadPermissions };
+    /**
+     * What a trigger does when it fires while a run is still going: `queue` starts it anyway and
+     * lets `concurrency` hold it (the default), `skip` records a skipped run and starts nothing,
+     * `allow` starts it with no limit even where `concurrency` is set.
+     */
+    readonly overlap?: Overlap;
+    /** The most model tokens the whole run may use, over all its agent steps. */
+    readonly budget?: { readonly tokens: number };
+    /**
      * Runs once when the run ends, however it ends, to give back what the run took: a machine, a
      * lock. It gets the payload and the run's id, not the body's values, so name what the run
      * takes after its id. It must be safe to run for a run that took nothing.
@@ -1045,8 +1098,13 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     "triggers",
     "asks",
     "concurrency",
+    "permissions",
+    "overlap",
+    "budget",
     "onEnd",
   ]);
+  checkOverlap(name, options.overlap);
+  checkBudget(`workflow("${name}")'s budget`, options.budget);
   if (options.concurrency !== undefined) {
     checkLimit(`workflow("${name}")'s concurrency`, options.concurrency);
   }
@@ -1074,12 +1132,21 @@ const definitionOf = <P, PI, A, AI, EndError>(
   triggers: options.triggers ?? [],
   asks: checkAskKinds(name, options.asks),
   concurrency: options.concurrency,
+  permissions: readPermissions(name, options.permissions),
+  overlap: options.overlap ?? "queue",
+  budget: options.budget,
   onEnd:
     options.onEnd === undefined
       ? undefined
       : (payload, end) => options.onEnd!(payload, end).pipe(Effect.asVoid, Effect.mapError(text)),
   body,
 });
+
+/** What `permissions.threads` takes: one permission, or a list of them. */
+export type ThreadPermissions =
+  | "send"
+  | "interrupt"
+  | ReadonlyArray<"send" | "interrupt">;
 
 export const engineTag = (definition: Pick<WorkflowDefinition, "name" | "version">) =>
   `${definition.name}@${definition.version}`;
@@ -1111,6 +1178,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const keyValues = yield* KeyValues;
       const link = yield* EngineLink;
       const forge = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+      const houston = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowHouston));
       yield* Activity.make({
         name: "run/begin",
         execute: store.runStarted({
@@ -1183,7 +1251,14 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
-            forStep: (name) => forStep(store, keyValues, link, forge, runId, name),
+            forStep: (name) =>
+              forStep(store, keyValues, link, forge, runId, name, {
+                service: houston,
+                workflow: definition.name,
+                permissions: definition.permissions,
+              }),
+            houston,
+            permissions: definition.permissions,
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);
