@@ -10,6 +10,7 @@ import {
   EventId,
   ExecutionEnvironmentDescriptor,
   MessageId,
+  type ModelSelection,
   NodeId,
   ProviderSessionId,
   ProviderThreadId,
@@ -79,6 +80,9 @@ export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
 const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
+/** The second provider a capture needs: a Claude thread the server can really report. */
+export const CLAUDE = ProviderInstanceId.make("claudeAgent");
+export const CLAUDE_MODEL = { instanceId: CLAUDE, model: "claude-sonnet-4-6" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
 
 const descriptor = {
@@ -137,6 +141,16 @@ const mutableProvider = (
   serverConfig.providers as unknown as Array<{ models: ServerProvider["models"] }>
 )[0]!;
 const defaultProviderModels = [...mutableProvider.models];
+const mutableProviders = serverConfig.providers as unknown as Array<ServerProvider>;
+const defaultProviders = [...mutableProviders];
+// The Codex entry carries every required field; only what names the provider changes.
+const claudeProvider: ServerProvider = {
+  ...mutableProviders[0]!,
+  instanceId: CLAUDE,
+  driver: ProviderDriverKind.make("claudeAgent"),
+  checkedAt: "2026-03-17T19:12:28.000Z",
+  models: [{ slug: CLAUDE_MODEL.model, name: "Sonnet 4.6", isCustom: false, capabilities: null }],
+};
 
 const project: OrchestrationProjectShell = {
   id: PROJECT_ID,
@@ -232,6 +246,10 @@ export interface FakeThread {
   /** A worktree path the shell reports, which puts the thread in worktree mode. */
   readonly worktreePath?: string;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  /** The provider the thread's shell reports; defaults to Codex. */
+  readonly providerInstanceId?: ProviderInstanceId;
+  /** The model the thread's shell reports; defaults to GPT-5.4. */
+  readonly modelSelection?: ModelSelection;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   /** Runtime requests (pending questions, approvals) the thread projection reports. */
   readonly runtimeRequests?: ReadonlyArray<OrchestrationV2RuntimeRequest>;
@@ -391,8 +409,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     id: thread.id,
     projectId: PROJECT_ID,
     title: thread.title,
-    providerInstanceId: CODEX,
-    modelSelection: MODEL,
+    providerInstanceId: thread.providerInstanceId ?? CODEX,
+    modelSelection: thread.modelSelection ?? MODEL,
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: thread.branch ?? "main",
@@ -971,6 +989,8 @@ export function installFakeEnvironment(
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
     readonly providerModels?: ServerProvider["models"];
+    /** Adds a Claude instance beside Codex, for captures of a Claude thread. */
+    readonly claudeProvider?: boolean;
     /** Serves a small workspace through the Files, diff and git RPCs. */
     readonly workspaceFiles?: boolean;
     /** The checkout status every VCS subscription reports until disposed. */
@@ -1007,6 +1027,12 @@ export function installFakeEnvironment(
   usageFixture = options.usage ?? null;
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
+  mutableProviders.splice(
+    0,
+    mutableProviders.length,
+    ...defaultProviders,
+    ...(options.claudeProvider === true ? [claudeProvider] : []),
+  );
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
@@ -1066,6 +1092,7 @@ export function installFakeEnvironment(
       usageFixture = null;
       gitActionRequests.length = 0;
       mutableProvider.models = [...defaultProviderModels];
+      mutableProviders.splice(0, mutableProviders.length, ...defaultProviders);
     },
   };
 }
@@ -1175,8 +1202,10 @@ export function threadWithPendingQuestion(name: string): FakeThread {
   const id = ThreadId.make(name);
   const runId = RunId.make(`${name}-run-0`);
   const requestId = RuntimeRequestId.make(`${name}-question`);
+  const nodeId = NodeId.make(`${name}-node`);
   const item = {
     ...base(id, runId, `${name}-question-item`, 10),
+    nodeId,
     status: "running" as const,
     type: "user_input_request",
     requestId,
@@ -1194,7 +1223,7 @@ export function threadWithPendingQuestion(name: string): FakeThread {
   } satisfies OrchestrationV2TurnItem;
   const request = {
     id: requestId,
-    nodeId: NodeId.make(`${name}-node`),
+    nodeId,
     providerTurnId: null,
     nativeRequestRef: null,
     kind: "user_input",

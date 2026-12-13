@@ -22,6 +22,8 @@ import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
+  CLAUDE,
+  CLAUDE_MODEL,
   ENVIRONMENT_ID,
   advertiseCapabilities,
   installFakeEnvironment,
@@ -77,15 +79,26 @@ type QuestionOverrides = {
   >;
   readonly delegated?: boolean;
   readonly extraItems?: ReadonlyArray<OrchestrationV2TurnItem>;
+  /** The provider that asked; Park is only offered on Claude. */
+  readonly provider?: "codex" | "claude";
 };
 
 /** A thread with one pending question, shaped like the states the server can report. */
 function questionThread(name: string, overrides: QuestionOverrides = {}): FakeThread {
   const base = threadWithPendingQuestion(name);
   const request = base.runtimeRequests![0]!;
+  const claude = overrides.provider === "claude";
   return {
     ...base,
     ...(overrides.delegated === true ? { subagentOf: ThreadId.make("park-parent") } : {}),
+    ...(claude ? { providerInstanceId: CLAUDE, modelSelection: CLAUDE_MODEL } : {}),
+    runs: claude
+      ? base.runs.map((run) => ({
+          ...run,
+          providerInstanceId: CLAUDE,
+          modelSelection: CLAUDE_MODEL,
+        }))
+      : base.runs,
     runtimeRequests: [{ ...request, ...overrides.request }],
     items: [
       ...base.items.map((item) =>
@@ -98,8 +111,7 @@ function questionThread(name: string, overrides: QuestionOverrides = {}): FakeTh
   };
 }
 
-const errorItem = (threadId: ThreadId): OrchestrationV2TurnItem => {
-  const at = DateTime.makeUnsafe("2026-03-18T09:00:00.000Z");
+const errorItem = (threadId: ThreadId, occurredAt: DateTime.Utc): OrchestrationV2TurnItem => {
   return {
     id: TurnItemId.make(`${threadId}-delivery-error`),
     type: "error",
@@ -112,31 +124,39 @@ const errorItem = (threadId: ThreadId): OrchestrationV2TurnItem => {
     parentItemId: null,
     ordinal: 99,
     status: "failed",
-    title: "Answer delivery not confirmed",
-    startedAt: at,
-    completedAt: at,
-    updatedAt: at,
+    title: "Park delivery not confirmed",
+    startedAt: occurredAt,
+    completedAt: occurredAt,
+    updatedAt: occurredAt,
     failure: {
       class: "transport_error",
-      message: "The provider did not confirm the answer.",
+      message: "Houston could not confirm that the park reached the agent.",
       code: null,
       retryable: null,
     },
   };
 };
 
+const liveParkable = (session: string) => ({
+  responseCapability: {
+    type: "live" as const,
+    providerSessionId: session as never,
+    supportsPark: true,
+  },
+});
+
 const THREADS: ReadonlyArray<FakeThread> = [
-  questionThread(NAMES[0]),
+  // A real Claude question, but the environment serves no question parking.
+  questionThread(NAMES[0], {
+    provider: "claude",
+    request: liveParkable("park-live-session"),
+  }),
   questionThread(NAMES[1], {
-    request: {
-      responseCapability: {
-        type: "live",
-        providerSessionId: "park-live-session" as never,
-        supportsPark: true,
-      },
-    },
+    provider: "claude",
+    request: liveParkable("park-live-session"),
   }),
   questionThread(NAMES[2], {
+    provider: "claude",
     request: { responseCapability: { type: "message" } },
     item: { responseMode: "message" },
   }),
@@ -144,10 +164,11 @@ const THREADS: ReadonlyArray<FakeThread> = [
     const base = threadWithPendingQuestion(NAMES[3]);
     const threadId = ThreadId.make(NAMES[3]);
     return questionThread(NAMES[3], {
+      provider: "claude",
       request: {
         status: "resolved",
         responseCapability: { type: "message" },
-        resolvedAt: DateTime.makeUnsafe("2026-03-18T09:00:00.000Z"),
+        resolvedAt: DateTime.makeUnsafe("2026-03-17T19:20:00.000Z"),
       },
       item: { status: "completed", responseMode: "message" },
       extraItems: [
@@ -155,30 +176,29 @@ const THREADS: ReadonlyArray<FakeThread> = [
       ],
     });
   })(),
+  // Codex asks in message mode only; its live question cannot end without an answer.
   questionThread(NAMES[4]),
   questionThread(NAMES[5], {
     delegated: true,
-    request: {
-      responseCapability: {
-        type: "live",
-        providerSessionId: "park-delegated-session" as never,
-        supportsPark: true,
-      },
-    },
+    provider: "claude",
+    request: liveParkable("park-delegated-session"),
   }),
-  questionThread(NAMES[6], {
-    request: {
-      responseCapability: {
-        type: "live",
-        providerSessionId: "park-failure-session" as never,
-        supportsPark: true,
-      },
-    },
-    extraItems: [errorItem(ThreadId.make(NAMES[6]))],
-  }),
+  (() => {
+    const thread = questionThread(NAMES[6], {
+      provider: "claude",
+      request: liveParkable("park-failure-session"),
+    });
+    return {
+      ...thread,
+      items: [
+        ...thread.items,
+        errorItem(ThreadId.make(NAMES[6]), thread.runtimeRequests![0]!.createdAt),
+      ],
+    };
+  })(),
 ];
 
-installFakeEnvironment(THREADS);
+installFakeEnvironment(THREADS, { claudeProvider: true });
 loadEmptyLayout();
 await page.viewport(1400, 900);
 __setClientSettingsForTests({
@@ -191,6 +211,11 @@ const captureDir = import.meta.env.VITE_E11_CAPTURE_DIR as string | undefined;
 const captureLabel = (import.meta.env.VITE_E11_CAPTURE_LABEL as string | undefined) ?? "after";
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 1_000));
+
+/** Proves the thread behind the capture really is the provider it shows. */
+const expectProvider = async (line: "Claude · Sonnet 4.6" | "Codex · GPT-5.4") => {
+  await expect.element(page.getByText(line).first(), { timeout: 10_000 }).toBeVisible();
+};
 
 /** The before run is origin/main, where Park does not exist yet. */
 const expectPark = async (present: boolean) => {
@@ -230,6 +255,7 @@ it("warm up", async () => {
 it("01 a live question before the change", async () => {
   await using _app = await mountApp(ThreadId.make(NAMES[0]));
   await settle();
+  await expectProvider("Claude · Sonnet 4.6");
   await expectPark(false);
   await shot("01-live-question");
 });
@@ -238,6 +264,7 @@ it("02 a live question after the change: Park is offered", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[1]));
   await settle();
+  await expectProvider("Claude · Sonnet 4.6");
   // Only the branch offers Park; the before run proves it is absent on main.
   await expectPark(captureLabel === "after");
   await shot("02-live-question");
@@ -247,6 +274,7 @@ it("03 the same question parked and still listed", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[2]));
   await settle();
+  await expectProvider("Claude · Sonnet 4.6");
   await expectPark(false);
   await expect
     .element(page.getByRole("button", { name: "Dismiss question without answering" }))
@@ -258,6 +286,7 @@ it("04 the parked question answered as a message", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[3]));
   await settle();
+  await expectProvider("Claude · Sonnet 4.6");
   await expectPark(false);
   await vi.waitFor(() => {
     expect(document.querySelector("[data-pending-user-input-toggle]")).toBeNull();
@@ -271,14 +300,19 @@ it("05 a live Codex question has no Park", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[4]));
   await settle();
+  await expectProvider("Codex · GPT-5.4");
   await expectPark(false);
   await shot("05-codex");
 });
 
-it("06 a delegated task's question has no Park", async () => {
+// A provider subagent's composer is replaced by the child bar, so its question has no
+// composer panel to carry Park; the guard is covered by the unit test and the server refusal.
+it("06 a delegated task's thread shows no composer question and no Park", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[5]));
   await settle();
+  await expect.element(page.getByText("Sonnet 4.6").first()).toBeVisible();
+  await expect.element(page.getByText("Runs on its own")).toBeVisible();
   await expectPark(false);
   await shot("06-delegated");
 });
@@ -287,6 +321,7 @@ it("07 a park that could not reach the provider", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[6]));
   await settle();
+  await expectProvider("Claude · Sonnet 4.6");
   // The question stays parkable for a retry while the delivery failure is reported.
   await expectPark(captureLabel === "after");
   await expect.element(page.getByText("Which color?").first()).toBeVisible();
