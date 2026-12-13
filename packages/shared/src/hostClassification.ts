@@ -4,6 +4,12 @@ const TRAILING_DOTS = /\.+$/u;
 export const normalizeHostname = (host: string): string =>
   host.toLowerCase().replace(IPV6_BRACKETS, "").replace(TRAILING_DOTS, "");
 
+export const isWildcardHost = (host: string | undefined): boolean =>
+  host === "0.0.0.0" || host === "::" || host === "[::]";
+
+export const formatHostForUrl = (host: string): string =>
+  host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+
 const parseIpv4Address = (host: string): readonly number[] | null => {
   const parts = normalizeHostname(host).split(".").map(Number);
   return parts.length === 4 &&
