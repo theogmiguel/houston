@@ -908,6 +908,8 @@ export const make = Effect.gen(function* () {
   ) {
     const interactive = yield* SourceControlRateLimit.Interactive;
     const options = interactive || method !== "GET" ? { allowPaused: true } : undefined;
+    // A local settings read, not a host call: it stays outside the request timeout, which
+    // bounds only the request itself.
     const credential = yield* currentCredential;
     if (!interactive && method === "GET" && credential === null) {
       const now = yield* Clock.currentTimeMillis;

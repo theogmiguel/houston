@@ -68,6 +68,13 @@ function pausedNext(watched: boolean, retryText: string): string {
     : `Houston could not finish reading this pull request from its host${retryText}. Houston retries in the background, but this thread will not be woken: call watch_pull_request to watch it for changes.`;
 }
 
+/** An unverified read keeps retrying, but the watch can still end once the failure limit is hit. */
+function unverifiedNext(watched: boolean): string {
+  return watched
+    ? "Houston could not finish reading this pull request from its host. The watch stays on while Houston keeps reading, and this thread will be woken when the pull request changes, or if Houston has to stop watching. End your turn; Houston will wake this thread."
+    : "Houston could not finish reading this pull request from its host. Houston retries in the background, but this thread will not be woken: call watch_pull_request to watch it for changes.";
+}
+
 function retryAtOf(error: PullRequestService.PullRequestError): number | undefined {
   const nested = (value: unknown): number | undefined => {
     if (typeof value !== "object" || value === null) return undefined;
@@ -106,7 +113,7 @@ function trackingOf(error: PullRequestService.PullRequestError, watched: boolean
         : `; the host's pause ends at ${DateTime.formatIso(DateTime.makeUnsafe(retryAt))}`;
     return { tracking: "rate-limited", next: pausedNext(watched, retryText) };
   }
-  return { tracking: "unverified", next: pausedNext(watched, "") };
+  return { tracking: "unverified", next: unverifiedNext(watched) };
 }
 
 function joinNext(...parts: ReadonlyArray<string | undefined>): { readonly next?: string } {
@@ -289,7 +296,7 @@ const make = Effect.gen(function* () {
           orElse: () =>
             Effect.succeed<TrackingResult>({
               tracking: "unverified",
-              next: pausedNext(watched, ""),
+              next: unverifiedNext(watched),
             }),
         }),
         Effect.catch((error) => Effect.succeed(trackingOf(error, watched))),
@@ -299,7 +306,7 @@ const make = Effect.gen(function* () {
             Effect.logWarning("pull request tracking read failed", { cause }).pipe(
               Effect.as<TrackingResult>({
                 tracking: "unverified",
-                next: pausedNext(watched, ""),
+                next: unverifiedNext(watched),
               }),
             ),
         ),
@@ -397,9 +404,9 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.catchCause(dispatchFailure(PullRequestWatchFailedError)));
     const after = yield* requireThread(PullRequestWatchFailedError, thread.id);
-    const tracked = watching
-      ? yield* track(thread, target, before?.watch !== undefined || watching)
-      : undefined;
+    // A successful watch dispatch leaves the watch on, so this read's wake promise holds even
+    // when the projection has not caught up with the command yet.
+    const tracked = watching ? yield* track(thread, target, true) : undefined;
     return {
       host: target.host,
       repository: target.repository,
@@ -506,13 +513,7 @@ const make = Effect.gen(function* () {
 
             Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)),
           );
-        const tracked = yield* track(
-          thread,
-          target,
-          existing !== undefined &&
-            existing.source !== "stack-dismissed" &&
-            existing.watch !== undefined,
-        );
+        const tracked = yield* track(thread, target, false);
         return {
           ...target,
           alreadyLinked,

@@ -3293,9 +3293,10 @@ export const make = Effect.gen(function* () {
   };
 
   // Cache loaders do not inherit the caller's context, so a paused allowance is keyed to the
-  // cache entry it was added for and consumed by that entry's loader; the ensuring delete
-  // covers a fresh cache hit, whose loader never runs.
-  const pausedAllowanceKeys = new Set<string>();
+  // cache entry it was added for and consumed by that entry's loader; the ensuring release
+  // covers a fresh cache hit, whose loader never runs. The count keeps overlapping allowance
+  // reads of one entry from releasing it while another is still running.
+  const pausedAllowanceKeys = new Map<string, number>();
   const pausedAllowanceFor = (cache: string, key: string) =>
     pausedAllowanceKeys.has(`${cache}\0${key}`);
   const withPausedAllowance = <A, E, R>(
@@ -3307,9 +3308,15 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => {
       if (options?.allowPaused !== true) return read;
       const allowanceKey = `${cache}\0${key}`;
-      pausedAllowanceKeys.add(allowanceKey);
+      pausedAllowanceKeys.set(allowanceKey, (pausedAllowanceKeys.get(allowanceKey) ?? 0) + 1);
       return read.pipe(
-        Effect.ensuring(Effect.sync(() => pausedAllowanceKeys.delete(allowanceKey))),
+        Effect.ensuring(
+          Effect.sync(() => {
+            const remaining = (pausedAllowanceKeys.get(allowanceKey) ?? 1) - 1;
+            if (remaining <= 0) pausedAllowanceKeys.delete(allowanceKey);
+            else pausedAllowanceKeys.set(allowanceKey, remaining);
+          }),
+        ),
       );
     });
   const pausedAllowance = <A, E, R>(

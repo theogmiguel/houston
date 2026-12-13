@@ -390,6 +390,9 @@ describe("pull request toolkit handlers", () => {
       expect(unverifiedResult).toMatchObject({ tracking: "unverified" });
       expect(unverifiedResult.next).toContain("watch stays on");
       expect(unverifiedResult.next).toContain("will be woken");
+      // It says the watch can still end, unlike a rate-limited read.
+      expect(unverifiedResult.next).toContain("stop watching");
+      expect(unverifiedResult.next).not.toContain("15 minutes");
       const unverifiedLink = yield* makeHarness({
         read: () => Effect.fail(operation("failed")),
       });
