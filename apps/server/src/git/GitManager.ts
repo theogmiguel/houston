@@ -774,8 +774,10 @@ export const make = Effect.gen(function* () {
     branch: string | null,
   ) {
     const result = yield* gitCore.pushCurrentBranch(cwd, branch);
-    if (result.status === "pushed" && result.branch) {
-      yield* shareBranchBase(cwd, result.branch);
+    if (result.status === "pushed") {
+      // A push can write branch.<name>.remote (push -u); no read after it may see the old value.
+      yield* forgetRetainedConfigSnapshot(cwd);
+      if (result.branch) yield* shareBranchBase(cwd, result.branch);
     }
     return result;
   });
@@ -1261,6 +1263,12 @@ export const make = Effect.gen(function* () {
     retainedConfigSnapshots.set(cacheKey, remembered);
     return remembered.snapshot;
   });
+  const forgetRetainedConfigSnapshot = (cwd: string) =>
+    normalizeStatusCacheKey(cwd).pipe(
+      Effect.map((cacheKey) => {
+        retainedConfigSnapshots.delete(cacheKey);
+      }),
+    );
   const configSnapshotForRefresh = Effect.fn("GitManager.configSnapshotForRefresh")(function* (
     cwd: string,
     fresh = false,
@@ -1290,6 +1298,8 @@ export const make = Effect.gen(function* () {
     readonly epoch: number;
     remotes: ReadonlyArray<string> | undefined;
     readonly configValues: Map<string, RememberedPrLookupValue>;
+    // The listing passed down the refresh that started this lookup; never a global cache.
+    readonly configSnapshot: GitConfigSnapshot | null | undefined;
   }
   const prLookupGitReads = Context.Reference<SharedPrLookupGitReads | null>(
     "houston/GitManager/prLookupGitReads",
@@ -1309,6 +1319,7 @@ export const make = Effect.gen(function* () {
     effect: Effect.Effect<A, E, R>,
     cwd: string,
     handoff?: ReadonlyMap<string, RememberedPrLookupValue>,
+    configSnapshot?: GitConfigSnapshot | null,
   ) =>
     Effect.suspend(() => {
       const shared: SharedPrLookupGitReads = {
@@ -1318,6 +1329,7 @@ export const make = Effect.gen(function* () {
         epoch: prLookupEpoch(cwd),
         remotes: undefined,
         configValues: new Map(handoff ?? []),
+        configSnapshot,
       };
       return effect.pipe(
         Effect.provideService(prLookupGitReads, shared),
@@ -1349,9 +1361,13 @@ export const make = Effect.gen(function* () {
     );
     return fresh.length === 0 ? undefined : new Map(fresh);
   });
-  const withRecentLocalStatusGitReads = <A, E, R>(effect: Effect.Effect<A, E, R>, cwd: string) =>
+  const withRecentLocalStatusGitReads = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    cwd: string,
+    configSnapshot?: GitConfigSnapshot | null,
+  ) =>
     Effect.flatMap(recentLocalStatusGitReads(cwd), (handoff) =>
-      withPrLookupGitReads(effect, cwd, handoff),
+      withPrLookupGitReads(effect, cwd, handoff, configSnapshot),
     );
   const withActivePrLookupGitReads = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
     Effect.flatMap(prLookupGitReads, (shared) =>
@@ -1701,16 +1717,22 @@ export const make = Effect.gen(function* () {
     cwd: string,
     key: string,
   ) {
-    // A listing from the status refresh just before this lookup answers without a process.
+    const shared = yield* prLookupGitReads;
+    if (isActivePrLookupGitReads(shared, cwd)) {
+      // The listing handed to this refresh answers without a process until the host is asked.
+      if (!shared.queriedProvider && shared.configSnapshot != null) {
+        const value = shared.configSnapshot.values.get(key);
+        return value !== undefined && value.length > 0 ? value : null;
+      }
+      const cached = shared.configValues.get(key);
+      if (cached !== undefined) return cached.value;
+    }
+    // The lookup cache's loader runs outside this lookup's fiber context, so it reads the
+    // listing the refresh retained; a push discards that listing before config is read again.
     const retained = yield* peekRetainedConfigSnapshot(cwd);
     if (retained !== undefined && retained !== null) {
       const value = retained.values.get(key);
       return value !== undefined && value.length > 0 ? value : null;
-    }
-    const shared = yield* prLookupGitReads;
-    if (isActivePrLookupGitReads(shared, cwd)) {
-      const cached = shared.configValues.get(key);
-      if (cached !== undefined) return cached.value;
     }
     return yield* Clock.currentTimeMillis.pipe(
       Effect.flatMap((readAtMs) =>
@@ -2633,8 +2655,11 @@ export const make = Effect.gen(function* () {
     function* (input, options) {
       const cacheKey = yield* normalizeStatusCacheKey(input.cwd);
       if (options?.reuseConfigSnapshot === true) {
-        // The second half of a broadcaster tick reuses the listing its remote read took.
-        return yield* readLocalStatus(cacheKey, false);
+        // The second half of a broadcaster tick reuses the listing its remote read took. The
+        // tick invalidated the cache just before, so keep this read for the next caller.
+        const result = yield* readLocalStatus(cacheKey, false);
+        yield* Cache.set(localStatusResultCache, cacheKey, result);
+        return result;
       }
       return yield* Cache.get(localStatusResultCache, cacheKey);
     },
@@ -2718,13 +2743,19 @@ export const make = Effect.gen(function* () {
         shared: SharedPrLookupGitReads | null,
       ): shared is SharedPrLookupGitReads =>
         isActivePrLookupGitReads(shared, cwd) && !shared.queriedProvider;
+      const shared = yield* prLookupGitReads;
+      // A listing taken before the host call cannot answer a read that must see the host call's
+      // effect; a fresh read takes a new listing (one process) instead of one per key.
+      const configSnapshot = canReuseMemo(shared)
+        ? shared.configSnapshot
+        : fresh
+          ? yield* configSnapshotForRefresh(cwd, true, "lookup")
+          : undefined;
       const readConfig = Effect.fn("readConfig")(function* (key: string) {
-        const retained = yield* peekRetainedConfigSnapshot(cwd);
-        if (retained !== undefined && retained !== null) {
-          const value = retained.values.get(key);
+        if (configSnapshot != null) {
+          const value = configSnapshot.values.get(key);
           return value !== undefined && value.length > 0 ? value : null;
         }
-        const shared = yield* prLookupGitReads;
         return yield* rememberPrLookupGitState(
           cwd,
           `config\u0000${key}`,
@@ -2795,15 +2826,22 @@ export const make = Effect.gen(function* () {
     effect: Effect.Effect<A, E, R>,
     cacheCwd: string,
     _branch: string,
-    options: { readonly freshGitState: boolean },
+    options: {
+      readonly freshGitState: boolean;
+      readonly configSnapshot: GitConfigSnapshot | null;
+    },
   ) =>
     options.freshGitState
-      ? withPrLookupGitReads(effect, cacheCwd)
-      : withRecentLocalStatusGitReads(effect, cacheCwd);
+      ? withPrLookupGitReads(effect, cacheCwd, undefined, options.configSnapshot)
+      : withRecentLocalStatusGitReads(effect, cacheCwd, options.configSnapshot);
   const lookupBranchPullRequest = Effect.fn("lookupBranchPullRequest")(function* (
     cacheCwd: string,
     branch: string,
-    options: { readonly refresh: boolean; readonly freshGitState: boolean },
+    options: {
+      readonly refresh: boolean;
+      readonly freshGitState: boolean;
+      readonly configSnapshot: GitConfigSnapshot | null;
+    },
   ) {
     const remember = <E>(key: string, read: Effect.Effect<string | null, E>) =>
       rememberPrLookupGitState(cacheCwd, key, options.freshGitState, read);
@@ -2973,10 +3011,11 @@ export const make = Effect.gen(function* () {
     if (retainedConfigSnapshots.get(cacheCwd)?.origin === "lookup") {
       retainedConfigSnapshots.delete(cacheCwd);
     }
-    yield* configSnapshotForRefresh(cacheCwd, freshGitState, "lookup");
+    const configSnapshot = yield* configSnapshotForRefresh(cacheCwd, freshGitState, "lookup");
     const pullRequest = yield* lookupBranchPullRequest(cacheCwd, branch, {
       refresh,
       freshGitState,
+      configSnapshot,
     });
     if (pullRequest === null || pullRequest.state === "open" || freshGitState) return pullRequest;
     // A confirmed closed or merged result stays final until the branch or remotes change,
@@ -2997,6 +3036,8 @@ export const make = Effect.gen(function* () {
     const confirmed = yield* lookupBranchPullRequest(cacheCwd, branch, {
       refresh: false,
       freshGitState: true,
+      // A fresh lookup reads git itself; its identity check takes its own listing.
+      configSnapshot: null,
     });
     settledPrLookupByBranchKey.delete(settledKey);
     if (confirmed !== null && confirmed.state !== "open") {

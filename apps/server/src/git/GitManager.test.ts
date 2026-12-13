@@ -18,6 +18,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
@@ -48,6 +49,7 @@ import {
   TurnItemId,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
   fromRunner,
@@ -1337,10 +1339,100 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           { cwd: repoDir, branch: "feature/turn-end" },
           { freshGitState: true },
         );
-        expect(configCommands().filter((args) => args === "config --list -z")).toHaveLength(1);
+        // One listing at the lookup's start and one for the identity check after the host
+        // call: the fresh check must not read the listing taken before it.
+        expect(configCommands().filter((args) => args === "config --list -z")).toHaveLength(2);
         expect(configCommands()).not.toContain("config --get branch.feature/turn-end.remote");
         expect(configCommands()).not.toContain("config --get remote.origin.url");
       }),
+  );
+
+  it.effect("a remote repointed during a PR lookup is not served the old repository's PR", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      const oldUrl = "https://github.com/pingdotgg/codething-mvp.git";
+      const newUrl = "https://github.com/pingdotgg/other-repository.git";
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
+      yield* configureVisibleRemoteUrlWithLocalRewrite(repoDir, "origin", oldUrl, remoteDir);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/repointed"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "feature.txt"), "feature\n");
+      yield* runGit(repoDir, ["add", "feature.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Feature work"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/repointed"]);
+
+      const mergedPr = {
+        number: 219,
+        title: "Merged in the old repository",
+        url: "https://github.com/pingdotgg/codething-mvp/pull/219",
+        baseRefName: "main",
+        headRefName: "feature/repointed",
+        state: "merged" as const,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+      const providerScenario: FakeProviderScenario = { prListSequence: [[mergedPr], []] };
+      const { manager, providerCalls } = yield* makeManager({ providerScenario });
+      const gate = {
+        started: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      };
+      providerScenario.prListGate = gate;
+      const lookup = yield* manager
+        .branchPullRequest({ cwd: repoDir, branch: "feature/repointed" }, { freshGitState: true })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(gate.started);
+      // The host call is held while the remote is repointed, as a tool or a person could.
+      yield* runGit(repoDir, ["remote", "set-url", "origin", newUrl]);
+      yield* runGit(repoDir, ["config", `url.${remoteDir}.insteadOf`, newUrl]);
+      yield* Deferred.succeed(gate.release, undefined);
+
+      // The identity read after the host call must see the repoint and look the PR up again.
+      expect(yield* Fiber.join(lookup)).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(2);
+    }),
+  );
+
+  it.effect("a create-PR step reads the branch remote its own push wrote", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      const upstreamDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+      yield* runGit(repoDir, ["remote", "add", "upstream", upstreamDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
+      yield* runGit(repoDir, ["push", "upstream", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/push-retarget"]);
+      // Before the push the branch tracks upstream; the push records origin as its remote.
+      yield* runGit(repoDir, [
+        "branch",
+        "--set-upstream-to=upstream/main",
+        "feature/push-retarget",
+      ]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "feature.txt"), "feature\n");
+      // The fake host probes bare branch names only; here GitManager's own selector list is
+      // what the test reads.
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: { headBranchProbe: null },
+      });
+
+      // A status refresh just before the action retains a listing from before the push.
+      yield* manager.localStatus({ cwd: repoDir });
+      const result = yield* runStackedAction(manager, {
+        cwd: repoDir,
+        action: "commit_push_pr",
+      });
+
+      expect(result.push.status).toBe("pushed");
+      expect(result.pr.status).toBe("created");
+      // The create-PR step resolves the head context from the pushed remote, not upstream.
+      expect(listedSelectors(providerCalls)).not.toContain("upstream:feature/push-retarget");
+      expect(listedSelectors(providerCalls)).toContain("feature/push-retarget");
+    }),
   );
 
   it.effect("an idle poll tick starts at most twelve Git processes", () =>
@@ -1362,12 +1454,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       // Warm the repository-path, default-branch, primary-remote and both base caches.
       yield* manager.localStatus({ cwd: repoDir });
       yield* manager.remoteStatus({ cwd: repoDir }, { refreshUpstream: true });
-      // The retained config listing lives 5 seconds; a 30-second poll never carries one over.
-      yield* TestClock.adjust("10 seconds");
 
       let churn = 0;
       const tick = () =>
         Effect.gen(function* () {
+          // A real 30-second poll: the retained 5 s listing and the 1 s status caches are gone.
+          yield* TestClock.adjust("30 seconds");
           yield* manager.invalidateRemoteStatus(repoDir);
           yield* manager.remoteStatus({ cwd: repoDir }, { refreshUpstream: true });
           // A fetch or another writer moves the stamp without changing the base's inputs.
@@ -1380,10 +1472,13 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         });
       const revalidations = () =>
         gitCommands.filter((args) => args.includes("--format=%(refname)%00%(objectname)")).length;
+      // The fetch cache's TTL follows the live clock, so the fetch does not spawn under this
+      // harness; its one process per tick is added to the budget instead.
+      const FETCH_PROCESSES_PER_TICK = 1;
       gitCommands.length = 0;
       yield* tick();
       console.info(`idle poll tick: ${gitCommands.length}: ${gitCommands.join("; ")}`);
-      expect(gitCommands.length).toBeLessThanOrEqual(12);
+      expect(gitCommands.length + FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(12);
       expect(gitCommands.filter((args) => args.includes("merge-base")).length).toBe(0);
       expect(revalidations()).toBeGreaterThan(0);
       expect(gitCommands.filter((args) => args === "config --list -z")).toHaveLength(1);
@@ -1392,7 +1487,106 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* tick();
       yield* tick();
       console.info(`idle poll minute: ${gitCommands.length}: ${gitCommands.join("; ")}`);
-      expect(gitCommands.length).toBeLessThanOrEqual(24);
+      expect(gitCommands.length + 2 * FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(24);
+    }),
+  );
+
+  it.effect("an idle poll through the broadcaster stays within the tick and minute budgets", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/idle-broadcast"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "idle.txt"), "one\n");
+      yield* runGit(repoDir, ["add", "idle.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Idle work"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/idle-broadcast"]);
+      const gitCommands: string[] = [];
+      const { manager } = yield* makeManager({ gitCommands });
+      // The local refresh after the remote read is the tick's last Git read. TestClock does not
+      // wait for real subprocesses, so the tick signals there instead.
+      const localReadSignal = yield* Ref.make(yield* Deferred.make<void>());
+      const signalManager = {
+        ...manager,
+        localStatus: (
+          input: Parameters<typeof manager.localStatus>[0],
+          options?: Parameters<typeof manager.localStatus>[1],
+        ) =>
+          manager
+            .localStatus(input, options)
+            .pipe(
+              Effect.tap(() =>
+                Ref.get(localReadSignal).pipe(
+                  Effect.flatMap((signal) => Deferred.succeed(signal, undefined)),
+                ),
+              ),
+            ),
+      };
+      const context = yield* Layer.build(
+        VcsStatusBroadcaster.layer.pipe(
+          Layer.provide(
+            GitWorkflowService.layer.pipe(
+              Layer.provide(Layer.succeed(GitManager.GitManager, signalManager)),
+              Layer.provide(
+                Layer.mock(KnownWorkspaces.KnownWorkspaces)({ assertContains: () => Effect.void }),
+              ),
+              Layer.provide(
+                VcsDriverRegistry.layer.pipe(
+                  Layer.provide(VcsProjectConfig.layer),
+                  Layer.provide(VcsProcess.layer),
+                ),
+              ),
+            ),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunScopeWork: () => Effect.succeed(true),
+            }),
+          ),
+        ),
+      );
+      const broadcaster = Context.get(context, VcsStatusBroadcaster.VcsStatusBroadcaster);
+      yield* broadcaster.getStatus({ cwd: repoDir });
+      // A remote subscription owns the 30-second poller; keep it running for the whole test.
+      const subscribed = yield* Deferred.make<void>();
+      yield* broadcaster.streamStatus({ cwd: repoDir, includeRemote: true }).pipe(
+        Stream.runForEach((event) =>
+          event._tag === "snapshot" ? Deferred.succeed(subscribed, undefined) : Effect.void,
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.await(subscribed);
+      // Let the poller register its first sleep before the clock moves.
+      yield* TestClock.adjust(Duration.zero);
+
+      // Each poll runs with the clock moved, so the 1 s and 5 s caches have expired and the
+      // retained config listing is not carried over.
+      const tick = () =>
+        Effect.gen(function* () {
+          const signal = yield* Deferred.make<void>();
+          yield* Ref.set(localReadSignal, signal);
+          gitCommands.length = 0;
+          yield* TestClock.adjust("30 seconds");
+          yield* Deferred.await(signal);
+          return gitCommands.length;
+        });
+
+      // The fetch cache's TTL follows the live clock, so a 30 s virtual poll cannot spawn
+      // its fetch here; the one process per tick is added to the budget instead.
+      const FETCH_PROCESSES_PER_TICK = 1;
+      const first = yield* tick();
+      console.info(`broadcaster idle tick: ${first}: ${gitCommands.join("; ")}`);
+      expect(gitCommands.filter((args) => args === "config --list -z")).toHaveLength(1);
+      expect(gitCommands.filter((args) => args === "symbolic-ref --quiet HEAD")).toHaveLength(0);
+      expect(first + FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(12);
+
+      const second = yield* tick();
+      const third = yield* tick();
+      console.info(`broadcaster idle minute: ${second + third}`);
+      expect(second + third + 2 * FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(24);
     }),
   );
 

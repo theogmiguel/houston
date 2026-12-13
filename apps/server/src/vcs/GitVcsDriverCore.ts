@@ -1608,7 +1608,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const resolveRepositoryPathsUncached = Effect.fn("resolveRepositoryPathsUncached")(function* (
     cwd: string,
-  ) {
+  ): Effect.fn.Return<GitRepositoryPaths | null, GitCommandError> {
     const gitCommonDir = yield* readGitCommonDir(cwd);
     if (gitCommonDir === null) return null;
     const [worktreeRoot, currentBranchResult] = yield* Effect.all(
@@ -1642,7 +1642,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       worktreeRoot,
       isAtRepositoryRoot,
       currentBranch,
-    } as GitRepositoryPaths;
+    } satisfies GitRepositoryPaths;
   });
 
   const resolveReviewWorktreeRoot = Effect.fn("resolveReviewWorktreeRoot")(function* (cwd: string) {
@@ -2251,7 +2251,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           if (parsed === null) continue;
           if (parsed.branchName === refName || parsed.branchName === "HEAD") continue;
           if (!isLongLivedBaseBranchName(parsed.branchName, defaultBranch)) continue;
-          // "<ahead> <behind>": behind counts HEAD's own commits, the old rev-list distance.
+          // "<ahead> <behind>": behind counts HEAD's own commits, the old rev-list distance,
+          // except with several merge bases (criss-cross history), where the base can differ.
           const behind = Number.parseInt(counts.trim().split(WHITESPACE_RUN)[1] ?? "", 10);
           if (!Number.isFinite(behind)) continue;
           byDistance.set(behind, [...(byDistance.get(behind) ?? []), parsed.branchName]);
@@ -2503,7 +2504,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     readonly snapshot: string;
     readonly base: GitVcsDriver.GitResolvedBaseBranch | null;
     readonly degraded: boolean;
-    readonly resolvedAtMs: number;
   }
   const baseRevalidationEntries = new Map<string, BaseRevalidationEntry>();
   const rememberBaseRevalidationEntry = (key: string, entry: BaseRevalidationEntry) => {
@@ -2592,6 +2592,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         patterns.add(value);
         if (!value.startsWith("refs/")) {
           patterns.add(`refs/heads/${value}`);
+          // A recorded short base may name another remote (upstream/main); its full refname
+          // is refs/remotes/<value>, which a deletion must be noticed from too.
+          if (value.includes("/")) patterns.add(`refs/remotes/${value}`);
           if (primaryRemoteName !== null)
             patterns.add(`refs/remotes/${primaryRemoteName}/${value}`);
         }
@@ -2651,7 +2654,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     const revalidationKey = baseRevalidationKey(cacheKey);
     const previous = baseRevalidationEntries.get(revalidationKey);
-    const now = yield* Clock.currentTimeMillis;
     if (previous !== undefined && !previous.degraded) {
       const sameStamp = previous.inputsStamp === inputsStamp;
       const snapshot = yield* readBaseRevalidationSnapshot(
@@ -2667,13 +2669,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         rememberBaseRevalidationEntry(revalidationKey, {
           ...previous,
           inputsStamp,
-          resolvedAtMs: now,
         });
         return previous.base;
       }
     }
 
-    yield* Effect.annotateCurrentSpan({ reason: previous === undefined ? "cold" : "stamp" });
+    // Reaching here with an unchanged stamp means the entry expired by TTL (or its snapshot
+    // read failed); a changed stamp is the only case the stamp explains.
+    yield* Effect.annotateCurrentSpan({
+      reason:
+        previous === undefined ? "cold" : previous.inputsStamp === inputsStamp ? "ttl" : "stamp",
+    });
     const trace = { degraded: false };
     const base = yield* findBaseBranchRef(cwd, refName, options, trace, sharedConfigSnapshot);
     const snapshot = trace.degraded
@@ -2687,7 +2693,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         snapshot,
         base,
         degraded: trace.degraded,
-        resolvedAtMs: now,
       });
     }
     yield* Cache.set(baseBranchCache, cacheKey, { base, degraded: trace.degraded });
@@ -3237,10 +3242,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const needsAheadOfDefault = includeDivergence && refName !== null && !isDefaultBranch;
     // A retained snapshot from the caller saves a listing; a failed one falls back to the
     // separate reads instead of being read again. It is read after status so a branch renamed
-    // while status ran is still caught by the branch-exists check below.
+    // while status ran is still caught by the branch-exists check below. Nothing below reads it
+    // when there is no divergence or Changes work, so that case starts no listing at all.
+    const needsConfigSnapshot =
+      needsFallbackAhead || needsAheadOfDefault || options?.includeBranchChanges === true;
     const providedSnapshot = options?.configSnapshot;
-    const configSnapshot =
-      providedSnapshot !== undefined
+    const configSnapshot = !needsConfigSnapshot
+      ? undefined
+      : providedSnapshot !== undefined
         ? (providedSnapshot ?? undefined)
         : ((yield* readConfigSnapshot(cwd).pipe(Effect.orElseSucceed(() => null))) ?? undefined);
     const [baseAheadCount, branchChanges] = yield* Effect.all(

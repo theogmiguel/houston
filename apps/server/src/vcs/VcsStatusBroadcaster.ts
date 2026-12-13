@@ -525,15 +525,18 @@ export const make = Effect.gen(function* () {
     cwd: string,
     options?: Parameters<GitWorkflowService.GitWorkflowService["Service"]["remoteStatus"]>[1],
   ) {
-    const cached = yield* getCachedStatus(cwd);
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
     yield* workflow.invalidateRemoteStatus(cwd);
     const value = yield* workflow.remoteStatus({ cwd }, options);
     // The remote read reports the branch it saw; tests' workflow fakes may omit it.
     const branch = value?.branch !== undefined ? value.branch : yield* workflow.currentBranch(cwd);
+    // Read after the remote read: a concurrent local refresh may have moved the checkout.
+    const cached = yield* getCachedStatus(cwd);
     if (branch !== null && cached?.local != null && cached.local.value.refName !== branch) {
-      yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
-      return null;
+      // The checkout moved outside a turn: publish the new branch's remote part in this tick,
+      // not one poll later, once the local read agrees with what the remote read saw.
+      const local = yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
+      if (local.refName !== branch) return null;
     }
     return branch === null ? null : { branch, value, fingerprint: fingerprintStatusPart(value) };
   });

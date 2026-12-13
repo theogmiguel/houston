@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
@@ -188,6 +189,47 @@ it.effect("renews a cached base when a sibling branch changes the stamp", () => 
       0,
       `stamp churn resolved the base again: ${spawns.map((args) => args.join(" ")).join("; ")}`,
     );
+  }).pipe(Effect.scoped, Effect.provide(makeLayer(spawns)));
+});
+
+it.effect("labels base resolution cold, ttl or stamp by what re-resolved it", () => {
+  const spawns: Array<ReadonlyArray<string>> = [];
+  return Effect.gen(function* () {
+    const cwd = yield* makeFiveRemoteBranchFeature;
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        if (options.name === "resolveBaseBranchRef.cached") spans.push(span);
+        return span;
+      },
+    });
+    const reasons = () => spans.splice(0).map((span) => span.attributes.get("reason"));
+    const resolve = () =>
+      driver.resolveBaseBranch(cwd, "feature/x").pipe(Effect.withTracer(tracer));
+
+    yield* resolve();
+    assert.deepEqual(reasons(), ["cold"]);
+
+    yield* TestClock.adjust("6 minutes");
+    yield* resolve();
+    assert.deepEqual(reasons(), ["ttl"]);
+
+    yield* git(cwd, ["branch", "sibling-work", "main"]);
+    yield* resolve();
+    assert.deepEqual(reasons(), ["stamp"]);
+
+    // A ref the revalidation snapshot covers but the stamp does not: after the TTL the entry
+    // must re-resolve with an unchanged stamp, and say the TTL, not the stamp, caused it.
+    yield* git(cwd, ["update-ref", "refs/custom/base", "main"]);
+    yield* git(cwd, ["config", "branch.feature/x.houston-merge-base", "refs/custom/base"]);
+    yield* resolve();
+    assert.deepEqual(reasons(), ["stamp"]);
+    yield* TestClock.adjust("6 minutes");
+    yield* git(cwd, ["update-ref", "refs/custom/base", "HEAD"]);
+    yield* resolve();
+    assert.deepEqual(reasons(), ["ttl"]);
   }).pipe(Effect.scoped, Effect.provide(makeLayer(spawns)));
 });
 
