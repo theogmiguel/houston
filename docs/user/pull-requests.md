@@ -161,6 +161,10 @@ repository without API credentials in **Settings ▸ Source control** is one exa
 that links or watches such a request is told so, and a watch on it stops at once with a notice
 that names what the host needs.
 
+When a host rate-limits reads, a watch stays on and Houston keeps retrying. After 15 minutes
+without a successful read it sends one notice to the thread, and it continues until it can
+read the request again.
+
 ## What leaves the machine
 
 Reads, merges, reviews and reverts use your Git credentials and the repository's host

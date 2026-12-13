@@ -229,6 +229,36 @@ describe("bitbucketProviderFailure", () => {
     expect(bitbucketProviderFailure(notFound()).reason).toBe("not-found");
   });
 
+  it("reads a 429 to a request sent without credentials as missing credentials", () => {
+    const responseError = (anonymous?: boolean) =>
+      new BitbucketApi.BitbucketResponseError({
+        operation: "request",
+        status: 429,
+        responseBodyLength: 0,
+        retryAt: 120_000,
+        ...(anonymous === undefined ? {} : { anonymous }),
+      });
+    const bodyReadError = (anonymous?: boolean) =>
+      new BitbucketApi.BitbucketResponseBodyReadError({
+        operation: "request",
+        status: 429,
+        retryAt: 120_000,
+        cause: new Error("response stream failed"),
+        ...(anonymous === undefined ? {} : { anonymous }),
+      });
+
+    expect(bitbucketProviderFailure(responseError(true))).toEqual({ reason: "missing-tool" });
+    expect(bitbucketProviderFailure(bodyReadError(true))).toEqual({ reason: "missing-tool" });
+    expect(bitbucketProviderFailure(responseError())).toEqual({
+      reason: "rate-limited",
+      retryAt: 120_000,
+    });
+    expect(bitbucketProviderFailure(bodyReadError())).toEqual({
+      reason: "rate-limited",
+      retryAt: 120_000,
+    });
+  });
+
   it("reports a request held back by the host-wide pause as rate limited until it ends", () => {
     const paused = new SourceControlRateLimit.SourceControlRateLimitPausedError({
       provider: SourceControlProviderKind.make("bitbucket"),
