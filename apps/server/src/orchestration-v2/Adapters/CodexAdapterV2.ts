@@ -24,9 +24,10 @@ import {
   codexDefaultReasoningEffortOverride,
 } from "../../provider/CodexProvider.ts";
 import {
+  activeCodexUsageLimit,
+  codexMessageResetAt,
   codexRateLimitsToUpdate,
   mergeCodexRateLimits,
-  codexUsageLimitResetAt,
   type CodexRateLimitSnapshot,
 } from "../../provider/codexUsageLimits.ts";
 import {
@@ -176,6 +177,7 @@ import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 
 const MATCH_PATTERN = /\b(\d+)\s*\/\s*(\d+)\b/u;
+const CODEX_QUOTA_MESSAGE_PATTERN = /\byou['’]ve hit your usage limit\b/i;
 const REDACT_CODEX_PROTOCOL_VALUE_PATTERN = /^Bearer\s+/i;
 const NORMALIZED_PATTERN = /[^a-z0-9]/gi;
 const VERSION_PATTERN = /\/(\S+)/u;
@@ -1209,6 +1211,18 @@ function codexExhaustionHttpStatus(errorInfo: CodexErrorInfo | null | undefined)
     : null;
 }
 
+/** The HTTP status Codex attached to an error info, whichever kind it is. */
+function codexErrorHttpStatus(errorInfo: CodexErrorInfo | null | undefined): number | null {
+  if (typeof errorInfo !== "object" || errorInfo === null) return null;
+  const detail = Object.values(errorInfo)[0];
+  return typeof detail === "object" &&
+    detail !== null &&
+    "httpStatusCode" in detail &&
+    typeof detail.httpStatusCode === "number"
+    ? detail.httpStatusCode
+    : null;
+}
+
 function codexUsageLimitError(
   code: string | null,
   errorInfo: CodexErrorInfo | null | undefined,
@@ -1243,11 +1257,13 @@ function withCodexManagedFailure(
 function failureResetAt(
   failure: OrchestrationV2ProviderFailure,
   snapshot: CodexRateLimitSnapshot | undefined,
+  now: DateTime.Utc,
 ) {
   // Sharing caps have no reset timestamp in the ordinary Codex allowance snapshot.
   return classifyCodexManagedError(failure.code)?.usageLimit
     ? null
-    : codexUsageLimitResetAt(snapshot);
+    : (activeCodexUsageLimit(snapshot, now)?.resetAt ??
+        codexMessageResetAt(failure.message, now, DateTime.zoneMakeLocal()));
 }
 
 interface ActiveCodexTurnContext {
@@ -4954,12 +4970,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               mergeCodexRateLimits(previous, payload.rateLimits),
             );
             const snapshot = yield* Ref.get(rateLimitSnapshot);
+            const now = yield* DateTime.now;
             for (const item of (yield* Ref.get(limitedTurnItems)).values()) {
-              const resetAt = failureResetAt(item.failure, snapshot);
+              const resetAt = failureResetAt(item.failure, snapshot, now);
               if (resetAt === null || item.failure.resetAt != null) continue;
               const updated = {
                 ...item,
-                updatedAt: yield* DateTime.now,
+                updatedAt: now,
                 failure: { ...item.failure, resetAt },
               };
               yield* Ref.update(limitedTurnItems, (current) =>
@@ -5181,7 +5198,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             };
             const code = codexErrorInfoCode(payload.error.codexErrorInfo);
             const additionalDetails = payload.error.additionalDetails?.trim();
-            const failure = withCodexManagedFailure(
+            const rawFailure = withCodexManagedFailure(
               makeProviderFailure({
                 message:
                   additionalDetails === undefined || additionalDetails.length === 0
@@ -5197,6 +5214,32 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }),
               payload.error,
             );
+            // A generic 429 (a stream disconnect) does not establish an exhausted
+            // allowance by itself: the latest allowance or the text must say so.
+            const generic429 =
+              rawFailure.class === "transport_error" &&
+              rawFailure.code === code &&
+              codexErrorHttpStatus(payload.error.codexErrorInfo) === 429;
+            const quotaMessage = generic429 && CODEX_QUOTA_MESSAGE_PATTERN.test(rawFailure.message);
+            const allowance = generic429
+              ? activeCodexUsageLimit(yield* Ref.get(rateLimitSnapshot), updatedAt)
+              : undefined;
+            const failure = !generic429
+              ? rawFailure
+              : quotaMessage || allowance !== undefined
+                ? {
+                    ...rawFailure,
+                    class: "usage_limit" as const,
+                    resetAt:
+                      allowance?.resetAt ??
+                      codexMessageResetAt(rawFailure.message, updatedAt, DateTime.zoneMakeLocal()),
+                  }
+                : {
+                    ...rawFailure,
+                    class: "provider_error" as const,
+                    retryable: false,
+                    message: `The provider rate-limited the request and the retry timed out.\n${rawFailure.message}`,
+                  };
             const itemOrdinal =
               previous?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
@@ -6294,7 +6337,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   failure.class === "usage_limit"
                     ? {
                         ...failure,
-                        resetAt: failureResetAt(failure, yield* Ref.get(rateLimitSnapshot)),
+                        resetAt: failureResetAt(
+                          failure,
+                          yield* Ref.get(rateLimitSnapshot),
+                          yield* DateTime.now,
+                        ),
                       }
                     : failure,
                 ...(input.providerRetry === undefined
@@ -6334,7 +6381,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...event.failure,
                     resetAt:
                       event.failure.resetAt ??
-                      failureResetAt(event.failure, yield* Ref.get(rateLimitSnapshot)),
+                      failureResetAt(
+                        event.failure,
+                        yield* Ref.get(rateLimitSnapshot),
+                        yield* DateTime.now,
+                      ),
                   },
                 }
               : event;

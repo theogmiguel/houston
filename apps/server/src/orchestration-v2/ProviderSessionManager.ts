@@ -353,6 +353,8 @@ function retryBudgetFailure(
   retriedMs: number,
   waitedMs: number,
 ): OrchestrationV2ProviderFailure {
+  // An adapter that already classified the failure as terminal keeps its message.
+  if (!failure.retryable) return failure;
   const message = ENDS_SENTENCE.test(failure.message) ? failure.message : `${failure.message}.`;
   const retried = formatRetryDuration(retriedMs);
   const limit = formatRetryDuration(PROVIDER_RETRY_BUDGET_MS);

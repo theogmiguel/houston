@@ -6618,6 +6618,154 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  // A stalled 429 is only a usage limit when the latest allowance or the text says so.
+  describe("CodexAdapterV2 stalled 429 retries", () => {
+    const exhaustedAllowance = {
+      limitId: "codex",
+      primary: { usedPercent: 100, resetsAt: 2000100000, windowDurationMins: 300 },
+    };
+    const allowanceResetAt = "2033-05-19T07:20:00.000Z";
+    const quotaMessage = "You've hit your usage limit. Try again at Nov 11th, 2033 3:37 PM.";
+    const quotaResetAt = DateTime.formatIso(
+      DateTime.add(
+        DateTime.makeZonedUnsafe(
+          { year: 2033, month: 11, day: 11, hour: 15, minute: 37 },
+          { timeZone: DateTime.zoneMakeLocal(), adjustForTimeZone: true },
+        ),
+        { minutes: 1 },
+      ),
+    );
+
+    it.effect.each([
+      { name: "account-unavailable", snapshot: null, expectedClass: "provider_error" },
+      {
+        name: "expired-snapshot",
+        snapshot: {
+          ...exhaustedAllowance,
+          primary: { ...exhaustedAllowance.primary, resetsAt: 300 },
+        },
+        expectedClass: "provider_error",
+      },
+      {
+        name: "exhausted-account",
+        snapshot: exhaustedAllowance,
+        expectedClass: "usage_limit",
+        resetAt: allowanceResetAt,
+      },
+      {
+        name: "quota-message",
+        details: quotaMessage,
+        expectedClass: "usage_limit",
+        resetAt: quotaResetAt,
+      },
+      {
+        name: "retry-exhaustion",
+        code: "responseTooManyFailedAttempts",
+        expectedClass: "usage_limit",
+      },
+    ] as const)("classifies a stalled 429 retry ($name)", (testCase) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(1782622445000);
+          const scenario = `codex-stalled-429-${testCase.name}`;
+          const nativeThreadId = `native-${scenario}-thread`;
+          const nativeTurnId = `native-${scenario}-turn`;
+          const code = "code" in testCase ? testCase.code : "responseStreamDisconnected";
+          const details =
+            "details" in testCase
+              ? testCase.details
+              : "exceeded retry limit, last status: 429 Too Many Requests";
+          const retryNotice = (attempt: number) => ({
+            type: "emit_inbound" as const,
+            label: `error/retry-${attempt}`,
+            frame: {
+              method: "error",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                willRetry: true,
+                error: {
+                  message: `Reconnecting... ${attempt}/5`,
+                  additionalDetails: details,
+                  codexErrorInfo: { [code]: { httpStatusCode: 429 } },
+                },
+              },
+            },
+          });
+          const transcript = makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
+              retryNotice(1),
+              ...("snapshot" in testCase && testCase.snapshot !== null
+                ? [
+                    {
+                      type: "emit_inbound" as const,
+                      label: "account/rateLimits/updated",
+                      frame: {
+                        method: "account/rateLimits/updated",
+                        params: { rateLimits: testCase.snapshot },
+                      },
+                    },
+                  ]
+                : []),
+              retryNotice(2),
+              {
+                type: "emit_inbound",
+                label: "turn/completed",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "failed" }),
+                  },
+                },
+              },
+            ],
+          });
+          const harness = yield* makeCodexReplayHarness(transcript);
+          yield* harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(`attempt-${scenario}`),
+              text: "Continue.",
+            }),
+          );
+          yield* harness.awaitTerminal(1);
+          const terminal = harness.terminalEvents()[0];
+          assert.equal(terminal?.status, "failed");
+          if (terminal?.status !== "failed") return;
+          assert.equal(terminal.failure.class, testCase.expectedClass);
+          assert.equal(terminal.failure.code, code);
+          if (testCase.expectedClass === "provider_error") {
+            assert.equal(terminal.failure.retryable, false);
+          }
+          assert.equal(
+            terminal.failure.resetAt ?? null,
+            "resetAt" in testCase ? testCase.resetAt : null,
+          );
+          assert.equal(
+            terminal.failure.message,
+            testCase.expectedClass === "usage_limit"
+              ? details
+              : `The provider rate-limited the request and the retry timed out.\n${details}`,
+          );
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+
   // regression: #28032 an unlisted codexErrorInfo dropped the failed turn/completed
   it.effect("fails the turn when Codex reports an error info the schema does not list", () =>
     Effect.scoped(
