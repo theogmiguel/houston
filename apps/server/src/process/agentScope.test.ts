@@ -1012,6 +1012,24 @@ describe("AgentScope service", () => {
     );
   });
 
+  linuxTest("reports the pressure stop available before the first launch creates the slice", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, procRoot }) =>
+      Effect.gen(function* () {
+        NodeFS.mkdirSync(NodePath.join(procRoot, "pressure"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(procRoot, "pressure", "memory"),
+          "some avg10=30.00 avg60=20.00 avg300=10.00 total=2\n",
+        );
+        // A fresh login: the host reports pressure and the agents slice does not exist yet.
+        expect(yield* scope.memoryStatus).toEqual({
+          limit: { state: "enforced" },
+          pressureStop: { state: "available" },
+        });
+      }),
+    );
+  });
+
   linuxTest("does not report the pressure stop without either pressure file", () => {
     memory.total = 16 * GiB;
     return withFakeSystemd(({ scope, units, cgroupRoot, procRoot }) =>
@@ -1048,7 +1066,7 @@ describe("AgentScope service", () => {
   linuxTest("lists every launched unit with its threads and anon+shmem", () => {
     memory.total = 16 * GiB;
     const MiB = 1024 ** 2;
-    return withFakeSystemd(({ scope, units, cgroupRoot }) =>
+    return withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
       Effect.gen(function* () {
         const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         const perThreadCodex = yield* launchCodex(scope, "b", false);
@@ -1060,18 +1078,22 @@ describe("AgentScope service", () => {
           survivesRestart: true,
           memoryLimit: "none",
         });
+        // The launched-unit cgroup is the slice's path plus the unit name.
+        const agentSlice = ownedAgentSlice(stateDir);
+        for (const slice of ["app-houston-agents.slice", agentSlice]) {
+          units.set(slice, { activeState: "active", result: "success", controlGroup: `/${slice}` });
+        }
         const launches = [
-          [unitOf(agent), 100, 20],
-          [unitOf(perThreadCodex), 900, 10],
-          [unitOf(sharedCodex), 5_000, 10],
-          [unitOf(terminal), 50, 10],
+          [agentSlice, unitOf(agent), 100, 20],
+          [agentSlice, unitOf(perThreadCodex), 900, 10],
+          [agentSlice, unitOf(sharedCodex), 5_000, 10],
+          ["app-houston-agents.slice", unitOf(terminal), 50, 10],
         ] as const;
-        for (const [unit, anon, shmem] of launches) {
-          units.set(unit, { activeState: "active", result: "success", controlGroup: `/${unit}` });
+        for (const [slice, unit, anon, shmem] of launches) {
           // Page cache (file) is large everywhere and must not be counted.
           writeCgroupText(
             cgroupRoot,
-            `/${unit}`,
+            `/${slice}/${unit}`,
             "memory.stat",
             `anon ${anon * MiB}\nfile ${9_000 * MiB}\nshmem ${shmem * MiB}\n`,
           );
@@ -1089,6 +1111,40 @@ describe("AgentScope service", () => {
         expect(byUnit.get(unitOf(sharedCodex))?.memoryLimitNone).toBe(true);
         expect(byUnit.get(unitOf(terminal))?.threadIds).toEqual([]);
         expect(byUnit.get(unitOf(terminal))?.memoryLimitNone).toBe(true);
+      }),
+    );
+  });
+
+  linuxTest("lists candidates without a systemctl call per registered unit", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, calls, stateDir }) =>
+      Effect.gen(function* () {
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const terminal = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "terminal",
+          survivesRestart: true,
+          memoryLimit: "none",
+        });
+        const sharedCodex = yield* launchCodex(scope, "c", true);
+        for (const unit of [unitOf(agent), unitOf(terminal), unitOf(sharedCodex)]) {
+          units.set(unit, { activeState: "active", result: "success", controlGroup: `/${unit}` });
+        }
+        // Both slices exist, so a per-unit lookup would have something to show.
+        for (const slice of ["app-houston-agents.slice", ownedAgentSlice(stateDir)]) {
+          units.set(slice, {
+            activeState: "active",
+            result: "success",
+            controlGroup: `/${slice}`,
+          });
+        }
+        yield* scope.pressureCandidates;
+        const unitShows = calls.filter(
+          ([, verb, target]) =>
+            verb === "show" && target !== undefined && target.startsWith("houston-"),
+        );
+        expect(unitShows).toEqual([]);
       }),
     );
   });

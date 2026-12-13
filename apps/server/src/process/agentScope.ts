@@ -738,6 +738,8 @@ export const make = Effect.gen(function* () {
   interface RegisteredUnit {
     readonly threadIds: Set<string>;
     readonly memoryLimitNone: boolean;
+    /** The slice the launch was placed in, so its cgroup path needs no per-unit lookup. */
+    readonly slice: string;
   }
   const registeredUnits = new Map<string, RegisteredUnit>();
   const unitByThread = new Map<string, string>();
@@ -759,11 +761,17 @@ export const make = Effect.gen(function* () {
    * Records one launch. A launch without a thread (terminal, preview, pooled server) is kept
    * with an empty set; a shared server adds the thread it launched for.
    */
-  const registerUnit = (unit: string, threadId: string | undefined, memoryLimitNone: boolean) => {
+  const registerUnit = (
+    unit: string,
+    threadId: string | undefined,
+    memoryLimitNone: boolean,
+    slice: string,
+  ) => {
     if (threadId !== undefined) unregisterThread(threadId);
     const entry = registeredUnits.get(unit) ?? {
       threadIds: new Set<string>(),
       memoryLimitNone,
+      slice,
     };
     if (threadId !== undefined) entry.threadIds.add(threadId);
     registeredUnits.set(unit, entry);
@@ -1071,7 +1079,8 @@ export const make = Effect.gen(function* () {
       const swapFreeLaunch = limitBytes !== undefined && memoryController === "available";
       yield* scope.applyMemoryLimits(swapFreeLaunch);
       const unit = `houston-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
-      registerUnit(unit, threadId, memoryLimitOption === "none");
+      const launchSlice = survivesRestart === true ? AGENT_SLICE : ownedSlice;
+      registerUnit(unit, threadId, memoryLimitOption === "none", launchSlice);
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;
@@ -1111,7 +1120,7 @@ export const make = Effect.gen(function* () {
       const systemdScope: AgentSystemdScope = {
         systemdRun: scope.systemdRun,
         runtimeDir: scope.runtimeDir,
-        slice: survivesRestart === true ? AGENT_SLICE : ownedSlice,
+        slice: launchSlice,
         unit,
         // Without an owning thread nothing reads the result, so let systemd
         // unload the unit even when it fails.
@@ -1142,9 +1151,9 @@ export const make = Effect.gen(function* () {
           return { state: "not-available", reason: "no-pressure-files" } as const;
         }
         const slice = yield* readSliceControlGroup(scope.systemctl, AGENT_SLICE);
-        if (slice === undefined) {
-          return { state: "not-available", reason: "no-pressure-files" } as const;
-        }
+        // A fresh login has no agents slice until the first launch; the host still reports
+        // pressure, so the capability is available and only the slice's reading waits.
+        if (slice === undefined) return { state: "available" } as const;
         return (yield* readable(path.join(CGROUP_ROOT, slice, "memory.pressure")))
           ? ({ state: "available" } as const)
           : ({ state: "not-available", reason: "no-pressure-files" } as const);
@@ -1179,18 +1188,19 @@ export const make = Effect.gen(function* () {
     pressureCandidates: Effect.gen(function* () {
       const scope = yield* systemd;
       if (scope === undefined) return [];
+      // The cgroup path comes from the slice each launch was placed in, read once per slice
+      // and cached: under pressure, forking one `systemctl show` per registered terminal or
+      // preview would cost more than the stop itself. A missing slice is remembered for this
+      // pass too, so it is not retried for every unit.
+      const sliceGroups = new Map<string, string | undefined>();
+      for (const entry of registeredUnits.values()) {
+        if (sliceGroups.has(entry.slice)) continue;
+        sliceGroups.set(entry.slice, yield* readSliceControlGroup(scope.systemctl, entry.slice));
+      }
       const candidates: Array<AgentScopePressureCandidate> = [];
       for (const [unit, entry] of registeredUnits) {
-        const shown = yield* run(scope.systemctl, [
-          "--user",
-          "show",
-          unit,
-          "--property=ControlGroup",
-        ]);
-        const controlGroup =
-          shown._tag === "Some" && shown.value.code === 0
-            ? (parseKeyValues(shown.value.stdout).get("ControlGroup") ?? "")
-            : "";
+        const slice = sliceGroups.get(entry.slice);
+        const controlGroup = slice === undefined ? "" : path.join(slice, unit);
         const stat =
           controlGroup.length === 0 ? "" : yield* readCgroupFile(controlGroup, "memory.stat");
         candidates.push({
