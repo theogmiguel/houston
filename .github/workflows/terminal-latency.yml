@@ -5,15 +5,6 @@ name: Terminal latency
 # (AD-E13-960-1) - and a report is reproduction evidence, never a recorded baseline.
 on:
   workflow_dispatch:
-  # TEMPORARY for PR #1043: remove before the final merge commit. GitHub dispatches only
-  # workflows that exist on the default branch, so a pull request event is the only way to
-  # run both legs from this branch. The paths keep it to the harness and this file.
-  pull_request:
-    paths:
-      - ".github/workflows/terminal-latency.yml"
-      - "scripts/measure-terminal-latency.ts"
-      - "scripts/measure-terminal-latency/**"
-      - "scripts/measure-terminal-latency.test.mjs"
 
 permissions:
   contents: read
