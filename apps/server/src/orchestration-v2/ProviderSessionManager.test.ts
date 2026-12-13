@@ -1868,7 +1868,10 @@ it.effect(
       const oomKilledThreads = new Set<string>([owner, joiner]);
       const agentScope = {
         ...AgentScope.defaultValue(),
-        oomKilled: (id: string) => Effect.sync(() => oomKilledThreads.has(id)),
+        oomKilled: (id: string) =>
+          Effect.sync(() =>
+            oomKilledThreads.has(id) ? ({ kind: "machine" } as const) : undefined,
+          ),
         clear: (id: string) => Effect.sync(() => void oomKilledThreads.delete(id)),
       };
 
@@ -1888,14 +1891,14 @@ it.effect(
           ],
         });
         yield* manager.open({ threadId: owner, providerSessionId, modelSelection, runtimePolicy });
-        assert.isFalse(yield* agentScope.oomKilled(owner));
+        assert.isUndefined(yield* agentScope.oomKilled(owner));
 
         yield* manager.open({ threadId: joiner, providerSessionId, modelSelection, runtimePolicy });
-        assert.isFalse(yield* agentScope.oomKilled(joiner));
+        assert.isUndefined(yield* agentScope.oomKilled(joiner));
 
         oomKilledThreads.add(owner);
         yield* manager.open({ threadId: owner, providerSessionId, modelSelection, runtimePolicy });
-        assert.isTrue(yield* agentScope.oomKilled(owner));
+        assert.deepEqual(yield* agentScope.oomKilled(owner), { kind: "machine" });
         assert.equal((yield* Ref.get(state)).openCount, 1);
       });
 

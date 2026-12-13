@@ -1,5 +1,32 @@
+import type { AgentMemoryLimit, AgentMemoryStatus } from "@houston-app/contracts";
+import { formatMemoryGiB } from "@houston-app/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+
+/** Which bound a killed agent scope reached; `unbounded` keeps the provider's own OOM text. */
+export type AgentMemoryKill =
+  | { readonly kind: "agent-limit"; readonly limitBytes: number }
+  | { readonly kind: "shared-limit"; readonly limitBytes: number | undefined }
+  | { readonly kind: "machine" }
+  | { readonly kind: "unbounded" };
+
+const OOM_WHILE_RUNNING = "Killed: out of memory while running this turn.";
+
+/** The failure text names the limit that was hit, never a reached value. */
+export function agentMemoryKillMessage(kill: AgentMemoryKill): string {
+  switch (kill.kind) {
+    case "agent-limit":
+      return `${OOM_WHILE_RUNNING} The agent memory limit is ${formatMemoryGiB(kill.limitBytes)}.`;
+    case "shared-limit":
+      return kill.limitBytes === undefined
+        ? `${OOM_WHILE_RUNNING} The shared agents memory limit was reached.`
+        : `${OOM_WHILE_RUNNING} The shared agents memory limit is ${formatMemoryGiB(kill.limitBytes)}.`;
+    case "machine":
+      return `${OOM_WHILE_RUNNING} The machine ran out of memory.`;
+    case "unbounded":
+      return "Killed: out of memory.";
+  }
+}
 
 export interface AgentScopeShape {
   readonly wrap: (input: {
@@ -15,8 +42,22 @@ export interface AgentScopeShape {
      * Falls back to ordinary scope behavior on older systemd.
      */
     readonly shared?: boolean | undefined;
+    /**
+     * `none` opts out of the per-agent ceiling (terminals, the preview browser and
+     * agent servers shared by several threads). The slice bound still applies.
+     */
+    readonly memoryLimit?: "none" | undefined;
   }) => Effect.Effect<AgentScopeCommand>;
-  readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
+  /**
+   * Classifies the thread's scope OOM, if one happened: the agent's own ceiling,
+   * the shared agents limit, the machine, or `unbounded` when no ceiling applied.
+   * Undefined means the thread's scope was not OOM-killed.
+   */
+  readonly oomKilled: (threadId: string) => Effect.Effect<AgentMemoryKill | undefined>;
+  /** The ceiling the next launch reads; the session manager seeds it from settings. */
+  readonly setMemoryLimit: (limit: AgentMemoryLimit) => Effect.Effect<void>;
+  /** Whether the per-agent limit can be enforced on this host, and why not. */
+  readonly memoryStatus: Effect.Effect<AgentMemoryStatus>;
   /**
    * Reaps processes left after the owning agent exits, including setsid
    * descendants outside its process group. Preserves systemd OOM diagnosis.
@@ -43,10 +84,17 @@ export interface AgentScopeCommand {
   readonly unit?: string | undefined;
 }
 
+/** No OOM kill to attribute. */
+const NO_MEMORY_KILL: AgentMemoryKill | undefined = undefined;
+
 export const AgentScope = Context.Reference<AgentScopeShape>("@houston-app/shared/AgentScope", {
   defaultValue: () => ({
     wrap: ({ command, args }) => Effect.succeed({ command, args }),
-    oomKilled: () => Effect.succeed(false),
+    oomKilled: () => Effect.succeed(NO_MEMORY_KILL),
+    setMemoryLimit: () => Effect.void,
+    memoryStatus: Effect.succeed({
+      limit: { state: "not-enforced", reason: "no-user-manager" },
+    }),
     stop: () => Effect.void,
     kill: () => Effect.succeed(false),
     clear: () => Effect.void,
@@ -81,9 +129,8 @@ export interface AgentSystemdScope {
   readonly options: ReadonlyArray<string>;
 }
 
-const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
-
-/** An executable file for launchers that take a path, not a command line, such as Playwright. */
+const quoteShell = (value: string) =>
+  `'${value.replaceAll("'", `'\\''`)}'`; /** An executable file for launchers that take a path, not a command line, such as Playwright. */
 export function agentScopeLauncherScript(launch: AgentScopeCommand): string {
   const command = [launch.command, ...launch.args].map(quoteShell).join(" ");
   return `#!/bin/sh\nexec ${command} "$@"\n`;

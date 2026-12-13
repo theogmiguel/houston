@@ -2,6 +2,7 @@ import { AgentScope } from "@houston-app/shared/AgentScope";
 import * as KeyedLock from "@houston-app/shared/KeyedLock";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import {
+  DEFAULT_AGENT_MEMORY_LIMIT,
   DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER,
   isOrchestrationV2WorkActive,
   ModelSelection,
@@ -522,6 +523,23 @@ export const layerWithOptions = (
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const houstonReadOnlyThreads = yield* HoustonReadOnlyThreads;
       const agentScope = yield* AgentScope;
+      // The scope reads its ceiling at each launch: seed it before any session opens and
+      // follow later changes, so a setting change applies to the next launch.
+      const readAgentMemoryLimit = Option.isNone(serverSettings)
+        ? Effect.succeed(DEFAULT_AGENT_MEMORY_LIMIT)
+        : serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => settings.agentMemoryLimit),
+            Effect.orElseSucceed(() => DEFAULT_AGENT_MEMORY_LIMIT),
+          );
+      yield* readAgentMemoryLimit.pipe(Effect.flatMap((limit) => agentScope.setMemoryLimit(limit)));
+      if (Option.isSome(serverSettings)) {
+        const changes = yield* serverSettings.value.subscribeChanges;
+        const managerScope = yield* Effect.scope;
+        yield* changes.pipe(
+          Stream.runForEach((settings) => agentScope.setMemoryLimit(settings.agentMemoryLimit)),
+          Effect.forkIn(managerScope),
+        );
+      }
       // Labs flag, read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
       const promptSuggestionsEnabled = Option.isNone(serverSettings)

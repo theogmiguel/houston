@@ -25,7 +25,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
-import { AgentScope } from "@houston-app/shared/AgentScope";
+import { AgentScope, agentMemoryKillMessage } from "@houston-app/shared/AgentScope";
 import { isTemporaryWorktreeBranch } from "@houston-app/shared/git";
 import { modelSelectionsEqual } from "@houston-app/shared/model";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -666,9 +666,15 @@ export const layer: Layer.Layer<
                 return dismissed;
               }
               const occurredAt = yield* DateTime.now;
-              const terminalFailure = (yield* agentScope.oomKilled(input.threadId))
-                ? { ...input.event.failure, message: "Killed: out of memory.", code: "oom_kill" }
-                : input.event.failure;
+              const memoryKill = yield* agentScope.oomKilled(input.threadId);
+              const terminalFailure =
+                memoryKill === undefined
+                  ? input.event.failure
+                  : {
+                      ...input.event.failure,
+                      message: agentMemoryKillMessage(memoryKill),
+                      code: "oom_kill",
+                    };
               // A limit with no reset cannot name a release time; say only what was reported.
               const failure =
                 terminalFailure.class === "usage_limit" &&
