@@ -8,18 +8,35 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { AgentScope } from "@houston-app/shared/AgentScope";
 import * as HostProcess from "@houston-app/shared/HostProcess";
+import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
+import * as ProviderEventLoggers from "@houston-app/provider-core/server/ProviderEventLoggers";
+import {
+  CodexSettings,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { afterEach, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import {
+  CodexAppServerClientFactory,
+  layerAppServerClientFactory,
+  makeCodexAppServerSpawnCommand,
+} from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
+  classifyMemoryKill,
   classifyScope,
+  counterRose,
   isSameLiveProcess,
   make,
   ownedAgentSlice,
@@ -30,6 +47,7 @@ import {
 } from "./agentScope.ts";
 
 const GiB = 1024 ** 3;
+const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 // The slice limits come from total RAM; tests set it instead of reading the host's.
 const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3 }));
 vi.mock("node:os", async (importOriginal) => ({
@@ -46,6 +64,8 @@ const running: ScopeState = {
   result: "success",
   oomKills: 0,
   populated: true,
+  localOomKills: 0,
+  memoryPeak: 0,
 };
 
 describe("classifyScope", () => {
@@ -56,6 +76,76 @@ describe("classifyScope", () => {
     expect(classifyScope({ ...running, oomKills: 1 })).toBe("stopping");
     expect(classifyScope({ ...running, populated: false })).toBe("stopping");
     expect(classifyScope({ ...running, activeState: "deactivating" })).toBe("stopping");
+  });
+});
+
+describe("classifyMemoryKill", () => {
+  const limit = 8 * GiB;
+
+  it("needs the server slice's OOM counter to agree with a full peak", () => {
+    const evidence = {
+      launch: "limited" as const,
+      unitOomKilled: true,
+      limitBytes: limit,
+      memoryPeak: limit,
+      serverSliceOomBaseline: 0,
+    };
+    // Page cache alone can fill the cap; a global OOM then leaves the counter unchanged.
+    expect(classifyMemoryKill({ ...evidence, serverSliceOomNow: 0 })).toEqual({
+      kind: "machine",
+    });
+    expect(classifyMemoryKill({ ...evidence, serverSliceOomNow: 1 })).toEqual({
+      kind: "agent-limit",
+      limitBytes: limit,
+    });
+  });
+
+  it("does not claim the agent limit without a peak or a local OOM", () => {
+    expect(
+      classifyMemoryKill({
+        launch: "limited",
+        unitOomKilled: true,
+        limitBytes: limit,
+        memoryPeak: 0,
+      }),
+    ).toEqual({ kind: "machine" });
+  });
+
+  it("names the shared limit when its local counter rose", () => {
+    expect(
+      classifyMemoryKill({
+        launch: "limited",
+        unitOomKilled: true,
+        limitBytes: limit,
+        memoryPeak: 0,
+        sharedSliceLocalOomBaseline: 0,
+        sharedSliceLocalOomNow: 2,
+        sharedSliceMemoryMax: 12 * GiB,
+      }),
+    ).toEqual({ kind: "shared-limit", limitBytes: 12 * GiB });
+  });
+
+  it("keeps the provider's text when the scope was not OOM-killed", () => {
+    expect(
+      classifyMemoryKill({ launch: "limited", limitBytes: limit, memoryPeak: limit }),
+    ).toBeUndefined();
+  });
+
+  it("keeps a non-OOM end unclassified when the setting is off", () => {
+    // A failed turn that simply ended is not an OOM just because no ceiling applied.
+    expect(classifyMemoryKill({ launch: "unbounded" })).toBeUndefined();
+    expect(
+      classifyMemoryKill({ launch: "unbounded", memoryPeak: limit, localOomKills: 0 }),
+    ).toBeUndefined();
+    expect(classifyMemoryKill({ launch: "unbounded", unitOomKilled: true })).toEqual({
+      kind: "unbounded",
+    });
+  });
+
+  it("counts a reset counter from zero and an unreadable one as unchanged", () => {
+    expect(counterRose(2, 5)).toBe(true);
+    expect(counterRose(0, 5)).toBe(false);
+    expect(counterRose(undefined, 0)).toBe(false);
   });
 });
 
@@ -140,6 +230,7 @@ interface FakeUnit {
   result: string;
   controlGroup?: string;
   mainPid?: number;
+  memoryPeak?: number;
 }
 
 const withFakeSystemd = <A, E>(
@@ -157,10 +248,22 @@ const withFakeSystemd = <A, E>(
     oomPolicy = true,
     stopFails = false,
     survivesSignal = [],
+    memoryController = true,
+    cgroupV1 = false,
+    userManager = true,
+    showState,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
     readonly survivesSignal?: ReadonlyArray<number>;
+    /** Whether the user manager's cgroup.controllers lists memory; false reports no-memory-controller. */
+    readonly memoryController?: boolean;
+    /** cgroup v1 has no unified line and no memory controller on the user manager. */
+    readonly cgroupV1?: boolean;
+    /** False answers the systemd-run probes like a host with no systemd user manager. */
+    readonly userManager?: boolean;
+    /** Rewrites a unit's shown state, so a test can change it between two reads. */
+    readonly showState?: (unit: string, state: FakeUnit | undefined) => FakeUnit | undefined;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -171,6 +274,22 @@ const withFakeSystemd = <A, E>(
     const cgroupRoot = NodePath.join(bin, "cgroup");
     const procRoot = NodePath.join(bin, "proc");
     NodeFS.mkdirSync(procRoot, { recursive: true });
+    // The server reads its own hierarchy once: the user manager's delegated controllers.
+    const manager = "user.slice/user-1000.slice/user@1000.service";
+    NodeFS.mkdirSync(NodePath.join(procRoot, "self"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(procRoot, "self", "cgroup"),
+      cgroupV1
+        ? `12:memory:/${manager}\n1:name=systemd:/${manager}\n`
+        : `0::/${manager}/app.slice\n`,
+    );
+    if (!cgroupV1) {
+      NodeFS.mkdirSync(NodePath.join(cgroupRoot, manager), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(cgroupRoot, manager, "cgroup.controllers"),
+        memoryController ? "cpu io memory pids" : "cpu io pids",
+      );
+    }
     const units = new Map<string, FakeUnit>();
     const calls: Array<ReadonlyArray<string>> = [];
     const failingVerbs = new Set<string>();
@@ -192,6 +311,7 @@ const withFakeSystemd = <A, E>(
       run: ({ args }) =>
         Effect.sync(() => {
           calls.push(args);
+          if (!userManager && args.includes("--scope")) return output("", 1);
           if (args[0] === "-TERM" || args[0] === "-KILL") {
             for (const pid of args.slice(1)) {
               if (!survivesSignal.includes(Number(pid))) {
@@ -214,12 +334,14 @@ const withFakeSystemd = <A, E>(
           }
           if (verb === "reset-failed") units.delete(unit);
           if (verb !== "show") return output("");
-          const state = units.get(unit);
+          const shown = units.get(unit);
+          const state = showState === undefined ? shown : showState(unit, shown);
           return output(
             state === undefined
               ? "LoadState=not-found\nActiveState=inactive\nResult=success\nMainPID=0\n"
               : `LoadState=loaded\nActiveState=${state.activeState}\nResult=${state.result}\n` +
-                  `ControlGroup=${state.controlGroup ?? ""}\nMainPID=${state.mainPid ?? 0}\n`,
+                  `ControlGroup=${state.controlGroup ?? ""}\nMainPID=${state.mainPid ?? 0}\n` +
+                  `MemoryPeak=${state.memoryPeak ?? 0}\n`,
           );
         }),
     });
@@ -274,10 +396,9 @@ const exitedAgent = (
   );
   // An undefined count leaves memory.events unreadable.
   if (oomKills !== undefined) {
-    NodeFS.writeFileSync(
-      NodePath.join(cgroupRoot, controlGroup, "memory.events"),
-      `low 0\nhigh 0\nmax 0\noom ${oomKills}\noom_kill ${oomKills}\noom_group_kill 0\n`,
-    );
+    const events = `low 0\nhigh 0\nmax 0\noom ${oomKills}\noom_kill ${oomKills}\noom_group_kill 0\n`;
+    NodeFS.writeFileSync(NodePath.join(cgroupRoot, controlGroup, "memory.events"), events);
+    NodeFS.writeFileSync(NodePath.join(cgroupRoot, controlGroup, "memory.events.local"), events);
   }
   units.set(unit, { activeState: "active", result: "success", controlGroup });
 };
@@ -330,8 +451,17 @@ const writeCgroup = (cgroupRoot: string, controlGroup: string, pids: ReadonlyArr
   NodeFS.mkdirSync(directory, { recursive: true });
   NodeFS.writeFileSync(NodePath.join(directory, "cgroup.procs"), pids.map(String).join("\n"));
 };
-const launchCodex = (scope: Effect.Success<typeof make>, threadId: string) =>
-  makeCodexAppServerSpawnCommand({ command: "agent", args: ["app-server"], threadId }).pipe(
+const launchCodex = (
+  scope: Effect.Success<typeof make>,
+  threadId: string,
+  servesMultipleThreads = true,
+) =>
+  makeCodexAppServerSpawnCommand({
+    command: "agent",
+    args: ["app-server"],
+    threadId,
+    servesMultipleThreads,
+  }).pipe(
     Effect.provideService(AgentScope, scope),
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.map((command) => {
@@ -339,6 +469,23 @@ const launchCodex = (scope: Effect.Success<typeof make>, threadId: string) =>
       return command;
     }),
   );
+
+/** A process handle for factory tests that only read the spawned command. */
+const inertChildProcessHandle = () =>
+  ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitStatus: Effect.succeed({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) }),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    unref: Effect.succeed(Effect.void),
+    stdin: Sink.drain,
+    stdout: Stream.empty,
+    stderr: Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
 
 describe("AgentScope service", () => {
   it.effect("labels a thread from its newest scope until its next session clears it", () =>
@@ -348,15 +495,15 @@ describe("AgentScope service", () => {
         units.set(unitOf(first), { activeState: "failed", result: "oom-kill" });
         const second = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         units.set(unitOf(second), { activeState: "active", result: "success" });
-        expect(yield* scope.oomKilled("a")).toBe(false);
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
 
         units.set(unitOf(second), { activeState: "failed", result: "oom-kill" });
-        expect(yield* scope.oomKilled("a")).toBe(true);
+        expect(yield* scope.oomKilled("a")).toEqual({ kind: "machine" });
         units.delete(unitOf(second));
-        expect(yield* scope.oomKilled("a")).toBe(true);
+        expect(yield* scope.oomKilled("a")).toEqual({ kind: "machine" });
 
         yield* scope.clear("a");
-        expect(yield* scope.oomKilled("a")).toBe(false);
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
       }),
     ),
   );
@@ -369,7 +516,7 @@ describe("AgentScope service", () => {
           const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
           expect(agent.args).toContain("--property=OOMPolicy=stop");
           units.set(unitOf(agent), { activeState: "failed", result: "oom-kill" });
-          expect(yield* scope.oomKilled("a")).toBe(true);
+          expect(yield* scope.oomKilled("a")).toEqual({ kind: "machine" });
 
           const codex = yield* launchCodex(scope, "a");
           expect(codex.args).toContain("--property=OOMPolicy=continue");
@@ -377,9 +524,9 @@ describe("AgentScope service", () => {
           expect(codex.args).toContain("--property=TimeoutStopSec=10s");
           expect(codex.args).toContain("--collect");
           units.set(unitOf(codex), { activeState: "active", result: "success" });
-          expect(yield* scope.oomKilled("a")).toBe(false);
+          expect(yield* scope.oomKilled("a")).toBeUndefined();
           units.set(unitOf(codex), { activeState: "failed", result: "oom-kill" });
-          expect(yield* scope.oomKilled("a")).toBe(false);
+          expect(yield* scope.oomKilled("a")).toBeUndefined();
           expect(
             calls.filter(([, verb, unit]) => verb === "show" && unit === unitOf(codex)),
           ).toEqual([]);
@@ -426,7 +573,7 @@ describe("AgentScope service", () => {
           yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: `other-${index}` });
         }
         units.set(unitOf(live), { activeState: "failed", result: "oom-kill" });
-        expect(yield* scope.oomKilled("live")).toBe(true);
+        expect(yield* scope.oomKilled("live")).toEqual({ kind: "machine" });
       }),
     ),
   );
@@ -460,7 +607,7 @@ describe("AgentScope service", () => {
             "set-property",
             "--runtime",
             "app-houston-agents.slice",
-            expect.stringMatching(/^MemoryHigh=\d+$/),
+            "MemoryHigh=infinity",
             expect.stringMatching(/^MemoryMax=\d+$/),
           ],
           [
@@ -477,8 +624,11 @@ describe("AgentScope service", () => {
     ),
   );
 
-  // The agent scope layer is Linux-only.
+  // The agent scope layer is Linux-only. withFakeSystemd fakes systemd, but it still
+  // resolves systemctl through a POSIX PATH split under a forced linux platform, and a
+  // Windows temp path splits at its drive colon; on win32 no fake call is ever recorded.
   const linuxTest = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+  const linuxLiveTest = it.live.skipIf(HostProcess.Platform.defaultValue() === "win32");
   linuxTest("lifts MemoryHigh and keeps MemoryMax on a host without swap", () => {
     memory.total = 16 * GiB;
     return withFakeSystemd(({ scope, calls, procRoot }) =>
@@ -490,10 +640,11 @@ describe("AgentScope service", () => {
     );
   });
 
-  linuxTest("keeps both memory limits on a host with swap", () => {
+  linuxTest("keeps both memory limits on a host with swap when the agent limit is off", () => {
     memory.total = 16 * GiB;
     return withFakeSystemd(({ scope, calls, procRoot }) =>
       Effect.gen(function* () {
+        yield* scope.setMemoryLimit("off");
         writeMeminfo(procRoot, 2 * 1024 ** 2);
         yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         expect(memoryLimitsOf(calls)).toEqual([
@@ -503,10 +654,488 @@ describe("AgentScope service", () => {
     );
   });
 
+  linuxTest("keeps the slice MemoryMax and gives an agent its own swap-free ceiling", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, calls }) =>
+      Effect.gen(function* () {
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        expect(agent.args).toContain(`--property=MemoryMax=${8 * GiB}`);
+        expect(agent.args).toContain("--property=MemorySwapMax=0");
+        expect(agent.args.some((arg) => arg.startsWith("--property=MemoryHigh="))).toBe(false);
+        expect(memoryLimitsOf(calls)).toEqual([["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`]]);
+      }),
+    );
+  });
+
+  linuxTest("a chosen GiB value becomes the scope's MemoryMax", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope }) =>
+      Effect.gen(function* () {
+        yield* scope.setMemoryLimit(12);
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        expect(agent.args).toContain(`--property=MemoryMax=${12 * GiB}`);
+        expect(agent.args).toContain("--property=MemorySwapMax=0");
+      }),
+    );
+  });
+
+  linuxTest("off gives the launch no memory property", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope }) =>
+      Effect.gen(function* () {
+        yield* scope.setMemoryLimit("off");
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        expect(agent.args.some((arg) => arg.startsWith("--property=MemoryMax="))).toBe(false);
+        expect(agent.args).not.toContain("--property=MemorySwapMax=0");
+      }),
+    );
+  });
+
+  linuxTest("a launch without a limit leaves the slice lifted while the setting is on", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, calls }) =>
+      Effect.gen(function* () {
+        yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "terminal",
+          survivesRestart: true,
+          memoryLimit: "none",
+        });
+        expect(memoryLimitsOf(calls)).toEqual([["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`]]);
+      }),
+    );
+  });
+
+  linuxTest(
+    "keeps MemoryHigh lifted while a swap-free scope runs after the setting turns off",
+    () => {
+      memory.total = 16 * GiB;
+      return withFakeSystemd(({ scope, calls, procRoot, cgroupRoot, units }) =>
+        Effect.gen(function* () {
+          writeMeminfo(procRoot, 2 * 1024 ** 2);
+          units.set("app-houston-agents.slice", {
+            activeState: "active",
+            result: "success",
+            controlGroup: "/app-houston-agents.slice",
+          });
+          const running = NodePath.join(
+            cgroupRoot,
+            "app-houston-agents.slice",
+            "app-houston-agents-test.slice",
+            "houston-claude-1.scope",
+          );
+          NodeFS.mkdirSync(running, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(running, "memory.swap.max"), "0\n");
+          yield* scope.setMemoryLimit("off");
+          yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          expect(memoryLimitsOf(calls)[0]?.[0]).toBe("MemoryHigh=infinity");
+        }),
+      );
+    },
+  );
+
+  linuxTest("restores the slice throttle when the setting is off and nothing is swap-free", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, calls, procRoot }) =>
+      Effect.gen(function* () {
+        writeMeminfo(procRoot, 2 * 1024 ** 2);
+        yield* scope.setMemoryLimit("off");
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        expect(memoryLimitsOf(calls)).toEqual([
+          [`MemoryHigh=${10 * GiB}`, `MemoryMax=${12 * GiB}`],
+        ]);
+      }),
+    );
+  });
+
+  linuxTest("sets MemoryHigh again when the live slice value drifted", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, calls, cgroupRoot, units }) =>
+      Effect.gen(function* () {
+        units.set("app-houston-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/app-houston-agents.slice",
+        });
+        const slice = NodePath.join(cgroupRoot, "app-houston-agents.slice");
+        NodeFS.mkdirSync(slice, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(slice, "memory.high"), String(10 * GiB));
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        // Another server on this user manager restored the throttle: set it again.
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "b" });
+        NodeFS.writeFileSync(NodePath.join(slice, "memory.high"), "infinity");
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "c" });
+        expect(memoryLimitsOf(calls)).toEqual([
+          ["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`],
+          ["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`],
+          ["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`],
+        ]);
+      }),
+    );
+  });
+
+  linuxTest("does not re-apply a throttle the kernel rounded to a page", () => {
+    memory.total = 16 * GiB + 1234;
+    return withFakeSystemd(({ scope, calls, procRoot, cgroupRoot, units }) =>
+      Effect.gen(function* () {
+        writeMeminfo(procRoot, 2 * 1024 ** 2);
+        yield* scope.setMemoryLimit("off");
+        units.set("app-houston-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/app-houston-agents.slice",
+        });
+        const slice = NodePath.join(cgroupRoot, "app-houston-agents.slice");
+        NodeFS.mkdirSync(slice, { recursive: true });
+        // The kernel stores byte limits page-granular, so the live value is the target rounded.
+        NodeFS.writeFileSync(
+          NodePath.join(slice, "memory.high"),
+          String(Math.floor((10 * GiB + 1234) / 4096) * 4096),
+        );
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "b" });
+        expect(memoryLimitsOf(calls)).toEqual([
+          [`MemoryHigh=${10 * GiB + 1234}`, `MemoryMax=${12 * GiB + 1234}`],
+        ]);
+      }),
+    );
+  });
+
+  linuxTest("a shared Codex app-server gets no per-agent limit, a per-thread one does", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope }) =>
+      Effect.gen(function* () {
+        const shared = yield* launchCodex(scope, "a", true);
+        const perThread = yield* launchCodex(scope, "b", false);
+        expect(shared.args.some((arg) => String(arg).startsWith("--property=MemoryMax="))).toBe(
+          false,
+        );
+        expect(shared.args).not.toContain("--property=MemorySwapMax=0");
+        expect(perThread.args).toContain(`--property=MemoryMax=${8 * GiB}`);
+        expect(perThread.args).toContain("--property=MemorySwapMax=0");
+      }),
+    );
+  });
+
+  linuxTest(
+    "the real Codex factory exempts a shared app-server and limits a per-thread one",
+    () => {
+      memory.total = 16 * GiB;
+      const settings = decodeCodexSettings({ binaryPath: "agent" });
+      return withFakeSystemd(({ scope, cgroupRoot }) =>
+        Effect.gen(function* () {
+          const spawned: Array<ChildProcess.StandardCommand> = [];
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.sync(() => {
+              assert(ChildProcess.isStandardCommand(command));
+              spawned.push(command);
+              return inertChildProcessHandle();
+            }),
+          );
+          const factoryLayer = layerAppServerClientFactory.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Layer.succeed(
+                  ProviderEventLoggers.ProviderEventLoggers,
+                  ProviderEventLoggers.NoOpProviderEventLoggers,
+                ),
+                Layer.succeed(AgentScope, scope),
+              ),
+            ),
+          );
+          const open = (servesMultipleThreads: boolean) =>
+            Effect.gen(function* () {
+              const factory = yield* CodexAppServerClientFactory;
+              return yield* factory.open({
+                instanceId: ProviderInstanceId.make("instance-codex-factory"),
+                threadId: ThreadId.make("thread-codex-factory"),
+                providerSessionId: ProviderSessionId.make("session-codex-factory"),
+                runtimePolicy: {
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  cwd: process.cwd(),
+                } satisfies ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+                settings,
+                environment: { PATH: NodePath.dirname(cgroupRoot) },
+                servesMultipleThreads,
+              });
+            }).pipe(Effect.provide(factoryLayer), Effect.scoped);
+
+          yield* open(true);
+          const shared = spawned[0];
+          assert(shared !== undefined);
+          // Scoped, so the absence below is the exemption and not a failed lookup.
+          expect(shared.args).toContain("--property=OOMPolicy=continue");
+          expect(shared.args.some((arg) => String(arg).startsWith("--property=MemoryMax="))).toBe(
+            false,
+          );
+          expect(shared.args).not.toContain("--property=MemorySwapMax=0");
+
+          yield* open(false);
+          const perThread = spawned[1];
+          assert(perThread !== undefined);
+          expect(perThread.args.some((arg) => String(arg).startsWith("--unit="))).toBe(true);
+          expect(perThread.args).toContain(`--property=MemoryMax=${8 * GiB}`);
+          expect(perThread.args).toContain("--property=MemorySwapMax=0");
+        }),
+      );
+    },
+  );
+
+  it.effect("returns the command unchanged on Windows", () =>
+    Effect.gen(function* () {
+      const scope = yield* make;
+      const launch = yield* scope.wrap({
+        command: "agent",
+        args: ["x"],
+        name: "t",
+        threadId: "a",
+      });
+      expect(launch).toEqual({ command: "agent", args: ["x"] });
+      expect(yield* scope.memoryStatus).toEqual({
+        limit: { state: "not-enforced", reason: "windows" },
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provideService(HostProcess.Environment, {}),
+      Effect.provideService(
+        ProcessRunner.ProcessRunner,
+        ProcessRunner.ProcessRunner.of({
+          run: () => Effect.die("no process runs on Windows in this test"),
+        }),
+      ),
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "houston-agent-scope-win-" }).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
+
+  linuxTest("launches without a scope when there is no systemd user manager", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(
+      ({ scope }) =>
+        Effect.gen(function* () {
+          const agent = yield* scope.wrap({
+            command: "agent",
+            args: ["x"],
+            name: "t",
+            threadId: "a",
+          });
+          expect(agent.unit).toBeUndefined();
+          expect(agent.args[0]).toBe("-c");
+          expect(agent.args[1]).toContain('exec "$@"');
+          expect(agent.args[2]).toBe("houston-agent");
+          expect(agent.args.at(-1)).toBe("x");
+          expect(yield* scope.memoryStatus).toEqual({
+            limit: { state: "not-enforced", reason: "no-user-manager" },
+          });
+        }),
+      { userManager: false },
+    );
+  });
+
+  linuxTest("reports a user manager without the memory controller and adds no limit", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(
+      ({ scope }) =>
+        Effect.gen(function* () {
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          expect(agent.args.some((arg) => arg.startsWith("--property=MemoryMax="))).toBe(false);
+          expect(agent.args).not.toContain("--property=MemorySwapMax=0");
+          expect(yield* scope.memoryStatus).toEqual({
+            limit: { state: "not-enforced", reason: "no-memory-controller" },
+          });
+        }),
+      { memoryController: false },
+    );
+  });
+
+  linuxTest("reports a degraded limit on a systemd without scope OOMPolicy", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(
+      ({ scope }) =>
+        Effect.gen(function* () {
+          expect(yield* scope.memoryStatus).toEqual({
+            limit: { state: "degraded", reason: "no-oom-policy" },
+          });
+        }),
+      { oomPolicy: false },
+    );
+  });
+
+  const writeScopeEvents = (
+    cgroupRoot: string,
+    controlGroup: string,
+    { localOom }: { readonly localOom: number },
+  ) => {
+    const directory = NodePath.join(cgroupRoot, controlGroup.replace(/^\//, ""));
+    NodeFS.mkdirSync(directory, { recursive: true });
+    const events = `low 0\nhigh 0\nmax 0\noom ${localOom}\noom_kill ${localOom}\noom_group_kill 0\n`;
+    NodeFS.writeFileSync(NodePath.join(directory, "memory.events"), events);
+    NodeFS.writeFileSync(NodePath.join(directory, "memory.events.local"), events);
+  };
+
+  linuxTest("names the agent's own limit from its scope's local OOM counter", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot }) =>
+      Effect.gen(function* () {
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const unit = unitOf(agent);
+        writeScopeEvents(cgroupRoot, `/${unit}`, { localOom: 1 });
+        units.set(unit, {
+          activeState: "failed",
+          result: "oom-kill",
+          controlGroup: `/${unit}`,
+        });
+        expect(yield* scope.oomKilled("a")).toEqual({
+          kind: "agent-limit",
+          limitBytes: 8 * GiB,
+        });
+      }),
+    );
+  });
+
+  linuxTest("names the agent's limit from a full peak only when the server slice rose", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
+      Effect.gen(function* () {
+        units.set(ownedAgentSlice(stateDir), {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/owned",
+        });
+        writeScopeEvents(cgroupRoot, "/owned", { localOom: 0 });
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const unit = unitOf(agent);
+        units.set(unit, {
+          activeState: "failed",
+          result: "oom-kill",
+          controlGroup: `/${unit}`,
+          memoryPeak: 8 * GiB,
+        });
+        // Page cache alone can fill the cap: without a rise in the server slice, it is the machine.
+        expect(yield* scope.oomKilled("a")).toEqual({ kind: "machine" });
+
+        const second = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "b" });
+        const secondUnit = unitOf(second);
+        writeScopeEvents(cgroupRoot, "/owned", { localOom: 1 });
+        units.set(secondUnit, {
+          activeState: "failed",
+          result: "oom-kill",
+          controlGroup: `/${secondUnit}`,
+          memoryPeak: 8 * GiB,
+        });
+        expect(yield* scope.oomKilled("b")).toEqual({
+          kind: "agent-limit",
+          limitBytes: 8 * GiB,
+        });
+      }),
+    );
+  });
+
+  linuxTest("names the shared agents limit when its local counter rose", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot }) =>
+      Effect.gen(function* () {
+        units.set("app-houston-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/shared",
+        });
+        writeScopeEvents(cgroupRoot, "/shared", { localOom: 0 });
+        NodeFS.writeFileSync(NodePath.join(cgroupRoot, "shared", "memory.max"), String(26.5 * GiB));
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const unit = unitOf(agent);
+        writeScopeEvents(cgroupRoot, "/shared", { localOom: 1 });
+        units.set(unit, {
+          activeState: "failed",
+          result: "oom-kill",
+          controlGroup: `/${unit}`,
+          memoryPeak: 2 * GiB,
+        });
+        expect(yield* scope.oomKilled("a")).toEqual({
+          kind: "shared-limit",
+          limitBytes: 26.5 * GiB,
+        });
+      }),
+    );
+  });
+
+  linuxTest("keeps the provider's OOM text when the agent limit is off", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units }) =>
+      Effect.gen(function* () {
+        yield* scope.setMemoryLimit("off");
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const unit = unitOf(agent);
+        units.set(unit, { activeState: "failed", result: "oom-kill" });
+        expect(yield* scope.oomKilled("a")).toEqual({ kind: "unbounded" });
+      }),
+    );
+  });
+
+  linuxTest("does not label a plain failed turn as an OOM when the agent limit is off", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units }) =>
+      Effect.gen(function* () {
+        yield* scope.setMemoryLimit("off");
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        units.set(unitOf(agent), { activeState: "failed", result: "exit-code" });
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
+      }),
+    );
+  });
+
+  linuxLiveTest("keeps a local OOM captured while stopping after its cgroup is gone", () => {
+    memory.total = 16 * GiB;
+    let unit = "";
+    let cgroupRoot = "";
+    let units: Map<string, FakeUnit> = new Map();
+    let shows = 0;
+    return withFakeSystemd(
+      ({ scope, units: fakeUnits, cgroupRoot: root }) =>
+        Effect.gen(function* () {
+          cgroupRoot = root;
+          units = fakeUnits;
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          unit = unitOf(agent);
+          writeScopeEvents(cgroupRoot, `/${unit}`, { localOom: 1 });
+          units.set(unit, {
+            activeState: "deactivating",
+            result: "success",
+            controlGroup: `/${unit}`,
+          });
+          // The first poll captures the counter while the cgroup exists, then the second
+          // read finds the cgroup gone and the unit failed without an OOM result.
+          expect(yield* scope.oomKilled("a")).toEqual({
+            kind: "agent-limit",
+            limitBytes: 8 * GiB,
+          });
+        }),
+      {
+        showState: (shown, state) => {
+          if (shown !== unit || state === undefined) return state;
+          shows += 1;
+          if (shows === 1) return state;
+          NodeFS.rmSync(NodePath.join(cgroupRoot, unit), { recursive: true, force: true });
+          const failed = { activeState: "failed", result: "exit-code" };
+          units.set(unit, failed);
+          return failed;
+        },
+      },
+    );
+  });
+
   linuxTest("applies the memory limits again when swap is removed or added", () => {
     memory.total = 16 * GiB;
     return withFakeSystemd(({ scope, calls, procRoot }) =>
       Effect.gen(function* () {
+        yield* scope.setMemoryLimit("off");
         const launch = scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         const throttled = [`MemoryHigh=${10 * GiB}`, `MemoryMax=${12 * GiB}`];
         const lifted = ["MemoryHigh=infinity", `MemoryMax=${12 * GiB}`];
@@ -537,6 +1166,7 @@ describe("AgentScope service", () => {
       memory.total = 16 * GiB;
       return withFakeSystemd(({ scope, calls, procRoot }) =>
         Effect.gen(function* () {
+          yield* scope.setMemoryLimit("off");
           if (meminfo !== undefined) writeMeminfo(procRoot, meminfo);
           yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
           expect(memoryLimitsOf(calls)).toEqual([
@@ -555,6 +1185,7 @@ describe("AgentScope service", () => {
     });
     return withFakeSystemd(({ scope, calls, procRoot, failingVerbs }) =>
       Effect.gen(function* () {
+        yield* scope.setMemoryLimit("off");
         writeMeminfo(procRoot, 2 * 1024 ** 2);
         const launch = scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         yield* launch;
@@ -714,7 +1345,7 @@ describe("AgentScope service", () => {
         units.get(unit)!.activeState = "active";
         yield* scope.stop(unit);
         expect(stopsOf(calls)).toEqual([["--user", "stop", "--no-block", unit]]);
-        expect(yield* scope.oomKilled("a")).toBe(false);
+        expect(yield* scope.oomKilled("a")).toBeUndefined();
       }),
     ),
   );
@@ -745,9 +1376,9 @@ describe("AgentScope service", () => {
 
             if (oomPolicy) {
               units.set(unit, { activeState: "failed", result: "oom-kill" });
-              expect(yield* scope.oomKilled("a")).toBe(true);
+              expect(yield* scope.oomKilled("a")).toEqual({ kind: "machine" });
               units.delete(unit);
-              expect(yield* scope.oomKilled("a")).toBe(true);
+              expect(yield* scope.oomKilled("a")).toEqual({ kind: "machine" });
             }
           }),
         { oomPolicy },

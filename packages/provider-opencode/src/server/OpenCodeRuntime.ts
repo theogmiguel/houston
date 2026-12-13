@@ -517,6 +517,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       name: "opencode",
       env: input.environment,
       shared: true,
+      memoryLimit: "none",
     });
     const spawnCommand = yield* resolveCommand(launch.command, launch.args, input.environment);
     const serverPassword = resolveOpenCodeServerPassword({

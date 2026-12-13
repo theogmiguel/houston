@@ -2,8 +2,10 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 
 import {
+  formatHostForUrl,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
+  isWildcardHost,
 } from "@houston-app/shared/hostClassification";
 import { QrCode } from "@houston-app/shared/qrCode";
 import { buildPairingAppLink, setPairingServerKeyOnUrl } from "@houston-app/shared/remote";
@@ -14,9 +16,12 @@ import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
+
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerE2eeIdentity from "./auth/ServerE2eeIdentity.ts";
 import * as ServerSettings from "./serverSettings.ts";
+// Re-exported for the modules that read hosts without importing the auth layer.
+export { formatHostForUrl, isWildcardHost };
 
 export interface HeadlessServeAccessInfo {
   readonly connectionString: string;
@@ -39,12 +44,6 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
     host.startsWith("127.")
   );
 };
-
-export const isWildcardHost = (host: string | undefined): boolean =>
-  host === "0.0.0.0" || host === "::" || host === "[::]";
-
-export const formatHostForUrl = (host: string): string =>
-  host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 
 /**
  * Container and VM networks (Docker, libvirt, VMware, VirtualBox, Hyper-V, and

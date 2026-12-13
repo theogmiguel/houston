@@ -44,7 +44,7 @@ import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdap
 import * as ProviderHost from "@houston-app/provider-core/server/ProviderHost";
 import { handoffBudget } from "@houston-app/provider-core/server/handoffBudget";
 import * as HostProcess from "@houston-app/shared/HostProcess";
-import { AgentScope } from "@houston-app/shared/AgentScope";
+import { AgentScope, type AgentScopeShape } from "@houston-app/shared/AgentScope";
 import { toolOutputImages, compactDynamicToolOutput } from "@houston-app/shared/toolOutput";
 import {
   makePiAdapterV2,
@@ -1915,6 +1915,7 @@ describe("PiAdapterV2", () => {
       const scopeStopped = yield* Deferred.make<void>();
       let processReleased = false;
       const stopped: Array<{ unit: string; processReleased: boolean }> = [];
+      const wrapped: Array<Parameters<AgentScopeShape["wrap"]>[0]> = [];
       yield* Effect.gen(function* () {
         yield* openRuntime({
           ...fake,
@@ -1950,8 +1951,14 @@ describe("PiAdapterV2", () => {
         Effect.scoped,
         Effect.provideService(AgentScope, {
           ...AgentScope.defaultValue(),
-          wrap: ({ command, args }) =>
-            Effect.succeed({ command, args, unit: "houston-pi-test.scope" }),
+          wrap: (input) => {
+            wrapped.push(input);
+            return Effect.succeed({
+              command: input.command,
+              args: input.args,
+              unit: "houston-pi-test.scope",
+            });
+          },
           stop: (unit) =>
             Effect.sync(() => void stopped.push({ unit, processReleased })).pipe(
               Effect.andThen(Deferred.succeed(scopeStopped, undefined)),
@@ -1962,6 +1969,11 @@ describe("PiAdapterV2", () => {
       assert.deepStrictEqual(stopped, [
         { unit: "houston-pi-test.scope", processReleased: exit === "session" },
       ]);
+      // The real Pi launcher takes the agent limit through wrap's default.
+      assert.deepStrictEqual(
+        wrapped.map((input) => ({ name: input.name, memoryLimit: input.memoryLimit })),
+        [{ name: "pi", memoryLimit: undefined }],
+      );
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -51,7 +51,7 @@ import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import { layerNoReadOnlyThreads } from "../houston/sideThreads.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
 import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@houston-app/provider-core/server/ProviderContinuationRequests";
@@ -2575,6 +2575,14 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           (run) => run.userMessageId === resume.messageId,
         );
         assert.isDefined(resumed?.delegatedTaskId);
+        // Replaying the same resume command starts no second continuation.
+        yield* orchestrator.dispatch(resume);
+        assert.lengthOf(
+          (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.filter(
+            (run) => run.userMessageId === resume.messageId,
+          ),
+          1,
+        );
         const followup = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === resumed?.delegatedTaskId,
         );
@@ -2744,6 +2752,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             child.childThreadId,
           )).runs.find((run) => run.userMessageId === MessageId.make(`async-answer:${requestId}`));
           assert.isDefined(answerRun?.delegatedTaskId);
+          // Only the user's answer is a user start; an agent's or a server's is automatic work.
+          assert.equal(answerRun?.startOrigin, answeredBy === "user" ? "user" : "automatic");
           const answerMessage = (yield* orchestrator.getThreadProjection(
             child.childThreadId,
           )).messages.find((message) => message.id === answerRun?.userMessageId);

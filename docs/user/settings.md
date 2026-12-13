@@ -168,6 +168,12 @@ or is stopped, past the chosen release time; other providers keep it for up to f
 without activity. Providers that cannot resume a conversation keep their session for 30
 minutes regardless.
 
+**Agent memory limit** bounds each agent's own scope on top of the shared agents bound:
+**Auto** (the default) is 8 GiB, a number sets 1 to 1024 GiB, and **Off** removes the
+per-agent bound. An agent that reaches it is stopped while other agents and the server
+keep working. The row shows the value that applies and, when the host cannot enforce it,
+why not. A change applies to the next launch. See [Usage](usage.md#agent-memory-limits).
+
 **Add project base directory** is the folder the Add folder browser searches after the
 parents of registered projects. Empty means your home folder.
 

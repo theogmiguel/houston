@@ -528,6 +528,14 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     );
   });
 
+  // Proven by testkit/fixtures/claude_compaction_steer, where a next steer offered
+  // during a compaction is answered after it and the compaction still succeeds.
+  it("declares that a next steer leaves Claude's compaction running", () => {
+    assert.isTrue(
+      ClaudeAdapterV2.ClaudeProviderCapabilitiesV2.turns.activeSteeringDuringCompaction,
+    );
+  });
+
   it("maps canonical read-only never policy to Claude dontAsk with read-only tools", () => {
     const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
       ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({

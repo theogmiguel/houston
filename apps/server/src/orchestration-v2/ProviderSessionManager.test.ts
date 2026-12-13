@@ -2,11 +2,12 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AgentScope } from "@houston-app/shared/AgentScope";
+import { AgentScope, type AgentScopeShape } from "@houston-app/shared/AgentScope";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type AgentMemoryLimit,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -2047,7 +2048,10 @@ it.effect(
       const oomKilledThreads = new Set<string>([owner, joiner]);
       const agentScope = {
         ...AgentScope.defaultValue(),
-        oomKilled: (id: string) => Effect.sync(() => oomKilledThreads.has(id)),
+        oomKilled: (id: string) =>
+          Effect.sync(() =>
+            oomKilledThreads.has(id) ? ({ kind: "machine" } as const) : undefined,
+          ),
         clear: (id: string) => Effect.sync(() => void oomKilledThreads.delete(id)),
       };
 
@@ -2067,14 +2071,14 @@ it.effect(
           ],
         });
         yield* manager.open({ threadId: owner, providerSessionId, modelSelection, runtimePolicy });
-        assert.isFalse(yield* agentScope.oomKilled(owner));
+        assert.isUndefined(yield* agentScope.oomKilled(owner));
 
         yield* manager.open({ threadId: joiner, providerSessionId, modelSelection, runtimePolicy });
-        assert.isFalse(yield* agentScope.oomKilled(joiner));
+        assert.isUndefined(yield* agentScope.oomKilled(joiner));
 
         oomKilledThreads.add(owner);
         yield* manager.open({ threadId: owner, providerSessionId, modelSelection, runtimePolicy });
-        assert.isTrue(yield* agentScope.oomKilled(owner));
+        assert.deepEqual(yield* agentScope.oomKilled(owner), { kind: "machine" });
         assert.equal((yield* Ref.get(state)).openCount, 1);
       });
 
@@ -2083,6 +2087,64 @@ it.effect(
         Effect.provideService(AgentScope, agentScope),
       );
     }),
+);
+
+it.effect("ProviderSessionManagerV2 seeds the agent memory limit before the first launch", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const settingsRef = yield* Ref.make<ServerSettingsType>({
+      ...DEFAULT_SERVER_SETTINGS,
+      agentMemoryLimit: 12,
+    });
+    const changed = yield* Deferred.make<ServerSettingsType>();
+    const layerSettings = Layer.effect(
+      ServerSettings.ServerSettingsService,
+      Effect.gen(function* () {
+        const service = yield* ServerSettings.ServerSettingsService;
+        return ServerSettings.ServerSettingsService.of({
+          ...service,
+          getSettings: Ref.get(settingsRef),
+          subscribeChanges: Effect.succeed(Stream.fromEffect(Deferred.await(changed))),
+        });
+      }),
+    ).pipe(Layer.provide(ServerSettings.layerTest()));
+    const seeded = yield* Queue.unbounded<AgentMemoryLimit>();
+    const agentScope: AgentScopeShape = {
+      ...AgentScope.defaultValue(),
+      setMemoryLimit: (limit) => Queue.offer(seeded, limit).pipe(Effect.asVoid),
+    };
+
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      // Building the manager seeds the scope, before any session opens.
+      assert.equal(yield* Queue.take(seeded), 12);
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-memory-seed");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+
+      const off = { ...DEFAULT_SERVER_SETTINGS, agentMemoryLimit: "off" as const };
+      yield* Ref.set(settingsRef, off);
+      yield* Deferred.succeed(changed, off);
+      assert.equal(yield* Queue.take(seeded), "off");
+    });
+
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({ state, idleTimeoutMs: 60_000, serverSettingsLayer: layerSettings }),
+      ),
+      Effect.provideService(AgentScope, agentScope),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake", () =>

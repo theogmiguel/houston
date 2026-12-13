@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off globalTimers:off - startup profiling polls only when HOUSTON_STARTUP_PROFILE_DIR is set.
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -13,6 +14,7 @@ import { type DesktopSnapShotEvent, DEFAULT_CLIENT_SETTINGS } from "@houston-app
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { markStartup, rendererEpochFor, startupTraceEnabled } from "../app/DesktopStartupTrace.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
@@ -47,6 +49,55 @@ import * as LaunchRevealGate from "./LaunchRevealGate.ts";
 // Match --workspace-topbar-height in apps/web/src/index.css; native macOS buttons stay 14 points at any zoom.
 const MACOS_WORKSPACE_TOPBAR_HEIGHT = 52;
 const MACOS_WINDOW_BUTTON_RADIUS = 7;
+
+/** Polls the renderer for its paint marks and the composer, only while profiling is on. */
+function profileRendererStartup(window: Electron.BrowserWindow): void {
+  if (!startupTraceEnabled) return;
+  const startedAt = Date.now();
+  const seen = new Set<string>();
+  const markOnce = (name: string, detail: Record<string, unknown>) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    markStartup(name, detail);
+  };
+  const poll = async () => {
+    if (window.isDestroyed()) return;
+    try {
+      const state = (await window.webContents.executeJavaScript(`(() => {
+        const paint = performance.getEntriesByType("paint");
+        const startOf = (name) => paint.find((entry) => entry.name === name)?.startTime ?? null;
+        return {
+          origin: performance.timeOrigin,
+          firstPaint: startOf("first-paint"),
+          firstContentfulPaint: startOf("first-contentful-paint"),
+          composer: document.querySelector(
+            '[data-testid="composer-editor"][contenteditable="true"], [data-testid="composer-editor"] [contenteditable="true"]',
+          ) !== null,
+        };
+      })()`)) as {
+        origin: number;
+        firstPaint: number | null;
+        firstContentfulPaint: number | null;
+        composer: boolean;
+      };
+      if (state.firstPaint !== null) {
+        markOnce("renderer.firstPaint", {
+          epoch: rendererEpochFor(state.origin, state.firstPaint),
+        });
+      }
+      if (state.firstContentfulPaint !== null) {
+        markOnce("renderer.firstContentfulPaint", {
+          epoch: rendererEpochFor(state.origin, state.firstContentfulPaint),
+        });
+      }
+      if (state.composer) markOnce("renderer.composer", { epoch: Date.now() });
+    } catch {
+      // A navigating or gone renderer is retried until the deadline.
+    }
+    if (seen.size < 3 && Date.now() - startedAt < 30_000) setTimeout(() => void poll(), 25);
+  };
+  void poll();
+}
 
 function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
   if (window.isDestroyed() || window.isFullScreen()) return;
@@ -421,6 +472,7 @@ export const make = Effect.gen(function* () {
         disableHtmlFullscreenWindowResize: true,
       },
     });
+    markStartup("window.created");
     if (yield* Ref.get(desktopState.quitting)) {
       yield* electronWindow.destroyAll;
       return Option.none();
@@ -802,6 +854,8 @@ export const make = Effect.gen(function* () {
       developmentLoadRetryIndex = 0;
       window.setTitle(environment.displayName);
       if (environment.platform === "darwin") syncMacosWindowButtons(window);
+      markStartup("renderer.loaded");
+      profileRendererStartup(window);
     });
     window.webContents.on(
       "did-fail-load",
@@ -853,6 +907,7 @@ export const make = Effect.gen(function* () {
     }
     const revealMainWindow = () => {
       if (window.isDestroyed()) return;
+      markStartup("window.revealed");
       window.webContents.setBackgroundThrottling(true);
       if (persistedSettings.mainWindowMaximized) {
         window.maximize();

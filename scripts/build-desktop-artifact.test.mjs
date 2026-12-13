@@ -23,12 +23,14 @@ import {
   missingPackagedResources,
   PACKAGED_RESOURCE_REQUIREMENTS,
   verifyPackagedOutput,
+  verifyWindowsServerCursorSandboxHelper,
   stageWindowsServerSidecar,
   resolveDesktopTargets,
   resolveExtraResources,
   resolveMacFileExclusions,
   resolveStageDependencies,
   resolveStageDependencyRoots,
+  resolveStageRoot,
   resolveWindowsServerExclusions,
   SERVER_COMPILE_CACHE_DIR,
   SERVER_COMPILE_CACHE_HOOK,
@@ -357,12 +359,195 @@ NodeTest.test("the Windows server archive is written before its staging source g
   }
 });
 
+NodeTest.test(
+  "the Windows server archive keeps and unpacks the Linux Cursor sandbox helper for its arch",
+  async () => {
+    const stage = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-server-sidecar-"));
+    try {
+      const dist = NodePath.join(stage, "apps/server/dist");
+      NodeFS.mkdirSync(dist, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dist, "bin.mjs"), "export {};\n");
+      const writePackageFile = (relative) => {
+        const file = NodePath.join(stage, "node_modules", relative);
+        NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+        NodeFS.writeFileSync(file, "payload");
+      };
+      writePackageFile("@cursor/sdk-linux-x64/bin/cursorsandbox");
+      writePackageFile("@cursor/sdk-linux-x64/bin/rg");
+      writePackageFile("@cursor/sdk-linux-arm64/bin/cursorsandbox");
+      writePackageFile("@cursor/sdk-darwin-x64/bin/cursorsandbox");
+      writePackageFile("@cursor/sdk-win32-x64/bin/cursorsandbox.exe");
+
+      await stageWindowsServerSidecar(stage, "x64", []);
+
+      const archive = NodePath.join(
+        stage,
+        "apps/desktop/prod-resources/windows-server/server.asar",
+      );
+      const asar = NodeModule.createRequire(import.meta.url)("@electron/asar");
+      const helper = "node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox";
+      // The SDK locator requires a real, executable file: kept in the archive and unpacked.
+      NodeAssert.equal(asar.statFile(archive, helper).unpacked, true, helper);
+      NodeAssert.equal(
+        NodeFS.existsSync(
+          NodePath.join(
+            stage,
+            "apps/desktop/prod-resources/windows-server/server.asar.unpacked",
+            helper,
+          ),
+        ),
+        true,
+        `${helper} exists beside the archive`,
+      );
+      for (const dropped of [
+        "node_modules/@cursor/sdk-linux-arm64/bin/cursorsandbox",
+        "node_modules/@cursor/sdk-darwin-x64/bin/cursorsandbox",
+        "node_modules/@cursor/sdk-win32-x64/bin/cursorsandbox.exe",
+      ]) {
+        NodeAssert.throws(() => asar.statFile(archive, dropped), dropped);
+      }
+    } finally {
+      NodeFS.rmSync(stage, { recursive: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the stage root is visible, so the server archive unpacks its native files",
+  async () => {
+    const outputDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-stage-"));
+    try {
+      const stage = NodePath.join(resolveStageRoot(outputDir, "win", "x64"), "app");
+      const dist = NodePath.join(stage, "apps/server/dist");
+      NodeFS.mkdirSync(dist, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dist, "bin.mjs"), "export {};\n");
+      const writePackageFile = (relative) => {
+        const file = NodePath.join(stage, "node_modules", relative);
+        NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+        NodeFS.writeFileSync(file, "payload");
+      };
+      writePackageFile("@cursor/sdk-linux-x64/bin/cursorsandbox");
+      writePackageFile("node-pty/prebuilds/win32-x64/pty.node");
+
+      await stageWindowsServerSidecar(stage, "x64", []);
+
+      const archive = NodePath.join(
+        stage,
+        "apps/desktop/prod-resources/windows-server/server.asar",
+      );
+      const asar = NodeModule.createRequire(import.meta.url)("@electron/asar");
+      // @electron/asar matches the unpack glob against the absolute path with
+      // minimatch's default dot:false, so a hidden stage directory unpacks nothing.
+      for (const entry of [
+        "node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox",
+        "node_modules/node-pty/prebuilds/win32-x64/pty.node",
+      ]) {
+        NodeAssert.equal(asar.statFile(archive, entry).unpacked, true, entry);
+        NodeAssert.equal(
+          NodeFS.existsSync(NodePath.join(`${archive}.unpacked`, ...entry.split("/"))),
+          true,
+          `${entry} is unpacked beside the archive`,
+        );
+      }
+    } finally {
+      NodeFS.rmSync(outputDir, { recursive: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the Windows sandbox-helper check passes on a complete fixture tree and fails when the helper or its unpacked copy is gone",
+  async () => {
+    const stage = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-server-sidecar-"));
+    try {
+      const dist = NodePath.join(stage, "apps/server/dist");
+      NodeFS.mkdirSync(dist, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dist, "bin.mjs"), "export {};\n");
+      const writePackageFile = (relative) => {
+        const file = NodePath.join(stage, "node_modules", relative);
+        NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+        NodeFS.writeFileSync(file, "payload");
+      };
+      writePackageFile("@cursor/sdk-linux-x64/bin/cursorsandbox");
+      writePackageFile("@cursor/sdk-win32-x64/bin/cursorsandbox.exe");
+
+      await stageWindowsServerSidecar(stage, "x64", []);
+
+      const archive = NodePath.join(
+        stage,
+        "apps/desktop/prod-resources/windows-server/server.asar",
+      );
+      const helper = "node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox";
+      const unpackedHelper = NodePath.join(`${archive}.unpacked`, helper);
+      NodeAssert.doesNotThrow(() =>
+        verifyWindowsServerCursorSandboxHelper({ arch: "x64", serverAsar: archive }),
+      );
+
+      // A build for the other arch must not pass against this archive.
+      NodeAssert.throws(
+        () => verifyWindowsServerCursorSandboxHelper({ arch: "arm64", serverAsar: archive }),
+        (error) =>
+          error.message.includes("node_modules/@cursor/sdk-linux-arm64/bin/cursorsandbox") &&
+          error.message.includes(archive),
+      );
+
+      // Losing the unpacked copy beside the archive fails too.
+      NodeFS.rmSync(unpackedHelper);
+      NodeAssert.throws(
+        () => verifyWindowsServerCursorSandboxHelper({ arch: "x64", serverAsar: archive }),
+        (error) => error.message.includes(unpackedHelper),
+      );
+    } finally {
+      NodeFS.rmSync(stage, { recursive: true });
+    }
+
+    // A stage the filter dropped the helper from fails the archive check.
+    const dropped = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-server-sidecar-"));
+    try {
+      const dist = NodePath.join(dropped, "apps/server/dist");
+      NodeFS.mkdirSync(dist, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dist, "bin.mjs"), "export {};\n");
+      await stageWindowsServerSidecar(dropped, "x64", []);
+      const archive = NodePath.join(
+        dropped,
+        "apps/desktop/prod-resources/windows-server/server.asar",
+      );
+      NodeAssert.throws(
+        () => verifyWindowsServerCursorSandboxHelper({ arch: "x64", serverAsar: archive }),
+        (error) =>
+          error.message.includes("node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox") &&
+          error.message.includes(archive),
+      );
+    } finally {
+      NodeFS.rmSync(dropped, { recursive: true });
+    }
+  },
+);
+
 NodeTest.test("a resource present in the stage is not reported missing", () => {
   const { missing } = missingPackagedResources({
     platform: "linux",
     exists: (path) => path === "apps/server/dist/bin.mjs",
   });
   NodeAssert.equal(missing.includes("apps/server/dist/bin.mjs"), false);
+});
+
+NodeTest.test("a Windows stage adds only the matching-arch Linux Cursor package for WSL", () => {
+  const base = {
+    serverDependencies: { "@cursor/sdk": "1.2.0", "node-pty": "1.2.0-beta.15" },
+    desktopDependencies: {},
+    fffVersion: "0.11.0",
+  };
+  const x64 = resolveStageDependencies({ ...base, platform: "win", arch: "x64" });
+  NodeAssert.equal(x64["@cursor/sdk-linux-x64"], "1.2.0");
+  NodeAssert.equal(x64["@cursor/sdk-linux-arm64"], undefined);
+  NodeAssert.equal(x64["@cursor/sdk-win32-x64"], undefined);
+  NodeAssert.equal(x64["@cursor/sdk-darwin-x64"], undefined);
+  const arm64 = resolveStageDependencies({ ...base, platform: "win", arch: "arm64" });
+  NodeAssert.equal(arm64["@cursor/sdk-linux-arm64"], "1.2.0");
+  NodeAssert.equal(arm64["@cursor/sdk-linux-x64"], undefined);
+  const linux = resolveStageDependencies({ ...base, platform: "linux", arch: "x64" });
+  NodeAssert.equal(linux["@cursor/sdk-linux-x64"], undefined);
 });
 
 NodeTest.test("staged dependencies keep bundle externals and the matching fff binary", () => {
@@ -515,9 +700,15 @@ async function writePackagedOutput(root, platform, bundles) {
   if (platform === "win") {
     const asar = NodeModule.createRequire(import.meta.url)("@electron/asar");
     const server = NodePath.join(root, "server");
-    writeFiles(server, sources("server"));
+    writeFiles(server, [
+      ...sources("server"),
+      "node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox",
+    ]);
     await asar.createPackage(app, NodePath.join(resources, "app.asar"));
     await asar.createPackage(server, NodePath.join(resources, "server.asar"));
+    writeFiles(resources, [
+      "server.asar.unpacked/node_modules/@cursor/sdk-linux-x64/bin/cursorsandbox",
+    ]);
   }
 }
 
