@@ -29,6 +29,18 @@ const baseState: ThreadActionMenuState = {
   ],
 };
 
+type MenuItem = ReturnType<typeof buildThreadActionMenuItems>[number];
+
+/** Finds an item at any depth, since related actions sit behind Hand off, Organise and Copy. */
+function findItem(items: ReadonlyArray<MenuItem>, id: string): MenuItem | undefined {
+  for (const item of items) {
+    if (item.id === id) return item;
+    const nested = findItem(item.children ?? [], id);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
 describe("buildThreadActionMenuItems", () => {
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
@@ -40,16 +52,18 @@ describe("buildThreadActionMenuItems", () => {
         isSnoozed: reversed,
       });
       const expected = [
-        "rename",
-        reversed ? "unsettle" : "settle",
         reversed ? "unsnooze" : "snooze",
-        "tags",
+        reversed ? "unsettle" : "settle",
+        "rename",
+        "regenerate-title",
+        "auto-settle",
         "archive",
         "delete",
       ];
       expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(expected);
       expect(
-        items.find((item) => item.id === "more")?.children?.every((child) => child.disabled),
+        items.find((item) => item.id === "organise")?.children?.find((c) => c.id === "tags")
+          ?.disabled,
       ).toBe(true);
       expect(
         items.find((item) => item.id === "snooze")?.children?.every((child) => child.disabled) ??
@@ -65,7 +79,7 @@ describe("buildThreadActionMenuItems", () => {
       canTurnIntoProject: true,
     });
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
-    expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
+    expect(findItem(items, "turn-into-project")?.disabled).toBe(true);
   });
 
   it("offers each workspace tag as a toggle and keeps the editor last", () => {
@@ -74,7 +88,7 @@ describe("buildThreadActionMenuItems", () => {
       tags: ["private"],
       tagSuggestions: ["demo", "private"],
     });
-    const tags = items.find((item) => item.id === "tags");
+    const tags = findItem(items, "tags");
     expect(tags?.children?.map((item) => [item.id, item.checked])).toEqual([
       ["tag-toggle:demo", false],
       ["tag-toggle:private", true],
@@ -95,39 +109,57 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.map((item) => item.label)).not.toContain("Unpin thread");
   });
 
-  it("orders the thread actions as one menu", () => {
+  it("orders the thread actions as one menu of eleven items", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
+      canFind: true,
       branch: "main",
       canStartBranchThread: true,
+      canFork: true,
       projectFilter: { label: "Houston", isActive: false },
+      showAutoSettle: false,
     });
     expect(items.map((item) => item.id)).toEqual([
-      "section:thread",
-      "rename",
-      "mark-unread",
-      "copy",
-      "section:status",
-      "settle",
       "snooze",
-      "section:organise",
-      "tags",
-      "filter-by-project",
-      "new-thread-on-branch",
-      "project-settings",
-      "more",
+      "settle",
+      "mark-unread",
+      "rename",
+      "regenerate-title",
+      "find",
+      "hand-off",
+      "organise",
+      "copy",
       "archive",
       "delete",
     ]);
-    expect(items.find((item) => item.id === "more")?.children?.map((item) => item.id)).toEqual([
-      "regenerate-title",
-      "auto-settle",
+    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([
+      "rename",
+      "hand-off",
+      "archive",
     ]);
-    expect(items.filter((item) => item.header).map((item) => item.label)).toEqual([
-      "Thread",
-      "Status",
-      "Organise",
-    ]);
+    const children = (id: string) =>
+      items.find((item) => item.id === id)?.children?.map((item) => item.id);
+    expect(children("hand-off")).toEqual(["new-thread-on-branch", "fork-thread"]);
+    expect(children("organise")).toEqual(["tags", "filter-by-project", "project-settings"]);
+  });
+
+  it("shows Auto-close behavior only where the surface asks for it", () => {
+    const ids = (showAutoSettle: boolean) =>
+      buildThreadActionMenuItems({ ...baseState, showAutoSettle }).map((item) => item.id);
+    expect(ids(true)).toContain("auto-settle");
+    expect(ids(false)).not.toContain("auto-settle");
+  });
+
+  it("offers Hand off only when one of its actions applies, and disables Fork while running", () => {
+    const ids = (state: Partial<ThreadActionMenuState>) =>
+      buildThreadActionMenuItems({ ...baseState, ...state }).map((item) => item.id);
+    expect(ids({})).not.toContain("hand-off");
+    const running = buildThreadActionMenuItems({ ...baseState, canFork: true, isRunning: true });
+    expect(
+      running.find((item) => item.id === "hand-off")?.children?.map((c) => [c.id, c.disabled]),
+    ).toEqual([["fork-thread", true]]);
+    expect(threadActionRequiresOperate("fork-thread")).toBe(true);
+    expect(threadActionRequiresOperate("new-thread-on-branch")).toBe(false);
   });
 
   it("offers Move to workspace with every other workspace and New workspace, and nothing for a thread that cannot move", () => {
@@ -140,7 +172,7 @@ describe("buildThreadActionMenuItems", () => {
         ],
       },
     });
-    const move = items.find((item) => item.id === "move-to-workspace");
+    const move = findItem(items, "move-to-workspace");
     expect(move?.label).toBe("Move to workspace");
     expect(move?.children?.map((item) => [item.id, item.label])).toEqual([
       ["move-to-workspace:w2", "Reviews"],
@@ -149,13 +181,11 @@ describe("buildThreadActionMenuItems", () => {
     ]);
     const alone = buildThreadActionMenuItems({ ...baseState, workspace: { targets: [] } });
     expect(
-      alone
-        .find((item) => item.id === "move-to-workspace")
-        ?.children?.map((item) => [item.id, item.label]),
+      findItem(alone, "move-to-workspace")?.children?.map((item) => [item.id, item.label]),
     ).toEqual([["move-to-new-workspace", "New workspace"]]);
     // A child thread follows its parent: the surface passes no workspace, so no item appears.
     const child = buildThreadActionMenuItems({ ...baseState, workspace: undefined });
-    expect(child.some((item) => item.id === "move-to-workspace")).toBe(false);
+    expect(findItem(child, "move-to-workspace")).toBeUndefined();
     expect(threadActionRequiresOperate("move-to-workspace:w2")).toBe(false);
     expect(threadActionRequiresOperate("move-to-new-workspace")).toBe(false);
   });
@@ -166,6 +196,7 @@ describe("buildThreadActionMenuItems", () => {
       branch: "main",
       canFind: true,
       canStartBranchThread: true,
+      canFork: true,
       canTurnIntoProject: true,
       projectFilter: { label: "Houston", isActive: false },
     });
@@ -175,6 +206,7 @@ describe("buildThreadActionMenuItems", () => {
       expect.arrayContaining([
         "find",
         "new-thread-on-branch",
+        "fork-thread",
         "settle",
         "snooze",
         "rename",
@@ -197,12 +229,13 @@ describe("buildThreadActionMenuItems", () => {
     );
   });
 
-  it("emits no header for an empty section", () => {
+  it("leaves no rule behind when a group is empty", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
       supports: { ...baseState.supports, settlement: false, snooze: false },
     });
-    expect(items.map((item) => item.id)).not.toContain("section:status");
+    expect(items[0]?.separatorBefore).toBeFalsy();
+    expect(items.map((item) => item.id).slice(0, 2)).toEqual(["mark-unread", "rename"]);
   });
 
   it("hides thread actions the surface cannot perform", () => {
@@ -211,7 +244,6 @@ describe("buildThreadActionMenuItems", () => {
       canFind: false,
       hasThread: false,
     });
-    expect(items.map((item) => item.id)).not.toContain("rename");
-    expect(items.map((item) => item.id)).not.toContain("section:status");
+    expect(items).toEqual([]);
   });
 });
