@@ -170,6 +170,16 @@ export const createWorkflowTables = Effect.gen(function* () {
     )
   `;
   // What a run touched, once per thing: a later touch updates the row and adds its step.
+  // What each agent turn of a run cost, for the run's token budget to hold across a restart.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS workflow_agent_usage (
+      run_id TEXT NOT NULL,
+      step TEXT NOT NULL,
+      turn TEXT NOT NULL,
+      tokens INTEGER NOT NULL,
+      PRIMARY KEY (run_id, step, turn)
+    )
+  `;
   yield* sql`
     CREATE TABLE IF NOT EXISTS workflow_run_references (
       run_id TEXT NOT NULL,

@@ -35,9 +35,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
+  type AgentUsage,
   isProjectPath,
   launchOnContinue,
   runtimeModeProblem,
+  USAGE_REPORTING_DRIVERS,
   WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -87,6 +89,45 @@ export const providerProblem = (
     return `Provider ${name} is unavailable${found.unavailableReason === undefined ? "" : `: ${found.unavailableReason}`}, ${used}.`;
   }
   return undefined;
+};
+
+/**
+ * Why a step with a token budget may not run on `instanceId`, or undefined when it may: only
+ * providers whose adapters report each turn's token usage can have a budget counted.
+ */
+export const usageProblem = (
+  instanceId: string,
+  configured: ReadonlyArray<ServerProvider>,
+): string | undefined => {
+  const found = configured.find((provider) => provider.instanceId === instanceId);
+  if (found === undefined || USAGE_REPORTING_DRIVERS.includes(found.driver)) return undefined;
+  return `Provider ${found.displayName ?? found.driver} (${instanceId}) does not report token usage per turn, so a token budget cannot be counted on it. Providers that report it: ${USAGE_REPORTING_DRIVERS.join(", ")}. Drop the budget or give the step a \`model\` on one of those.`;
+};
+
+/** What a provider turn cost, from the usage it recorded. */
+export const usageOfTurn = (
+  turn: { readonly turnTokenUsage?: unknown } | undefined,
+): AgentUsage => {
+  const usage = turn?.turnTokenUsage as
+    | {
+        readonly usageStatus: "complete" | "partial" | "unavailable";
+        readonly inputTokens?: number;
+        readonly outputTokens?: number;
+        readonly hasSubagents: boolean;
+      }
+    | undefined;
+  if (usage === undefined || usage.usageStatus === "unavailable") {
+    return { status: "unavailable", totalTokens: 0 };
+  }
+  const inputTokens = usage.inputTokens;
+  const outputTokens = usage.outputTokens;
+  return {
+    // The figures count the main agent: helpers it started have turns of their own.
+    status: usage.usageStatus === "complete" && !usage.hasSubagents ? "complete" : "partial",
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    totalTokens: (inputTokens ?? 0) + (outputTokens ?? 0),
+  };
 };
 
 const failed = (reason: string) => (cause: unknown) =>
@@ -217,6 +258,12 @@ const make = Effect.gen(function* () {
         if (tooMuch !== undefined) {
           return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
         }
+        if (input.usageRequired === true) {
+          return yield* new WorkflowAgentError({
+            reason: `A token budget cannot be counted for a turn in linked environment ${environment}: its token usage is not readable from here. Drop the budget, or run the step in this environment.`,
+            final: true,
+          });
+        }
         return yield* linked.start(input, environment, id, here);
       }
       const commandId = CommandId.make(id);
@@ -242,6 +289,13 @@ const make = Effect.gen(function* () {
           yield* providers.getProviders,
         );
         if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
+        const noUsage =
+          input.usageRequired === true
+            ? usageProblem(shell.modelSelection.instanceId, yield* providers.getProviders)
+            : undefined;
+        if (noUsage !== undefined) {
+          return yield* new WorkflowAgentError({ reason: noUsage, final: true });
+        }
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -302,6 +356,13 @@ const make = Effect.gen(function* () {
         yield* providers.getProviders,
       );
       if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
+      const noUsage =
+        input.usageRequired === true
+          ? usageProblem(modelSelection.instanceId, yield* providers.getProviders)
+          : undefined;
+      if (noUsage !== undefined) {
+        return yield* new WorkflowAgentError({ reason: noUsage, final: true });
+      }
       const launched = yield* launches
         .launch({
           commandId,
@@ -407,6 +468,9 @@ const make = Effect.gen(function* () {
           ending: "completed" as const,
           detail: "",
           reply: subagentResultForRun(records, run).text,
+          usage: usageOfTurn(
+            records.providerTurns.findLast((turn) => turn.runAttemptId === run.activeAttemptId),
+          ),
           ...(holder?.output === undefined ? {} : { output: holder.output.value }),
           ...(holder?.outputError === undefined ? {} : { outputError: holder.outputError.message }),
         };

@@ -403,6 +403,18 @@ export class WorkflowStore extends Context.Service<
      * Whether a step of this run started `threadId`, or continued a thread of the run's own: the
      * only threads a step may send to.
      */
+    /** Keep what a turn of a step cost. The same turn counts once. */
+    readonly usageNote: (
+      runId: string,
+      step: string,
+      turn: string,
+      tokens: number,
+    ) => Effect.Effect<void>;
+    /** Tokens the run's agent turns have cost, and those of one step. */
+    readonly usageOf: (
+      runId: string,
+      step: string,
+    ) => Effect.Effect<{ readonly run: number; readonly step: number }>;
     readonly runOwnsThread: (
       runId: string,
       threadId: string,
@@ -1227,6 +1239,7 @@ export const make = Effect.gen(function* () {
               yield* sql`DELETE FROM workflow_steps WHERE ${sql.in("run_id", ids)}`;
               yield* sql`DELETE FROM workflow_marks WHERE ${sql.in("run_id", ids)}`;
               yield* sql`DELETE FROM workflow_run_references WHERE ${sql.in("run_id", ids)}`;
+              yield* sql`DELETE FROM workflow_agent_usage WHERE ${sql.in("run_id", ids)}`;
               yield* sql`DELETE FROM workflow_runs WHERE ${sql.in("run_id", ids)}`;
             }),
           );
@@ -1378,6 +1391,26 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
+    usageNote: Effect.fn("WorkflowStore.usageNote")(function* (runId, step, turn, tokens) {
+      yield* sql`
+        INSERT INTO workflow_agent_usage (run_id, step, turn, tokens)
+        VALUES (${runId}, ${step}, ${turn}, ${tokens})
+        ON CONFLICT DO NOTHING
+      `.pipe(Effect.orDie);
+    }),
+    usageOf: Effect.fn("WorkflowStore.usageOf")(function* (runId, step) {
+      const rows = yield* sql<{ step: string; total: number | bigint }>`
+        SELECT step, SUM(tokens) AS total FROM workflow_agent_usage
+        WHERE run_id = ${runId} GROUP BY step
+      `.pipe(Effect.orDie);
+      let run = 0;
+      let ofStep = 0;
+      for (const row of rows) {
+        run += Number(row.total);
+        if (row.step === step) ofStep = Number(row.total);
+      }
+      return { run, step: ofStep };
+    }),
     runOwnsThread: Effect.fn("WorkflowStore.runOwnsThread")(
       function* (runId, threadId, environment) {
         const rows = yield* sql<{ found: number }>`

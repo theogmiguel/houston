@@ -49,6 +49,22 @@ export const AgentTurn = Schema.Struct({
 });
 export type AgentTurn = typeof AgentTurn.Type;
 
+/**
+ * What a turn cost in tokens, as the provider reported it. `partial` is a provider that gave only
+ * some of the figures, or whose agent started helpers whose own turns are not counted;
+ * `unavailable` is one that reported nothing, with `totalTokens` then 0.
+ */
+export const AgentUsage = Schema.Struct({
+  status: Schema.Literals(["complete", "partial", "unavailable"]),
+  inputTokens: Schema.optional(Schema.Number),
+  outputTokens: Schema.optional(Schema.Number),
+  totalTokens: Schema.Number,
+});
+export type AgentUsage = typeof AgentUsage.Type;
+
+/** The drivers whose adapters report per-turn token usage. Others report none, so a budget cannot hold on them. */
+export const USAGE_REPORTING_DRIVERS: ReadonlyArray<string> = ["codex", "claudeAgent"];
+
 export const AgentResult = Schema.Struct({
   /**
    * How the turn ended. `stopped` is someone ending it on purpose, which is not a reason to try
@@ -65,6 +81,8 @@ export const AgentResult = Schema.Struct({
    * the tool. Absent when there is a result or none was asked for.
    */
   outputError: Schema.optional(Schema.String),
+  /** What the turn cost; absent for a turn that did not complete, or on a machine that cannot say. */
+  usage: Schema.optional(AgentUsage),
 });
 export type AgentResult = typeof AgentResult.Type;
 
@@ -122,6 +140,8 @@ export class WorkflowAgents extends Context.Service<
       readonly issue?: IssueAddress | undefined;
       /** How a new thread starts. Refused with `thread`, which keeps how it started. */
       readonly launch?: AgentLaunch | undefined;
+      /** A token budget applies, so a provider that reports no usage is refused. */
+      readonly usageRequired?: boolean | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /**
      * Wait for the turn to end and return what it produced. A turn asked for a result (`owesOutput`)

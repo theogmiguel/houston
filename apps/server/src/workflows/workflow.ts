@@ -83,6 +83,8 @@ export class RunContext extends Context.Service<
     readonly houston: WorkflowHouston["Service"] | undefined;
     /** What the workflow declared it may do beyond its own run. */
     readonly permissions: WorkflowPermissions;
+    /** The most tokens the run's agent steps may use between them, when the workflow set one. */
+    readonly budget: { readonly tokens: number } | undefined;
     /** The steps running now, which a cancelled run's cleanup waits for. */
     readonly inFlight: InFlight;
     /** Have the engine see the agent turn behind the open wait `wait` through, and wake it. */
@@ -1259,6 +1261,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
               }),
             houston,
             permissions: definition.permissions,
+            budget: definition.budget,
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);
