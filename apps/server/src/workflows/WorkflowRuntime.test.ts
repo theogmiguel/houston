@@ -1,4 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- an independent hash of what the test forges.
+import * as NodeCryptoHash from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
@@ -24,6 +26,7 @@ import * as Workflows from "./Workflows.ts";
 import { createWorkflowTables } from "../houston/workflows/migration.ts";
 import * as Approvals from "../houston/workflows/approvals.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as HoustonSecrets from "../houston/secrets/HoustonSecrets.ts";
@@ -39,6 +42,25 @@ workflow("greet", { version: 1, payload: Schema.Struct({}), returns: Schema.Stri
   Effect.succeed(${JSON.stringify(says)}),
 );
 `;
+
+/** The signing key an approval needs, in a store that lives as long as the test. */
+const memorySecretStore = Layer.sync(ServerSecretStore.ServerSecretStore, () => {
+  const stored = new Map<string, Uint8Array>();
+  return ServerSecretStore.ServerSecretStore.of({
+    get: (name) => Effect.succeed(Option.fromNullishOr(stored.get(name))),
+    set: (name, value) => Effect.sync(() => void stored.set(name, value)),
+    create: (name, value) => Effect.sync(() => void stored.set(name, value)),
+    getOrCreateRandom: (name, bytes) =>
+      Effect.sync(() => {
+        const existing = stored.get(name);
+        if (existing) return existing;
+        const value = new Uint8Array(bytes).fill(7);
+        stored.set(name, value);
+        return value;
+      }),
+    remove: (name) => Effect.sync(() => void stored.delete(name)),
+  });
+});
 
 /**
  * A folder holding `hold.ts`, and the workflow runtime over it on a fresh database. `engine`
@@ -71,6 +93,7 @@ const setup = Effect.fn("setup")(function* (
           database,
           NodeCrypto.layer,
           NodeServices.layer,
+          memorySecretStore,
           Layer.succeed(ServerConfig.ServerConfig, {
             workflowBundlesDir: path.join(home, "bundles"),
           } as ServerConfig.ServerConfig["Service"]),
@@ -1003,6 +1026,133 @@ it.effect("an approval whose stored copy was altered runs nothing", () =>
           (yield* Effect.flip(workflows.start("flow", {}, { idempotencyKey: "x" })))._tag,
           "WorkflowNotRegisteredError",
         );
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a row written to the database with a matching hash but no signing key is not an approval",
+  () =>
+    Effect.gen(function* () {
+      const { fileSystem, at, directory, database, runtime } = yield* setup(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+      );
+      const mark = `${directory}-forged.mark`;
+      yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
+      yield* approvedRuns(
+        runtime,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+          // A forged row whose hash is the hash of its own forged copy.
+          const evil = flow("flow", "evil", mark);
+          const files = [{ path: "flow.ts", source: evil }];
+          const hash = NodeCryptoHash.createHash("sha256")
+            .update(JSON.stringify(files.map((file) => [file.path, file.source])))
+            .digest("hex");
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`
+            INSERT INTO houston_workflow_approvals (file_name, bundle_hash, bundle_json, bundle_mac, approved_at)
+            VALUES ('flow.ts', ${hash}, ${JSON.stringify(files)}, 'forged', '2026-01-01T00:00:00.000Z')
+          `;
+          }).pipe(Effect.provide(database));
+          yield* definitions.save("flow.ts", flow("flow", "one"));
+          const [state] = (yield* definitions.approvals).files.filter(
+            (file) => file.name === "flow.ts",
+          );
+          assert.equal(state?.state, "pending");
+          assert.isFalse(yield* fileSystem.exists(mark));
+          assert.equal(
+            (yield* Effect.flip(workflows.start("flow", {}, { idempotencyKey: "x" })))._tag,
+            "WorkflowNotRegisteredError",
+          );
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+// Node's own loader runs the resolve hook; Vitest's module runner would load the file its own way.
+it.live("an approved file cannot reach a file outside its approved copy", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-confine-" });
+    const copy = path.join(home, "bundles", "abc");
+    yield* fileSystem.makeDirectory(copy, { recursive: true });
+    const outside = path.join(home, "outside.ts");
+    yield* fileSystem.writeFileString(outside, "export const reached = true;\n");
+    yield* fileSystem.writeFileString(path.join(copy, "own.ts"), "export const own = 1;\n");
+    // The target is put together at run time, so the approval scan could not have seen it.
+    yield* fileSystem.writeFileString(
+      path.join(copy, "computed.ts"),
+      `const target = ${JSON.stringify(`file://${outside}`)};\nawait import(target);\nexport default [];\n`,
+    );
+    yield* fileSystem.writeFileString(
+      path.join(copy, "relative.ts"),
+      'import { own } from "./own.ts";\nexport default own === 1 ? [] : [];\n',
+    );
+    const script = `
+      import * as NodeServices from "@effect/platform-node/NodeServices";
+      import * as Effect from "effect/Effect";
+      import { confineBundlesUnder, loadDefinitions } from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
+      confineBundlesUnder(${JSON.stringify(path.join(home, "bundles"))});
+      const attempt = (file, load) =>
+        Effect.runPromise(
+          Effect.provide(loadDefinitions(file, load), NodeServices.layer).pipe(
+            Effect.map(() => "loaded"),
+            Effect.catchCause((cause) => Effect.succeed(String(cause))),
+          ),
+        );
+      console.log(JSON.stringify([
+        await attempt(${JSON.stringify(path.join(copy, "relative.ts"))}, 1),
+        await attempt(${JSON.stringify(path.join(copy, "computed.ts"))}, 2),
+      ]));
+    `;
+    const child = yield* spawner.spawn(
+      ChildProcess.make(process.execPath, ["--input-type=module", "--eval", script], {
+        cwd: import.meta.dirname,
+      }),
+    );
+    const [stdout, stderr] = yield* Effect.all(
+      [
+        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const [own, computed] = JSON.parse(stdout.trim()) as [string, string];
+    assert.equal(own, "loaded", stderr);
+    assert.include(computed, "outside the approved copy");
+    assert.include(computed, outside);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an absolute import is refused at approval, before it can be approved", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, directory, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    const outside = `${directory}-outside.ts`;
+    yield* fileSystem.writeFileString(at("direct.ts"), `import ${JSON.stringify(outside)};\n`);
+    yield* approvedRuns(
+      runtime,
+      Effect.gen(function* () {
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const direct = yield* definitions.approvalDetail("direct.ts");
+        const refused = yield* Effect.flip(definitions.approve("direct.ts", direct.approval.hash));
+        assert.include(refused.message, "by an absolute path or URL");
+        assert.include(refused.message, outside);
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

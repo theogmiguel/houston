@@ -6,6 +6,8 @@ import * as NodeAsyncHooks from "node:async_hooks";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- the CommonJS cache is cleared in the same tick as the import.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- the module resolve hook is synchronous and decides on paths.
+import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import type {
@@ -50,10 +52,22 @@ import * as Workflows from "./Workflows.ts";
 /** A folder of definition files, or one file, in place of the folder in the Houston base directory. */
 const definitionsOverride = Config.String("HOUSTON_WORKFLOWS").pipe(Config.option);
 
+/** The folder this server reads workflow files from, and whether it was pointed at one file. */
+export const definitionsFolder = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const config = yield* ServerConfig.ServerConfig;
+  const target = path.resolve(
+    Option.getOrElse(yield* definitionsOverride, () => config.workflowsDir),
+  );
+  const single = DEFINITION_FILE.test(path.basename(target));
+  return { directory: single ? path.dirname(target) : target, single };
+});
+
 // An editor saves in several writes, and a save from here is followed by its own file event.
 const RELOAD_SETTLE = "300 millis";
-// How often a change held back by unfinished runs, or an engine that did not start, is tried
-// again, so it goes in once the runs end or the failure clears.
+// How often the folder is looked at again with nothing to prompt it: a change held back by
+// unfinished runs or an engine that did not start goes in once they clear, and an approval the
+// CLI recorded in the database, which no file event follows, is taken in.
 const HELD_RETRY = "15 seconds";
 // A folder that could not be listed is looked at again, since no file event may follow.
 const LIST_RETRY = "30 seconds";
@@ -133,6 +147,23 @@ const required = NodeModule.createRequire(import.meta.url);
 // A load's `?n` reaches only the file itself, so a file it imports would keep its first version.
 // Packages keep theirs: they do not change while the server runs.
 let reloadingImports: NodeModule.ModuleHooks | undefined;
+/** Where approved copies live; code loaded from one may import nothing outside its own copy. */
+const bundleRoots = new Set<string>();
+/** The copy `file` is in, when it is in one: the folder a hash names under a bundle root. */
+const bundleOf = (file: string): string | undefined => {
+  for (const root of bundleRoots) {
+    const inside = NodePath.relative(root, file);
+    if (inside !== "" && !inside.startsWith("..") && !NodePath.isAbsolute(inside)) {
+      return NodePath.join(root, inside.split(NodePath.sep)[0]!);
+    }
+  }
+  return undefined;
+};
+/** Code loaded from a copy under `root` may import only files of that copy. */
+export const confineBundlesUnder = (root: string) => {
+  bundleRoots.add(NodePath.resolve(root));
+};
+const PATH_LIKE = /^(?:\.{1,2}(?:\/|$)|\/|file:|[A-Za-z]:[\\/])/;
 /** The local files each load imported or failed to find, by its `?n`, so a rescan sees a helper change. */
 const importsOf = new Map<string, Set<string>>();
 const reloadImports = () => {
@@ -140,6 +171,9 @@ const reloadImports = () => {
     resolve(specifier, context, next) {
       const load = context.parentURL?.startsWith("file:")
         ? /\?\d+$/.exec(context.parentURL)?.[0]
+        : undefined;
+      const bundle = context.parentURL?.startsWith("file:")
+        ? bundleOf(NodeURL.fileURLToPath(context.parentURL.replace(/\?\d+$/, "")))
         : undefined;
       let resolved: ReturnType<typeof next>;
       try {
@@ -150,6 +184,21 @@ const reloadImports = () => {
           importsOf.get(load)?.add(NodeURL.fileURLToPath(new URL(specifier, context.parentURL)));
         }
         throw error;
+      }
+      if (bundle !== undefined && resolved.url.startsWith("file:")) {
+        const target = NodeURL.fileURLToPath(resolved.url.replace(/\?\d+$/, ""));
+        const own = NodePath.relative(bundle, target);
+        const inside = own !== "" && !own.startsWith("..") && !NodePath.isAbsolute(own);
+        // A package is found by its bare name; anything named by a path must be in the copy.
+        if (
+          !inside &&
+          (PATH_LIKE.test(specifier) ||
+            !target.includes(`${NodePath.sep}node_modules${NodePath.sep}`))
+        ) {
+          throw new Error(
+            `"${specifier}" resolves to ${target}, outside the approved copy of this workflow. A workflow file imports only the files approved with it, by a relative path.`,
+          );
+        }
       }
       if (
         load === undefined ||
@@ -382,6 +431,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   kept: Effect.Effect<boolean>,
   approvals: Approvals.WorkflowApprovals["Service"],
 ) {
+  confineBundlesUnder(approvals.bundlesDirectory);
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const target = path.resolve(where);
@@ -745,11 +795,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   );
 
   yield* Effect.sleep(HELD_RETRY).pipe(
-    Effect.andThen(
-      Effect.suspend(() =>
-        held.size > 0 || unstarted ? lock.withPermits(1)(reload()) : Effect.void,
-      ),
-    ),
+    Effect.andThen(Effect.suspend(() => lock.withPermits(1)(reload()))),
     Effect.catchCause((cause) =>
       Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
     ),

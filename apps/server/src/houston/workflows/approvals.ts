@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as ServerConfig from "../../config.ts";
 
 // A workflow and its helpers are short scripts; a bundle past these is more than a person reads
@@ -34,6 +35,22 @@ const SOURCE_FOR_COMPILED: Readonly<Record<string, string>> = { ".js": ".ts", ".
 // cannot be loaded from the private copy.
 const RELATIVE_SPECIFIER =
   /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'])(\.{1,2}(?:\/[^"'\r\n]*)?)\1/g;
+
+// Kept in the secret store: the stored approval is signed with it, so a row written without
+// the owner's secrets (a stray write to the database) is not an approval.
+const SIGNING_KEY = "workflow-approval-key";
+const SignedJson = Schema.fromJsonString(
+  Schema.Tuple([Schema.String, Schema.String, Schema.String]),
+);
+
+// A specifier that names a file by an absolute path or a `file:` URL. A relative one stays in the
+// bundle and is hashed with it; these would name a file that is not.
+const ABSOLUTE_SPECIFIER =
+  /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'])((?:file:|\/|[A-Za-z]:[\\/])[^"'\r\n]*)\1/g;
+
+export const absoluteSpecifiers = (source: string): ReadonlyArray<string> => [
+  ...new Set([...source.matchAll(ABSOLUTE_SPECIFIER)].map((match) => match[2]!)),
+];
 
 const BundleJson = Schema.fromJsonString(Schema.Array(HoustonWorkflowBundleFile));
 // What the hash covers: each path and source, in bundle order.
@@ -79,6 +96,8 @@ export class WorkflowApprovals extends Context.Service<
       name: string,
       hash: string,
     ) => Effect.Effect<void, HoustonWorkflowApprovalError>;
+    /** Where approved copies are kept. Code loaded from there may import only its own copy. */
+    readonly bundlesDirectory: string;
     /** Take the approval away; true when there was one. */
     readonly revoke: (name: string) => Effect.Effect<boolean>;
   }
@@ -88,6 +107,7 @@ interface ApprovalRow {
   readonly file_name: string;
   readonly bundle_hash: string;
   readonly bundle_json: string;
+  readonly bundle_mac: string;
   readonly approved_at: string;
 }
 
@@ -101,6 +121,9 @@ export const layer = Layer.effect(
     const sql = yield* SqlClient.SqlClient;
     const digest = yield* Digest.Digest;
     const config = yield* ServerConfig.ServerConfig;
+    const signer = yield* PayloadSigner.make(SIGNING_KEY);
+    const macPayload = (name: string, hash: string, json: string) =>
+      Schema.encodeEffect(SignedJson)([name, hash, json]).pipe(Effect.orDie);
 
     const hashOf = (files: ReadonlyArray<HoustonWorkflowBundleFile>) =>
       digest
@@ -169,6 +192,12 @@ export const layer = Layer.effect(
           } as const;
         }
         seen.set(file, source.value);
+        const absolute = absoluteSpecifiers(source.value)[0];
+        if (absolute !== undefined) {
+          return {
+            problem: `${relative(file)} imports "${absolute}" by an absolute path or URL. Import local files by a relative path, so they are approved with the file.`,
+          } as const;
+        }
         for (const specifier of relativeSpecifiers(source.value)) {
           const resolved = yield* resolveImport(file, specifier);
           if (resolved === null) continue;
@@ -190,7 +219,7 @@ export const layer = Layer.effect(
 
     const row = (name: string) =>
       sql<ApprovalRow>`
-        SELECT file_name, bundle_hash, bundle_json, approved_at
+        SELECT file_name, bundle_hash, bundle_json, bundle_mac, approved_at
         FROM houston_workflow_approvals WHERE file_name = ${name}
       `.pipe(
         Effect.map((rows) => rows[0] ?? null),
@@ -205,8 +234,17 @@ export const layer = Layer.effect(
         Effect.orElseSucceed(() => null),
       );
       if (parsed === null) return null;
-      // A stored copy that no longer hashes to its approval was changed outside an approval.
-      return (yield* hashOf(parsed)) === approved.bundle_hash ? parsed : null;
+      // A row the owner's signing key did not sign, or a copy that no longer hashes to its
+      // approval, was written outside an approval. A store that cannot be read approves nothing.
+      const signed = yield* macPayload(
+        approved.file_name,
+        approved.bundle_hash,
+        approved.bundle_json,
+      ).pipe(
+        Effect.flatMap((payload) => signer.verify(payload, approved.bundle_mac)),
+        Effect.orElseSucceed(() => false),
+      );
+      return signed && (yield* hashOf(parsed)) === approved.bundle_hash ? parsed : null;
     });
 
     /** The approved copy on disk under its hash, written fresh and read back before it is used. */
@@ -272,6 +310,7 @@ export const layer = Layer.effect(
     });
 
     return WorkflowApprovals.of({
+      bundlesDirectory: config.workflowBundlesDir,
       inspect,
       detail: Effect.fn("WorkflowApprovals.detail")(function* (directory, name) {
         const state = yield* inspect(directory, name);
@@ -303,12 +342,22 @@ export const layer = Layer.effect(
         const stored = yield* Schema.encodeEffect(BundleJson)(current.bundle.files).pipe(
           Effect.orDie,
         );
+        const mac = yield* macPayload(name, hash, stored).pipe(
+          Effect.flatMap((payload) => signer.sign(payload)),
+          Effect.mapError(
+            (cause) =>
+              new HoustonWorkflowApprovalError({
+                message: `The approval of ${name} was not recorded: the secret store could not give the signing key. ${cause.message}`,
+              }),
+          ),
+        );
         yield* sql`
-          INSERT INTO houston_workflow_approvals (file_name, bundle_hash, bundle_json, approved_at)
-          VALUES (${name}, ${hash}, ${stored}, ${at})
+          INSERT INTO houston_workflow_approvals (file_name, bundle_hash, bundle_json, bundle_mac, approved_at)
+          VALUES (${name}, ${hash}, ${stored}, ${mac}, ${at})
           ON CONFLICT (file_name) DO UPDATE SET
             bundle_hash = excluded.bundle_hash,
             bundle_json = excluded.bundle_json,
+            bundle_mac = excluded.bundle_mac,
             approved_at = excluded.approved_at
         `.pipe(Effect.orDie);
       }),

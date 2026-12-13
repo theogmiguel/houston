@@ -230,6 +230,7 @@ export const createWorkflowTables = Effect.gen(function* () {
       file_name TEXT PRIMARY KEY,
       bundle_hash TEXT NOT NULL,
       bundle_json TEXT NOT NULL,
+      bundle_mac TEXT NOT NULL,
       approved_at TEXT NOT NULL
     ) WITHOUT ROWID
   `;
