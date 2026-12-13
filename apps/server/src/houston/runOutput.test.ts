@@ -5,14 +5,23 @@ import * as Result from "effect/Result";
 import {
   checkOutput,
   isProviderCommand,
+  outputChain,
   outputErrorMessage,
   outputInstructions,
+  outputNotSubmittedMessage,
+  outputOwner,
   outputProviderProblem,
+  outputReprompt,
   outputRequestProblem,
+  outputRunEndedMessage,
   outputSchemaProblem,
+  owesOutput,
   rejectionText,
+  RUN_OUTPUT_ERROR_DETAIL_CHARS,
+  RUN_OUTPUT_MAX_CHARS,
   RUN_OUTPUT_MAX_REJECTIONS,
   RUN_OUTPUT_MAX_SCHEMA_CHARS,
+  RUN_OUTPUT_MAX_UNSUBMITTED_TURNS,
   SUBMIT_OUTPUT_TOOL,
 } from "./runOutput.ts";
 
@@ -174,5 +183,163 @@ describe("rejectionText and outputErrorMessage", () => {
     assert.include(message, "rejected 5 times");
     assert.include(message, "limit of 5");
     assert.include(message, "does not match the schema");
+  });
+});
+
+describe("a result that is too large", () => {
+  it.effect("is turned down with the limit, the size it had and what to do instead", () =>
+    Effect.gen(function* () {
+      const json = JSON.stringify({ verdict: "x".repeat(RUN_OUTPUT_MAX_CHARS) });
+      const rejected = yield* checkOutput(open, json);
+      assert.isTrue(Result.isFailure(rejected));
+      if (Result.isFailure(rejected)) {
+        assert.include(rejected.failure.problem, `${json.length} characters`);
+        assert.include(rejected.failure.problem, `${RUN_OUTPUT_MAX_CHARS} character limit`);
+        assert.include(rejected.failure.problem, "file");
+      }
+    }),
+  );
+
+  it.effect("is accepted at exactly the limit", () =>
+    Effect.gen(function* () {
+      const filler = RUN_OUTPUT_MAX_CHARS - JSON.stringify({ verdict: "" }).length;
+      const json = JSON.stringify({ verdict: "x".repeat(filler) });
+      assert.equal(json.length, RUN_OUTPUT_MAX_CHARS);
+      assert.isTrue(Result.isSuccess(yield* checkOutput(open, json)));
+    }),
+  );
+});
+
+describe("keywords the server cannot enforce", () => {
+  it.each(["pattern", "format"] as const)("refuses `%s` and says to remove it", (keyword) => {
+    const problem = outputSchemaProblem({
+      type: "object",
+      properties: { email: { type: "string", [keyword]: "x" } },
+    });
+    assert.include(problem ?? "", `\`${keyword}\` is not supported`);
+    assert.include(problem ?? "", "properties.email");
+    assert.include(problem ?? "", "remove it");
+  });
+
+  it("refuses patternProperties, which holds a map", () => {
+    const problem = outputSchemaProblem({
+      type: "object",
+      patternProperties: { "^x": { type: "string" } },
+    });
+    assert.include(problem ?? "", "`patternProperties` is not supported");
+  });
+
+  it("finds one inside a list of alternatives", () => {
+    const problem = outputSchemaProblem({
+      type: "object",
+      properties: { id: { anyOf: [{ type: "string", format: "uuid" }, { type: "null" }] } },
+    });
+    assert.include(problem ?? "", "properties.id.anyOf.0");
+  });
+
+  it("does not mistake a property, a required name or an enum value for the keyword", () => {
+    assert.isNull(
+      outputSchemaProblem({
+        type: "object",
+        properties: {
+          format: { type: "string", enum: ["pattern", "format"] },
+          pattern: { type: "string", default: "format" },
+          note: { const: "pattern" },
+        },
+        required: ["format"],
+      }),
+    );
+  });
+});
+
+describe("a schema used again", () => {
+  it.effect("is checked the same each time, and a stream of other schemas does not break it", () =>
+    Effect.gen(function* () {
+      for (let round = 0; round < 3; round += 1) {
+        assert.isTrue(Result.isSuccess(yield* checkOutput(closed, '{"verdict":"merge"}')));
+        assert.isTrue(Result.isFailure(yield* checkOutput(closed, '{"verdict":1}')));
+        // More distinct schemas than the cache keeps, so the first is evicted and rebuilt.
+        for (let index = 0; index < 40; index += 1) {
+          const other = {
+            type: "object",
+            properties: { [`field${round}x${index}`]: { type: "string" } },
+          };
+          assert.isTrue(Result.isSuccess(yield* checkOutput(other, "{}")));
+        }
+      }
+    }),
+  );
+});
+
+describe("what a rejection leaves on the run", () => {
+  it("cuts the last problem, which can echo the agent's value, to the record bound", () => {
+    const secret = `sk-${"x".repeat(1_000)}`;
+    const message = outputErrorMessage({
+      rejections: 5,
+      limit: 5,
+      problem: `Expected "merge" | "fix", got "${secret}"`,
+    });
+    assert.notInclude(message, secret);
+    assert.isBelow(message.length, 500);
+    assert.include(message, "limit of 5");
+    assert.isAtMost(RUN_OUTPUT_ERROR_DETAIL_CHARS, 300);
+  });
+});
+
+describe("the other ways a run ends without its result", () => {
+  it("names the number of turns and the limit when turns ended without submitting", () => {
+    const message = outputNotSubmittedMessage(2);
+    assert.include(message, "ended 2 times without calling houston_submit_output");
+    assert.include(message, `limit of ${RUN_OUTPUT_MAX_UNSUBMITTED_TURNS}`);
+  });
+
+  it("names the run and its status when it failed or was stopped", () => {
+    const message = outputRunEndedMessage({ runId: "run:a", status: "interrupted" });
+    assert.include(message, "run:a");
+    assert.include(message, "interrupted");
+    assert.include(message, SUBMIT_OUTPUT_TOOL);
+  });
+
+  it("restates the tool and the schema when the agent is asked once more", () => {
+    const text = outputReprompt(open);
+    assert.include(text, SUBMIT_OUTPUT_TOOL);
+    assert.include(text, JSON.stringify(open));
+    assert.include(text, "without calling");
+  });
+});
+
+describe("the run that holds a result", () => {
+  const run = (
+    id: string,
+    ordinal: number,
+    extra: Record<string, unknown> = {},
+  ): Parameters<typeof owesOutput>[0] & { readonly id: string } =>
+    ({
+      id,
+      ordinal,
+      status: "completed",
+      outputSchema: open,
+      ...extra,
+    }) as never;
+
+  it("is the run itself, or the run a re-prompt or continuation works toward", () => {
+    const first = run("a", 1);
+    const second = run("b", 2, { outputOfRunId: "a" });
+    const third = run("c", 3, { outputOfRunId: "a" });
+    const unrelated = run("d", 4);
+    const runs = [third, first, unrelated, second];
+    assert.equal(outputOwner(runs, second).id, "a");
+    assert.equal(outputOwner(runs, first).id, "a");
+    assert.deepEqual(
+      outputChain(runs, first).map((candidate) => candidate.id),
+      ["a", "b", "c"],
+    );
+  });
+
+  it("owes its result until it has one or an error", () => {
+    assert.isTrue(owesOutput(run("a", 1)));
+    assert.isFalse(owesOutput(run("a", 1, { output: { value: {}, submittedAt: "" } })));
+    assert.isFalse(owesOutput(run("a", 1, { outputError: { message: "m", failedAt: "" } })));
+    assert.isFalse(owesOutput(run("a", 1, { outputSchema: undefined })));
   });
 });
