@@ -15353,7 +15353,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
         yield* harness.offerAndWait(wakeNotification);
         assert.lengthOf(harness.continuationRequests, 0);
-        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        // The roster emptied, but the root-wake notice is buffered until its wake turn starts.
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
 
         yield* Queue.offer(harness.sdkMessages, wakeAssistant);
         yield* harness.awaitContinuation(1);
@@ -15365,6 +15366,74 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* harness.offerAndWait(wakeResult);
         assert.lengthOf(harness.continuationRequests, 1);
         assert.lengthOf(harness.terminalEvents(), 1);
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("counts a buffered root-wake notification as pending work, not a nested one", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-buffered-wake-1"),
+            text: "Look around.",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(turnOneResult);
+        yield* harness.awaitTerminal(1);
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+
+        // A nested subagent's notice is buffered, but it never wakes the root.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "nested-task",
+            tool_use_id: "nested-tool",
+            description: "Nested check",
+            is_backgrounded: false,
+            spawn_depth: 2,
+            task_type: "local_agent",
+            prompt: "Reply with NESTED_OK",
+            uuid: "00000000-0000-4000-8000-000000000111",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "nested-task",
+            tool_use_id: "nested-tool",
+            status: "completed",
+            output_file: "/tmp/claude-replay/nested.output",
+            summary: "NESTED_OK",
+            uuid: "00000000-0000-4000-8000-000000000112",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+
+        // A root background task's notice waits for its wake turn after the roster clears.
+        yield* harness.offerAndWait(wakeTaskStarted);
+        yield* harness.offerAndWait(wakeNotification);
         assert.isTrue(yield* harness.hasPendingBackgroundWork);
       }).pipe(
         Effect.provide(
@@ -15419,6 +15488,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         );
         assert.lengthOf(harness.terminalEvents(), 1);
+        // The wake turn drained the buffered notice, so it no longer pins the session.
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
 
         yield* harness.offerAndWait(wakeAssistant);
         yield* harness.offerAndWait(wakeResult);
@@ -19468,7 +19539,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* changes.until(
             () => events.filter((event) => event.type === "turn.terminal").length === 2,
           );
-          assert.isFalse(yield* hasPendingBackgroundWork);
+          // The buffered local_bash notice is a root-wake notice, so it keeps the session
+          // until a wake turn drains it; the replacement preserved it on purpose.
+          assert.isTrue(yield* hasPendingBackgroundWork);
           assert.lengthOf(continuationRequests, 0);
 
           yield* Queue.offer(secondProcess, wakeResult);
