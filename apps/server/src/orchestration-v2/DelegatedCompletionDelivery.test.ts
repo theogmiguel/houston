@@ -2612,6 +2612,196 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
       }),
     );
 
+    it.effect("a released follow-up re-armed from the banner opens a new task and wakes", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+        yield* Effect.addFinalizer(() =>
+          settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.ignore),
+        );
+        const now = yield* DateTime.now;
+        const name = "limit-rearm";
+        const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+        const projectId = ProjectId.make(`project:${name}`);
+        const parentRunId = RunId.make(`run:${name}-parent`);
+        const rootNodeId = NodeId.make(`node:${name}-parent`);
+        yield* seedParentWithTerminalTask({
+          threadId: parentThreadId,
+          projectId,
+          runId: parentRunId,
+          rootNodeId,
+          taskId: NodeId.make(`node:${name}-seed`),
+          deliveryState: "acknowledged",
+          now,
+        });
+        const child = yield* seedRestartCancelledChild({
+          parentThreadId,
+          projectId,
+          parentRunId,
+          rootNodeId,
+          name: `${name}-child`,
+          completionWake: "always",
+          continuationPending: false,
+          runStatus: "completed",
+          now,
+        });
+        const childRun = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs[0]!;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+        yield* eventSink.write({
+          commandId: reconcileCommandId(`${name}-limited`),
+          events: [
+            {
+              id: EventId.make(`event:${name}-failed`),
+              type: "run.updated",
+              threadId: child.childThreadId,
+              runId: childRun.id,
+              occurredAt: now,
+              payload: {
+                ...childRun,
+                status: "failed",
+                completedAt: now,
+                delegatedTaskId: child.taskId,
+              },
+            },
+            {
+              id: EventId.make(`event:${name}-error`),
+              type: "turn-item.updated",
+              threadId: child.childThreadId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`turn-item:${name}-error`),
+                type: "error",
+                threadId: child.childThreadId,
+                runId: childRun.id,
+                nodeId: childRun.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                  resetAt,
+                },
+              },
+            },
+          ],
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        const taskAfterLimit = () =>
+          Effect.map(orchestrator.getThreadProjection(parentThreadId), (projection) =>
+            projection.subagents.find((task) => task.id === child.taskId),
+          );
+        // The wait holds the task open: no terminal status yet.
+        assert.isNull((yield* taskAfterLimit())?.result);
+        const awaitWake = () =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.threadId === parentThreadId &&
+                event.type === "run.updated" &&
+                event.payload.delegatedCompletion?.delivery != null,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+        // Release from the banner: the wait ends and the task is finalized.
+        const firstWake = yield* awaitWake().pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`command:${name}-release`),
+          threadId: child.childThreadId,
+          limitRecovery: { runId: childRun.id, resetAt, autoResume: false },
+        });
+        yield* Fiber.join(firstWake);
+        assert.isNotNull((yield* taskAfterLimit())?.result);
+        // The owner re-arms the same run from the banner; at the reset it continues.
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`command:${name}-rearm`),
+          threadId: child.childThreadId,
+          limitRecovery: { runId: childRun.id, resetAt, autoResume: true },
+        });
+        yield* TestClock.adjust("1 minute");
+        const childShell = Effect.map(orchestrator.getShellSnapshot(), (snapshot) =>
+          snapshot.threads.find((thread) => thread.id === child.childThreadId),
+        );
+        const resume = limitRecoveryCommand(
+          (yield* childShell)!,
+          true,
+          DateTime.toEpochMillis(yield* DateTime.now),
+        );
+        assert(resume?.type === "message.dispatch");
+        yield* orchestrator.dispatch(resume);
+        const tasksAfterResume = (yield* orchestrator.getThreadProjection(
+          parentThreadId,
+        )).subagents.filter((task) => task.childThreadId === child.childThreadId);
+        // A second tracked task owns the continuation, instead of the finished one.
+        assert.lengthOf(tasksAfterResume, 2);
+        const continuation = (yield* orchestrator.getThreadProjection(
+          child.childThreadId,
+        )).runs.find((run) => run.userMessageId === resume.messageId)!;
+        assert.notEqual(continuation.delegatedTaskId, child.taskId);
+        const secondWake = yield* awaitWake().pipe(Effect.forkScoped({ startImmediately: true }));
+        const continuationNow = yield* DateTime.now;
+        yield* eventSink.write({
+          commandId: reconcileCommandId(`${name}-continuation-ends`),
+          events: [
+            {
+              id: EventId.make(`event:${name}-continuation-completed`),
+              type: "run.updated",
+              threadId: child.childThreadId,
+              runId: continuation.id,
+              occurredAt: continuationNow,
+              payload: {
+                ...continuation,
+                status: "completed",
+                startedAt: continuation.startedAt ?? continuationNow,
+                completedAt: continuationNow,
+              },
+            },
+            {
+              id: EventId.make(`event:${name}-continuation-message`),
+              type: "message.updated",
+              threadId: child.childThreadId,
+              runId: continuation.id,
+              occurredAt: continuationNow,
+              payload: {
+                id: MessageId.make(`message:${name}-continuation-result`),
+                threadId: child.childThreadId,
+                runId: continuation.id,
+                nodeId: null,
+                role: "assistant",
+                text: "second continuation result",
+                attachments: [],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "server",
+                createdAt: continuationNow,
+                updatedAt: continuationNow,
+              },
+            },
+          ],
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* Fiber.join(secondWake);
+        const newTask = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (task) => task.id === continuation.delegatedTaskId,
+        );
+        assert.equal(newTask?.result, "second continuation result");
+      }),
+    );
+
     it.effect.each([{ ownsTask: false }, { ownsTask: true }] as const)(
       "defers a limited child's wake to its continuation and keeps its task (ownsTask: $ownsTask)",
       ({ ownsTask }) =>
@@ -2959,7 +3149,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             releaseAgain: (seeded) =>
               orchestrator.dispatch({
                 type: "thread.stop",
-                commandId: CommandId.make("release-stop"),
+                commandId: CommandId.make("release-stop-again"),
                 threadId: seeded.childThreadId,
                 requestedBy: "user",
                 stopDelegatedTasks: false,
@@ -2976,7 +3166,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             releaseAgain: (seeded) =>
               orchestrator.dispatch({
                 type: "thread.settle",
-                commandId: CommandId.make("release-settle"),
+                commandId: CommandId.make("release-settle-again"),
                 threadId: seeded.childThreadId,
               }),
           },
@@ -2991,7 +3181,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             releaseAgain: (seeded) =>
               orchestrator.dispatch({
                 type: "thread.archive",
-                commandId: CommandId.make("release-archive"),
+                commandId: CommandId.make("release-archive-again"),
                 threadId: seeded.childThreadId,
               }),
           },
@@ -3006,7 +3196,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             releaseAgain: (seeded) =>
               orchestrator.dispatch({
                 type: "thread.delete",
-                commandId: CommandId.make("release-delete"),
+                commandId: CommandId.make("release-delete-again"),
                 threadId: seeded.childThreadId,
               }),
           },
@@ -3026,7 +3216,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             releaseAgain: (seeded) =>
               orchestrator.dispatch({
                 type: "thread.metadata.update",
-                commandId: CommandId.make("release-banner"),
+                commandId: CommandId.make("release-banner-again"),
                 threadId: seeded.childThreadId,
                 limitRecovery: {
                   runId: seeded.childRunId,
@@ -3048,7 +3238,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             releaseAgain: (seeded) =>
               orchestrator.dispatch({
                 type: "thread.settle",
-                commandId: CommandId.make("release-request-settle"),
+                commandId: CommandId.make("release-request-settle-again"),
                 threadId: seeded.childThreadId,
               }),
           },
@@ -3060,6 +3250,102 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
                 .updateSettings({ autoResumeLimitedThreads: false })
                 .pipe(Effect.andThen(settings.getSettings), Effect.flatMap(publishSettingsChange)),
             releaseAgain: () => settings.getSettings.pipe(Effect.flatMap(publishSettingsChange)),
+          },
+          {
+            // A pending question does not end the wait, so turning the setting off still releases it.
+            name: "setting-off-with-request",
+            arm: false,
+            pendingRequest: true,
+            release: () =>
+              settings
+                .updateSettings({ autoResumeLimitedThreads: false })
+                .pipe(Effect.andThen(settings.getSettings), Effect.flatMap(publishSettingsChange)),
+            releaseAgain: () => settings.getSettings.pipe(Effect.flatMap(publishSettingsChange)),
+          },
+          {
+            name: "provider-switch",
+            release: (seeded) =>
+              Effect.gen(function* () {
+                const child = yield* orchestrator.getThreadProjection(seeded.childThreadId);
+                yield* eventSink.write({
+                  events: [
+                    {
+                      id: EventId.make("event:release-provider-switch-1"),
+                      type: "thread.provider-switched" as const,
+                      threadId: seeded.childThreadId,
+                      providerInstanceId: ProviderInstanceId.make("codex-other"),
+                      occurredAt: yield* DateTime.now,
+                      payload: {
+                        ...child.thread,
+                        providerInstanceId: ProviderInstanceId.make("codex-other"),
+                      },
+                    },
+                  ],
+                });
+              }),
+            releaseAgain: (seeded) =>
+              Effect.gen(function* () {
+                const child = yield* orchestrator.getThreadProjection(seeded.childThreadId);
+                yield* eventSink.write({
+                  events: [
+                    {
+                      id: EventId.make("event:release-provider-switch-2"),
+                      type: "thread.provider-switched" as const,
+                      threadId: seeded.childThreadId,
+                      providerInstanceId: ProviderInstanceId.make("codex-other"),
+                      occurredAt: yield* DateTime.now,
+                      payload: {
+                        ...child.thread,
+                        providerInstanceId: ProviderInstanceId.make("codex-other"),
+                      },
+                    },
+                  ],
+                });
+              }),
+          },
+          {
+            name: "newer-run",
+            release: (seeded) =>
+              Effect.gen(function* () {
+                const child = yield* orchestrator.getThreadProjection(seeded.childThreadId);
+                const limited = child.runs[0]!;
+                const now = yield* DateTime.now;
+                yield* eventSink.write({
+                  events: [
+                    {
+                      id: EventId.make("event:release-newer-run-1"),
+                      type: "run.updated" as const,
+                      threadId: seeded.childThreadId,
+                      runId: RunId.make("run:release-newer-1"),
+                      occurredAt: now,
+                      payload: {
+                        ...limited,
+                        id: RunId.make("run:release-newer-1"),
+                        ordinal: limited.ordinal + 1,
+                        status: "completed" as const,
+                        delegatedTaskId: seeded.taskId,
+                        startedAt: now,
+                        completedAt: now,
+                      },
+                    },
+                  ],
+                });
+              }),
+            releaseAgain: (seeded) =>
+              Effect.gen(function* () {
+                const child = yield* orchestrator.getThreadProjection(seeded.childThreadId);
+                yield* eventSink.write({
+                  events: [
+                    {
+                      id: EventId.make("event:release-newer-run-metadata-2"),
+                      type: "thread.metadata-updated" as const,
+                      threadId: seeded.childThreadId,
+                      occurredAt: yield* DateTime.now,
+                      payload: child.thread,
+                    },
+                  ],
+                });
+              }),
           },
           {
             name: "parent-stop",
@@ -3074,15 +3360,18 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             releaseAgain: (seeded) =>
               orchestrator.dispatch({
                 type: "thread.stop",
-                commandId: CommandId.make("release-parent-stop"),
+                commandId: CommandId.make("release-parent-stop-again"),
                 threadId: seeded.parentThreadId,
                 requestedBy: "user",
               }),
           },
         ];
         for (const entry of cases) {
-          // The setting-off case turns it off; later cases start from on again.
-          yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+          // The setting-off cases turn it off; later cases start from on again, published so
+          // the runtime's listener sees the change back.
+          yield* settings
+            .updateSettings({ autoResumeLimitedThreads: true })
+            .pipe(Effect.andThen(settings.getSettings), Effect.flatMap(publishSettingsChange));
           const seeded = yield* seed(entry.name, {
             arm: entry.arm ?? true,
             pendingRequest: entry.pendingRequest ?? false,
@@ -3114,6 +3403,56 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           yield* entry.releaseAgain(seeded).pipe(Effect.ignore);
           assert.deepEqual(yield* wakeSignatures(seeded.parentThreadId), signature, entry.name);
         }
+      }),
+    );
+
+    it.effect("stays silent when a deleted child never held a limit wait", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const now = yield* DateTime.now;
+        const name = "delete-running";
+        const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+        const projectId = ProjectId.make(`project:${name}`);
+        const parentRunId = RunId.make(`run:${name}-parent`);
+        const rootNodeId = NodeId.make(`node:${name}-parent`);
+        yield* seedParentWithTerminalTask({
+          threadId: parentThreadId,
+          projectId,
+          runId: parentRunId,
+          rootNodeId,
+          taskId: NodeId.make(`node:${name}-seed`),
+          deliveryState: "acknowledged",
+          now,
+        });
+        const child = yield* seedRestartCancelledChild({
+          parentThreadId,
+          projectId,
+          parentRunId,
+          rootNodeId,
+          name: `${name}-child`,
+          completionWake: "always",
+          continuationPending: false,
+          runStatus: "completed",
+          now,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`command:${name}-delete`),
+          threadId: child.childThreadId,
+        });
+        yield* worker.drain();
+        const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+        // A running child deleted outside a limit wait reports nothing, as on main.
+        assert.isNull(parent.subagents.find((task) => task.id === child.taskId)?.result);
+        assert.deepEqual(
+          parent.runs.flatMap((run) =>
+            run.delegatedCompletion?.delivery == null
+              ? []
+              : [run.delegatedCompletion.delivery.messageId],
+          ),
+          [],
+        );
       }),
     );
 

@@ -1,8 +1,45 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@houston-app/contracts";
+import { CommandId, MessageId, type OrchestrationV2Command, RunId } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+/** The fields of a thread shell the limit-recovery decision reads. */
+export interface LimitRecoveryThreadState {
+  readonly id: ProjectionStore.ProjectionLimitRecoveryCandidate["id"];
+  readonly usageLimitResetAt?: string | null | undefined;
+  readonly archivedAt: ProjectionStore.ProjectionLimitRecoveryCandidate["archivedAt"];
+  readonly settledOverride: ProjectionStore.ProjectionLimitRecoveryCandidate["settledOverride"];
+  readonly pendingRuntimeRequest: ProjectionStore.ProjectionLimitRecoveryCandidate["pendingRuntimeRequest"];
+  readonly updatedAt: ProjectionStore.ProjectionLimitRecoveryCandidate["updatedAt"];
+  readonly limitRecovery?:
+    | ProjectionStore.ProjectionLimitRecoveryCandidate["limitRecovery"]
+    | undefined;
+  readonly snoozedUntil?:
+    | ProjectionStore.ProjectionLimitRecoveryCandidate["snoozedUntil"]
+    | undefined;
+}
+
+/** One candidate from a thread shell and its latest executed run, shared by every reader. */
+export function limitRecoveryCandidate(
+  thread: LimitRecoveryThreadState,
+  latestRun: { readonly id: RunId; readonly completedAt: DateTime.Utc | null },
+): ProjectionStore.ProjectionLimitRecoveryCandidate {
+  return {
+    id: thread.id,
+    status: "failed",
+    lastErrorClass: "usage_limit",
+    latestRunId: latestRun.id,
+    usageLimitResetAt: thread.usageLimitResetAt ?? null,
+    archivedAt: thread.archivedAt,
+    settledOverride: thread.settledOverride,
+    pendingRuntimeRequest: thread.pendingRuntimeRequest,
+    latestRunCompletedAt: latestRun.completedAt,
+    updatedAt: thread.updatedAt,
+    limitRecovery: thread.limitRecovery ?? null,
+    snoozedUntil: thread.snoozedUntil ?? null,
+  };
+}
 
 /** The wait a child is in: S1's auto-settle recheck decision, shared with the
  * delegated finalizer, task_status and task_cancel. A pending runtime request

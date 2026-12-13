@@ -342,6 +342,17 @@ it.effect.each([
           yield* sweep;
           if (cancel === "after its limit") cancelled = yield* cancelTask;
           assert.equal(cancelled, cancelStatus);
+          if (cancelled === "cancelled") {
+            const taskAfter = (yield* orchestrator.getThreadProjection(
+              parentThreadId,
+            )).subagents.find((row) => row.id === task.id)!;
+            // The parent hears cancelled, and the task it left behind is terminal, not a wait.
+            assert.isNotNull(taskAfter.result);
+            assert.equal(taskAfter.completionDelivery?.state, "disposed");
+            const statusAfter = yield* service.taskStatus(scope, task.id);
+            assert.isNull(statusAfter.usageLimitResetAt);
+            assert.notEqual(statusAfter.status, "waiting");
+          }
 
           yield* TestClock.adjust("1 minute");
           yield* sweep;

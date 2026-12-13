@@ -115,7 +115,10 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
-import { limitRecoveryWait } from "../orchestration-v2/usageLimitRecovery.ts";
+import {
+  limitRecoveryCandidate,
+  limitRecoveryWait,
+} from "../orchestration-v2/usageLimitRecovery.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { repositoriesOf } from "../project/threadRepositories.ts";
@@ -1190,20 +1193,7 @@ const make = Effect.gen(function* () {
       if (limitFailure?.class !== "usage_limit" || shell.lastErrorClass !== "usage_limit")
         return null;
       return limitRecoveryWait(
-        {
-          id: shell.id,
-          status: "failed",
-          lastErrorClass: "usage_limit",
-          latestRunId: latest.id,
-          usageLimitResetAt: shell.usageLimitResetAt ?? null,
-          archivedAt: shell.archivedAt,
-          settledOverride: shell.settledOverride,
-          pendingRuntimeRequest: shell.pendingRuntimeRequest,
-          latestRunCompletedAt: latest.completedAt,
-          updatedAt: shell.updatedAt,
-          limitRecovery: shell.limitRecovery ?? null,
-          snoozedUntil: shell.snoozedUntil ?? null,
-        },
+        limitRecoveryCandidate(shell, latest),
         settings.autoResumeLimitedThreads,
         DateTime.toEpochMillis(now),
         turnItems.some((item) => item.type === "run_interrupt_request"),

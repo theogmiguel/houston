@@ -1028,6 +1028,7 @@ describe("OrchestratorMcpService", () => {
     readonly hasReset?: boolean;
     readonly autoResumeSetting?: boolean;
     readonly pendingRequest?: boolean;
+    readonly stopFails?: boolean;
   }) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
@@ -1153,7 +1154,11 @@ describe("OrchestratorMcpService", () => {
           stopDelegatedTasks: () => Effect.void,
           dispatch: (command) =>
             Ref.update(dispatched, (commands) => [...commands, command]).pipe(
-              Effect.as({} as never),
+              Effect.andThen(
+                input.stopFails === true && command.type === "thread.stop"
+                  ? Effect.fail(new Error("simulated stop failure") as never)
+                  : Effect.succeed({} as never),
+              ),
             ),
         }),
         ServerSettings.layerTest(
@@ -1264,6 +1269,33 @@ describe("OrchestratorMcpService", () => {
           clientRequestId: "cancel-waiting-task",
         });
         assert.deepEqual(result, { taskId: scenario.taskId, status: "cancelled" });
+        const commands = yield* Ref.get(scenario.dispatched);
+        assert.deepEqual(
+          commands.map((command) => command.type),
+          ["delegated_task.completion-delivery.dispose", "thread.stop"],
+        );
+      }).pipe(Effect.provide(scenario.layer));
+    }),
+  );
+
+  it.effect("surfaces a failed stop after disposing a waiting child's wake", () =>
+    Effect.gen(function* () {
+      const scenario = yield* limitWaitScenario({
+        name: "mcp-limit-cancel-stop-fails",
+        armAutoResume: true,
+        stopFails: true,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const error = yield* service
+          .cancelTask(scenario.scope, {
+            taskId: scenario.taskId,
+            clientRequestId: "cancel-stop-fails",
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "task_not_cancellable");
+        // The wake is disposed first so the stop's release cannot wake the parent; the
+        // stop's failure is still surfaced to the caller.
         const commands = yield* Ref.get(scenario.dispatched);
         assert.deepEqual(
           commands.map((command) => command.type),
