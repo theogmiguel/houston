@@ -1379,8 +1379,11 @@ async function recordMessagesUntilTurnResults(input: {
   readonly entries: Array<ProviderReplayEntry>;
   readonly scenario: string;
   readonly resultCount: number;
+  /** Offered once, when the stream first reports a compaction running. */
+  readonly offerSteersOnCompaction?: () => void;
 }): Promise<boolean> {
   let seenResults = 0;
+  let steersOffered = false;
   while (true) {
     const next = await input.iterator.next();
     if (next.done === true) {
@@ -1395,6 +1398,16 @@ async function recordMessagesUntilTurnResults(input: {
       label: replayMessage.type,
       frame: replayMessage,
     });
+    if (
+      !steersOffered &&
+      input.offerSteersOnCompaction !== undefined &&
+      replayMessage.type === "system" &&
+      replayMessage.subtype === "status" &&
+      replayMessage.status === "compacting"
+    ) {
+      steersOffered = true;
+      input.offerSteersOnCompaction();
+    }
     if (replayMessage.type === "result") {
       seenResults += 1;
       if (seenResults >= input.resultCount) {
@@ -1780,6 +1793,113 @@ async function recordClaudeActiveSteeringQuery(input: {
     });
     if (!completed) {
       throw new Error("Claude active steering query ended before the turn completed.");
+    }
+    promptQueue.close();
+    queryRuntime.close();
+    input.entries.push({
+      type: "runtime_exit",
+      status: "success",
+    });
+  } catch (error) {
+    promptQueue.close();
+    queryRuntime.close();
+    input.entries.push({
+      type: "runtime_exit",
+      status: "error",
+      error: serializeReplayError(error, input.scenario),
+    });
+    throw error;
+  }
+}
+
+/**
+ * Records a compaction with a follow-up offered while it runs: one history turn, `/compact`, then a
+ * priority `next` prompt once the stream reports the compaction. The transcript shows whether the
+ * CLI finishes the compaction and answers the follow-up afterwards.
+ */
+async function recordClaudeCompactionSteerQuery(input: {
+  readonly scenario: string;
+  readonly prompts: ReadonlyArray<string>;
+  readonly modelSelection: ModelSelection;
+  readonly cwd: string;
+  readonly sessionId: string;
+  readonly entries: Array<ProviderReplayEntry>;
+  readonly enableTools?: boolean;
+  readonly tools?: ClaudeAdapterV2.ClaudeAgentSdkQueryTools;
+  readonly permissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["permissionMode"];
+  readonly allowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>;
+  readonly allowDangerouslySkipPermissions?: boolean;
+}): Promise<void> {
+  if (input.prompts.length !== 3) {
+    throw new Error(
+      "Claude compaction steering replay recording requires exactly three prompts: the history prompt, /compact and the follow-up.",
+    );
+  }
+
+  const promptQueue = new RecordingPromptQueue();
+  const offerPrompt = (index: number, priority?: SDKUserMessage["priority"]) => {
+    const message = ClaudeAdapterV2.makeClaudeUserMessage({
+      text: input.prompts[index]!,
+      ...(priority === undefined ? {} : { priority }),
+    });
+    input.entries.push({
+      type: "expect_outbound",
+      label: `prompt.offer:${index + 1}`,
+      frame: makeClaudePromptOfferFrame(message),
+    });
+    promptQueue.offer(message);
+  };
+  const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+    modelSelection: input.modelSelection,
+    nativeThreadId: input.sessionId,
+    resume: false,
+    cwd: input.cwd,
+    ...(input.enableTools === true
+      ? {
+          tools: input.tools ?? { type: "preset", preset: "claude_code" },
+          permissionMode: input.permissionMode ?? "default",
+          ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
+          ...(input.disallowedTools === undefined
+            ? {}
+            : { disallowedTools: input.disallowedTools }),
+          ...(input.allowDangerouslySkipPermissions === true
+            ? { allowDangerouslySkipPermissions: true }
+            : {}),
+        }
+      : {}),
+  });
+  input.entries.push({
+    type: "expect_outbound",
+    label: "query.open",
+    frame: makeClaudeQueryOpenFrame({ options }),
+  });
+  const queryRuntime = await openRecordingQuery({ prompt: promptQueue, options });
+  const iterator = queryRuntime[Symbol.asyncIterator]();
+  try {
+    offerPrompt(0);
+    const historyCompleted = await recordMessagesUntilTurnResults({
+      iterator,
+      entries: input.entries,
+      scenario: input.scenario,
+      resultCount: 1,
+    });
+    if (!historyCompleted) {
+      throw new Error("Claude compaction steering query ended before the history turn completed.");
+    }
+    offerPrompt(1);
+    const compactionCompleted = await recordMessagesUntilTurnResults({
+      iterator,
+      entries: input.entries,
+      scenario: input.scenario,
+      // The compaction's own result, then the follow-up's.
+      resultCount: 2,
+      offerSteersOnCompaction: () => offerPrompt(2, "next"),
+    });
+    if (!compactionCompleted) {
+      throw new Error(
+        "Claude compaction steering query ended before the compaction and follow-up completed.",
+      );
     }
     promptQueue.close();
     queryRuntime.close();
@@ -2602,6 +2722,7 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
     | "fork_session_prior_turn"
     | "fork_session_merge_back_siblings"
     | "active_steering"
+    | "compaction_steer"
     | "interrupt"
     | "interrupt_restart";
   readonly enableTools?: boolean;
@@ -2678,6 +2799,23 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
       ...(input.permissionDecision === undefined
         ? {}
         : { permissionDecision: input.permissionDecision }),
+    });
+  } else if (queryMode === "compaction_steer") {
+    await recordClaudeCompactionSteerQuery({
+      scenario: input.scenario,
+      prompts: input.prompts,
+      modelSelection: input.modelSelection,
+      cwd: input.cwd,
+      sessionId,
+      entries,
+      ...(input.enableTools === undefined ? {} : { enableTools: input.enableTools }),
+      ...(input.tools === undefined ? {} : { tools: input.tools }),
+      ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
+      ...(input.disallowedTools === undefined ? {} : { disallowedTools: input.disallowedTools }),
+      ...(input.allowDangerouslySkipPermissions === undefined
+        ? {}
+        : { allowDangerouslySkipPermissions: input.allowDangerouslySkipPermissions }),
     });
   } else if (queryMode === "restart") {
     await recordClaudeRestartingQueries({

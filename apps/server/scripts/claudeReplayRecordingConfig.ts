@@ -6,6 +6,7 @@ export type ClaudeRecordingQueryMode =
   | "fork_session_prior_turn"
   | "fork_session_merge_back_siblings"
   | "active_steering"
+  | "compaction_steer"
   | "interrupt"
   | "interrupt_restart";
 
