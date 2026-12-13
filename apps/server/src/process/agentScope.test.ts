@@ -451,6 +451,17 @@ const writeCgroup = (cgroupRoot: string, controlGroup: string, pids: ReadonlyArr
   NodeFS.mkdirSync(directory, { recursive: true });
   NodeFS.writeFileSync(NodePath.join(directory, "cgroup.procs"), pids.map(String).join("\n"));
 };
+/** Writes one cgroup control file; a missing directory is created. */
+const writeCgroupText = (
+  cgroupRoot: string,
+  controlGroup: string,
+  file: string,
+  contents: string,
+) => {
+  const directory = NodePath.join(cgroupRoot, controlGroup.replace(/^\//, ""));
+  NodeFS.mkdirSync(directory, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(directory, file), contents);
+};
 const launchCodex = (
   scope: Effect.Success<typeof make>,
   threadId: string,
@@ -896,6 +907,7 @@ describe("AgentScope service", () => {
       expect(launch).toEqual({ command: "agent", args: ["x"] });
       expect(yield* scope.memoryStatus).toEqual({
         limit: { state: "not-enforced", reason: "windows" },
+        pressureStop: { state: "not-available", reason: "windows" },
       });
     }).pipe(
       Effect.scoped,
@@ -933,6 +945,7 @@ describe("AgentScope service", () => {
           expect(agent.args.at(-1)).toBe("x");
           expect(yield* scope.memoryStatus).toEqual({
             limit: { state: "not-enforced", reason: "no-user-manager" },
+            pressureStop: { state: "not-available", reason: "no-pressure-files" },
           });
         }),
       { userManager: false },
@@ -949,6 +962,7 @@ describe("AgentScope service", () => {
           expect(agent.args).not.toContain("--property=MemorySwapMax=0");
           expect(yield* scope.memoryStatus).toEqual({
             limit: { state: "not-enforced", reason: "no-memory-controller" },
+            pressureStop: { state: "not-available", reason: "no-pressure-files" },
           });
         }),
       { memoryController: false },
@@ -962,9 +976,250 @@ describe("AgentScope service", () => {
         Effect.gen(function* () {
           expect(yield* scope.memoryStatus).toEqual({
             limit: { state: "degraded", reason: "no-oom-policy" },
+            pressureStop: { state: "not-available", reason: "no-pressure-files" },
           });
         }),
       { oomPolicy: false },
+    );
+  });
+
+  linuxTest("reports the pressure stop available and reads the slice's some avg10", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot, procRoot }) =>
+      Effect.gen(function* () {
+        units.set("app-houston-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/app-houston-agents.slice",
+        });
+        writeCgroupText(
+          cgroupRoot,
+          "/app-houston-agents.slice",
+          "memory.pressure",
+          "some avg10=12.34 avg60=8.00 avg300=4.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+        );
+        NodeFS.mkdirSync(NodePath.join(procRoot, "pressure"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(procRoot, "pressure", "memory"),
+          "some avg10=30.00 avg60=20.00 avg300=10.00 total=2\n",
+        );
+        expect(yield* scope.memoryStatus).toEqual({
+          limit: { state: "enforced" },
+          pressureStop: { state: "available" },
+        });
+        expect(yield* scope.slicePressure).toBe(12.34);
+      }),
+    );
+  });
+
+  linuxTest("reports the pressure stop available before the first launch creates the slice", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, procRoot }) =>
+      Effect.gen(function* () {
+        NodeFS.mkdirSync(NodePath.join(procRoot, "pressure"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(procRoot, "pressure", "memory"),
+          "some avg10=30.00 avg60=20.00 avg300=10.00 total=2\n",
+        );
+        // A fresh login: the host reports pressure and the agents slice does not exist yet.
+        expect(yield* scope.memoryStatus).toEqual({
+          limit: { state: "enforced" },
+          pressureStop: { state: "available" },
+        });
+      }),
+    );
+  });
+
+  linuxTest("does not report the pressure stop without either pressure file", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot, procRoot }) =>
+      Effect.gen(function* () {
+        units.set("app-houston-agents.slice", {
+          activeState: "active",
+          result: "success",
+          controlGroup: "/app-houston-agents.slice",
+        });
+        NodeFS.mkdirSync(NodePath.join(procRoot, "pressure"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(procRoot, "pressure", "memory"), "some avg10=30.00\n");
+        // The host reports pressure but the slice's file is missing.
+        expect(yield* scope.memoryStatus).toEqual({
+          limit: { state: "enforced" },
+          pressureStop: { state: "not-available", reason: "no-pressure-files" },
+        });
+        NodeFS.rmSync(NodePath.join(procRoot, "pressure", "memory"));
+        writeCgroupText(
+          cgroupRoot,
+          "/app-houston-agents.slice",
+          "memory.pressure",
+          "some avg10=12.00\n",
+        );
+        // The slice reports pressure but the host's file is missing.
+        expect(yield* scope.memoryStatus).toEqual({
+          limit: { state: "enforced" },
+          pressureStop: { state: "not-available", reason: "no-pressure-files" },
+        });
+        expect(yield* scope.slicePressure).toBe(12);
+      }),
+    );
+  });
+
+  linuxTest("lists every launched unit with its threads and anon+shmem", () => {
+    memory.total = 16 * GiB;
+    const MiB = 1024 ** 2;
+    return withFakeSystemd(({ scope, units, cgroupRoot, stateDir }) =>
+      Effect.gen(function* () {
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const perThreadCodex = yield* launchCodex(scope, "b", false);
+        const sharedCodex = yield* launchCodex(scope, "c", true);
+        const terminal = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "terminal",
+          survivesRestart: true,
+          memoryLimit: "none",
+        });
+        // The launched-unit cgroup is the slice's path plus the unit name.
+        const agentSlice = ownedAgentSlice(stateDir);
+        for (const slice of ["app-houston-agents.slice", agentSlice]) {
+          units.set(slice, { activeState: "active", result: "success", controlGroup: `/${slice}` });
+        }
+        const launches = [
+          [agentSlice, unitOf(agent), 100, 20],
+          [agentSlice, unitOf(perThreadCodex), 900, 10],
+          [agentSlice, unitOf(sharedCodex), 5_000, 10],
+          ["app-houston-agents.slice", unitOf(terminal), 50, 10],
+        ] as const;
+        for (const [slice, unit, anon, shmem] of launches) {
+          // Page cache (file) is large everywhere and must not be counted.
+          writeCgroupText(
+            cgroupRoot,
+            `/${slice}/${unit}`,
+            "memory.stat",
+            `anon ${anon * MiB}\nfile ${9_000 * MiB}\nshmem ${shmem * MiB}\n`,
+          );
+        }
+        const candidates = yield* scope.pressureCandidates;
+        const byUnit = new Map(candidates.map((candidate) => [candidate.unit, candidate]));
+        expect(byUnit.get(unitOf(agent))).toEqual({
+          unit: unitOf(agent),
+          threadIds: ["a"],
+          memoryLimitNone: false,
+          reclaimableBytes: 120 * MiB,
+        });
+        // A per-thread Codex scope keeps the limit; the shared one is exempt.
+        expect(byUnit.get(unitOf(perThreadCodex))?.memoryLimitNone).toBe(false);
+        expect(byUnit.get(unitOf(sharedCodex))?.memoryLimitNone).toBe(true);
+        expect(byUnit.get(unitOf(terminal))?.threadIds).toEqual([]);
+        expect(byUnit.get(unitOf(terminal))?.memoryLimitNone).toBe(true);
+      }),
+    );
+  });
+
+  linuxTest("lists candidates without a systemctl call per registered unit", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, calls, stateDir }) =>
+      Effect.gen(function* () {
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const terminal = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "terminal",
+          survivesRestart: true,
+          memoryLimit: "none",
+        });
+        const sharedCodex = yield* launchCodex(scope, "c", true);
+        for (const unit of [unitOf(agent), unitOf(terminal), unitOf(sharedCodex)]) {
+          units.set(unit, { activeState: "active", result: "success", controlGroup: `/${unit}` });
+        }
+        // Both slices exist, so a per-unit lookup would have something to show.
+        for (const slice of ["app-houston-agents.slice", ownedAgentSlice(stateDir)]) {
+          units.set(slice, {
+            activeState: "active",
+            result: "success",
+            controlGroup: `/${slice}`,
+          });
+        }
+        yield* scope.pressureCandidates;
+        const unitShows = calls.filter(
+          ([, verb, target]) =>
+            verb === "show" && target !== undefined && target.startsWith("houston-"),
+        );
+        expect(unitShows).toEqual([]);
+      }),
+    );
+  });
+
+  linuxTest("a pressure stop kills the unit and records the stop for its thread once", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot }) =>
+      Effect.gen(function* () {
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const unit = unitOf(agent);
+        exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 0 });
+        expect(
+          yield* scope.stopForPressure({
+            unit,
+            measurePercent: 42,
+            thresholdPercent: 10,
+            stopCount: 1,
+          }),
+        ).toBe(true);
+        expect(NodeFS.readFileSync(NodePath.join(cgroupRoot, unit, "cgroup.kill"), "utf8")).toBe(
+          "1",
+        );
+        expect(yield* scope.pressureStop("a")).toEqual({
+          unit,
+          measurePercent: 42,
+          thresholdPercent: 10,
+        });
+        expect(yield* scope.pressureStop("a")).toBeUndefined();
+      }),
+    );
+  });
+
+  linuxTest("the pressure entry stops a shared unit that the user stop refuses", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot }) =>
+      Effect.gen(function* () {
+        const codex = yield* launchCodex(scope, "b", false);
+        const unit = unitOf(codex);
+        exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 0 });
+        expect(yield* scope.kill("b")).toBe(false);
+        expect(
+          yield* scope.stopForPressure({
+            unit,
+            measurePercent: 42,
+            thresholdPercent: 10,
+            stopCount: 1,
+          }),
+        ).toBe(true);
+        expect(yield* scope.pressureStop("b")).toEqual({
+          unit,
+          measurePercent: 42,
+          thresholdPercent: 10,
+        });
+      }),
+    );
+  });
+
+  linuxTest("drops a recorded pressure stop at the thread's next launch or clear", () => {
+    memory.total = 16 * GiB;
+    return withFakeSystemd(({ scope, units, cgroupRoot }) =>
+      Effect.gen(function* () {
+        const stop = (unit: string) =>
+          scope.stopForPressure({ unit, measurePercent: 42, thresholdPercent: 10, stopCount: 1 });
+        const first = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        exitedAgent(units, cgroupRoot, unitOf(first), { populated: true, oomKills: 0 });
+        yield* stop(unitOf(first));
+        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        expect(yield* scope.pressureStop("a")).toBeUndefined();
+
+        const third = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        exitedAgent(units, cgroupRoot, unitOf(third), { populated: true, oomKills: 0 });
+        yield* stop(unitOf(third));
+        yield* scope.clear("a");
+        expect(yield* scope.pressureStop("a")).toBeUndefined();
+      }),
     );
   });
 

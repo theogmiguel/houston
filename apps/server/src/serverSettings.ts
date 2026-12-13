@@ -300,12 +300,14 @@ export class ServerSettingsService extends Context.Service<
   static readonly layerTest = (
     overrides: DeepPartial<ServerSettings> = {},
     managedPolicy?: ManagedPolicySummary,
-  ) => layerTest(overrides, managedPolicy);
+    changes: Stream.Stream<ServerSettings> = Stream.empty,
+  ) => layerTest(overrides, managedPolicy, changes);
 }
 
 const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   overrides: DeepPartial<ServerSettings> = {},
   managedPolicy?: ManagedPolicySummary,
+  changes: Stream.Stream<ServerSettings> = Stream.empty,
 ) {
   const {
     automaticGitFetchInterval,
@@ -365,7 +367,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
-    streamChanges: Stream.empty,
+    streamChanges: changes,
     subscribeChanges: Effect.succeed(Stream.empty),
   } satisfies ServerSettingsService["Service"];
 });
@@ -374,7 +376,8 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
 export const layerTest = (
   overrides: DeepPartial<ServerSettings> = {},
   managedPolicy?: ManagedPolicySummary,
-) => Layer.effect(ServerSettingsService, makeTest(overrides, managedPolicy));
+  changes: Stream.Stream<ServerSettings> = Stream.empty,
+) => Layer.effect(ServerSettingsService, makeTest(overrides, managedPolicy, changes));
 
 // Accept retired token delivery only on load so one old value cannot reset all settings.
 const PersistedResponseStreamingMode = Schema.Union([

@@ -3,7 +3,7 @@
 // is the one a grouping of the whole history gives, and that its cost stops following the history.
 // The threads are composed: rows are inserted straight into the projection tables.
 import { assert, describe, it } from "@effect/vitest";
-import { ThreadId, TurnItemId } from "@houston-app/contracts";
+import { RunId, ThreadId, TurnItemId } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -306,17 +306,20 @@ const readWholeHistoryWindow = Effect.fn("readWholeHistoryWindow")(function* (
   return { window, starts, rows };
 });
 
-/** The statements that find the start (if any) and read the window's rows. */
+/** The statements that detect a long turn, find the start (if any) and read the window's rows. */
 const windowStatements = Effect.fn("windowStatements")(function* (threadId: ThreadId) {
+  let detection: Compiled | undefined;
   let start: Compiled | undefined;
   let rows: Compiled | undefined;
   yield* readWindow(threadId, OPEN, (query, params) => {
+    if (query.includes("FROM long_turn")) detection = [query, params];
     if (query.includes("visible_tail")) start = [query, params];
     if (query.includes("work_segments AS")) rows = [query, params];
     return null;
   });
+  assert.isDefined(detection);
   assert.isDefined(rows);
-  return { start, rows };
+  return { detection, start, rows };
 });
 
 const COUNTED_TABLES = ["threads", "runs", "run_attempts", "nodes", "turn_items"].map(
@@ -573,6 +576,63 @@ const SHAPES: ReadonlyArray<readonly [name: string, runs: ReadonlyArray<RunSpec>
     ],
   ],
   [
+    "a live run outside the boundary with a long tail of deferred rows",
+    [{ status: "running", items: [user(), ...times(700, () => command)] }, ...manyUserTurns(16)],
+  ],
+  [
+    "a newest turn over the turn budget with mid-turn steers",
+    [
+      ...fewUserTurns(6),
+      // The 77th newest row lies in a segment that starts above all but a few hundred
+      // conversation rows: the folded count falls under the turn budget though the turn is long.
+      {
+        items: [
+          user(),
+          ...times(400, () => reply),
+          user("steer"),
+          ...times(300, () => reply),
+          user("steer"),
+          ...times(296, () => reply),
+        ],
+      },
+    ],
+  ],
+  [
+    "a running run with a superseded attempt and an interrupt",
+    [
+      ...fewUserTurns(6),
+      {
+        status: "running",
+        superseded: true,
+        items: [
+          user(),
+          ...times(160, () => ({ ...command, firstAttempt: true as const })),
+          { type: "run_interrupt_request", message: "Stop" },
+          { type: "run_interrupt_result", message: "Steered", firstAttempt: true },
+          ...times(160, () => command),
+        ],
+      },
+    ],
+  ],
+  [
+    // A steer restart leaves the run running with its first attempt superseded and no
+    // interrupt row: its completed tool rows fold, so the tail must not count them.
+    "a running run steered onto a new attempt without an interrupt",
+    [
+      ...manyUserTurns(4),
+      {
+        status: "running",
+        superseded: true,
+        items: [
+          user(),
+          ...times(700, () => ({ ...command, firstAttempt: true as const })),
+          user("steer"),
+          ...times(10, () => reply),
+        ],
+      },
+    ],
+  ],
+  [
     "a steered segment across the start",
     [...fewUserTurns(4), { items: [user("steer"), ...straddling] }],
   ],
@@ -686,6 +746,19 @@ describe("the deferred thread window", () => {
     }).pipe(Effect.provide(storeLayer)),
   );
 
+  it.effect("a required run without an anchor ignores a later live run's rows", () =>
+    Effect.gen(function* () {
+      const { threadId } = yield* seedThread("required", [
+        ...manyUserTurns(6),
+        { status: "running", items: [user(), ...times(700, () => command)] },
+      ]);
+      const option = { ...OPEN, requiredRunId: RunId.make("run:required:6") };
+      const whole = yield* readWholeHistoryWindow(threadId, option);
+      const window = yield* readWindow(threadId, option, () => null);
+      assert.deepEqual(window, whole.window);
+    }).pipe(Effect.provide(storeLayer)),
+  );
+
   it.effect("groups the same rows however long the history before its newest segments is", () =>
     Effect.gen(function* () {
       // One run steered again and again: its segments, not its first row, bound the grouping.
@@ -747,6 +820,46 @@ describe("the deferred thread window", () => {
     }).pipe(Effect.provide(storeLayer)),
   );
 
+  it.effect("bounds a long turn's tail by the row limit and detects it through the index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { threadId } = yield* seedThread("long-tail", [
+        ...fewUserTurns(6),
+        {
+          items: [
+            user(),
+            ...times(400, () => reply),
+            user("steer"),
+            ...times(300, () => reply),
+            user("steer"),
+            ...times(296, () => reply),
+          ],
+        },
+      ]);
+      const { detection, start } = yield* windowStatements(threadId);
+      assert.isDefined(start);
+      // The row limit bounds both the tail's depth and the count it must reach.
+      assert.include(start[0], "HAVING COUNT(*) >= ?");
+      assert.deepEqual(
+        start[1].filter((value) => value === OPEN.rowLimit),
+        [OPEN.rowLimit, OPEN.rowLimit],
+      );
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${detection[0]}`,
+        detection[1],
+      );
+      const details = plan.map((row) => row.detail);
+      assert.isTrue(
+        details.some((detail) =>
+          detail.includes(
+            "houston_turn_items_conversation_idx (thread_id=? AND ordinal>? AND ordinal<?)",
+          ),
+        ),
+        details.join(" | "),
+      );
+    }).pipe(Effect.provide(storeLayer)),
+  );
+
   it.effect.each([
     ["many wakes", wakeHeavy(20, 60)],
     ["few user turns", fewUserTurns(20)],
@@ -755,12 +868,16 @@ describe("the deferred thread window", () => {
     Effect.gen(function* () {
       const { threadId } = yield* seedThread("visits", runs);
       const visits = yield* makeRowCounter;
-      const { start, rows } = yield* windowStatements(threadId);
+      const { detection, start, rows } = yield* windowStatements(threadId);
       const whole = yield* readWholeHistoryWindow(threadId, OPEN);
       assert.isDefined(start);
       assert.isDefined(whole.rows);
-      const visited = [visits(start), visits(rows)] as const;
-      assert.isAtMost(visited[0] + visited[1], visits(whole.rows), visited.join(" + "));
+      const visited = [visits(detection), visits(start), visits(rows)] as const;
+      assert.isAtMost(
+        visited[0] + visited[1] + visited[2],
+        visits(whole.rows),
+        visited.join(" + "),
+      );
     }).pipe(Effect.scoped, Effect.provide(storeLayer)),
   );
 

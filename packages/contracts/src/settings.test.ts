@@ -892,3 +892,26 @@ describe("ServerSettings agent memory limit", () => {
     expect(formatMemoryGiB(26.5 * GIB)).toBe("26.5 GiB");
   });
 });
+
+describe("ServerSettings agent memory pressure stop", () => {
+  it("defaults to off without rewriting a file that lacks the key", () => {
+    expect(DEFAULT_SERVER_SETTINGS.agentMemoryPressureStop).toBe("off");
+    expect(decodeServerSettings({}).agentMemoryPressureStop).toBe("off");
+  });
+
+  it("accepts auto and off through a patch", () => {
+    expect(decodeServerSettings({ agentMemoryPressureStop: "auto" }).agentMemoryPressureStop).toBe(
+      "auto",
+    );
+    expect(decodeServerSettingsPatch({ agentMemoryPressureStop: "off" })).toEqual({
+      agentMemoryPressureStop: "off",
+    });
+  });
+
+  it("rejects any other value on the existing settings error path", () => {
+    for (const value of ["on", true, 1]) {
+      expect(() => decodeServerSettings({ agentMemoryPressureStop: value })).toThrow();
+      expect(() => decodeServerSettingsPatch({ agentMemoryPressureStop: value })).toThrow();
+    }
+  });
+});
