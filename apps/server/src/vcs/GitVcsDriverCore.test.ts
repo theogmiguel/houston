@@ -4210,6 +4210,35 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("republishes totals when an already-modified file is edited again", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* writeTextFile(cwd, "tracked.txt", "one\n");
+        yield* git(cwd, ["add", "tracked.txt"]);
+        yield* git(cwd, ["commit", "-m", "add tracked"]);
+        yield* git(cwd, ["checkout", "-b", "feature/reedit"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        // The first edit leaves the file modified; porcelain's "M" line does not change on the
+        // second edit, so only the working-tree reads can see it.
+        yield* writeTextFile(cwd, "tracked.txt", "one\ntwo\n");
+        const first = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        yield* writeTextFile(cwd, "tracked.txt", "one\ntwo\nthree\nfour\nfive\n");
+        const second = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+
+        assert.equal(first.workingTree.insertions, 1);
+        assert.equal(second.workingTree.insertions, 4);
+        assert.deepEqual(
+          second.workingTree.files.map((file) => [file.path, file.status]),
+          first.workingTree.files.map((file) => [file.path, file.status]),
+        );
+        assert.equal(first.branchChanges?.insertions, 1);
+        assert.equal(second.branchChanges?.insertions, 4);
+      }),
+    );
+
     it.effect("reports changes to a file named HEAD", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

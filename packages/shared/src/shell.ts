@@ -876,6 +876,7 @@ const CONSOLE_FREE_GIT_READS = [
   "rev-parse --show-toplevel",
   "rev-parse --path-format=absolute --git-path index --git-common-dir --show-toplevel",
   "rev-parse --symbolic-full-name HEAD",
+  "rev-parse HEAD^{commit} --symbolic-full-name HEAD @{upstream}",
   "rev-parse --abbrev-ref --symbolic-full-name @{upstream}",
   "symbolic-ref --quiet HEAD",
   "symbolic-ref *",

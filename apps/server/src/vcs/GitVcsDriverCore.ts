@@ -1016,6 +1016,9 @@ export const windowsLongPathConfigEnv = (
   platform === "win32" ? gitConfigEnv(env, "core.longpaths", "true", platform) : {};
 
 const REMOTE_OR_HEAD_REF_PREFIX = /^refs\/(?:remotes|heads)\//;
+const HEADS_REF_PREFIX = /^refs\/heads\//;
+const REFS_PREFIX = /^refs\//;
+const TRAILING_NEWLINE = /\n$/;
 const REGEX_SPECIAL_CHARACTER = /[.*+?^${}()|[\]\\]/g;
 const SHORT_REF_PATTERN = /^refs\/remotes\//;
 const WHITESPACE_RUN = /\s+/;
@@ -1463,14 +1466,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const resolveCurrentUpstream = Effect.fn("resolveCurrentUpstream")(function* (
     cwd: string,
     knownUpstreamRef?: string,
+    configSnapshot?: GitConfigSnapshot,
   ) {
     const upstreamRef = knownUpstreamRef ?? (yield* readCurrentUpstreamRef(cwd));
     if (upstreamRef === null) {
       return null;
     }
 
-    const remoteNames = yield* runGitStdout("GitVcsDriver.listRemoteNames", cwd, ["remote"]).pipe(
-      Effect.map(parseRemoteNames),
+    const remoteNames = yield* listRemoteNames(cwd, configSnapshot).pipe(
       Effect.orElseSucceed((): ReadonlyArray<string> => []),
     );
     return (
@@ -1799,8 +1802,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const refreshStatusUpstreamIfStale = Effect.fn("refreshStatusUpstreamIfStale")(function* (
     cwd: string,
+    options?: {
+      readonly upstreamRef?: string;
+      readonly configSnapshot?: GitConfigSnapshot;
+    },
   ) {
-    const upstream = yield* resolveCurrentUpstream(cwd);
+    const upstream = yield* resolveCurrentUpstream(
+      cwd,
+      options?.upstreamRef,
+      options?.configSnapshot,
+    );
     if (!upstream) return;
     const gitCommonDir = yield* resolveGitCommonDir(cwd);
     yield* Cache.get(
@@ -2569,7 +2580,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const branchMerge = configValue(`branch.${refName}.merge`);
       if (branchRemote !== null && branchMerge !== null && branchRemote !== ".") {
         patterns.add(branchMerge);
-        patterns.add(`refs/remotes/${branchRemote}/${branchMerge.replace(/^refs\/heads\//, "")}`);
+        patterns.add(`refs/remotes/${branchRemote}/${branchMerge.replace(HEADS_REF_PREFIX, "")}`);
       }
       for (const key of [
         `branch.${refName}.houston-merge-base-ref`,
@@ -2710,14 +2721,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   });
 
-  const readStatusDetailsRemote = Effect.fn("readStatusDetailsRemote")(function* (
-    cwd: string,
-    configSnapshot?: GitConfigSnapshot,
-  ) {
-    const branchResult = yield* executeGitWithStableDiagnostics(
-      "GitVcsDriver.statusDetailsRemote.branch",
+  interface GitRemoteIdentity {
+    readonly headOid: string;
+    readonly branchRef: string;
+    readonly upstreamRef: string;
+  }
+  // One process reads HEAD's commit, its branch ref and its upstream ref. Any other shape
+  // (detached, unborn, no upstream) falls back to the separate reads.
+  const readRemoteIdentity = Effect.fn("GitVcsDriver.readRemoteIdentity")(function* (cwd: string) {
+    const result = yield* executeGitWithStableDiagnostics(
+      "GitVcsDriver.statusDetailsRemote.identity",
       cwd,
-      ["rev-parse", "--symbolic-full-name", "HEAD"],
+      ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD", "@{upstream}"],
       { allowNonZeroExit: true },
     ).pipe(
       Effect.catchTags({
@@ -2725,39 +2740,73 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
       }),
     );
-
-    if (branchResult === null) {
-      return NON_REPOSITORY_REMOTE_STATUS_DETAILS;
+    if (result === null) return { kind: "non-repository" } as const;
+    if (result.exitCode !== 0) return { kind: "fallback" } as const;
+    const lines = result.stdout.replace(TRAILING_NEWLINE, "").split("\n");
+    if (lines.length !== 3) return { kind: "fallback" } as const;
+    const [headOid, branchRef, upstreamRef] = lines as [string, string, string];
+    if (!HEADS_REF_PREFIX.test(branchRef) || !REFS_PREFIX.test(upstreamRef)) {
+      return { kind: "fallback" } as const;
     }
+    return { kind: "identity", identity: { headOid, branchRef, upstreamRef } } as const;
+  });
+
+  const readStatusDetailsRemote = Effect.fn("readStatusDetailsRemote")(function* (
+    cwd: string,
+    configSnapshot?: GitConfigSnapshot,
+    identity?: GitRemoteIdentity,
+  ) {
     let branch: string | null;
-    if (branchResult.exitCode !== 0) {
-      if (isNonRepositoryGitStderr(branchResult.stderr)) {
+    if (identity !== undefined) {
+      branch = branchNameFromHeadRef(identity.branchRef);
+    } else {
+      const branchResult = yield* executeGitWithStableDiagnostics(
+        "GitVcsDriver.statusDetailsRemote.branch",
+        cwd,
+        ["rev-parse", "--symbolic-full-name", "HEAD"],
+        { allowNonZeroExit: true },
+      ).pipe(
+        Effect.catchTags({
+          GitCommandError: (error) =>
+            isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
+        }),
+      );
+
+      if (branchResult === null) {
         return NON_REPOSITORY_REMOTE_STATUS_DETAILS;
       }
-      if (!isUnbornHeadStderr(branchResult.stderr)) {
-        return yield* new GitCommandError({
-          ...gitCommandContext({
-            operation: "GitVcsDriver.statusDetailsRemote.branch",
-            cwd,
-            args: ["rev-parse", "--symbolic-full-name", "HEAD"],
-          }),
-          detail: "Git branch lookup failed.",
-          exitCode: branchResult.exitCode,
-          stdoutLength: branchResult.stdout.length,
-          stderrLength: branchResult.stderr.length,
-        });
-      }
+      if (branchResult.exitCode !== 0) {
+        if (isNonRepositoryGitStderr(branchResult.stderr)) {
+          return NON_REPOSITORY_REMOTE_STATUS_DETAILS;
+        }
+        if (!isUnbornHeadStderr(branchResult.stderr)) {
+          return yield* new GitCommandError({
+            ...gitCommandContext({
+              operation: "GitVcsDriver.statusDetailsRemote.branch",
+              cwd,
+              args: ["rev-parse", "--symbolic-full-name", "HEAD"],
+            }),
+            detail: "Git branch lookup failed.",
+            exitCode: branchResult.exitCode,
+            stdoutLength: branchResult.stdout.length,
+            stderrLength: branchResult.stderr.length,
+          });
+        }
 
-      const branchValue = yield* runGitStdout(
-        "GitVcsDriver.statusDetailsRemote.unbornBranch",
-        cwd,
-        ["symbolic-ref", "--quiet", "HEAD"],
-      );
-      branch = branchNameFromHeadRef(branchValue);
-    } else {
-      branch = branchNameFromHeadRef(branchResult.stdout);
+        const branchValue = yield* runGitStdout(
+          "GitVcsDriver.statusDetailsRemote.unbornBranch",
+          cwd,
+          ["symbolic-ref", "--quiet", "HEAD"],
+        );
+        branch = branchNameFromHeadRef(branchValue);
+      } else {
+        branch = branchNameFromHeadRef(branchResult.stdout);
+      }
     }
-    const currentUpstreamRef = yield* readCurrentUpstreamRef(cwd);
+    const currentUpstreamRef =
+      identity !== undefined
+        ? identity.upstreamRef.replace(REMOTE_OR_HEAD_REF_PREFIX, "")
+        : yield* readCurrentUpstreamRef(cwd);
     let upstreamRef =
       currentUpstreamRef === null
         ? null
@@ -2790,7 +2839,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }).pipe(Effect.orElseSucceed(() => 0));
     }
 
-    const defaultBranch = yield* resolveDefaultBranchName(cwd, "origin");
+    const repositoryPathsKey = normalizeRepositoryPathsCacheKey(cwd);
+    const statusCacheKey = (yield* Cache.has(repositoryPathsCache, repositoryPathsKey))
+      ? ((yield* Cache.get(repositoryPathsCache, repositoryPathsKey))?.gitCommonDir ?? null)
+      : null;
+    // The default branch is cached per repository; a tick must not spawn symbolic-ref for it.
+    const defaultBranch =
+      statusCacheKey === null
+        ? yield* resolveDefaultBranchName(cwd, "origin")
+        : yield* Cache.get(defaultBranchCache, statusCacheKey).pipe(
+            Effect.orElseSucceed(() => null),
+          );
     const isDefaultBranch =
       branch !== null &&
       (branch === defaultBranch ||
@@ -2892,7 +2951,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return NON_REPOSITORY_STATUS_DETAILS;
     }
     // Older Git may echo the flag. Newlines in paths also require the separate lookups.
-    const pathFields = paths === null ? [] : paths.stdout.replace(/\n$/, "").split("\n");
+    const pathFields = paths === null ? [] : paths.stdout.replace(TRAILING_NEWLINE, "").split("\n");
     const batchedPaths =
       paths !== null &&
       paths.exitCode === 0 &&
@@ -3307,8 +3366,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const statusDetailsRemote: GitVcsDriver.GitVcsDriver["Service"]["statusDetailsRemote"] =
     Effect.fn("statusDetailsRemote")(function* (cwd, options) {
+      const configSnapshot = options?.configSnapshot ?? undefined;
+      // One identity read serves both the upstream refresh and the status read below.
+      const identityRead = yield* readRemoteIdentity(cwd);
+      if (identityRead.kind === "non-repository") return NON_REPOSITORY_REMOTE_STATUS_DETAILS;
+      const identity = identityRead.kind === "identity" ? identityRead.identity : undefined;
       if (options?.refreshUpstream !== false) {
-        yield* refreshStatusUpstreamIfStale(cwd).pipe(
+        yield* refreshStatusUpstreamIfStale(cwd, {
+          ...(identity !== undefined
+            ? { upstreamRef: identity.upstreamRef.replace(REMOTE_OR_HEAD_REF_PREFIX, "") }
+            : {}),
+          ...(configSnapshot !== undefined ? { configSnapshot } : {}),
+        }).pipe(
           Effect.catchTags({
             GitCommandError: (error) =>
               isMissingGitCwdError(error) ? Effect.void : Effect.fail(error),
@@ -3316,7 +3385,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           Effect.ignoreCause({ log: true }),
         );
       }
-      return yield* readStatusDetailsRemote(cwd, options?.configSnapshot ?? undefined);
+      return yield* readStatusDetailsRemote(cwd, configSnapshot, identity);
     });
 
   const status: GitVcsDriver.GitVcsDriver["Service"]["status"] = (input) =>

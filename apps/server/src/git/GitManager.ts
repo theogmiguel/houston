@@ -104,6 +104,12 @@ export interface GitRemoteStatusOptions extends GitVcsDriver.GitRemoteStatusOpti
   readonly refreshMissingPullRequest?: boolean;
 }
 
+// The wire result plus the checked-out branch the remote read saw, for the broadcaster's
+// branch-switch guard without a second symbolic-ref read. The wire shape does not carry it.
+export interface GitRemoteStatusResult extends VcsStatusRemoteResult {
+  readonly branch?: string | null;
+}
+
 export type GitBranchPullRequest = NonNullable<VcsStatusResult["pr"]> & {
   readonly repositoryKey: string | null;
   readonly updatedAt: string | null;
@@ -129,11 +135,12 @@ export class GitManager extends Context.Service<
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
     readonly localStatus: (
       input: VcsStatusInput,
+      options?: { readonly reuseConfigSnapshot?: boolean },
     ) => Effect.Effect<VcsStatusLocalResult, GitManagerServiceError>;
     readonly remoteStatus: (
       input: VcsStatusInput,
       options?: GitRemoteStatusOptions,
-    ) => Effect.Effect<VcsStatusRemoteResult | null, GitManagerServiceError>;
+    ) => Effect.Effect<GitRemoteStatusResult | null, GitManagerServiceError>;
     /** refresh queries the host; freshGitState rereads only git state and is required before persisting. */
     readonly branchPullRequest: (
       input: { readonly cwd: string; readonly branch: string },
@@ -1143,10 +1150,10 @@ export const make = Effect.gen(function* () {
     behindCount: 0,
     aheadOfDefaultCount: 0,
   };
-  const readLocalStatus = Effect.fn("readLocalStatus")(function* (cwd: string) {
+  const readLocalStatus = Effect.fn("readLocalStatus")(function* (cwd: string, freshConfig = true) {
     // A local read must see config written just before it (git push -u), so it never reuses an
     // older retained listing; it keeps its own for the driver reads of the same tick.
-    const configSnapshot = yield* configSnapshotForRefresh(cwd, true);
+    const configSnapshot = yield* configSnapshotForRefresh(cwd, freshConfig);
     const details = yield* gitCore
       .statusDetailsLocal(cwd, {
         includeDivergence: false,
@@ -1656,7 +1663,9 @@ export const make = Effect.gen(function* () {
       behindCount: details.behindCount,
       aheadOfDefaultCount: shippedByMergedPr ? 0 : details.aheadOfDefaultCount,
       pr,
-    } satisfies VcsStatusRemoteResult;
+      // Internal: the broadcaster tags the remote part with it; the wire shape has no branch.
+      branch: details.branch,
+    } satisfies GitRemoteStatusResult;
   });
   const remoteStatusResultCache = yield* Cache.makeWith((cwd: string) => readRemoteStatus(cwd), {
     capacity: STATUS_RESULT_CACHE_CAPACITY,
@@ -2621,8 +2630,12 @@ export const make = Effect.gen(function* () {
   });
 
   const localStatus: GitManager["Service"]["localStatus"] = Effect.fn("localStatus")(
-    function* (input) {
+    function* (input, options) {
       const cacheKey = yield* normalizeStatusCacheKey(input.cwd);
+      if (options?.reuseConfigSnapshot === true) {
+        // The second half of a broadcaster tick reuses the listing its remote read took.
+        return yield* readLocalStatus(cacheKey, false);
+      }
       return yield* Cache.get(localStatusResultCache, cacheKey);
     },
   );

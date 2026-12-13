@@ -690,6 +690,7 @@ describe("runsGitWithoutConsole", () => {
 
   it.each([
     [["rev-parse", "--git-path", "index"], true],
+    [["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD", "@{upstream}"], true],
     [
       [
         "rev-parse",

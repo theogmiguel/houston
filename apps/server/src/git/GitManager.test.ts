@@ -1343,6 +1343,59 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect("an idle poll tick starts at most twelve Git processes", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/idle-poll"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "idle.txt"), "one\n");
+      yield* runGit(repoDir, ["add", "idle.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Idle work"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/idle-poll"]);
+      const gitCommands: string[] = [];
+      const { manager } = yield* makeManager({ gitCommands });
+
+      // Warm the repository-path, default-branch, primary-remote and both base caches.
+      yield* manager.localStatus({ cwd: repoDir });
+      yield* manager.remoteStatus({ cwd: repoDir }, { refreshUpstream: true });
+      // The retained config listing lives 5 seconds; a 30-second poll never carries one over.
+      yield* TestClock.adjust("10 seconds");
+
+      let churn = 0;
+      const tick = () =>
+        Effect.gen(function* () {
+          yield* manager.invalidateRemoteStatus(repoDir);
+          yield* manager.remoteStatus({ cwd: repoDir }, { refreshUpstream: true });
+          // A fetch or another writer moves the stamp without changing the base's inputs.
+          // The background fetch does not spawn under this harness, so the stamp is churned
+          // directly; the local read must then revalidate instead of re-resolving.
+          churn += 1;
+          yield* runGit(repoDir, ["branch", `sibling-${churn}`, "main"]);
+          yield* manager.invalidateLocalStatus(repoDir);
+          return yield* manager.localStatus({ cwd: repoDir }, { reuseConfigSnapshot: true });
+        });
+      const revalidations = () =>
+        gitCommands.filter((args) => args.includes("--format=%(refname)%00%(objectname)")).length;
+      gitCommands.length = 0;
+      yield* tick();
+      console.info(`idle poll tick: ${gitCommands.length}: ${gitCommands.join("; ")}`);
+      expect(gitCommands.length).toBeLessThanOrEqual(12);
+      expect(gitCommands.filter((args) => args.includes("merge-base")).length).toBe(0);
+      expect(revalidations()).toBeGreaterThan(0);
+      expect(gitCommands.filter((args) => args === "config --list -z")).toHaveLength(1);
+
+      gitCommands.length = 0;
+      yield* tick();
+      yield* tick();
+      console.info(`idle poll minute: ${gitCommands.length}: ${gitCommands.join("; ")}`);
+      expect(gitCommands.length).toBeLessThanOrEqual(24);
+    }),
+  );
+
   it.effect("branch PR lookup uses a saved tracked branch without changing checkout", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("houston-git-manager-");
