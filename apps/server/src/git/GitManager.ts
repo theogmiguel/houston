@@ -1220,10 +1220,16 @@ export const make = Effect.gen(function* () {
     );
   const prLookupEpochByCwd = new Map<string, number>();
   const prLookupEpoch = (cwd: string) => prLookupEpochByCwd.get(cwd) ?? 0;
+  // A monotonic sequence of explicit refreshes, so a backoff entry can tell a checkout's bump
+  // that happened after it was recorded from one that happened before.
+  let prLookupBumpSeq = 0;
+  const prLookupBumpSeqByCwd = new Map<string, number>();
   const bumpPrLookupEpoch = (cwd: string) =>
     normalizeStatusCacheKey(cwd).pipe(
       Effect.map((cacheKey) => {
         prLookupEpochByCwd.set(cacheKey, prLookupEpoch(cacheKey) + 1);
+        prLookupBumpSeq += 1;
+        prLookupBumpSeqByCwd.set(cacheKey, prLookupBumpSeq);
       }),
     );
   // One config listing serves a status refresh's Git reads within the same tick; GitManager's
@@ -1413,6 +1419,59 @@ export const make = Effect.gen(function* () {
     prLookupFailureStreakByKey.set(key, streak);
     return prLookupFailureTtl(streak);
   };
+  // A provider failure is answered once per repository, not once per branch: later lookups of
+  // the same repository are served from this entry until its window passes, the checkout asks
+  // after a lookup-epoch bump, or a forced refresh asks again. The entry keeps the first
+  // failure so a served lookup fails exactly as the host's answer did, without a host request.
+  interface PrLookupBackoff {
+    streak: number;
+    readonly untilMs: number;
+    // The bump sequence when this entry was recorded; a checkout bumped afterwards asks.
+    readonly recordedBumpSeq: number;
+    // Per checkout, the last bump sequence its served answer covers. A checkout never seen
+    // during the window is served only while its last bump predates the entry.
+    readonly servedBumpSeqByCwd: Map<string, number>;
+    // Cache entries served from this failure, dropped when a lookup succeeds.
+    readonly servedCacheKeys: Set<string>;
+    readonly error: GitManagerServiceError;
+  }
+  const prLookupBackoffByRepository = new Map<string, PrLookupBackoff>();
+  // Cache keys a refresh lookup is forcing past the repository backoff this once.
+  const forcedPrLookupKeys = new Set<string>();
+  const recordPrLookupBackoff = Effect.fn("GitManager.recordPrLookupBackoff")(function* (
+    repositoryKey: string,
+    error: GitManagerServiceError,
+  ) {
+    const previous = prLookupBackoffByRepository.get(repositoryKey);
+    if (previous === undefined && prLookupBackoffByRepository.size >= PR_LOOKUP_CACHE_CAPACITY) {
+      const oldestKey = prLookupBackoffByRepository.keys().next().value;
+      if (oldestKey !== undefined) prLookupBackoffByRepository.delete(oldestKey);
+    }
+    const streak = (previous?.streak ?? 0) + 1;
+    const now = yield* Clock.currentTimeMillis;
+    prLookupBackoffByRepository.set(repositoryKey, {
+      streak,
+      untilMs: now + Duration.toMillis(prLookupFailureTtl(streak)),
+      recordedBumpSeq: prLookupBumpSeq,
+      servedBumpSeqByCwd: new Map(),
+      // Answers served from the earlier failure are still cached, so a later success drops them too.
+      servedCacheKeys: new Set(previous?.servedCacheKeys ?? []),
+      error,
+    });
+  });
+  // A success ends the repository's failure, including the answers already served from it:
+  // their cache entries would otherwise keep handing back the old failure until they expire.
+  const clearPrLookupBackoff = (repositoryKey: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const entry = prLookupBackoffByRepository.get(repositoryKey);
+      prLookupBackoffByRepository.delete(repositoryKey);
+      if (entry === undefined || entry.servedCacheKeys.size === 0) return Effect.void;
+      return Effect.forEach(
+        entry.servedCacheKeys,
+        (cacheKey) => Cache.invalidate(prLookupCache, cacheKey),
+        { discard: true },
+      );
+    });
   const pullRequestStateChanges = yield* PubSub.sliding<ThreadPullRequestKey>(64);
   const lookupStates = new Map<
     string,
@@ -1458,20 +1517,47 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const { headContext, lookup } = yield* resolveLookupHeadContext(cwd, details);
           if (!lookup) {
-            return { latest: null, headContext };
+            return { latest: null, headContext, backedOff: null };
           }
           if (
             details.localBranchExists &&
             (details.upstreamRef === null || headContext.remoteName === null) &&
             (yield* isUnpublishedBranch(cwd, headContext))
           ) {
-            return { latest: null, headContext };
+            return { latest: null, headContext, backedOff: null };
+          }
+          const repositoryKey = headContext.targetRemoteUrlKey ?? headContext.headRemoteUrlKey;
+          const epochCwd = yield* normalizeStatusCacheKey(cwd);
+          const forced = forcedPrLookupKeys.delete(key);
+          const backoff =
+            repositoryKey === null ? undefined : prLookupBackoffByRepository.get(repositoryKey);
+          if (!forced && backoff !== undefined && repositoryKey !== null) {
+            const now = yield* Clock.currentTimeMillis;
+            const lastBumpSeq = prLookupBumpSeqByCwd.get(epochCwd) ?? 0;
+            const servedBumpSeq =
+              backoff.servedBumpSeqByCwd.get(epochCwd) ?? backoff.recordedBumpSeq;
+            if (now < backoff.untilMs && lastBumpSeq <= servedBumpSeq) {
+              backoff.servedBumpSeqByCwd.set(epochCwd, lastBumpSeq);
+              backoff.servedCacheKeys.add(key);
+              return {
+                latest: null,
+                headContext,
+                backedOff: { error: backoff.error, remainingMs: backoff.untilMs - now },
+              };
+            }
           }
           const shared = yield* prLookupGitReads;
           if (isActivePrLookupGitReads(shared, cwd)) shared.queriedProvider = true;
-          const latest = yield* findLatestPrForHeadContext(cwd, headContext);
+          // Only an ordinary failure is recorded for the repository: a defect is not an answer
+          // from the host, so it propagates without becoming the served error.
+          const latest = yield* findLatestPrForHeadContext(cwd, headContext).pipe(
+            Effect.tapError((error) =>
+              repositoryKey === null ? Effect.void : recordPrLookupBackoff(repositoryKey, error),
+            ),
+          );
+          if (repositoryKey !== null) yield* clearPrLookupBackoff(repositoryKey);
           if (latest !== null) yield* noteLookupState(latest);
-          return { latest, headContext };
+          return { latest, headContext, backedOff: null };
         }),
       );
     },
@@ -1479,6 +1565,11 @@ export const make = Effect.gen(function* () {
       capacity: PR_LOOKUP_CACHE_CAPACITY,
       timeToLive: (exit, key) => {
         if (Exit.isSuccess(exit)) {
+          // A served repeat lives only to the end of its repository window and leaves the
+          // per-branch failure streak untouched.
+          if (exit.value.backedOff !== null) {
+            return Duration.millis(Math.max(0, exit.value.backedOff.remainingMs));
+          }
           prLookupFailureStreakByKey.delete(key);
           return exit.value.latest?.state === "open"
             ? PR_LOOKUP_CACHE_TTL
@@ -1563,45 +1654,73 @@ export const make = Effect.gen(function* () {
       const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
         Effect.orElseSucceed(() => Option.none()),
       );
-      if (Option.isSome(cached) && cached.value.latest === null) {
+      // A cached failure is invisible to getOption, so it is invalidated sight unseen too: a
+      // turn-end refresh reads the host at once instead of serving either cached answer.
+      if (Option.isNone(cached) || cached.value.latest === null) {
         yield* Cache.invalidate(prLookupCache, cacheKey);
       }
     }
-    return yield* getPrLookup(cacheKey).pipe(
-      Effect.map(({ latest, headContext }) => {
-        if (!latest) return { pr: null, headSha: null, headContext };
-        // Merged/closed matches are usually reverse-merge history, not the thread's PR context.
-        if (details.isDefaultBranch && latest.state !== "open") {
-          return { pr: null, headSha: null, headContext };
-        }
-        return { pr: toStatusPr(latest), headSha: latest.headSha ?? null, headContext };
-      }),
-      Effect.tap(({ pr, headSha, headContext }) =>
-        Effect.sync(() =>
-          rememberLastKnownPr(branchKey, {
-            pr,
-            headSha,
-            upstreamRef: details.upstreamRef,
-            headBranch: headContext.headBranch,
-            remoteName: headContext.remoteName,
-            headRemoteUrlKey: headContext.headRemoteUrlKey,
+    const lastKnownFallback = Effect.suspend(() =>
+      lastKnownPrByBranchKey.get(branchKey)?.pr
+        ? resolveLookupHeadContext(cwd, details).pipe(
+            Effect.map(({ headContext }) =>
+              resolveLastKnownPr(branchKey, {
+                upstreamRef: details.upstreamRef,
+                headBranch: headContext.headBranch,
+                remoteName: headContext.remoteName,
+                headRemoteUrlKey: headContext.headRemoteUrlKey,
+              }),
+            ),
+          )
+        : Effect.succeed(null),
+    );
+    const lookup = Effect.suspend(() => {
+      if (refreshMissingPullRequest) forcedPrLookupKeys.add(cacheKey);
+      return getPrLookup(cacheKey).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (refreshMissingPullRequest) forcedPrLookupKeys.delete(cacheKey);
           }),
         ),
-      ),
-      Effect.map(({ pr, headSha }) => ({ pr, headSha })),
-      Effect.catch((error) => {
-        const fallback = lastKnownPrByBranchKey.get(branchKey)?.pr
-          ? resolveLookupHeadContext(cwd, details).pipe(
-              Effect.map(({ headContext }) =>
-                resolveLastKnownPr(branchKey, {
-                  upstreamRef: details.upstreamRef,
-                  headBranch: headContext.headBranch,
-                  remoteName: headContext.remoteName,
-                  headRemoteUrlKey: headContext.headRemoteUrlKey,
-                }),
-              ),
+      );
+    });
+    return yield* lookup.pipe(
+      Effect.flatMap(({ latest, headContext, backedOff }) =>
+        // A repeat served from the repository backoff takes the failure fallback without a
+        // host request and without another warning.
+        backedOff !== null
+          ? lastKnownFallback.pipe(
+              Effect.map((lastKnown) => ({
+                pr: lastKnown?.pr ?? null,
+                headSha: lastKnown?.headSha ?? null,
+              })),
             )
-          : Effect.succeed(null);
+          : Effect.succeed({ latest, headContext }).pipe(
+              Effect.map(({ latest, headContext }) => {
+                if (!latest) return { pr: null, headSha: null, headContext };
+                // Merged/closed matches are usually reverse-merge history, not the thread's PR context.
+                if (details.isDefaultBranch && latest.state !== "open") {
+                  return { pr: null, headSha: null, headContext };
+                }
+                return { pr: toStatusPr(latest), headSha: latest.headSha ?? null, headContext };
+              }),
+              Effect.tap(({ pr, headSha, headContext }) =>
+                Effect.sync(() =>
+                  rememberLastKnownPr(branchKey, {
+                    pr,
+                    headSha,
+                    upstreamRef: details.upstreamRef,
+                    headBranch: headContext.headBranch,
+                    remoteName: headContext.remoteName,
+                    headRemoteUrlKey: headContext.headRemoteUrlKey,
+                  }),
+                ),
+              ),
+              Effect.map(({ pr, headSha }) => ({ pr, headSha })),
+            ),
+      ),
+      Effect.catch((error) => {
+        const fallback = lastKnownFallback;
         return (
           pausedLookupWarning(error) ? Effect.logWarning("PR lookup failed.") : Effect.void
         ).pipe(
@@ -2932,13 +3051,22 @@ export const make = Effect.gen(function* () {
       localBranchExists,
       ...(localBranchExists ? {} : { remoteName }),
     });
-    if (options.refresh) {
-      const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
-        Effect.orElseSucceed(() => Option.none()),
+    // A refresh lookup drops whatever the cache holds, failure included, and forces its
+    // reload past the repository backoff.
+    const getCachedLookup = Effect.suspend(() => {
+      if (options.refresh) forcedPrLookupKeys.add(cacheKey);
+      return getPrLookup(cacheKey).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (options.refresh) forcedPrLookupKeys.delete(cacheKey);
+          }),
+        ),
       );
-      if (Option.isSome(cached)) yield* Cache.invalidate(prLookupCache, cacheKey);
+    });
+    if (options.refresh) {
+      yield* Cache.invalidate(prLookupCache, cacheKey);
     }
-    let cached = yield* getPrLookup(cacheKey);
+    let cached = yield* getCachedLookup;
     // Lookup may use a fork instead of the saved upstream; verify the remote actually queried.
     const identityRemoteName = (headContext: BranchHeadContext) =>
       headContext.remoteName ?? remoteName ?? undefined;
@@ -2965,7 +3093,7 @@ export const make = Effect.gen(function* () {
     }
     if (!hasSameIdentity(cached.headContext, currentIdentity)) {
       yield* Cache.invalidate(prLookupCache, cacheKey);
-      cached = yield* withPrLookupGitReads(getPrLookup(cacheKey), cacheCwd);
+      cached = yield* withPrLookupGitReads(getCachedLookup, cacheCwd);
       // The identity check after the provider re-reads git instead of the lookup memo.
       const refreshedIdentity = yield* Effect.provideService(
         resolvePrLookupRepositoryIdentity(
@@ -2988,6 +3116,9 @@ export const make = Effect.gen(function* () {
         });
       }
     }
+    // Served from the repository backoff: fail with the host's recorded answer, as a lookup
+    // that asked and failed would, but without asking again.
+    if (cached.backedOff !== null) return yield* cached.backedOff.error;
     const { latest } = cached;
     if (latest === null) return null;
     if (
