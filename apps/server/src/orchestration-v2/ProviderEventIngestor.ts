@@ -27,7 +27,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
-import { AgentScope, agentMemoryKillMessage } from "@houston-app/shared/AgentScope";
+import {
+  AgentScope,
+  agentMemoryKillMessage,
+  agentMemoryPressureStopMessage,
+} from "@houston-app/shared/AgentScope";
 import { isTemporaryWorktreeBranch } from "@houston-app/shared/git";
 import { modelSelectionsEqual } from "@houston-app/shared/model";
 import { exhaustedWindowForScope } from "@houston-app/shared/usageLimits";
@@ -754,15 +758,27 @@ export const layer: Layer.Layer<
                 return dismissed;
               }
               const occurredAt = yield* DateTime.now;
-              const memoryKill = yield* agentScope.oomKilled(input.threadId);
+              // A pressure stop explains the failure better than any OOM reading of the same
+              // unit, so it is read first and the OOM classifier is not consulted.
+              const pressureStop = yield* agentScope.pressureStop(input.threadId);
+              const memoryKill =
+                pressureStop === undefined
+                  ? yield* agentScope.oomKilled(input.threadId)
+                  : undefined;
               const reportedFailure =
-                memoryKill === undefined
-                  ? input.event.failure
-                  : {
+                pressureStop !== undefined
+                  ? {
                       ...input.event.failure,
-                      message: agentMemoryKillMessage(memoryKill),
-                      code: "oom_kill",
-                    };
+                      message: agentMemoryPressureStopMessage(pressureStop),
+                      code: "memory_pressure_stop",
+                    }
+                  : memoryKill === undefined
+                    ? input.event.failure
+                    : {
+                        ...input.event.failure,
+                        message: agentMemoryKillMessage(memoryKill),
+                        code: "oom_kill",
+                      };
               const terminalFailure =
                 goLimitResetAt === null
                   ? reportedFailure

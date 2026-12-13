@@ -41,7 +41,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import { toolOutputImages } from "@houston-app/shared/toolOutput";
-import { AgentScope } from "@houston-app/shared/AgentScope";
+import { AgentScope, type AgentMemoryKill } from "@houston-app/shared/AgentScope";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -2150,6 +2150,133 @@ layer("ProviderEventIngestorV2", (it) => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "reports a pressure stop with its measure and threshold ahead of any OOM classification",
+    () => {
+      const recorded = Ref.makeUnsafe(true);
+      return Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadEvent = yield* threadCreatedEvent(now);
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId: threadEvent.threadId,
+        });
+
+        yield* eventSink.write({ events: [threadEvent] });
+        yield* ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId: threadEvent.threadId,
+          event: {
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId: idAllocator.derive.providerThread({
+              driver: CODEX_DRIVER,
+              nativeThreadId: "native-thread-pressure",
+            }),
+            providerTurnId: idAllocator.derive.providerTurn({
+              driver: CODEX_DRIVER,
+              nativeTurnId: "native-turn-pressure",
+            }),
+            runOrdinal: 1,
+            failureItemOrdinal: 1,
+            status: "failed",
+            failure: makeProviderFailure({
+              message: "Provider exited.",
+              code: "provider_error",
+              class: "provider_error",
+            }),
+            threadDisposition: "reusable",
+          },
+        });
+
+        const projection = yield* projectionStore.getThreadProjection(threadEvent.threadId);
+        const errorItem = projection.visibleTurnItems.find(
+          (candidate) => candidate.item.type === "error",
+        )?.item;
+        assert.equal(errorItem?.type, "error");
+        if (errorItem?.type !== "error") return;
+        assert.equal(
+          errorItem.failure.message,
+          "Stopped for machine memory pressure: memory pressure was 42% for 60 s (threshold 10%).",
+        );
+        assert.equal(errorItem.failure.code, "memory_pressure_stop");
+        // The record was read once: an unrelated later failure keeps the provider's text.
+        assert.isFalse(yield* Ref.get(recorded));
+        yield* ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId: threadEvent.threadId,
+          event: {
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId: idAllocator.derive.providerThread({
+              driver: CODEX_DRIVER,
+              nativeThreadId: "native-thread-pressure",
+            }),
+            providerTurnId: idAllocator.derive.providerTurn({
+              driver: CODEX_DRIVER,
+              nativeTurnId: "native-turn-pressure-2",
+            }),
+            runOrdinal: 2,
+            failureItemOrdinal: 2,
+            status: "failed",
+            failure: makeProviderFailure({
+              message: "Provider exited.",
+              code: "provider_error",
+              class: "provider_error",
+            }),
+            threadDisposition: "reusable",
+          },
+        });
+        const after = yield* projectionStore.getThreadProjection(threadEvent.threadId);
+        const lastError = after.visibleTurnItems
+          .map((candidate) => candidate.item)
+          .filter((item) => item.type === "error")
+          .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+        assert.equal(lastError?.type, "error");
+        if (lastError?.type !== "error") return;
+        assert.equal(lastError.failure.message, "Provider exited.");
+        assert.equal(lastError.failure.code, "provider_error");
+      }).pipe(
+        Effect.provide(
+          makeLayerTest(
+            layerTestEventSink,
+            layerEmptyInstances,
+            Layer.succeed(AgentScope, {
+              ...AgentScope.defaultValue(),
+              // The record is read once: the next failure carries the provider's own text.
+              pressureStop: () =>
+                Ref.getAndSet(recorded, false).pipe(
+                  Effect.map((wasRecorded) =>
+                    wasRecorded
+                      ? {
+                          unit: "houston-codex-1.scope",
+                          measurePercent: 42,
+                          thresholdPercent: 10,
+                        }
+                      : undefined,
+                  ),
+                ),
+              oomKilled: () =>
+                Ref.get(recorded).pipe(
+                  Effect.flatMap((wasRecorded) =>
+                    wasRecorded
+                      ? Effect.die("the OOM classifier is not consulted after a pressure stop")
+                      : Effect.map(Effect.void, (): AgentMemoryKill | undefined => undefined),
+                  ),
+                ),
+            }),
+          ),
+        ),
+      );
+    },
   );
 
   it.effect("stores tool image bytes only where a tool-output-image asset serves them", () =>
