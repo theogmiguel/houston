@@ -6618,7 +6618,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  // A stalled 429 is only a usage limit when the latest allowance or the text says so.
+  // A stalled 429 is only a usage limit when the allowance or the text read when the retry
+  // budget stops the turn says so; the running row stays the provider's own retry.
   describe("CodexAdapterV2 stalled 429 retries", () => {
     const exhaustedAllowance = {
       limitId: "codex",
@@ -6635,46 +6636,50 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         { minutes: 1 },
       ),
     );
+    const details = "exceeded retry limit, last status: 429 Too Many Requests";
 
     it.effect.each([
-      { name: "account-unavailable", snapshot: null, expectedClass: "provider_error" },
+      {
+        name: "account-unavailable",
+        read: "error",
+        expectedClass: "provider_error",
+      },
+      {
+        // The allowance arrives after the last retry notice: only a read at the stall's end sees it.
+        name: "snapshot-after-the-last-notice",
+        read: "error",
+        notified: exhaustedAllowance,
+        expectedClass: "usage_limit",
+        resetAt: allowanceResetAt,
+      },
+      {
+        name: "exhausted-account-read",
+        read: exhaustedAllowance,
+        expectedClass: "usage_limit",
+        resetAt: allowanceResetAt,
+      },
       {
         name: "expired-snapshot",
-        snapshot: {
+        read: {
           ...exhaustedAllowance,
           primary: { ...exhaustedAllowance.primary, resetsAt: 300 },
         },
         expectedClass: "provider_error",
       },
       {
-        name: "exhausted-account",
-        snapshot: exhaustedAllowance,
-        expectedClass: "usage_limit",
-        resetAt: allowanceResetAt,
-      },
-      {
         name: "quota-message",
+        read: "error",
         details: quotaMessage,
         expectedClass: "usage_limit",
         resetAt: quotaResetAt,
       },
-      {
-        name: "retry-exhaustion",
-        code: "responseTooManyFailedAttempts",
-        expectedClass: "usage_limit",
-      },
-    ] as const)("classifies a stalled 429 retry ($name)", (testCase) =>
+    ] as const)("classifies a stalled 429 when the retry budget stops it ($name)", (testCase) =>
       Effect.scoped(
         Effect.gen(function* () {
           yield* TestClock.setTime(1782622445000);
           const scenario = `codex-stalled-429-${testCase.name}`;
           const nativeThreadId = `native-${scenario}-thread`;
           const nativeTurnId = `native-${scenario}-turn`;
-          const code = "code" in testCase ? testCase.code : "responseStreamDisconnected";
-          const details =
-            "details" in testCase
-              ? testCase.details
-              : "exceeded retry limit, last status: 429 Too Many Requests";
           const retryNotice = (attempt: number) => ({
             type: "emit_inbound" as const,
             label: `error/retry-${attempt}`,
@@ -6686,8 +6691,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 willRetry: true,
                 error: {
                   message: `Reconnecting... ${attempt}/5`,
-                  additionalDetails: details,
-                  codexErrorInfo: { [code]: { httpStatusCode: 429 } },
+                  additionalDetails: "details" in testCase ? testCase.details : details,
+                  codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
                 },
               },
             },
@@ -6697,19 +6702,42 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             entries: [
               ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
               retryNotice(1),
-              ...("snapshot" in testCase && testCase.snapshot !== null
+              retryNotice(2),
+              ...("notified" in testCase
                 ? [
                     {
                       type: "emit_inbound" as const,
                       label: "account/rateLimits/updated",
                       frame: {
                         method: "account/rateLimits/updated",
-                        params: { rateLimits: testCase.snapshot },
+                        params: { rateLimits: testCase.notified },
                       },
                     },
                   ]
                 : []),
-              retryNotice(2),
+              {
+                type: "expect_outbound",
+                label: "account/rateLimits/read",
+                frame: { id: 4, method: "account/rateLimits/read", params: null },
+              },
+              {
+                type: "emit_inbound",
+                label: "account/rateLimits/read",
+                frame:
+                  testCase.read === "error"
+                    ? { id: 4, error: { code: -32600, message: "Not signed in." } }
+                    : { id: 4, result: { rateLimits: testCase.read } },
+              },
+              {
+                type: "expect_outbound",
+                label: "turn/interrupt",
+                frame: {
+                  id: 5,
+                  method: "turn/interrupt",
+                  params: { threadId: nativeThreadId, turnId: nativeTurnId },
+                },
+              },
+              { type: "emit_inbound", label: "turn/interrupt", frame: { id: 5, result: {} } },
               {
                 type: "emit_inbound",
                 label: "turn/completed",
@@ -6717,7 +6745,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   method: "turn/completed",
                   params: {
                     threadId: nativeThreadId,
-                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "failed" }),
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
                   },
                 },
               },
@@ -6733,25 +6761,142 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               text: "Continue.",
             }),
           );
+          const runningRetryRows = () =>
+            harness.events.flatMap((event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "error" &&
+              event.turnItem.status === "running"
+                ? [event.turnItem]
+                : [],
+            );
+          yield* harness.until(() => runningRetryRows().length >= 2);
+          // No reset or timeout text on a live row: the budget counts its full 10 minutes.
+          for (const row of runningRetryRows()) {
+            assert.equal(row.failure.class, "transport_error");
+            assert.equal(row.failure.retryable, true);
+            assert.isNull(row.failure.resetAt ?? null);
+            assert.notInclude(row.failure.message, "retry timed out");
+          }
+          const providerTurnId = runningRetryRows().at(-1)?.providerTurnId;
+          assert.isNotNull(providerTurnId);
+          if (providerTurnId === null || providerTurnId === undefined) return;
+          yield* harness.runtime.interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId,
+            retryBudget: true,
+          });
           yield* harness.awaitTerminal(1);
           const terminal = harness.terminalEvents()[0];
           assert.equal(terminal?.status, "failed");
           if (terminal?.status !== "failed") return;
           assert.equal(terminal.failure.class, testCase.expectedClass);
-          assert.equal(terminal.failure.code, code);
-          if (testCase.expectedClass === "provider_error") {
-            assert.equal(terminal.failure.retryable, false);
-          }
+          assert.equal(terminal.failure.code, "responseStreamDisconnected");
+          assert.equal(terminal.failure.retryable, false);
           assert.equal(
             terminal.failure.resetAt ?? null,
             "resetAt" in testCase ? testCase.resetAt : null,
           );
+          const terminalDetails = "details" in testCase ? testCase.details : details;
           assert.equal(
             terminal.failure.message,
             testCase.expectedClass === "usage_limit"
-              ? details
-              : `The provider rate-limited the request and the retry timed out.\n${details}`,
+              ? terminalDetails
+              : `The provider rate-limited the request and the retry timed out.\n${terminalDetails}`,
           );
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Only the retry budget classifies: a user's Stop still ends the turn as interrupted.
+    it.effect("leaves a user Stop of a stalled 429 interrupted", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(1782622445000);
+          const scenario = "codex-stalled-429-user-stop";
+          const nativeThreadId = `native-${scenario}-thread`;
+          const nativeTurnId = `native-${scenario}-turn`;
+          const transcript = makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
+              {
+                type: "emit_inbound",
+                label: "error/retry-1",
+                frame: {
+                  method: "error",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    willRetry: true,
+                    error: {
+                      message: "Reconnecting... 1/5",
+                      additionalDetails: details,
+                      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+                    },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                label: "turn/interrupt",
+                frame: {
+                  id: 4,
+                  method: "turn/interrupt",
+                  params: { threadId: nativeThreadId, turnId: nativeTurnId },
+                },
+              },
+              { type: "emit_inbound", label: "turn/interrupt", frame: { id: 4, result: {} } },
+              {
+                type: "emit_inbound",
+                label: "turn/completed",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                  },
+                },
+              },
+            ],
+          });
+          const harness = yield* makeCodexReplayHarness(transcript);
+          yield* harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(`attempt-${scenario}`),
+              text: "Continue.",
+            }),
+          );
+          const runningRow = () =>
+            harness.events.findLast(
+              (event) =>
+                event.type === "turn_item.updated" &&
+                event.turnItem.type === "error" &&
+                event.turnItem.status === "running",
+            );
+          yield* harness.until(() => runningRow() !== undefined);
+          const retryRow = runningRow();
+          if (retryRow?.type !== "turn_item.updated" || retryRow.turnItem.type !== "error") return;
+          assert.equal(retryRow.turnItem.failure.class, "transport_error");
+          const providerTurnId = retryRow.turnItem.providerTurnId;
+          if (providerTurnId === null) return;
+          yield* harness.runtime.interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId,
+          });
+          yield* harness.awaitTerminal(1);
+          assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
         }).pipe(
           Effect.provide(
             Layer.mergeAll(

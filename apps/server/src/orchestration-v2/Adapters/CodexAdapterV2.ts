@@ -1268,6 +1268,8 @@ function failureResetAt(
 
 interface ActiveCodexTurnContext {
   hookStopReason?: string;
+  /** The retry budget stopped this turn; its final failure is the adapter's classification. */
+  budgetStopped?: boolean;
   capacityRetryAttempt?: number;
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
@@ -1306,6 +1308,8 @@ interface ActiveCodexProviderRetry {
   readonly nativeCode: string | null;
   readonly retry: OrchestrationV2ProviderRetry;
   readonly failure: OrchestrationV2ProviderFailure;
+  /** A stream disconnect whose HTTP status is 429: inconclusive until the budget ends it. */
+  readonly generic429?: boolean;
   readonly startedAt: DateTime.Utc;
   readonly itemOrdinal: number;
 }
@@ -2357,6 +2361,60 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             driver: CODEX_PROVIDER,
             turnItem: codexRetryTurnItem(context, providerRetry, "completed", updatedAt),
           }).pipe(Effect.withSpan("CodexAdapterV2.completeProviderRetry"));
+        });
+
+        /**
+         * The retry budget is the only place a stalled 429 is decided, so the allowance is
+         * read here, after the silence, not when each retry notice arrives. The running row
+         * keeps the provider's own retry; only the final failure is classified.
+         */
+        const classifyBudgetStop = Effect.fn("CodexAdapterV2.classifyBudgetStop")(function* (
+          context: ActiveCodexTurnContext,
+        ) {
+          const retry = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
+          if (retry === undefined || retry.generic429 !== true) return;
+          // Bounded well inside the retry budget's 15 s interrupt timeout. A failed read
+          // falls back to the allowance Houston already holds from notifications.
+          const read = yield* client.request("account/rateLimits/read", null).pipe(
+            Effect.timeoutOption("3 seconds"),
+            Effect.catch((cause) =>
+              Effect.logDebug("orchestration-v2.codex-allowance-read-failed", { cause }).pipe(
+                Effect.as(Option.none()),
+              ),
+            ),
+          );
+          if (Option.isSome(read)) {
+            yield* Ref.update(rateLimitSnapshot, (previous) =>
+              mergeCodexRateLimits(previous, read.value.rateLimits),
+            );
+          }
+          // The turn can settle while the read is in flight; its own terminal then stands.
+          if ((yield* Ref.get(activeTurns)).get(context.nativeTurnId) !== context) return;
+          const now = yield* DateTime.now;
+          const allowance = activeCodexUsageLimit(yield* Ref.get(rateLimitSnapshot), now);
+          const quotaMessage = CODEX_QUOTA_MESSAGE_PATTERN.test(retry.failure.message);
+          const failure: OrchestrationV2ProviderFailure =
+            allowance !== undefined || quotaMessage
+              ? {
+                  ...retry.failure,
+                  class: "usage_limit",
+                  retryable: false,
+                  resetAt:
+                    allowance?.resetAt ??
+                    codexMessageResetAt(retry.failure.message, now, DateTime.zoneMakeLocal()),
+                }
+              : {
+                  ...retry.failure,
+                  class: "provider_error",
+                  retryable: false,
+                  message: `The provider rate-limited the request and the retry timed out.\n${retry.failure.message}`,
+                };
+          yield* Ref.update(providerRetries, (current) => {
+            const open = current.get(context.providerTurnId);
+            if (open === undefined) return current;
+            return new Map(current).set(context.providerTurnId, { ...open, failure });
+          });
+          context.budgetStopped = true;
         });
 
         const registerRootTurn = Effect.fn("CodexAdapterV2.registerRootTurn")(function* (input: {
@@ -5215,31 +5273,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               payload.error,
             );
             // A generic 429 (a stream disconnect) does not establish an exhausted
-            // allowance by itself: the latest allowance or the text must say so.
+            // allowance by itself: the running row stays the provider's retry and the
+            // budget's stop classifies it from a fresh allowance read.
             const generic429 =
               rawFailure.class === "transport_error" &&
               rawFailure.code === code &&
               codexErrorHttpStatus(payload.error.codexErrorInfo) === 429;
-            const quotaMessage = generic429 && CODEX_QUOTA_MESSAGE_PATTERN.test(rawFailure.message);
-            const allowance = generic429
-              ? activeCodexUsageLimit(yield* Ref.get(rateLimitSnapshot), updatedAt)
-              : undefined;
-            const failure = !generic429
-              ? rawFailure
-              : quotaMessage || allowance !== undefined
-                ? {
-                    ...rawFailure,
-                    class: "usage_limit" as const,
-                    resetAt:
-                      allowance?.resetAt ??
-                      codexMessageResetAt(rawFailure.message, updatedAt, DateTime.zoneMakeLocal()),
-                  }
-                : {
-                    ...rawFailure,
-                    class: "provider_error" as const,
-                    retryable: false,
-                    message: `The provider rate-limited the request and the retry timed out.\n${rawFailure.message}`,
-                  };
             const itemOrdinal =
               previous?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
@@ -5248,7 +5287,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeMessage: payload.error.message,
               nativeCode: code,
               retry,
-              failure,
+              failure: rawFailure,
+              generic429,
               startedAt: previous?.startedAt ?? updatedAt,
               itemOrdinal,
             };
@@ -7106,10 +7146,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               (yield* Ref.get(interruptingNativeTurns)).has(payload.turn.id)
                 ? "interrupted"
                 : nativeStatus;
+            // The budget's stop ends the turn as the adapter classified it, not as interrupted.
+            const finalStatus =
+              context.budgetStopped === true && status === "interrupted" ? "failed" : status;
             const terminal = {
               context,
               nativeTurnId: payload.turn.id,
-              status,
+              status: finalStatus,
               completedAt: codexTimestamp(payload.turn.completedAt),
               ...(payload.turn.error?.message === undefined
                 ? {}
@@ -8031,6 +8074,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       (candidate) => candidate.providerThread.id === turnInput.providerThread.id,
                     )
                   : undefined);
+              // The retry budget is the only caller that classifies a stalled 429.
+              if (requestedInput.retryBudget === true && activeTurn !== undefined) {
+                yield* classifyBudgetStop(activeTurn);
+              }
               const lineageRoots = Array.from(
                 new Set([
                   ...(activeTurn === undefined ? [] : [activeTurn]),
@@ -8188,7 +8235,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     yield* finalizeCodexTurn({
                       context,
                       nativeTurnId: context.nativeTurnId,
-                      status: "interrupted",
+                      status: context.budgetStopped === true ? "failed" : "interrupted",
                       completedAt,
                     });
                   }
@@ -8251,7 +8298,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     yield* finalizeCodexTurn({
                       context,
                       nativeTurnId: context.nativeTurnId,
-                      status: "interrupted",
+                      status: context.budgetStopped === true ? "failed" : "interrupted",
                       completedAt: yield* DateTime.now,
                     });
                     continue;
