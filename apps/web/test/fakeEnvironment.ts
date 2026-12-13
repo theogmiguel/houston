@@ -81,6 +81,8 @@ export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
 const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
+/** A neutral Codex model selection for captures that must name no model. */
+export const CODEX_MODEL = { instanceId: CODEX, model: "default" };
 /** The second provider a capture needs: a Claude thread the server can really report. */
 export const CLAUDE = ProviderInstanceId.make("claudeAgent");
 export const CLAUDE_MODEL = { instanceId: CLAUDE, model: "default" };

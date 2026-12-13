@@ -25,6 +25,7 @@ import { getRouter } from "~/router";
 import {
   CLAUDE,
   CLAUDE_MODEL,
+  CODEX_MODEL,
   ENVIRONMENT_ID,
   advertiseCapabilities,
   installFakeEnvironment,
@@ -91,18 +92,26 @@ function questionThread(name: string, overrides: QuestionOverrides = {}): FakeTh
   const base = threadWithPendingQuestion(name);
   const request = base.runtimeRequests![0]!;
   const claude = overrides.provider === "claude";
+  const codex = overrides.provider === "codex";
   return {
     ...base,
     ...(overrides.delegated === true ? { subagentOf: ThreadId.make(NAMES[0]) } : {}),
     ...(overrides.creationSource === undefined ? {} : { creationSource: overrides.creationSource }),
     ...(claude ? { providerInstanceId: CLAUDE, modelSelection: CLAUDE_MODEL } : {}),
+    ...(codex ? { providerInstanceId: CODEX_MODEL.instanceId, modelSelection: CODEX_MODEL } : {}),
     runs: claude
       ? base.runs.map((run) => ({
           ...run,
           providerInstanceId: CLAUDE,
           modelSelection: CLAUDE_MODEL,
         }))
-      : base.runs,
+      : codex
+        ? base.runs.map((run) => ({
+            ...run,
+            providerInstanceId: CODEX_MODEL.instanceId,
+            modelSelection: CODEX_MODEL,
+          }))
+        : base.runs,
     runtimeRequests: [{ ...request, ...overrides.request }],
     items: [
       ...base.items.map((item) =>
@@ -182,7 +191,7 @@ const THREADS: ReadonlyArray<FakeThread> = [
     });
   })(),
   // Codex asks in message mode only; its live question cannot end without an answer.
-  questionThread(NAMES[4]),
+  questionThread(NAMES[4], { provider: "codex" }),
   // A Houston delegate_task child, not a provider-native subagent: it keeps its composer.
   questionThread(NAMES[5], {
     delegated: true,
@@ -205,7 +214,12 @@ const THREADS: ReadonlyArray<FakeThread> = [
   })(),
 ];
 
-installFakeEnvironment(THREADS, { claudeProvider: true });
+installFakeEnvironment(THREADS, {
+  claudeProvider: true,
+  providerModels: [
+    { slug: CODEX_MODEL.model, name: "Default", isCustom: false, capabilities: null },
+  ],
+});
 loadEmptyLayout();
 await page.viewport(1400, 900);
 __setClientSettingsForTests({
@@ -220,7 +234,7 @@ const captureLabel = (import.meta.env.VITE_E11_CAPTURE_LABEL as string | undefin
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 1_000));
 
 /** Proves the thread behind the capture really is the provider it shows. */
-const expectProvider = async (line: "Claude · Default" | "Codex · GPT-5.4") => {
+const expectProvider = async (line: "Claude · Default" | "Codex · Default") => {
   await expect.element(page.getByText(line).first(), { timeout: 10_000 }).toBeVisible();
 };
 
@@ -307,7 +321,7 @@ it("05 a live Codex question has no Park", async () => {
   using _capability = advertiseCapabilities({ questionParking: true });
   await using _app = await mountApp(ThreadId.make(NAMES[4]));
   await settle();
-  await expectProvider("Codex · GPT-5.4");
+  await expectProvider("Codex · Default");
   await expectPark(false);
   await shot("05-codex");
 });
