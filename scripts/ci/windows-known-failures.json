@@ -107,7 +107,6 @@
   ],
   "flaky": [
     "src/houston/mergeQueue/Verifier.test.ts > a command past its limit times out and its children are gone > a command past its limit times out and its children are gone",
-    "src/orchestration-v2/testkit/KiroReplayFixtures.integration.test.ts > Kiro replay fixtures > runs kiro_fork_from_turn/kiro through OrchestratorV2 using deterministic replay",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > worktree operations > creates parallel worktrees in one repository without racing on its config"
   ]
 }
