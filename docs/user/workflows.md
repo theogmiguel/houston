@@ -117,7 +117,11 @@ export default workflow(
 );
 ```
 
-`Houston`, `Effect`, `Schema`, `Option`, `Duration` and `Schedule` are globals, read-only.
+`Houston`, `Effect`, `Schema`, `Option`, `Duration` and `Schedule` are globals, read-only. A
+workflow file imports no package, whether installed on this machine or not: the globals are the
+whole API, and the only imports are relative helper files in the folder and Node built-ins (see
+[Approve a workflow file](#approve-a-workflow-file)). A file that imports a package is refused at
+approval, naming the import.
 File names use letters, digits, `-`, `_` and `.`. Dot-files and subfolders are ignored; put shared
 helpers in a subfolder. Keep an older `version` defined while it has unfinished runs, and bump
 `version` to deploy new steps next to them.
