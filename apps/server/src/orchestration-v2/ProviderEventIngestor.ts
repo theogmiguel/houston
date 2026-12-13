@@ -19,15 +19,18 @@ import {
 } from "@houston-app/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope, agentMemoryKillMessage } from "@houston-app/shared/AgentScope";
 import { isTemporaryWorktreeBranch } from "@houston-app/shared/git";
 import { modelSelectionsEqual } from "@houston-app/shared/model";
+import { exhaustedWindowForScope } from "@houston-app/shared/usageLimits";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as EventSink from "./EventSink.ts";
@@ -39,7 +42,7 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 import {
-  CLAUDE_MODEL_USAGE_LIMIT_CODE,
+  MODEL_SCOPED_USAGE_LIMIT_CODES,
   ReadinessLedger,
   reportTurnTerminal,
 } from "../houston/providerReadiness.ts";
@@ -260,6 +263,10 @@ export const layer: Layer.Layer<
     const scope = yield* Effect.scope;
     const readinessLedger = yield* Effect.serviceOption(ReadinessLedger);
     const deliveries = yield* Effect.serviceOption(MessageDeliveryWriter);
+    // One usage refresh per instance shared by the failures that land while it runs.
+    const refreshingGoUsage = yield* Ref.make<
+      ReadonlyMap<ProviderInstanceId, Deferred.Deferred<string | null>>
+    >(new Map());
 
     const makeDomainEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -459,10 +466,91 @@ export const layer: Layer.Layer<
       return events;
     });
 
-    const normalize: ProviderEventIngestorV2Shape["normalize"] =
-      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+    /**
+     * A Go limit carries no reset of its own; the exhausted Go usage window Houston already
+     * reads is the provider's reported reset. The failure item keeps a copy, so a later
+     * reading cannot delete it.
+     */
+    const resolveGoLimitResetAt = Effect.fnUntraced(function* (input: ProviderEventIngestInput) {
+      if (input.event.type !== "turn.terminal" || input.event.status !== "failed") return null;
+      const failure = input.event.failure;
+      if (
+        failure.class !== "usage_limit" ||
+        failure.code !== "provider.go-limit" ||
+        (failure.resetAt ?? null) !== null
+      )
+        return null;
+      const instance = yield* instances.getInstance(input.providerInstanceId);
+      if (instance === undefined) return null;
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const read = Effect.gen(function* () {
+        const snapshot = yield* instance.snapshot.getSnapshot;
+        return (
+          exhaustedWindowForScope(snapshot.usageLimits?.windows ?? [], nowMs)?.resetsAt ?? null
+        );
+      });
+      const published = yield* read;
+      const refresh = instance.snapshot.refreshUsageLimits ?? instance.snapshot.refreshUsage;
+      if (published !== null || refresh === undefined) return published;
+      // A refresh that finished between the read above and this lookup has published already.
+      const settled = yield* read;
+      if (settled !== null) return settled;
+      // One refresh per instance: the first failure runs it and the others await its reading.
+      const shared = yield* Deferred.make<string | null>();
+      // Claiming the entry and inserting it is uninterruptible, so no interrupt can land between
+      // the claim and the block that always completes it.
+      const [pending, owner] = yield* Effect.uninterruptible(
+        Ref.modify(
+          refreshingGoUsage,
+          (
+            map,
+          ): readonly [
+            readonly [Deferred.Deferred<string | null>, boolean],
+            ReadonlyMap<ProviderInstanceId, Deferred.Deferred<string | null>>,
+          ] => {
+            const existing = map.get(input.providerInstanceId);
+            return existing !== undefined
+              ? [[existing, false], map]
+              : [[shared, true], new Map(map).set(input.providerInstanceId, shared)];
+          },
+        ),
+      );
+      if (!owner) return yield* Deferred.await(pending);
+      // From the insert on, every exit path deletes the entry and completes the deferred, so an
+      // interrupt cannot leave a later failure awaiting forever.
+      yield* Effect.uninterruptibleMask((restore) =>
+        restore(refresh.pipe(Effect.ignoreCause({ log: true }))).pipe(
+          Effect.andThen(read),
+          Effect.flatMap((reading) => Deferred.succeed(shared, reading)),
+          Effect.ensuring(
+            Ref.update(refreshingGoUsage, (map) => {
+              const next = new Map(map);
+              next.delete(input.providerInstanceId);
+              return next;
+            }).pipe(Effect.andThen(Deferred.succeed(shared, null)), Effect.ignore),
+          ),
+        ),
+      );
+      return yield* Deferred.await(shared);
+    });
+
+    // The persisted failure is what every consumer reads: it carries the resolved reset.
+    const storedUsageFailure = (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) =>
+      storedEvents
+        .flatMap((stored) =>
+          stored.event.type === "turn-item.updated" && stored.event.payload.type === "error"
+            ? [stored.event.payload.failure]
+            : [],
+        )
+        .filter((failure) => failure.class === "usage_limit")
+        .at(-1);
+
+    const normalizeEvent: (
+      input: ProviderEventIngestInput,
+      goLimitResetAt: string | null,
+    ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error> =
       Effect.fnUntraced(
-        function* (input) {
+        function* (input: ProviderEventIngestInput, goLimitResetAt: string | null) {
           switch (input.event.type) {
             case "app_thread.created": {
               const offered = input.event.appThread;
@@ -667,7 +755,7 @@ export const layer: Layer.Layer<
               }
               const occurredAt = yield* DateTime.now;
               const memoryKill = yield* agentScope.oomKilled(input.threadId);
-              const terminalFailure =
+              const reportedFailure =
                 memoryKill === undefined
                   ? input.event.failure
                   : {
@@ -675,6 +763,10 @@ export const layer: Layer.Layer<
                       message: agentMemoryKillMessage(memoryKill),
                       code: "oom_kill",
                     };
+              const terminalFailure =
+                goLimitResetAt === null
+                  ? reportedFailure
+                  : { ...reportedFailure, resetAt: goLimitResetAt };
               // A limit with no reset cannot name a release time; say only what was reported.
               const failure =
                 terminalFailure.class === "usage_limit" &&
@@ -721,13 +813,21 @@ export const layer: Layer.Layer<
           ),
       );
 
+    const normalize: ProviderEventIngestorV2Shape["normalize"] = Effect.fn("normalize")(
+      function* (input) {
+        return yield* normalizeEvent(input, yield* resolveGoLimitResetAt(input));
+      },
+    );
+
     return ProviderEventIngestorV2.of({
       normalize,
       ingestNormalized:
         /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
         Effect.fnUntraced(
           function* (input) {
-            const events = yield* normalize(input);
+            // Resolved once, so the failure item and the account window carry the same reset.
+            const goLimitResetAt = yield* resolveGoLimitResetAt(input);
+            const events = yield* normalizeEvent(input, goLimitResetAt);
             if (events.length === 0) {
               return [];
             }
@@ -770,9 +870,17 @@ export const layer: Layer.Layer<
           },
           (effect, input) =>
             effect.pipe(
-              Effect.tap((storedEvents) =>
-                reportTurnTerminal(readinessLedger, input, storedEvents),
-              ),
+              Effect.tap((storedEvents) => {
+                const storedFailure = storedUsageFailure(storedEvents);
+                // Readiness gets the failure the item persisted, reset included, not the raw event.
+                const reported =
+                  storedFailure === undefined ||
+                  input.event.type !== "turn.terminal" ||
+                  input.event.status !== "failed"
+                    ? input
+                    : { ...input, event: { ...input.event, failure: storedFailure } };
+                return reportTurnTerminal(readinessLedger, reported, storedEvents);
+              }),
               Effect.tap((storedEvents) =>
                 Option.isNone(deliveries) ||
                 (storedEvents.length === 0 && input.event.type !== "message.delivery")
@@ -794,23 +902,28 @@ export const layer: Layer.Layer<
                   )
                     return;
                   const instance = yield* instances.getInstance(input.providerInstanceId);
-                  if (!instance?.snapshot.refreshUsage) return;
-                  yield* instance.snapshot.refreshUsage.pipe(
+                  const refresh =
+                    instance?.snapshot.refreshUsageLimits ?? instance?.snapshot.refreshUsage;
+                  if (refresh === undefined) return;
+                  yield* refresh.pipe(
                     Effect.ignoreCause({ log: true }),
                     Effect.forkIn(scope, { startImmediately: true }),
                   );
+                  // The persisted failure carries the reset the item was stamped with.
+                  const storedFailure = storedUsageFailure(storedEvents);
                   // Remember the account window so other threads on the instance wait too. A limit
-                  // on one model holds no account window; the refreshed usage reports its scope.
+                  // on some models holds no account window; the refreshed usage reports its scope.
                   const registry = yield* Effect.serviceOption(LimitWindowRegistry);
+                  const code = storedFailure?.code ?? input.event.failure.code;
                   if (
                     Option.isSome(registry) &&
-                    input.event.failure.code !== CLAUDE_MODEL_USAGE_LIMIT_CODE
+                    (code === null || !MODEL_SCOPED_USAGE_LIMIT_CODES.has(code))
                   ) {
                     yield* registry.value
                       .recordFailure({
                         providerInstanceId: input.providerInstanceId,
                         model: null,
-                        resetAt: input.event.failure.resetAt ?? null,
+                        resetAt: storedFailure?.resetAt ?? input.event.failure.resetAt ?? null,
                         now: yield* DateTime.now,
                       })
                       .pipe(Effect.ignoreCause({ log: true }));

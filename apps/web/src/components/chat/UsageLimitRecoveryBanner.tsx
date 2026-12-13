@@ -75,7 +75,7 @@ export function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBann
     ? resumes
       ? t("Resumes {time}", { time: formatUpcomingTimestamp(displayAt, timestampFormat) })
       : t("Resets {time}", { time: formatUpcomingTimestamp(displayAt, timestampFormat) })
-    : t("Reset time unavailable; retry manually");
+    : t("The provider reported no reset time; Houston will not resume this thread automatically.");
   if (!chatGptLimit) {
     const holdNote =
       heldStarts > 0

@@ -1,0 +1,28 @@
+diff --git a/dist/session-error.d.ts b/dist/session-error.d.ts
+index 7a95ea65f98244f68a1145488195ad5265522c55..38cbeb05a6445bdff302fe6a86be018ad0261c02 100644
+--- a/dist/session-error.d.ts
++++ b/dist/session-error.d.ts
+@@ -6,6 +6,7 @@ export declare const Error: Schema.Struct<{
+     readonly type: Schema.String;
+     readonly message: Schema.String;
+     readonly status: Schema.decodeTo<Schema.optional<Schema.toType<Schema.Int>>, Schema.optionalKey<Schema.Int>, never, never>;
++    readonly retryAfterMs: Schema.decodeTo<Schema.optional<Schema.toType<Schema.Int>>, Schema.optionalKey<Schema.Int>, never, never>;
+     readonly response: Schema.decodeTo<Schema.optional<Schema.toType<Schema.Struct<{
+         readonly body: Schema.String;
+     }>>>, Schema.optionalKey<Schema.Struct<{
+diff --git a/dist/session-error.js b/dist/session-error.js
+index 395f43fe1c12c51e1701cd6cd6f1dd61e53b2645..eb1ae812d7098b3dcc8ab79288ac9d5c661da2df 100644
+--- a/dist/session-error.js
++++ b/dist/session-error.js
+@@ -1,9 +1,10 @@
+ export * as SessionError from "./session-error.js";
+ import { Schema } from "effect";
+-import { optional } from "./schema.js";
++import { NonNegativeInt, optional } from "./schema.js";
+ export const Error = Schema.Struct({
+     type: Schema.String,
+     message: Schema.String,
+     status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })).pipe(optional),
+     response: Schema.Struct({ body: Schema.String }).pipe(optional),
++    retryAfterMs: NonNegativeInt.pipe(optional),
+ }).annotate({ identifier: "Session.StructuredError" });
