@@ -159,7 +159,8 @@ export function recorderSource(): string {
         const first = readPair(surface, cursor);
         requestAnimationFrame(() => {
           const second = readPair(surface, cursor);
-          resolve(!same(first[0], second[0]));
+          // Steady means the cursor cell did not change between two frames with no keystroke.
+          resolve(same(first[0], second[0]));
         });
       });
     },

@@ -476,7 +476,14 @@ async function surfaceCount(): Promise<number> {
 async function waitForSurfaces(count: number, timeoutMs = 20_000): Promise<void> {
   const ready = await waitFor(async () => (await surfaceCount()) >= count, timeoutMs, 100);
   if (!ready) {
-    refuse(`the drawer did not reach ${count} terminal surface(s) within ${timeoutMs} ms`);
+    const sink = (await page.evaluate(
+      "typeof globalThis.__houstonTerminalLatencySurfaceSink",
+    )) as string;
+    const text = (await page.evaluate("document.body.innerText.slice(0, 800)")) as string;
+    throw new Error(
+      `the drawer did not reach ${count} terminal surface(s) within ${timeoutMs} ms ` +
+        `(surface sink: ${sink}; page: ${text})`,
+    );
   }
 }
 
@@ -488,7 +495,19 @@ async function focusSurface(index: number): Promise<void> {
   }, index);
 }
 
+async function dismissLayoutTour(): Promise<void> {
+  // A fresh device with a thread shows the layout tour over the composer; the harness is
+  // a returning user, so dismiss it the way the dialog's own button does.
+  const gotIt = page.getByRole("button", { name: "Got it", exact: true });
+  if ((await gotIt.count()) === 0) return;
+  const first = gotIt.first();
+  if (!(await first.isVisible())) return;
+  await first.click();
+  await first.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+}
+
 async function openDrawer(): Promise<void> {
+  await dismissLayoutTour();
   await page.locator('[data-testid="composer-editor"]').first().click();
   await press("Control+j");
   const opened = await waitFor(async () => (await surfaceCount()) > 0, 5_000, 100);
@@ -527,7 +546,7 @@ async function createSplits(count: number): Promise<void> {
         );
       }
     }
-    if (after === undefined) refuse("could not create a split terminal in the drawer");
+    if (after === undefined) throw new Error("could not create a split terminal in the drawer");
   }
 }
 
@@ -695,6 +714,15 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
     options.measuredIndex,
     reset.waitColumn === "prompt" ? options.promptColumn : reset.waitColumn,
   );
+  // A measured line must never wrap: on a narrow drawer a fixed 20 would push the
+  // cursor to the next row, where returning to the prompt column is no longer observable.
+  const resetEvery = Math.max(
+    1,
+    Math.min(
+      LINE_RESET_EVERY,
+      (await readSurfaceGeometry(options.measuredIndex)).cols - options.promptColumn - 1,
+    ),
+  );
 
   // Null run: the recorder active with no keystrokes, so its own per-frame cost is known.
   const nullRun = (await page.evaluate(() =>
@@ -702,14 +730,16 @@ async function measureScenario(options: ScenarioOptions): Promise<ScenarioResult
   )) as { frames: number; readMs: number };
 
   for (let index = 0; index < options.keys; index += 1) {
-    if (index > 0 && index % LINE_RESET_EVERY === 0) {
+    if (index > 0 && index % resetEvery === 0) {
       await send(resetCommand, false);
       const target = reset.waitColumn === "prompt" ? options.promptColumn : reset.waitColumn;
       const returned = await waitForCursorColumn(options.measuredIndex, target);
       if (!returned) {
         // A reset that did not return the cursor would move every later baseline.
-        refuse(
-          `the line reset (${reset.description}) did not return the cursor to column ${target}`,
+        const actual = await readCursor(options.measuredIndex);
+        throw new Error(
+          `the line reset (${reset.description}) did not return the cursor to column ${target} ` +
+            `(cursor ${actual.x},${actual.y} visible ${String(actual.visible)})`,
         );
       }
     }
@@ -849,17 +879,32 @@ async function run(): Promise<void> {
     delete childEnv[name];
   }
 
-  // Playwright only prepends its Electron loader when it resolves Electron itself; with an
-  // explicit executable it expects the caller to load it, so pass it first.
+  // Playwright's Electron loader (loaded with -r, since an explicit executable skips its
+  // own prepend) appends --password-store=basic and --use-mock-keychain, replacing the
+  // private keyring with Chromium's plaintext backend; filter those two switches first.
   const playwrightRoot = NodePath.dirname(desktopRequire.resolve("playwright-core"));
   const loaderPath = NodePath.join(playwrightRoot, "lib", "server", "electron", "loader.js");
+  const loaderShimPath = NodePath.join(root, "playwright-electron-loader.cjs");
+  NodeFS.writeFileSync(
+    loaderShimPath,
+    `const { app } = require("electron");
+const appendSwitch = app.commandLine.appendSwitch.bind(app.commandLine);
+app.commandLine.appendSwitch = (name, value) => {
+  if (name === "password-store" || name === "use-mock-keychain") return;
+  appendSwitch(name, value);
+};
+require(process.env.HOUSTON_PLAYWRIGHT_ELECTRON_LOADER);
+`,
+  );
 
   const launched = await _electron.launch({
     executablePath: electronPath,
-    args: ["-r", loaderPath, "--password-store=gnome-libsecret", desktopEntry],
+    args: ["-r", loaderShimPath, "--password-store=gnome-libsecret", desktopEntry],
     cwd: desktopDir,
     env: Object.fromEntries(
-      Object.entries(childEnv).filter((entry): entry is [string, string] => entry[1] !== undefined),
+      Object.entries({ ...childEnv, HOUSTON_PLAYWRIGHT_ELECTRON_LOADER: loaderPath }).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined,
+      ),
     ),
   });
   electronApp = launched as unknown as ElectronHandle;
@@ -877,16 +922,36 @@ async function run(): Promise<void> {
     100,
   );
   if (page === undefined) {
-    refuse("the desktop app did not open its main window (only the connecting splash appeared)");
+    throw new Error(
+      "the desktop app did not open its main window (only the connecting splash appeared)",
+    );
   }
   const cdp = await page.context().newCDPSession(page);
+  // The drawer terminal inherits the window size; a maximized window keeps the measured
+  // geometry off its minimum and comparable between runs on the same display.
+  await (
+    launched as unknown as {
+      evaluate(
+        fn: (electron: {
+          BrowserWindow: {
+            getAllWindows(): Array<{ isDestroyed(): boolean; maximize(): void }>;
+          };
+        }) => void,
+      ): Promise<void>;
+    }
+  ).evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()
+      .find((candidate) => !candidate.isDestroyed())
+      ?.maximize();
+  });
+  await wait(750);
 
-  // The hook before the measured surfaces exist (the drawer opens later), the recorder
-  // after the page has loaded. Reloading here would close the window: the app owns one
-  // renderer and quits when it goes away.
-  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: surfaceSinkSource() });
+  // The sink and probe hook must exist before the drawer creates a surface, and the window
+  // is already loaded here, so addScriptToEvaluateOnNewDocument would never run: evaluate
+  // them directly (a reload would close the app's only renderer).
+  await page.evaluate(surfaceSinkSource());
   if (segmentsRequested) {
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: probeHookSource() });
+    await page.evaluate(probeHookSource());
   }
   await page.waitForSelector('[data-testid="composer-editor"]', { timeout: 90_000 });
 
@@ -905,6 +970,9 @@ async function run(): Promise<void> {
 
   const measuredIndex = 0;
   const devicePixelRatio = (await page.evaluate("window.devicePixelRatio")) as number;
+  const windowSize = (await page.evaluate(
+    "({ width: window.innerWidth, height: window.innerHeight })",
+  )) as { width: number; height: number };
 
   // The measured terminal runs the fixed echo program.
   await runInSurface(measuredIndex, `${quoteForShell(nodePath)} ${quoteForShell(echoPath)}`);
@@ -913,7 +981,7 @@ async function run(): Promise<void> {
     (target: number) => globalThis.__houstonTerminalLatencyRecorder?.steady(target),
     measuredIndex,
   )) as boolean;
-  if (!steady) refuse("cursor not steady: the cursor cell changed with no keystroke");
+  if (!steady) throw new Error("cursor not steady: the cursor cell changed with no keystroke");
 
   const idleGeometry = await readSurfaceGeometry(measuredIndex);
   const idle = await measureScenario({
@@ -925,7 +993,7 @@ async function run(): Promise<void> {
     keys: measuredKeys,
   });
   if (idle.geometry.cols !== idleGeometry.cols || idle.geometry.rows !== idleGeometry.rows) {
-    refuse(
+    throw new Error(
       `drawer geometry changed during the idle run (${idleGeometry.cols}x${idleGeometry.rows} ` +
         `to ${idle.geometry.cols}x${idle.geometry.rows})`,
     );
@@ -951,7 +1019,7 @@ async function run(): Promise<void> {
   await wait(1_000);
   const loadedGeometry = await readSurfaceGeometry(measuredIndex);
   if (loadedGeometry.cols !== idle.geometry.cols || loadedGeometry.rows !== idle.geometry.rows) {
-    refuse(
+    throw new Error(
       `drawer geometry differs between scenarios (idle ${idle.geometry.cols}x${idle.geometry.rows}, ` +
         `loaded ${loadedGeometry.cols}x${loadedGeometry.rows})`,
     );
@@ -991,19 +1059,35 @@ async function run(): Promise<void> {
     const shellName = platform === "win32" ? "pwsh" : (process.env.SHELL ?? "bash");
     const program = resetProgramForDefaultShell(shellName);
     if (program === undefined) {
-      refuse(
+      throw new Error(
         `--shell default is not supported for the platform default shell "${shellName}": ` +
           `it is neither bash nor PowerShell/PSReadLine, so no line-reset key is defined`,
       );
     }
-    await focusSurface(measuredIndex);
-    await press("Control+c");
-    await wait(500);
-    const prompt = await readCursor(measuredIndex);
+    // A fresh shell surface: reusing the measured one leaves the echo program's state
+    // (interrupted command, partial line) between the prompt read and the first reset.
+    if (loadThreads + 2 > MAX_TERMINALS_PER_GROUP) {
+      throw new Error(
+        `--shell default needs one free pane for its shell: ${MAX_TERMINALS_PER_GROUP} per group ` +
+          `including the measured one, so at most ${MAX_TERMINALS_PER_GROUP - 2} load splits`,
+      );
+    }
+    const before = await surfaceCount();
+    const splitButton = page.locator('button[aria-label^="Split Terminal Horizontally"]').first();
+    if ((await splitButton.count()) === 0) {
+      throw new Error("the drawer has no split button for the shell scenario");
+    }
+    await splitButton.click();
+    const created = await waitFor(async () => (await surfaceCount()) > before, 5_000, 100);
+    if (created === undefined) throw new Error("could not create the shell scenario split");
+    const shellIndex = loadThreads + 1;
+    await focusSurface(shellIndex);
+    await wait(1_000);
+    const prompt = await readCursor(shellIndex);
     shellScenario = await measureScenario({
       name: "shell-default",
       programLabel: shellName,
-      measuredIndex,
+      measuredIndex: shellIndex,
       resetProgram: program,
       promptColumn: prompt.x,
       keys: measuredKeys,
@@ -1027,6 +1111,7 @@ async function run(): Promise<void> {
     segments: segmentsRequested,
     reducedMotionEmulated: reducedMotion,
     devicePixelRatio,
+    window: windowSize,
     drawer: idle.geometry,
     meanFrameIntervalMs: recorderStats?.meanFrameIntervalMs ?? undefined,
     meanFrameReadMs: recorderStats?.meanReadMs ?? undefined,
