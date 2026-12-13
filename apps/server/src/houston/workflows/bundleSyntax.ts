@@ -19,8 +19,10 @@ const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
 const RUNTIME_MODE = /\bruntimeMode\s*:\s*(?:(["'`])([\w-]+)\1)?/g;
 // `permissions: { threads: "send" }`: the declaration that lets a workflow act on threads.
-const PERMISSIONS = /\bpermissions\s*:\s*(\{[^}]*\}|[^,}\s]+)/g;
-const THREADS_PERMISSION = /\bthreads\s*:\s*(\[[^\]]*\]|[^,}\s]+)/;
+const PERMISSIONS = /\bpermissions\s*:\s*(\{[^{}]*\}|[^,}\s]+)/g;
+const PERMISSIONS_WORD = /\bpermissions\b/g;
+// A `threads` entry whose value is one word or a bracketed list, nothing else inside the braces.
+const THREADS_PAIR = /\bthreads\s*:\s*(\[[^\]]*\]|[^,}\s]+)\s*,?/g;
 const QUOTED_WORD = /(["'`])([\w-]+)\1/g;
 
 export type SpecifierKind = "relative" | "builtin" | "absolute" | "package";
@@ -61,25 +63,36 @@ const asJavaScript = (file: string, source: string): string => {
   return TYPESCRIPT_FILE.test(file) ? stripped : source;
 };
 
-/** The permissions the code declares by literal, and `computed` for a declaration it does not spell out. */
+/**
+ * The permissions the code declares by literal, and `computed` for anything the approval view
+ * cannot read for certain. The code is read before it is trusted, so this does not run it: every
+ * spelling it does not recognise exactly (a quoted or computed key, a spread, a variable, a
+ * second use of the word) is reported as `computed`, never as the narrower literal it resembles.
+ */
 const permissionsOf = (code: string): ReadonlyArray<string> => {
   const found = new Set<string>();
-  for (const match of code.matchAll(PERMISSIONS)) {
+  const declarations = [...code.matchAll(PERMISSIONS)];
+  // Any other appearance of the word, as in `"permissions": …` or `{ permissions }`, is a
+  // declaration this reading did not see.
+  if ((code.match(PERMISSIONS_WORD) ?? []).length !== declarations.length) found.add("computed");
+  for (const match of declarations) {
     const body = match[1]!;
-    if (!body.startsWith("{") || body.includes("...")) {
+    if (!body.startsWith("{") || !body.endsWith("}")) {
       found.add("computed");
       continue;
     }
-    const threads = THREADS_PERMISSION.exec(body.slice(1, -1));
-    if (threads === null) {
-      // Nothing literal inside: an empty declaration grants nothing, any other key is not ours.
-      if (body.slice(1, -1).trim() !== "" && !/\w+\s*:/.test(body)) found.add("computed");
+    const pairs = [...body.slice(1, -1).matchAll(THREADS_PAIR)];
+    const rest = body.slice(1, -1).replace(THREADS_PAIR, "").replace(/[\s,]/g, "");
+    if (rest !== "") {
+      found.add("computed");
       continue;
     }
-    const words = [...threads[1]!.matchAll(QUOTED_WORD)].map((word) => word[2]!);
-    const spelled = threads[1]!.replace(QUOTED_WORD, "").replace(/[\s,[\]]/g, "") === "";
-    if (!spelled || words.length === 0) found.add("computed");
-    for (const word of words) found.add(`threads:${word}`);
+    for (const pair of pairs) {
+      const words = [...pair[1]!.matchAll(QUOTED_WORD)].map((word) => word[2]!);
+      const spelled = pair[1]!.replace(QUOTED_WORD, "").replace(/[\s,[\]]/g, "") === "";
+      if (!spelled || words.length === 0) found.add("computed");
+      for (const word of words) found.add(`threads:${word}`);
+    }
   }
   return [...found].toSorted();
 };

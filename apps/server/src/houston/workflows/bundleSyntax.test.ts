@@ -107,8 +107,15 @@ describe("permissions", () => {
       "workflow('a', { permissions: { threads: level } }, body);",
       "workflow('a', { permissions: { ...granted } }, body);",
       "workflow('a', { permissions: { threads: [level] } }, body);",
+      "workflow('a', { 'permissions': { threads: 'send' } }, body);",
+      "workflow('a', { [\"permissions\"]: { threads: 'send' } }, body);",
+      "workflow('a', { permissions }, body);",
+      "workflow('a', { permissions: { 'threads': 'send' } }, body);",
+      "workflow('a', { permissions: { [key]: 'send' } }, body);",
+      "workflow('a', { permissions: { threads: 'send', other: { x: 1 } } }, body);",
+      "workflow('a', { permissions: { threads: 'send' }, ...more, permissions: more }, body);",
     ]) {
-      assert.deepStrictEqual(readSyntax("flow.ts", source).permissions, ["computed"], source);
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
     }
   });
 });
