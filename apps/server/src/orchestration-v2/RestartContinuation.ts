@@ -5,6 +5,7 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   MessageId,
+  type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Run,
   type RunId,
   type ThreadId,
@@ -20,12 +21,13 @@ import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  cancelledWorkCauses,
   continuationFailedBeforePrompt,
   isAwaitedWork,
   isRestartContinuationSource,
   cancelledBeforeStart,
   isRestartNoteSource,
-  lostToProviderExit,
+  joinCancelledWorkCauses,
   neverStarted,
   restartCancelledBackgroundWorkNote,
   restartContinuationNote,
@@ -109,6 +111,24 @@ function hasOpenAwaitedWork(
         isAwaitedWork(cancelledRosterTaskWork(task)),
       ))
   );
+}
+
+/** The user-visible summary of a continuation, naming every cause of the cancelled work. */
+function cancelledWorkSummary(
+  work: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>,
+  settled: boolean,
+): string {
+  const subjects = {
+    server_restart: "Houston restarted",
+    provider_exit: "the agent process exited",
+    idle_release: "Houston released the idle session",
+  } as const;
+  const joined = joinCancelledWorkCauses(
+    cancelledWorkCauses(work).map((cause) => subjects[cause]),
+    "Houston restarted",
+  );
+  const subject = `${joined.charAt(0).toUpperCase()}${joined.slice(1)}`;
+  return settled ? `${subject} and stopped background work` : `${subject} and resumed this turn`;
 }
 
 /** Settled runs require a live session so stale crash records cannot wake them. */
@@ -316,11 +336,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         notification: {
           source: { kind: "system" },
           outcome: "updated",
-          summary: lostToProviderExit(note.work)
-            ? "The agent process exited and stopped background work"
-            : note.settled
-              ? "Houston restarted and stopped background work"
-              : "Houston restarted and resumed this turn",
+          summary: cancelledWorkSummary(note.work, note.settled),
           detail: text,
         },
         attachments: [],

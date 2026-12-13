@@ -6,8 +6,31 @@ import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
 
-import { AGENT_OOM_SCORE_ADJ, agentScopeCommand, agentScopeLauncherScript } from "./AgentScope.ts";
+import {
+  AGENT_OOM_SCORE_ADJ,
+  agentMemoryKillMessage,
+  agentScopeCommand,
+  agentScopeLauncherScript,
+} from "./AgentScope.ts";
 import * as HostProcess from "./HostProcess.ts";
+
+describe("agentMemoryKillMessage", () => {
+  it("names the bound that was reached and never a reached value", () => {
+    expect(agentMemoryKillMessage({ kind: "agent-limit", limitBytes: 8 * 1024 ** 3 })).toBe(
+      "Killed: out of memory while running this turn. The agent memory limit is 8 GiB.",
+    );
+    expect(agentMemoryKillMessage({ kind: "shared-limit", limitBytes: 26.5 * 1024 ** 3 })).toBe(
+      "Killed: out of memory while running this turn. The shared agents memory limit is 26.5 GiB.",
+    );
+    expect(agentMemoryKillMessage({ kind: "shared-limit", limitBytes: undefined })).toBe(
+      "Killed: out of memory while running this turn. The shared agents memory limit was reached.",
+    );
+    expect(agentMemoryKillMessage({ kind: "machine" })).toBe(
+      "Killed: out of memory while running this turn. The machine ran out of memory.",
+    );
+    expect(agentMemoryKillMessage({ kind: "unbounded" })).toBe("Killed: out of memory.");
+  });
+});
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("agentScopeCommand", () => {
   it("raises the OOM score and execs the command with its arguments in the same process", () => {

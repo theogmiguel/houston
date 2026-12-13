@@ -10,7 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
-import { usageWindowModelScope } from "@houston-app/shared/usageLimits";
+import { exhaustedWindowForScope, usageWindowModelScope } from "@houston-app/shared/usageLimits";
 
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
@@ -59,16 +59,7 @@ export const recordReportedWindows = Effect.fn("AccountLimitHoldWorker.recordRep
         groups.set(scope, list);
       }
       for (const [scope, windows] of groups) {
-        const limited = windows.filter((window) => window.usedPercent >= 100);
-        const timed = limited
-          .filter(
-            (window) =>
-              window.resetsAt !== undefined &&
-              window.resetsAt !== null &&
-              Date.parse(window.resetsAt) > nowMs,
-          )
-          .toSorted((left, right) => Date.parse(right.resetsAt!) - Date.parse(left.resetsAt!));
-        const chosen = timed[0] ?? limited.find((window) => window.resetsAt === undefined);
+        const chosen = exhaustedWindowForScope(windows, nowMs);
         yield* input.registry.recordReported({
           providerInstanceId: provider.instanceId,
           scope,

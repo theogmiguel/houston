@@ -322,7 +322,12 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
               eventSink,
               allocateEventId: idAllocator.allocate.event({ threadId }),
             },
-            { threadId, providerThreadId: firstRun.providerThreadId!, tasks: lostTasks },
+            {
+              threadId,
+              providerThreadId: firstRun.providerThreadId!,
+              tasks: lostTasks,
+              cause: "provider_exit",
+            },
           ).pipe(Effect.andThen(worker.drain()), Effect.orDie),
         });
       }).pipe(

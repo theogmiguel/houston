@@ -61,6 +61,10 @@ import { CLAUDE_BACKGROUND_MONITOR_WAKE_PROMPT } from "../src/orchestration-v2/t
 import { CLAUDE_NESTED_BACKGROUND_SUBAGENT_WAKE_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_nested_background_subagent_wake/input.ts";
 import { CLAUDE_NESTED_SUBAGENT_MODEL_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_nested_subagent_model/input.ts";
 import { CLAUDE_MCP_TOOL_PRESENTATION_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_mcp_tool_presentation/input.ts";
+import {
+  CLAUDE_COMPACTION_STEER_HISTORY_PROMPT,
+  CLAUDE_COMPACTION_STEER_PROMPT,
+} from "../src/orchestration-v2/testkit/fixtures/claude_compaction_steer/input.ts";
 import { CLAUDE_BACKGROUND_TASK_INTERRUPT_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_background_task_interrupt/input.ts";
 import { CLAUDE_BACKGROUND_WAKE_BEFORE_QUEUED_PROMPT_LAUNCH_PROMPT } from "../src/orchestration-v2/testkit/fixtures/claude_background_wake_before_queued_prompt/input.ts";
 import {
@@ -107,6 +111,12 @@ const CLAUDE_RECORDINGS = {
     defaultTranscriptFile: "fixtures/message_steering/claude_transcript.ndjson",
     queryMode: "active_steering",
     enableTools: true,
+  },
+  claude_compaction_steer: {
+    prompts: [CLAUDE_COMPACTION_STEER_HISTORY_PROMPT, "/compact", CLAUDE_COMPACTION_STEER_PROMPT],
+    defaultTranscriptFile: "fixtures/claude_compaction_steer/claude_transcript.ndjson",
+    queryMode: "compaction_steer",
+    enableTools: false,
   },
   command_output_streaming: {
     prompts: [COMMAND_OUTPUT_STREAMING_PROMPT],
@@ -320,13 +330,14 @@ function selectedQueryMode(defaultMode: ClaudeRecordingQueryMode): ClaudeRecordi
     raw === "fork_session_prior_turn" ||
     raw === "fork_session_merge_back_siblings" ||
     raw === "active_steering" ||
+    raw === "compaction_steer" ||
     raw === "interrupt" ||
     raw === "interrupt_restart"
   ) {
     return raw;
   }
   throw new Error(
-    `Unsupported Claude replay query mode '${raw}'. Use 'streaming', 'restart', 'resume_at_cursor', 'fork_session', 'fork_session_prior_turn', 'fork_session_merge_back_siblings', 'active_steering', 'interrupt', or 'interrupt_restart'.`,
+    `Unsupported Claude replay query mode '${raw}'. Use 'streaming', 'restart', 'resume_at_cursor', 'fork_session', 'fork_session_prior_turn', 'fork_session_merge_back_siblings', 'active_steering', 'compaction_steer', 'interrupt', or 'interrupt_restart'.`,
   );
 }
 

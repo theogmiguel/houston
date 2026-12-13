@@ -30,6 +30,32 @@ function actions(onStartHeld: () => Promise<void> | void) {
   }).actions;
 }
 
+describe("usage limit banner without a reported reset", () => {
+  it("says the provider reported none and Houston will not resume automatically", async () => {
+    const item = usageLimitRecoveryBannerItem({
+      runId,
+      errorCode: null,
+      resetAt: null,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      translate: (source, params) => translate("en", source, params),
+      onChange: async () => {},
+    });
+    await using screen = await render(<div>{item.description}</div>);
+    await expect
+      .element(
+        screen.getByText(
+          "The provider reported no reset time; Houston will not resume this thread automatically.",
+        ),
+      )
+      .toBeVisible();
+  });
+});
+
 describe("usage limit banner held-starts action", () => {
   it("disables while starting and ignores a second click", async () => {
     using _now = vi.spyOn(Date, "now").mockReturnValue(stoppedAt.getTime());
