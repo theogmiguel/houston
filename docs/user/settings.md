@@ -276,8 +276,8 @@ receiver you choose, to Datadog, or to a Datadog Agent on this machine. See
 
 ## Labs
 
-Linked environments (beta), Simlock device hosts (alpha), and optional composer features that
-are off by default: plan mode and the context window indicator.
+Linked environments (beta), Failover (beta), Simlock device hosts (alpha), and optional composer
+features that are off by default: plan mode and the context window indicator.
 
 **Tool calls in chat** controls how much of the agent's work a thread shows. It applies to this
 device only.
@@ -300,6 +300,23 @@ a little of your plan's usage. Claude skips suggestions on the first turn of a t
 usage limits. Codex needs version 0.165 or later. Threads started by another agent never
 request suggestions. Codex follows a change to the setting at once; open Claude threads follow
 it after they restart. Suggestions appear on devices with a mouse or trackpad.
+
+**Failover** continues a thread on another provider instance and model when its own account
+reaches a usage limit or its sign-in expires. It is off by default; nothing switches while it is
+off. Once it is on, each provider instance card in **Settings ▸ Providers** gains an
+**Advanced** section with:
+
+- **Fallback when a limit is reached**: the instance and model this instance's threads continue
+  on, or **None**. The list holds the environment's enabled instances, except the card's own.
+- **Hand over early at**: the share of the usage window (80, 85, 90 or 95, default 90) at which
+  the agent writes a handoff note and the thread switches before the limit stops a turn.
+- **Return after the reset**: whether the thread moves back to its primary at the next boundary
+  after the primary's reset.
+
+The two rows below the fallback are available only once a fallback is chosen. A thread's
+**Thread details** shows the fallback it inherits and can override it for that thread alone, or
+turn it off there. New sub-agents inherit their parent's policy at creation. The policy is saved
+per environment and is not a project override.
 
 ## About
 

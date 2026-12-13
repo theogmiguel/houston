@@ -50,6 +50,7 @@ import { HoustonBlockingBackgroundWork } from "./houston/backgroundWork.ts";
 import { OrchestrationV2CompactionReason } from "./houston/compactionReason.ts";
 import { HoustonProviderTurnCompaction } from "./houston/contextWindow.ts";
 import { HoustonSideThread, makeHoustonSideThreadCommands } from "./houston/sideThreads.ts";
+import { ThreadFailoverField } from "./houston/failover.ts";
 import { HoustonMergeQueueNotifyCommand } from "./houston/mergeQueue.ts";
 import { RuntimeRequestAnsweredBy } from "./houston/runtimeRequestAuthor.ts";
 import { HoustonSlackAnswerCommand } from "./houston/slack.ts";
@@ -519,6 +520,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  /** The thread's failover policy and switch state; absent on threads written before it. */
+  failover: ThreadFailoverField,
   /** The user pressed Stop; automatic starts wait until the user resumes or sends a message. */
   heldAfterStop: Schema.optional(Schema.Boolean),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3322,6 +3325,14 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     modelSelection: ModelSelection,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.failover.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** `inherit` follows the provider's settings, `target` uses `target`, `none` disables. */
+    override: Schema.Literals(["inherit", "target", "none"]),
+    target: Schema.optionalKey(ModelSelection),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),

@@ -24,6 +24,8 @@ import {
   RunId,
   ServerConfig,
   type ServerProvider,
+  type ServerSettings,
+  type ServerSettingsPatch,
   ThreadId,
   TurnItemId,
   USAGE_CONTRACT_VERSION,
@@ -32,6 +34,7 @@ import {
   type VcsStatusStreamEvent,
   type OrchestrationProjectShell,
   type OrchestrationV2Checkpoint,
+  type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2Run,
@@ -65,6 +68,7 @@ import type {
 } from "@houston-app/client-runtime/connection";
 import type { WsRpcProtocolClient } from "@houston-app/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@houston-app/shared/keybindings";
+import { applyServerSettingsPatch } from "@houston-app/shared/serverSettings";
 import { APP_VERSION } from "~/branding";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -137,6 +141,8 @@ const mutableProvider = (
   serverConfig.providers as unknown as Array<{ models: ServerProvider["models"] }>
 )[0]!;
 const defaultProviderModels = [...mutableProvider.models];
+const defaultProviders = [...serverConfig.providers];
+const defaultSettings = serverConfig.settings;
 
 const project: OrchestrationProjectShell = {
   id: PROJECT_ID,
@@ -241,6 +247,8 @@ export interface FakeThread {
   readonly supportsActiveSteering?: boolean;
   /** The active provider thread's context window usage, for the composer and details meters. */
   readonly contextUsage?: ThreadTokenUsageSnapshot;
+  /** The thread payload's failover record, for the Fallback row and the failover captures. */
+  readonly failover?: OrchestrationV2AppThread["failover"];
 }
 
 /** The thread's latest run left these files changed: a ready checkpoint the composer summarises. */
@@ -493,6 +501,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       settledAt: null,
       lastVisitedAt: AT,
       deletedAt: null,
+      ...(thread.failover === undefined ? {} : { failover: thread.failover }),
     },
     runs: [...thread.runs],
     attempts: [],
@@ -676,6 +685,17 @@ const handlers: Record<string, (input: never) => unknown> = {
     dispatchedCommands.push(command);
     // A visit is a no-op side effect; answering it lets the thread's command queue drain.
     return command.type === "thread.visit" ? Effect.succeed({ sequence: 0 }) : Effect.never;
+  },
+  // Applies the real patch merge and republishes the config, so a capture shows the write path.
+  [WS_METHODS.serverUpdateSettings]: (input: never) => {
+    const { patch } = input as { readonly patch: ServerSettingsPatch };
+    const next = applyServerSettingsPatch(
+      (serverConfig as { settings: ServerSettings }).settings,
+      patch,
+    );
+    (serverConfig as { settings: ServerSettings }).settings = next;
+    publishServerConfig();
+    return Effect.succeed(next);
   },
   [WS_METHODS.subscribeTerminalMetadata]: () =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {
@@ -991,6 +1011,10 @@ export function installFakeEnvironment(
       readonly buckets: ReadonlyArray<UsageBucket>;
       readonly sources?: ReadonlyArray<UsageSource>;
     };
+    /** Provider instances the environment reports; defaults to one Codex instance. */
+    readonly providers?: ReadonlyArray<ServerProvider>;
+    /** Server settings the app reads, including any failover block. */
+    readonly settings?: ServerSettings;
   } = {},
 ): Disposable {
   threads = fixtures;
@@ -1007,6 +1031,14 @@ export function installFakeEnvironment(
   usageFixture = options.usage ?? null;
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
+  if (options.providers !== undefined) {
+    (serverConfig as { providers: ReadonlyArray<ServerProvider> }).providers = [
+      ...options.providers,
+    ];
+  }
+  if (options.settings !== undefined) {
+    (serverConfig as { settings: ServerSettings }).settings = options.settings;
+  }
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
@@ -1066,6 +1098,10 @@ export function installFakeEnvironment(
       usageFixture = null;
       gitActionRequests.length = 0;
       mutableProvider.models = [...defaultProviderModels];
+      (serverConfig as { providers: ReadonlyArray<ServerProvider> }).providers = [
+        ...defaultProviders,
+      ];
+      (serverConfig as { settings: ServerSettings }).settings = defaultSettings;
     },
   };
 }

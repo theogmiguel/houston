@@ -55,6 +55,7 @@ export * from "./threadTags.ts";
 export * from "./threadTitle.ts";
 export * from "./houstonProjectFile.ts";
 export * from "./houston/access.ts";
+export * from "./houston/failover.ts";
 export * from "./houston/mcpSignIn.ts";
 export * from "./houston/agentTools.ts";
 export * from "./houston/mcpOAuth.ts";

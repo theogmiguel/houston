@@ -1,5 +1,6 @@
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import { HoustonObservabilityPreset, LenientObservabilityPreset } from "./houston/observability.ts";
+import { FailoverSettings, FailoverSettingsPatch } from "./houston/failover.ts";
 import { InferenceServerConfig, InferenceServerId } from "./houston/inference.ts";
 import { LocalAgentSuggestion, LocalAgentSuggestions } from "./houston/providerSuggestions.ts";
 import {
@@ -1753,6 +1754,11 @@ export const ServerSettings = Schema.Struct({
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
+   * Failover policy per provider instance. Optional with no block-level default: a server
+   * without the feature sends no block, and clients then show no failover surface.
+   */
+  failover: Schema.optionalKey(FailoverSettings),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -1895,6 +1901,7 @@ export const ServerSettingsOperation = Schema.Literals([
   "write-managed-setting",
   "use-disallowed-provider",
   "validate-terminal-shell",
+  "validate-failover",
 ]);
 export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
 
@@ -1929,7 +1936,10 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
         this.providerLabel ?? this.providerInstanceId ?? "this",
       );
     }
-    if (this.operation === "validate-terminal-shell" && this.detail !== undefined) {
+    if (
+      (this.operation === "validate-terminal-shell" || this.operation === "validate-failover") &&
+      this.detail !== undefined
+    ) {
       return this.detail;
     }
     const provider =
@@ -2166,6 +2176,7 @@ export const ServerSettingsPatch = Schema.Struct({
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  failover: Schema.optionalKey(FailoverSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

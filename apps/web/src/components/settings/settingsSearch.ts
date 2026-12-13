@@ -598,6 +598,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["stop resume automatic agent message scheduled task merge queue"],
   },
   {
+    id: "failover-beta",
+    title: "Failover",
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: ["beta fallback limit usage account model switch handoff return"],
+  },
+  {
     id: "linked-environments-beta",
     title: "Linked environments",
     to: "/settings/labs",

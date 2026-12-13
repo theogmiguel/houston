@@ -233,6 +233,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   queuedReason: Schema.optional(TrimmedNonEmptyString),
   /** When the held start is expected to release, when the provider reported a reset. */
   queuedReleaseAt: Schema.optional(TrimmedNonEmptyString),
+  /** A failover policy that could not follow the child, named so the agent knows. */
+  failoverNote: Schema.optional(TrimmedNonEmptyString),
   workState: Schema.Literals(["working", "waiting_for_children", "result_available"]),
   hasPendingChildRuns: Schema.Boolean,
   latestTerminalRunId: Schema.NullOr(RunId),

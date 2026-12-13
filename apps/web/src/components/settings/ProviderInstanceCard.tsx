@@ -75,6 +75,7 @@ import { Text } from "../ui/text";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
+import { ProviderFailoverSection } from "./ProviderFailoverSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import {
   getProviderVersionAdvisoryPresentation,
@@ -1530,6 +1531,14 @@ export function ProviderInstanceCard({
           instanceId={instanceId}
           provider={liveProvider}
           projects={acpProjects}
+          readOnly={readOnly}
+        />
+      ) : null}
+      {environmentId !== undefined ? (
+        <ProviderFailoverSection
+          environmentId={environmentId}
+          instanceId={instanceId}
+          displayName={displayName}
           readOnly={readOnly}
         />
       ) : null}

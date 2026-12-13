@@ -116,6 +116,11 @@ export interface UnsnoozeThreadInput extends ThreadCommandInput {
   readonly reason: "user";
 }
 
+export interface SetThreadFailoverInput extends ThreadCommandInput {
+  readonly override: "inherit" | "target" | "none";
+  readonly target?: ModelSelection;
+}
+
 export interface VisitThreadInput extends ThreadCommandInput {
   readonly visitedAt: string;
   /** Counts toward search frecency; `searchQuery` is the palette query that picked it. */
@@ -572,6 +577,18 @@ export const unsnoozeThread = Effect.fn("EnvironmentCommands.unsnoozeThread")(fu
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     reason: input.reason,
+  });
+});
+
+export const setThreadFailover = Effect.fn("EnvironmentCommands.setThreadFailover")(function* (
+  input: SetThreadFailoverInput,
+) {
+  return yield* dispatch({
+    type: "thread.failover.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    override: input.override,
+    ...(input.target === undefined ? {} : { target: input.target }),
   });
 });
 
