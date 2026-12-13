@@ -6,6 +6,8 @@ import {
   AgentScope,
   agentScopeCommand,
   type AgentMemoryKill,
+  type AgentMemoryPressureStop,
+  type AgentScopePressureCandidate,
   type AgentScopeShape,
   type AgentSystemdScope,
 } from "@houston-app/shared/AgentScope";
@@ -14,6 +16,7 @@ import { resolveCommandPath } from "@houston-app/shared/shell";
 import {
   agentMemoryLimitBytes,
   type AgentMemoryLimit,
+  type AgentMemoryPressureStopStatus,
   type AgentMemoryStatus,
 } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
@@ -25,6 +28,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { parseSomeAvg10 } from "./memoryPressure.ts";
 
 const AGENT_SLICE = "app-houston-agents.slice";
 // Owns every agent slice and competes with the server's unit or scope under app.slice.
@@ -138,6 +142,18 @@ export function parseCgroupBytes(text: string): number | undefined {
   if (value.length === 0 || value === "max") return undefined;
   const bytes = Number(value);
   return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined;
+}
+
+/** `anon` + `shmem` from a scope's memory.stat: with swap off, the pages a kill returns. */
+function parseAnonAndShmem(text: string): number {
+  let total = 0;
+  for (const line of text.split("\n")) {
+    const [key, value] = line.trim().split(WHITESPACE_FIELDS);
+    if (key !== "anon" && key !== "shmem") continue;
+    const bytes = Number(value);
+    if (Number.isSafeInteger(bytes) && bytes > 0) total += bytes;
+  }
+  return total;
 }
 
 /**
@@ -288,6 +304,10 @@ export const make = Effect.gen(function* () {
         limit: {
           state: "not-enforced",
           reason: platform === "win32" ? "windows" : "no-user-manager",
+        },
+        pressureStop: {
+          state: "not-available",
+          reason: platform === "win32" ? "windows" : "no-pressure-files",
         },
       } satisfies AgentMemoryStatus),
     };
@@ -711,6 +731,65 @@ export const make = Effect.gen(function* () {
   // `shared` scopes serve other threads too: tracked only for OOM diagnosis on old systemd.
   const scopeByThread = new Map<string, TrackedScope>();
 
+  /**
+   * Every launched unit with the threads it serves now, for the pressure watcher. A unit that
+   * passed `memoryLimit: "none"` or serves no thread stays listed but is never a victim.
+   */
+  interface RegisteredUnit {
+    readonly threadIds: Set<string>;
+    readonly memoryLimitNone: boolean;
+  }
+  const registeredUnits = new Map<string, RegisteredUnit>();
+  const unitByThread = new Map<string, string>();
+  /** The pressure stop recorded for each served thread, read once by the ingestor. */
+  const pressureStops = new Map<string, AgentMemoryPressureStop>();
+
+  /** Drops a thread from the registry: its unit no longer serves it. */
+  const unregisterThread = (threadId: string) => {
+    const unit = unitByThread.get(threadId);
+    unitByThread.delete(threadId);
+    if (unit === undefined) return;
+    const entry = registeredUnits.get(unit);
+    if (entry === undefined) return;
+    entry.threadIds.delete(threadId);
+    if (entry.threadIds.size === 0) registeredUnits.delete(unit);
+  };
+
+  /**
+   * Records one launch. A launch without a thread (terminal, preview, pooled server) is kept
+   * with an empty set; a shared server adds the thread it launched for.
+   */
+  const registerUnit = (unit: string, threadId: string | undefined, memoryLimitNone: boolean) => {
+    if (threadId !== undefined) unregisterThread(threadId);
+    const entry = registeredUnits.get(unit) ?? {
+      threadIds: new Set<string>(),
+      memoryLimitNone,
+    };
+    if (threadId !== undefined) entry.threadIds.add(threadId);
+    registeredUnits.set(unit, entry);
+    if (threadId !== undefined) unitByThread.set(threadId, unit);
+    // Bounded like the OOM tracking: evict threadless entries first, then the oldest.
+    while (registeredUnits.size > MAX_TRACKED_THREADS) {
+      const oldest = registeredUnits.keys().next();
+      if (oldest.done === true) return;
+      const oldestUnit = oldest.value;
+      const oldestEntry = registeredUnits.get(oldestUnit);
+      if (oldestEntry !== undefined && oldestEntry.threadIds.size > 0) {
+        const threadless = [...registeredUnits.entries()].find(
+          ([, candidate]) => candidate.threadIds.size === 0,
+        );
+        if (threadless !== undefined) {
+          registeredUnits.delete(threadless[0]);
+          continue;
+        }
+      }
+      registeredUnits.delete(oldestUnit);
+      for (const thread of oldestEntry?.threadIds ?? []) {
+        if (unitByThread.get(thread) === oldestUnit) unitByThread.delete(thread);
+      }
+    }
+  };
+
   const readScope = Effect.fn("agentScope.readScope")(function* (systemctl: string, unit: string) {
     const shown = yield* run(systemctl, [
       "--user",
@@ -779,6 +858,8 @@ export const make = Effect.gen(function* () {
     shared: boolean,
     launch: TrackedLaunch,
   ) {
+    // A new launch starts a new turn: an old pressure stop must not classify its failure.
+    pressureStops.delete(threadId);
     const previous = scopeByThread.get(threadId);
     scopeByThread.delete(threadId);
     if (unit !== undefined) scopeByThread.set(threadId, { unit, shared, launch });
@@ -895,47 +976,79 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
-    const tracked = scopeByThread.get(threadId);
-    if (tracked === undefined || tracked.shared) return false;
+  /** Kills a unit's whole tree: cgroup.kill (Linux 5.14+) first, systemd's kill as fallback. */
+  const killUnit = Effect.fn("agentScope.killUnit")(function* (unit: string) {
     const scope = yield* systemd;
     if (scope === undefined) return false;
     const shown = yield* run(scope.systemctl, [
       "--user",
       "show",
-      tracked.unit,
+      unit,
       "--property=ActiveState,ControlGroup",
     ]);
     if (shown._tag === "None" || shown.value.code !== 0) return false;
     const values = parseKeyValues(shown.value.stdout);
     if (values.get("ActiveState") !== "active") return false;
     const controlGroup = values.get("ControlGroup") ?? "";
-    // cgroup.kill (Linux 5.14+) kills the whole tree at once; systemd's kill is the fallback.
     const killedByCgroup =
       controlGroup.length > 0 &&
       (yield* fileSystem
-        .writeFileString(path.join("/sys/fs/cgroup", controlGroup, "cgroup.kill"), "1")
+        .writeFileString(path.join(CGROUP_ROOT, controlGroup, "cgroup.kill"), "1")
         .pipe(
           Effect.as(true),
           Effect.orElseSucceed(() => false),
         ));
     if (killedByCgroup) return true;
-    const killed = yield* run(scope.systemctl, [
-      "--user",
-      "kill",
-      "--signal=SIGKILL",
-      tracked.unit,
-    ]);
+    const killed = yield* run(scope.systemctl, ["--user", "kill", "--signal=SIGKILL", unit]);
     return killed._tag === "Some" && killed.value.code === 0;
   });
 
+  const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
+    const tracked = scopeByThread.get(threadId);
+    if (tracked === undefined || tracked.shared) return false;
+    return yield* killUnit(tracked.unit);
+  });
+
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
+    unregisterThread(threadId);
+    pressureStops.delete(threadId);
     if (!scopeByThread.has(threadId)) return;
     const scope = yield* systemd;
     if (scope !== undefined) {
       yield* track(scope.systemctl, threadId, undefined, false, { kind: "unbounded" });
     }
   });
+
+  /**
+   * The pressure path: unlike `kill`, it is not refused by a shared unit's identity. The
+   * watcher never chooses one, but a recorded stop must reach every thread a unit served.
+   */
+  const stopForPressure: AgentScopeShape["stopForPressure"] = Effect.fn(
+    "agentScope.stopForPressure",
+  )(function* (input) {
+    const entry = registeredUnits.get(input.unit);
+    if (entry === undefined) return false;
+    if (!(yield* killUnit(input.unit))) return false;
+    const stop: AgentMemoryPressureStop = {
+      unit: input.unit,
+      measurePercent: input.measurePercent,
+      thresholdPercent: input.thresholdPercent,
+    };
+    for (const threadId of entry.threadIds) pressureStops.set(threadId, stop);
+    registeredUnits.delete(input.unit);
+    for (const threadId of entry.threadIds) {
+      if (unitByThread.get(threadId) === input.unit) unitByThread.delete(threadId);
+    }
+    return true;
+  });
+
+  const pressureStop: AgentScopeShape["pressureStop"] = Effect.fn("agentScope.pressureStop")(
+    function* (threadId) {
+      const stop = pressureStops.get(threadId);
+      if (stop !== undefined) pressureStops.delete(threadId);
+      return stop;
+    },
+  );
 
   return {
     wrap: Effect.fn("AgentScope.wrap")(function* ({
@@ -958,6 +1071,7 @@ export const make = Effect.gen(function* () {
       const swapFreeLaunch = limitBytes !== undefined && memoryController === "available";
       yield* scope.applyMemoryLimits(swapFreeLaunch);
       const unit = `houston-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
+      registerUnit(unit, threadId, memoryLimitOption === "none");
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;
@@ -1018,23 +1132,78 @@ export const make = Effect.gen(function* () {
     setMemoryLimit: (limit) => Ref.set(memoryLimitRef, limit),
     memoryStatus: Effect.gen(function* () {
       const scope = yield* systemd;
+      const readable = (filePath: string) =>
+        fileSystem.readFileString(filePath).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      const pressureStop: AgentMemoryPressureStopStatus = yield* Effect.gen(function* () {
+        if (!(yield* readable("/proc/pressure/memory")) || scope === undefined) {
+          return { state: "not-available", reason: "no-pressure-files" } as const;
+        }
+        const slice = yield* readSliceControlGroup(scope.systemctl, AGENT_SLICE);
+        if (slice === undefined) {
+          return { state: "not-available", reason: "no-pressure-files" } as const;
+        }
+        return (yield* readable(path.join(CGROUP_ROOT, slice, "memory.pressure")))
+          ? ({ state: "available" } as const)
+          : ({ state: "not-available", reason: "no-pressure-files" } as const);
+      });
       if (scope === undefined) {
         return {
           limit: { state: "not-enforced", reason: "no-user-manager" },
+          pressureStop,
         } satisfies AgentMemoryStatus;
       }
       if (memoryController === "unavailable") {
         return {
           limit: { state: "not-enforced", reason: "no-memory-controller" },
+          pressureStop,
         } satisfies AgentMemoryStatus;
       }
       if (!scope.supportsOomPolicy) {
         return {
           limit: { state: "degraded", reason: "no-oom-policy" },
+          pressureStop,
         } satisfies AgentMemoryStatus;
       }
-      return { limit: { state: "enforced" } } satisfies AgentMemoryStatus;
+      return { limit: { state: "enforced" }, pressureStop } satisfies AgentMemoryStatus;
     }),
+    slicePressure: Effect.gen(function* () {
+      const scope = yield* systemd;
+      if (scope === undefined) return undefined;
+      const slice = yield* readSliceControlGroup(scope.systemctl, AGENT_SLICE);
+      if (slice === undefined) return undefined;
+      return parseSomeAvg10(yield* readCgroupFile(slice, "memory.pressure"));
+    }),
+    pressureCandidates: Effect.gen(function* () {
+      const scope = yield* systemd;
+      if (scope === undefined) return [];
+      const candidates: Array<AgentScopePressureCandidate> = [];
+      for (const [unit, entry] of registeredUnits) {
+        const shown = yield* run(scope.systemctl, [
+          "--user",
+          "show",
+          unit,
+          "--property=ControlGroup",
+        ]);
+        const controlGroup =
+          shown._tag === "Some" && shown.value.code === 0
+            ? (parseKeyValues(shown.value.stdout).get("ControlGroup") ?? "")
+            : "";
+        const stat =
+          controlGroup.length === 0 ? "" : yield* readCgroupFile(controlGroup, "memory.stat");
+        candidates.push({
+          unit,
+          threadIds: [...entry.threadIds],
+          memoryLimitNone: entry.memoryLimitNone,
+          reclaimableBytes: parseAnonAndShmem(stat),
+        });
+      }
+      return candidates;
+    }),
+    stopForPressure,
+    pressureStop,
     stop,
     kill,
     clear,
