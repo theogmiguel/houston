@@ -22,6 +22,16 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   SidebarProjectSortOrder,
 } from "@houston-app/contracts/settings";
+import {
+  AGENT_MEMORY_LIMIT_AUTO_GIB,
+  DEFAULT_AGENT_MEMORY_PRESSURE_STOP,
+  type AgentMemoryLimit,
+  type AgentMemoryLimitStatus,
+  type AgentMemoryPressureStop,
+  type AgentMemoryPressureStopStatus,
+  MAX_AGENT_MEMORY_LIMIT_GIB,
+  MIN_AGENT_MEMORY_LIMIT_GIB,
+} from "@houston-app/contracts";
 import { createModelSelection } from "@houston-app/shared/model";
 import { resolvePastedPath } from "@houston-app/shared/path";
 import * as Duration from "effect/Duration";
@@ -292,6 +302,8 @@ export function settingsRestoreDefaultsPatch() {
     holdAgentMessagesAfterStop: DEFAULT_UNIFIED_SETTINGS.holdAgentMessagesAfterStop,
     holdNewSubagentsUnderLoad: DEFAULT_UNIFIED_SETTINGS.holdNewSubagentsUnderLoad,
     concurrentRuns: DEFAULT_UNIFIED_SETTINGS.concurrentRuns,
+    agentMemoryLimit: DEFAULT_UNIFIED_SETTINGS.agentMemoryLimit,
+    agentMemoryPressureStop: DEFAULT_UNIFIED_SETTINGS.agentMemoryPressureStop,
     snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
     responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
     enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
@@ -1435,6 +1447,160 @@ export function HoldUnlimitedThreadsRow() {
 
 const RELEASE_IDLE_SESSION_MINUTES = [5, 10, 30, 60] as const;
 
+const AGENT_MEMORY_LIMIT_PRESETS = [2, 4, 6, 8, 12, 16, 24, 32, 64] as const;
+
+/** The row's second line for a limit that cannot apply, or undefined when it is enforced. */
+export function agentMemoryLimitStatusText(
+  status: AgentMemoryLimitStatus | undefined,
+): string | undefined {
+  if (status === undefined || status.state === "enforced") return undefined;
+  switch (status.reason) {
+    case "windows":
+      return "Not enforced on Windows";
+    case "no-user-manager":
+      return "Not enforced: no systemd user manager";
+    case "no-memory-controller":
+      return "Not enforced: the systemd user manager has no memory controller";
+    case "no-oom-policy":
+      return "Enforced, but a kill cannot be attributed on this systemd";
+    default:
+      return "Not enforced on this system";
+  }
+}
+
+export function agentMemoryLimitLabel(limit: AgentMemoryLimit): string {
+  if (limit === "auto") return `Auto (${AGENT_MEMORY_LIMIT_AUTO_GIB} GiB)`;
+  if (limit === "off") return "Off";
+  return `${limit} GiB`;
+}
+
+export function AgentMemoryLimitRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { environment } = useSettingsScope();
+  const limitStatus = environment?.serverConfig?.agentMemoryStatus?.limit;
+  const statusText = agentMemoryLimitStatusText(limitStatus);
+  const value = settings.agentMemoryLimit;
+  const presets = AGENT_MEMORY_LIMIT_PRESETS as ReadonlyArray<number>;
+  const options =
+    typeof value === "number" && !presets.includes(value)
+      ? [...presets, value].sort((left, right) => left - right)
+      : presets;
+
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("agent-memory-limit")}
+      settingKeys={["agentMemoryLimit"]}
+      description={`Stops an agent that reaches its own memory limit; other agents and the server keep working.${
+        // Swap is only held off for an enforced, non-off limit.
+        value !== "off" && limitStatus?.state !== "not-enforced"
+          ? " Agent memory is never swapped."
+          : ""
+      }${statusText === undefined ? "" : ` ${statusText}.`} A change applies to the next launch.`}
+      control={
+        <Select
+          value={String(value)}
+          onValueChange={(next) => {
+            if (next === "auto" || next === "off") {
+              updateSettings({ agentMemoryLimit: next });
+              return;
+            }
+            const parsed = Number(next);
+            if (Number.isInteger(parsed)) {
+              updateSettings({
+                agentMemoryLimit: Math.min(
+                  MAX_AGENT_MEMORY_LIMIT_GIB,
+                  Math.max(MIN_AGENT_MEMORY_LIMIT_GIB, parsed),
+                ),
+              });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-32" aria-label="Agent memory limit">
+            <SelectValue>{agentMemoryLimitLabel(value)}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value="auto">
+              {agentMemoryLimitLabel("auto")}
+            </SelectItem>
+            <SelectItem hideIndicator value="off">
+              Off
+            </SelectItem>
+            {options.map((gib) => (
+              <SelectItem hideIndicator key={gib} value={String(gib)}>
+                {gib} GiB
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+/** The row's second line for a pressure stop that cannot run here, or undefined when available. */
+export function agentMemoryPressureStatusText(
+  status: AgentMemoryPressureStopStatus | undefined,
+): string | undefined {
+  if (status === undefined || status.state === "available") return undefined;
+  switch (status.reason) {
+    case "windows":
+      return "Not available on Windows";
+    case "no-pressure-files":
+      return "Not available: this system does not report memory pressure";
+    default:
+      return "Not available on this system";
+  }
+}
+
+export function agentMemoryPressureStopLabel(value: AgentMemoryPressureStop): string {
+  return value === "off" ? "Off" : "On";
+}
+
+export function AgentMemoryPressureRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { environment } = useSettingsScope();
+  const pressureStatus = environment?.serverConfig?.agentMemoryStatus?.pressureStop;
+  const statusText = agentMemoryPressureStatusText(pressureStatus);
+  const value = settings.agentMemoryPressureStop;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("agent-memory-pressure-stop")}
+      settingKeys={["agentMemoryPressureStop"]}
+      description={`Stops the largest agent when memory pressure stays above 10% for 60 s.${
+        DEFAULT_AGENT_MEMORY_PRESSURE_STOP === "off"
+          ? " Ships off until a measurement shows it stops only under synthetic overcommit."
+          : ""
+      }${statusText === undefined ? "" : ` ${statusText}.`}`}
+      control={
+        <Select
+          value={value}
+          onValueChange={(next) => {
+            if (next === "auto" || next === "off") {
+              updateSettings({ agentMemoryPressureStop: next });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-32" aria-label="Stop agents under memory pressure">
+            <SelectValue>{agentMemoryPressureStopLabel(value)}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value="auto">
+              On
+            </SelectItem>
+            <SelectItem hideIndicator value="off">
+              Off
+            </SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 export function ThreadsSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -1674,6 +1840,8 @@ export function ThreadsSettingsPanel() {
             </div>
           }
         />
+        <AgentMemoryLimitRow />
+        <AgentMemoryPressureRow />
         <SettingsRow
           serverScoped
           {...searchableSetting("release-idle-agent-sessions")}

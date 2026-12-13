@@ -712,7 +712,7 @@
   "Related threads": "Threads relacionadas",
   "Reply to this response": "Responder a esta resposta",
   "Request a second opinion": "Pedir uma segunda opinião",
-  "Reset time unavailable; retry manually": "Horário de renovação indisponível; tente novamente manualmente",
+  "The provider reported no reset time; Houston will not resume this thread automatically.": "O provedor não informou o horário de renovação; o Houston não retomará esta thread automaticamente.",
   "Resets in {duration} · {time}": "Renova em {duration} · {time}",
   "Resets {time}": "Renova {time}",
   "Restarted once": "Reiniciado uma vez",

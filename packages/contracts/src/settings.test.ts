@@ -8,11 +8,14 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
+  agentMemoryLimitBytes,
   ClientSettingsSchema,
   ClientSettingsPatch,
   ClientServerSettingsPatch,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  formatMemoryGiB,
+  GIB,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   globalIdleCompaction,
   idleCompactionPatch,
@@ -859,5 +862,56 @@ describe("remote control security settings", () => {
       expect(decodeServerSettingsPatch({ e2eeMode })).toEqual({ e2eeMode });
     }
     expect(() => decodeServerSettingsPatch({ e2eeMode: "always" as never })).toThrow();
+  });
+});
+
+describe("ServerSettings agent memory limit", () => {
+  it("defaults to auto without rewriting a file that lacks the key", () => {
+    expect(DEFAULT_SERVER_SETTINGS.agentMemoryLimit).toBe("auto");
+    expect(decodeServerSettings({}).agentMemoryLimit).toBe("auto");
+  });
+
+  it("accepts off and a whole number of GiB through a patch", () => {
+    expect(decodeServerSettings({ agentMemoryLimit: "off" }).agentMemoryLimit).toBe("off");
+    expect(decodeServerSettings({ agentMemoryLimit: 12 }).agentMemoryLimit).toBe(12);
+    expect(decodeServerSettingsPatch({ agentMemoryLimit: 12 })).toEqual({ agentMemoryLimit: 12 });
+  });
+
+  it("rejects values outside 1..1024 GiB and other strings", () => {
+    for (const value of [0, -1, 1.5, 1025, "lots"]) {
+      expect(() => decodeServerSettings({ agentMemoryLimit: value })).toThrow();
+      expect(() => decodeServerSettingsPatch({ agentMemoryLimit: value })).toThrow();
+    }
+  });
+
+  it("resolves auto to 8 GiB and formats a limit readably", () => {
+    expect(agentMemoryLimitBytes("auto")).toBe(8 * GIB);
+    expect(agentMemoryLimitBytes("off")).toBeUndefined();
+    expect(agentMemoryLimitBytes(12)).toBe(12 * GIB);
+    expect(formatMemoryGiB(8 * GIB)).toBe("8 GiB");
+    expect(formatMemoryGiB(26.5 * GIB)).toBe("26.5 GiB");
+  });
+});
+
+describe("ServerSettings agent memory pressure stop", () => {
+  it("defaults to off without rewriting a file that lacks the key", () => {
+    expect(DEFAULT_SERVER_SETTINGS.agentMemoryPressureStop).toBe("off");
+    expect(decodeServerSettings({}).agentMemoryPressureStop).toBe("off");
+  });
+
+  it("accepts auto and off through a patch", () => {
+    expect(decodeServerSettings({ agentMemoryPressureStop: "auto" }).agentMemoryPressureStop).toBe(
+      "auto",
+    );
+    expect(decodeServerSettingsPatch({ agentMemoryPressureStop: "off" })).toEqual({
+      agentMemoryPressureStop: "off",
+    });
+  });
+
+  it("rejects any other value on the existing settings error path", () => {
+    for (const value of ["on", true, 1]) {
+      expect(() => decodeServerSettings({ agentMemoryPressureStop: value })).toThrow();
+      expect(() => decodeServerSettingsPatch({ agentMemoryPressureStop: value })).toThrow();
+    }
   });
 });

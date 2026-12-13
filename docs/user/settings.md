@@ -163,7 +163,22 @@ See [Usage](usage.md) for the causes, release order and the Windows and WSL limi
 **Release idle agent sessions after** frees an idle agent's memory after 5, 10, 30 or 60
 minutes; the row shows the current value, 10 minutes by default. The next message resumes
 the conversation where it stopped, which adds the provider's own resume time to that turn.
-Providers that cannot resume a conversation keep their session for 30 minutes regardless.
+A Claude or Muse session that is still running background work stays until that work ends
+or is stopped, past the chosen release time; other providers keep it for up to four hours
+without activity. Providers that cannot resume a conversation keep their session for 30
+minutes regardless.
+
+**Agent memory limit** bounds each agent's own scope on top of the shared agents bound:
+**Auto** (the default) is 8 GiB, a number sets 1 to 1024 GiB, and **Off** removes the
+per-agent bound. An agent that reaches it is stopped while other agents and the server
+keep working. The row shows the value that applies and, when the host cannot enforce it,
+why not. A change applies to the next launch. See [Usage](usage.md#agent-memory-limits).
+
+**Stop agents under memory pressure** stops an eligible agent when memory
+pressure stays high, preferring one that is idle. **On** runs it and **Off** (the default)
+disables it; the row shows the current value and, when the system cannot report pressure,
+why not. It ships off until a measurement shows it stops only under synthetic overcommit.
+See [Usage](usage.md#agent-memory-limits).
 
 **Add project base directory** is the folder the Add folder browser searches after the
 parents of registered projects. Empty means your home folder.

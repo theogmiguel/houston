@@ -85,8 +85,9 @@ wait behind a held item. **Send now** starts a held item at once.
 At the reported reset, **Resume after usage limits** starts its continuation first and the held
 items follow in queue order; without it, the held items start at the reset. A reset release does
 not end a **Stop**: after you press Stop, automatic starts still wait for Resume or a message. A limit whose reset
-time the provider does not report is not held, and its error says that the provider did not
-report when the limit resets.
+time the provider does not report creates no hold or automatic resume for that thread, and its
+error says that the provider did not report when the limit resets; an account-wide hold from
+**Also hold threads that have not hit the limit** still applies.
 
 **Also hold threads that have not hit the limit**, under **Hold until limits reset**, extends the
 hold to every thread on a provider instance whose account is inside a known limit window: a
@@ -154,6 +155,52 @@ Windows reports available physical memory from the operating system, so there is
 pressure signal there and the thread's own share is not shown. The WSL backend is a separate
 machine: its figures describe only its own virtual machine, not Windows or another Houston
 server on the same computer. Nothing about processes, paths or prompts leaves the machine.
+
+## Agent memory limits
+
+Each agent on a Linux host runs in its own systemd scope inside the agents slice. The slice
+bounds every agent together; **Agent memory limit**, in **Settings ▸ Threads ▸ Load**, also
+bounds one agent's scope. Auto is 8 GiB, a number sets 1 to 1024 GiB, and Off removes the
+per-agent bound. A scope at its limit gives up swap, so the ceiling is real memory rather
+than memory plus swap: agent memory is never swapped, and under host memory pressure other
+programs swap sooner. While the limit is on, the slice's soft throttle is lifted so a scope
+at its ceiling is stopped instead of stalling every agent.
+
+The terminal, the preview browser and an agent server shared by several threads are exempt.
+Every OpenCode server is shared, and so is a Codex app-server unless its instance is linked
+to an inference server; the slice still bounds them, and a shared server is never stopped for
+one thread.
+
+When a turn fails after an out-of-memory kill, the message names which bound was reached:
+the agent's own limit, the shared agents limit, or the machine. The machine message also
+covers a host OOM the kernel does not attribute to a limit. On systemd older than 256 the
+server cannot read a scope's peak memory, so without a captured local OOM event it reads the
+kill as the machine. A per-thread Codex app-server keeps running after a killed command, so
+that command reports its own failure and the turn carries no limit message.
+
+On Windows no per-agent limit is enforced: there is no cgroup, and a job object would fail
+allocations instead of choosing a victim; the row says so. WSL follows its distro: enforced
+when that distro runs systemd with the memory controller delegated to the user manager,
+otherwise the row names the refusal. A Linux host on cgroup v1, or whose systemd user manager
+lacks the memory controller, is likewise named instead of pretending to bound.
+
+**Stop agents under memory pressure**, in the same Load settings, is a second bound for the
+whole machine. Every five seconds Houston reads the host's memory pressure and the agents
+slice's. When both stay at 10% or more for a minute while less than a tenth of RAM is
+available, it stops one eligible single-thread agent scope holding at least 512 MiB of
+anonymous and shared memory. An idle scope is preferred, the largest of those, so the stop
+loses as little work as possible; when every eligible scope is running it stops the largest
+running one. Page cache does not count, since a kill does not return it, and a server shared
+by several threads (every OpenCode server, and a Codex app-server unless its instance is
+linked to an inference server) is never chosen: stopping it would end every thread it
+serves. The stopped scope's thread gets a notice explaining the stop, and a running turn
+also fails with "Stopped for machine memory pressure", naming the pressure measured and the
+10% threshold. One scope is stopped per minute and at most three per episode; five minutes
+below the threshold end the episode and start a fresh budget. The switch ships off until a
+measurement shows it stops only under synthetic overcommit. systemd-oomd, where it runs,
+keeps its own policy and may act first under an acute spike; Houston changes none of its
+configuration. On Windows the row says the stop is not available, because the system reports
+no pressure files.
 
 ## Breakdowns
 

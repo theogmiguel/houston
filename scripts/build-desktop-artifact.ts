@@ -93,8 +93,8 @@ const DEFAULT_TARGETS: Record<BuildPlatform, string> = {
 
 // Deliberately per-surface, not shared with the server archive's UNLOADED_FILE_GLOBS
 // (scripts/lib/server-runtime-exclusions.ts): both keep @cursor/sdk-<target>, which holds the
-// sandbox helper, rg and tree-sitter; the desktop drops it only on Windows, where the sandbox
-// is unsupported. Keep both in step by hand.
+// sandbox helper, rg and tree-sitter. The Windows server archive instead keeps
+// @cursor/sdk-linux-<arch>, the helper its WSL server runs. Keep both in step by hand.
 /** Files no runtime path loads, on every platform and in both Windows archives. */
 export const UNLOADED_FILE_GLOBS = [
   "**/*.map",
@@ -143,8 +143,9 @@ export function resolveMacFileExclusions(arch: BuildArch): ReadonlyArray<string>
 export function resolveWindowsAppExclusions(serverOnlyPackages: Iterable<string>): string[] {
   return [
     "!apps/server/dist/**/*",
-    // Both Windows archives drop every Cursor platform package: the SDK refuses filesystem
-    // sandboxing on Windows even with the helper, and rg and tree-sitter have fallbacks.
+    // app.asar drops every Cursor platform package; server.asar keeps the Linux one the
+    // WSL server needs (see resolveWindowsServerExclusions). The SDK refuses filesystem
+    // sandboxing on native Windows even with the helper, and rg and tree-sitter have fallbacks.
     "!**/node_modules/@cursor/sdk-*/**",
     ...[...serverOnlyPackages].map((name) => `!node_modules/${name}/**/*`),
   ];
@@ -159,8 +160,12 @@ export function resolveWindowsServerExclusions(input: {
   const unusedArch = input.arch === "arm64" ? "x64" : "arm64";
   return [
     ...UNLOADED_FILE_GLOBS,
-    // See resolveWindowsAppExclusions: no Cursor platform package can sandbox on Windows.
-    "**/node_modules/@cursor/sdk-*/**",
+    // The WSL server is a Linux process and needs this build's Linux Cursor package, whose
+    // bin/cursorsandbox the SDK's sandbox locator loads. Every other platform package is
+    // dead weight here: the SDK refuses filesystem sandboxing on native Windows.
+    "**/node_modules/@cursor/sdk-darwin-*/**",
+    "**/node_modules/@cursor/sdk-win32-*/**",
+    `**/node_modules/@cursor/sdk-linux-${unusedArch}/**`,
     "**/*.pdb",
     "**/node_modules/**/prebuilds/darwin-*/**",
     `**/node_modules/**/prebuilds/win32-${unusedArch}/**`,
@@ -172,8 +177,10 @@ export function isExcludedPath(path: string, globs: ReadonlyArray<string>): bool
   return globs.some((glob) => NodePath.posix.matchesGlob(path, glob));
 }
 
+// Extensionless executables need their own alternative: bin/cursorsandbox (the Linux
+// Cursor sandbox helper the WSL server loads) has no extension to match.
 const WINDOWS_NATIVE_ASAR_UNPACK_GLOB =
-  "{**/*.node,**/*.dll,**/*.exe,**/*.so,**/*.so.*,**/*.dylib}";
+  "{**/*.node,**/*.dll,**/*.exe,**/*.so,**/*.so.*,**/*.dylib,**/node_modules/@cursor/sdk-linux-*/bin/cursorsandbox}";
 
 export interface PackagedResourceRequirement {
   /** Path the host requests from `process.resourcesPath`. */
@@ -364,10 +371,20 @@ export function resolveStageDependencyRoots(input: StageDependencyInput): {
       : input.platform === "mac"
         ? `@ff-labs/fff-bin-darwin-${input.arch}`
         : `@ff-labs/fff-bin-linux-${input.arch}-gnu`;
+  // The WSL server runs on Linux, so a Windows stage carries the Linux Cursor package
+  // its sandbox helper ships in. It is only an optional dependency of @cursor/sdk and
+  // the stage's supportedArchitectures would filter it out; stage it directly instead.
+  // Platform packages are versioned with the SDK that loads them.
+  const cursorSdkVersion = input.serverDependencies["@cursor/sdk"];
+  const wslCursorPackage =
+    input.platform === "win" && cursorSdkVersion !== undefined
+      ? { [`@cursor/sdk-linux-${input.arch}`]: cursorSdkVersion }
+      : {};
   return {
     server: {
       ...selectCliRuntimeExternalDependencies(input.serverDependencies),
       [fffNative]: input.fffVersion,
+      ...wslCursorPackage,
     },
     desktop: selectDesktopRuntimeExternalDependencies(input.desktopDependencies),
   };
@@ -1027,6 +1044,44 @@ export function asarEntryPath(path: string, separator: string = NodePath.sep): s
   return path.split("/").join(separator);
 }
 
+function archiveContainsEntry(archive: string, path: string): boolean {
+  if (!NodeFS.existsSync(archive)) return false;
+  const asar = NodeModule.createRequire(import.meta.url)("@electron/asar") as {
+    statFile(archive: string, path: string): unknown;
+  };
+  try {
+    asar.statFile(archive, asarEntryPath(path));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The Linux Cursor package and helper must be in `server.asar` and unpacked beside
+ * it, so a stage-install filter change fails the Windows build instead of silently
+ * dropping the helper. Unpacked bytes live in the sibling `<archive>.unpacked` tree.
+ */
+export function verifyWindowsServerCursorSandboxHelper(input: {
+  readonly arch: BuildArch;
+  readonly serverAsar: string;
+}): void {
+  const cursorPackage = `node_modules/@cursor/sdk-linux-${input.arch}`;
+  const helper = `${cursorPackage}/bin/cursorsandbox`;
+  const unpackedHelper = NodePath.join(`${input.serverAsar}.unpacked`, ...helper.split("/"));
+  const missing = [
+    ...[cursorPackage, helper]
+      .filter((entry) => !archiveContainsEntry(input.serverAsar, entry))
+      .map((entry) => `${entry} in ${input.serverAsar}`),
+    ...(NodeFS.existsSync(unpackedHelper) ? [] : [unpackedHelper]),
+  ];
+  if (missing.length > 0) {
+    throw new Error(
+      `The Windows package is missing the Linux Cursor sandbox helper the WSL server loads: ${missing.join(", ")}. The WSL server needs ${helper} in ${input.serverAsar} and unpacked at ${unpackedHelper}.`,
+    );
+  }
+}
+
 export function verifyPackagedOutput(
   options: Pick<BuildOptions, "platform" | "arch" | "target" | "outputDir">,
   buildDir: string = NodePath.join(REPO_ROOT, DESKTOP_BUNDLE_DIR),
@@ -1050,18 +1105,7 @@ export function verifyPackagedOutput(
       : NodePath.join(unpackedDir, "resources");
   const appDir = NodePath.join(resourcesDir, "app");
   const appAsar = NodePath.join(resourcesDir, "app.asar");
-  const existsInArchive = (archive: string, path: string): boolean => {
-    if (!NodeFS.existsSync(archive)) return false;
-    const asar = NodeModule.createRequire(import.meta.url)("@electron/asar") as {
-      statFile(archive: string, path: string): unknown;
-    };
-    try {
-      asar.statFile(archive, asarEntryPath(path));
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const existsInArchive = archiveContainsEntry;
   const existsInApp = (path: string): boolean =>
     NodeFS.existsSync(NodePath.join(appDir, path)) || existsInArchive(appAsar, path);
 
@@ -1094,6 +1138,7 @@ export function verifyPackagedOutput(
     if (!NodeFS.existsSync(serverAsar)) {
       throw new Error(`The Windows package is missing ${serverAsar}.`);
     }
+    verifyWindowsServerCursorSandboxHelper({ arch: options.arch, serverAsar });
   }
 
   if (options.platform === "linux") {
@@ -1140,6 +1185,20 @@ function printArtifacts(outputDir: string): void {
   }
 }
 
+/**
+ * The staging directory for one build. It must stay visible: @electron/asar matches
+ * its unpack globs with minimatch's default `dot: false`, so a dot-prefixed directory
+ * keeps every native file (`*.node`, the Cursor sandbox helper) packed inside the
+ * Windows server archive while the post-packaging check expects it unpacked.
+ */
+export function resolveStageRoot(
+  outputDir: string,
+  platform: BuildPlatform,
+  arch: BuildArch,
+): string {
+  return NodePath.join(outputDir, `stage-${platform}-${arch}`);
+}
+
 export async function main(): Promise<void> {
   const options = resolveBuildOptions();
   const hostPlatform = detectHostPlatform(process.platform);
@@ -1148,7 +1207,7 @@ export async function main(): Promise<void> {
       `Building ${options.platform} artifacts requires a ${options.platform} host; this host is ${hostPlatform}.`,
     );
   }
-  const stageRoot = NodePath.join(options.outputDir, `.stage-${options.platform}-${options.arch}`);
+  const stageRoot = resolveStageRoot(options.outputDir, options.platform, options.arch);
   const stageAppDir = NodePath.join(stageRoot, "app");
   NodeFS.mkdirSync(options.outputDir, { recursive: true });
   NodeFS.rmSync(stageRoot, { recursive: true, force: true });

@@ -344,7 +344,10 @@ class GitHubFailure extends Data.TaggedError("GitHubFailure")<{
 const failure = (detail: string, cause?: unknown) => new GitHubFailure({ detail, cause });
 
 const PULL_REQUEST_NOT_FOUND = "Pull request not found. Check the PR number or URL and try again.";
-const REPOSITORY_NOT_FOUND = "Repository not found. Check the owner and name and try again.";
+const repositoryNotFound = (repository?: { readonly owner: string; readonly name: string }) =>
+  repository === undefined
+    ? "Repository not found. Check the owner and name and try again."
+    : `Repository not found: ${repository.owner}/${repository.name}. Check the owner and name and try again.`;
 
 function fromGitHubApiError(
   error: GitHubRequestPolicy.GitHubApiError,
@@ -585,7 +588,14 @@ export const make = Effect.gen(function* () {
         input.allowReserve ? interactiveHeadResolver : backgroundHeadResolver,
       ),
     );
-    if (result.repository === null) return yield* notFound("The repository could not be read.");
+    if (result.repository === null) {
+      // A repository the credential cannot read is not a missing pull request; name it so the
+      // failure is not retried per branch as if the pull request were gone.
+      return yield* failure(
+        repositoryNotFound({ owner: locator.owner, name: locator.name }),
+        new Error("GraphQL answered repository null."),
+      );
+    }
     const rows = (result.repository.pullRequests.nodes ?? []).flatMap((entry) => {
       const node = Option.getOrNull(decodePullRequestNode(entry));
       const record = node === null ? null : toPullRequestRecord(node);
@@ -653,7 +663,7 @@ export const make = Effect.gen(function* () {
         path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}`,
         allowReserve: true,
       },
-      REPOSITORY_NOT_FOUND,
+      repositoryNotFound(),
     );
     const decoded = decodeRawRepository(response.body);
     if (Result.isFailure(decoded)) {

@@ -132,6 +132,49 @@ export const ConcurrentRuns = Schema.Union([
 export type ConcurrentRuns = typeof ConcurrentRuns.Type;
 const DEFAULT_CONCURRENT_RUNS: ConcurrentRuns = "auto";
 
+export const GIB = 1024 ** 3;
+export const MIN_AGENT_MEMORY_LIMIT_GIB = 1; // A schema sanity bound, not a product limit: the agents slice bounds all agents first.
+export const MAX_AGENT_MEMORY_LIMIT_GIB = 1024;
+/** What `auto` resolves to until the testbed samples set it. */
+export const AGENT_MEMORY_LIMIT_AUTO_GIB = 8;
+/** The per-agent scope ceiling: `auto`, `off`, or a number of GiB. */
+export const AgentMemoryLimit = Schema.Union([
+  Schema.Literal("auto"),
+  Schema.Literal("off"),
+  Schema.Int.check(
+    Schema.isBetween({
+      minimum: MIN_AGENT_MEMORY_LIMIT_GIB,
+      maximum: MAX_AGENT_MEMORY_LIMIT_GIB,
+    }),
+  ),
+]);
+export type AgentMemoryLimit = typeof AgentMemoryLimit.Type;
+export const DEFAULT_AGENT_MEMORY_LIMIT: AgentMemoryLimit = "auto";
+
+/** The scope's `MemoryMax` in bytes, or undefined when no limit applies. */
+export function agentMemoryLimitBytes(limit: AgentMemoryLimit): number | undefined {
+  if (limit === "off") return undefined;
+  return (limit === "auto" ? AGENT_MEMORY_LIMIT_AUTO_GIB : limit) * GIB;
+}
+
+/** Stops the largest agent scope under sustained machine memory pressure: `auto` runs it. */
+export const AgentMemoryPressureStop = Schema.Union([
+  Schema.Literal("auto"),
+  Schema.Literal("off"),
+]);
+export type AgentMemoryPressureStop = typeof AgentMemoryPressureStop.Type;
+/**
+ * Off until the testbed measurement gate passes (no stops in ordinary use, stops under
+ * synthetic overcommit): a kill can lose work and 10% `some` is within reach of ordinary peaks.
+ */
+export const DEFAULT_AGENT_MEMORY_PRESSURE_STOP: AgentMemoryPressureStop = "off";
+
+/** "8 GiB", "26.5 GiB": whole tenths at most, so a limit reads as the number that was set. */
+export function formatMemoryGiB(bytes: number): string {
+  const gib = Math.round((bytes / GIB) * 10) / 10;
+  return `${gib} GiB`;
+}
+
 export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 export const MAX_SNOOZE_PRESETS = 8;
 export const SnoozePresetDay = Schema.Literals([
@@ -1533,6 +1576,12 @@ export const ServerSettings = Schema.Struct({
   concurrentRuns: ConcurrentRuns.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CONCURRENT_RUNS)),
   ),
+  agentMemoryLimit: AgentMemoryLimit.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_MEMORY_LIMIT)),
+  ),
+  agentMemoryPressureStop: AgentMemoryPressureStop.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_MEMORY_PRESSURE_STOP)),
+  ),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
@@ -2021,6 +2070,8 @@ export const ServerSettingsPatch = Schema.Struct({
   holdAgentMessagesAfterStop: Schema.optionalKey(Schema.Boolean),
   holdNewSubagentsUnderLoad: Schema.optionalKey(Schema.Boolean),
   concurrentRuns: Schema.optionalKey(ConcurrentRuns),
+  agentMemoryLimit: Schema.optionalKey(AgentMemoryLimit),
+  agentMemoryPressureStop: Schema.optionalKey(AgentMemoryPressureStop),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),

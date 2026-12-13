@@ -673,6 +673,36 @@ export const TransportSecurity = Schema.Struct({
 });
 export type TransportSecurity = typeof TransportSecurity.Type;
 
+/** Known reasons a memory limit is not enforced; an open string on the wire keeps newer ones decodable. */
+export const AGENT_MEMORY_LIMIT_REASONS = [
+  "windows",
+  "no-user-manager",
+  "no-memory-controller",
+  "no-oom-policy",
+] as const;
+export type AgentMemoryLimitReason = (typeof AGENT_MEMORY_LIMIT_REASONS)[number];
+export const AgentMemoryLimitStatus = Schema.Struct({
+  state: Schema.Literals(["enforced", "not-enforced", "degraded"]),
+  reason: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type AgentMemoryLimitStatus = typeof AgentMemoryLimitStatus.Type;
+
+/** Known reasons the pressure stop is unavailable; PR B fills this part. */
+export const AGENT_MEMORY_PRESSURE_STOP_REASONS = ["windows", "no-pressure-files"] as const;
+export type AgentMemoryPressureStopReason = (typeof AGENT_MEMORY_PRESSURE_STOP_REASONS)[number];
+export const AgentMemoryPressureStopStatus = Schema.Struct({
+  state: Schema.Literals(["available", "not-available"]),
+  reason: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type AgentMemoryPressureStopStatus = typeof AgentMemoryPressureStopStatus.Type;
+
+/** Whether a swap-free per-agent limit applies here, and the pressure stop's availability. */
+export const AgentMemoryStatus = Schema.Struct({
+  limit: AgentMemoryLimitStatus,
+  pressureStop: Schema.optionalKey(AgentMemoryPressureStopStatus),
+});
+export type AgentMemoryStatus = typeof AgentMemoryStatus.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -725,6 +755,8 @@ export const ServerConfig = Schema.Struct({
   lastEventLoopStall: Schema.optionalKey(ServerEventLoopStall),
   /** Remote-access transport policy, E2EE mode, and the identity fingerprint. */
   transportSecurity: Schema.optionalKey(TransportSecurity),
+  /** Whether the per-agent memory limit is enforced on this host, and why not. */
+  agentMemoryStatus: Schema.optionalKey(AgentMemoryStatus),
   /**
    * Never sent in a config snapshot: the theme stream emits the current set
    * before any change, so a snapshot carrying it too would hand every

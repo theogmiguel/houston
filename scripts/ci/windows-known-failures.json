@@ -19,8 +19,6 @@
     "src/device/LocalDeviceHost.test.ts > configures supported emulator cameras for user overrides",
     "src/device/LocalDeviceHost.test.ts > keeps local Android and iOS available without ffmpeg",
     "src/environment/ServerEnvironment.test.ts > ServerEnvironmentLive > publishes proven install ownership only for manually updated servers",
-    "src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts > OpenCode2 adapter > keeps turn and steer attachment paths w…",
-    "src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts > OpenCode2 adapter > sends only existing supported images as…",
     "src/orchestration-v2/ProviderTurnStartService.test.ts > coordinates provider startup with cleanup-first",
     "src/orchestration-v2/ProviderTurnStartService.test.ts > coordinates provider startup with startup-first",
     "src/orchestration-v2/ProviderTurnStartService.test.ts > preserves recreation interrupts and retries, then fails the final attempt before provider start",

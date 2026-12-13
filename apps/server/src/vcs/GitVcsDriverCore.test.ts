@@ -40,6 +40,7 @@ import {
   makeGitVcsDriverCore,
   parseGitCheckoutProgressLine,
   splitNullSeparatedGitStdoutPaths,
+  untrackedFilesHiddenByConfig,
   windowsLongPathConfigEnv,
 } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -4150,6 +4151,92 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             }
           }
         }),
+    );
+
+    it.effect(
+      "skips the untracked scan when status lists no untracked roots unless config hides them",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          yield* git(cwd, ["branch", "-M", "main"]);
+          yield* git(cwd, ["checkout", "-b", "feature/clean"]);
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          let untrackedScans = 0;
+          const spawner = ChildProcessSpawner.make((command) => {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("ls-files") &&
+              command.args.includes("--others")
+            ) {
+              untrackedScans += 1;
+            }
+            return delegate.spawn(command);
+          });
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+
+          // An absent key is Git's `normal` default; unknown spellings count as hidden.
+          assert.isFalse(untrackedFilesHiddenByConfig(null));
+          assert.isFalse(untrackedFilesHiddenByConfig("normal"));
+          assert.isFalse(untrackedFilesHiddenByConfig("ALL"));
+          assert.isFalse(untrackedFilesHiddenByConfig("yes"));
+          assert.isTrue(untrackedFilesHiddenByConfig("no"));
+          assert.isTrue(untrackedFilesHiddenByConfig("false"));
+          // Git rejects this spelling in status, so only the helper's fallback sees it.
+          assert.isTrue(untrackedFilesHiddenByConfig("bogus"));
+
+          for (const [value, expectedScans] of [
+            [undefined, 0],
+            ["normal", 0],
+            ["YES", 0],
+            ["all", 0],
+            ["true", 0],
+            ["no", 1],
+            ["false", 1],
+          ] as const) {
+            if (value !== undefined) {
+              yield* git(cwd, ["config", "status.showUntrackedFiles", value]);
+            }
+            untrackedScans = 0;
+            yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+            assert.equal(
+              untrackedScans,
+              expectedScans,
+              `status.showUntrackedFiles=${String(value)} ran ${untrackedScans} untracked scans`,
+            );
+          }
+        }),
+    );
+
+    it.effect("republishes totals when an already-modified file is edited again", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* writeTextFile(cwd, "tracked.txt", "one\n");
+        yield* git(cwd, ["add", "tracked.txt"]);
+        yield* git(cwd, ["commit", "-m", "add tracked"]);
+        yield* git(cwd, ["checkout", "-b", "feature/reedit"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        // The first edit leaves the file modified; porcelain's "M" line does not change on the
+        // second edit, so only the working-tree reads can see it.
+        yield* writeTextFile(cwd, "tracked.txt", "one\ntwo\n");
+        const first = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        yield* writeTextFile(cwd, "tracked.txt", "one\ntwo\nthree\nfour\nfive\n");
+        const second = yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+
+        assert.equal(first.workingTree.insertions, 1);
+        assert.equal(second.workingTree.insertions, 4);
+        assert.deepEqual(
+          second.workingTree.files.map((file) => [file.path, file.status]),
+          first.workingTree.files.map((file) => [file.path, file.status]),
+        );
+        assert.equal(first.branchChanges?.insertions, 1);
+        assert.equal(second.branchChanges?.insertions, 4);
+      }),
     );
 
     it.effect("reports changes to a file named HEAD", () =>
