@@ -2720,6 +2720,49 @@ describe("ClaudeAdapterV2 question parking", () => {
           });
           // The refusal is fixed: it carries nothing the owner or the agent wrote.
           assert.notInclude(ProviderAdapter.PARKED_QUESTION_NOTICE, question);
+
+          // A question answered before its park lands must not be republished as parked.
+          const raceQuestion = "Which size should the button use?";
+          const raceResult = yield* Effect.promise(() =>
+            canUseTool!(
+              "AskUserQuestion",
+              {
+                questions: [
+                  {
+                    header: "Size",
+                    question: raceQuestion,
+                    options: [{ label: "Large", description: "Use large." }],
+                    multiSelect: false,
+                  },
+                ],
+              },
+              {
+                signal: new AbortController().signal,
+                toolUseID: "tool-question-race",
+                requestId: "request-question-race",
+              },
+            ),
+          ).pipe(Effect.forkScoped);
+          const raceLive = yield* Queue.take(reported);
+          assert.equal(raceLive.runtimeRequest.responseCapability.type, "live");
+          yield* runtime.respondToRuntimeRequest({
+            requestId: raceLive.runtimeRequest.id,
+            answers: { [raceQuestion]: "Large" },
+          });
+          assert.equal((yield* Fiber.join(raceResult))?.behavior, "allow");
+          const refused = yield* runtime.parkRuntimeRequest!({
+            providerSessionId,
+            requestId: raceLive.runtimeRequest.id,
+            notice: ProviderAdapter.PARKED_QUESTION_NOTICE,
+          }).pipe(Effect.result);
+          // Either the answered callback is still mapped (the guard refuses it) or its
+          // cleanup already ran (no pending question); both end the park without an update.
+          assert.equal(refused._tag, "Failure");
+          assert.equal(
+            refused._tag === "Failure" ? refused.failure._tag : undefined,
+            "ProviderAdapterRuntimeRequestParkError",
+          );
+          assert.equal(yield* Queue.size(reported), 0);
         }).pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -8253,6 +8296,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ).pipe(Effect.forkScoped);
         const request = yield* Queue.take(harness.runtimeRequestReceipts);
+        // A control dialog is not an AskUserQuestion tool call, so there is nothing to park.
+        assert.equal(request.runtimeRequest.responseCapability.type, "live");
+        assert.isUndefined(
+          request.runtimeRequest.responseCapability.type === "live"
+            ? request.runtimeRequest.responseCapability.supportsPark
+            : undefined,
+        );
         assert.deepEqual(
           harness.events.flatMap((event) =>
             event.type === "node.updated" && event.node.id === request.runtimeRequest.nodeId

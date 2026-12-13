@@ -8274,6 +8274,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
 
           readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+          /** A real AskUserQuestion tool call, whose callback can be parked; a control
+           * dialog routed through the same path cannot. */
+          readonly parkable?: boolean;
         }) {
           const createdAt = yield* DateTime.now;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
@@ -8338,7 +8341,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? { supportsFeedback: true }
                 : {}),
               // Claude's AskUserQuestion callback can end with a denial and no answer.
-              ...(input.questions === undefined ? {} : { supportsPark: true }),
+              ...(input.questions === undefined || input.parkable !== true
+                ? {}
+                : { supportsPark: true }),
             },
             createdAt,
             resolvedAt: null,
@@ -11251,6 +11256,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : {}),
               requestKind: "user_input",
               questions,
+              parkable: options?.startToolCall !== false,
             });
             const answers = yield* Deferred.make<ClaudeUserInputOutcome, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -13369,6 +13375,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   cause: new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,
                     detail: `No pending Claude question ${parkInput.requestId}.`,
+                  }),
+                });
+              }
+              // An answer that landed first resolved the callback; publishing pending over it
+              // would bring the answered question back as parkable.
+              if (yield* Deferred.isDone(pending.answers)) {
+                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+                  driver: CLAUDE_PROVIDER,
+                  requestId: parkInput.requestId,
+                  cause: new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: `Claude question ${parkInput.requestId} was already answered.`,
                   }),
                 });
               }
