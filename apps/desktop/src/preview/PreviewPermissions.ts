@@ -5,10 +5,6 @@
 export const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
   "clipboard-sanitized-write",
   "geolocation",
-  // Electron 45 reports screen capture as display-capture instead of media. The actual
-  // source is still chosen by PreviewManager's setDisplayMediaRequestHandler, which serves
-  // only the armed recording tab.
-  "display-capture",
   // DesktopWindow confines HTML fullscreen to the guest's webview.
   "fullscreen",
   "pointerLock",
@@ -16,6 +12,8 @@ export const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
   "loopback-network",
   // Deny local-fonts to untrusted previews: it exposes installed-font fingerprints and file bytes.
   // Deny notifications: pages could impersonate Houston; app notifications use the default session.
+  // Deny display-capture: Electron 45 reports desktop getUserMedia as display-capture, letting
+  // a preview page record the screen past the armed-tab handler; recording runs in the main window.
 ]);
 
 export const isAllowedPreviewPermission = (permission: string): boolean =>
