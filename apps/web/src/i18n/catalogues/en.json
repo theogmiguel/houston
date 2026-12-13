@@ -712,7 +712,7 @@
   "Related threads": "Related threads",
   "Reply to this response": "Reply to this response",
   "Request a second opinion": "Request a second opinion",
-  "Reset time unavailable; retry manually": "Reset time unavailable; retry manually",
+  "The provider reported no reset time; Houston will not resume this thread automatically.": "The provider reported no reset time; Houston will not resume this thread automatically.",
   "Resets in {duration} · {time}": "Resets in {duration} · {time}",
   "Resets {time}": "Resets {time}",
   "Restarted once": "Restarted once",

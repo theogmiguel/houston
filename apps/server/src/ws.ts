@@ -1,4 +1,5 @@
 import { OrchestrationDispatchCommandError } from "@houston-app/contracts";
+import { AgentScope } from "@houston-app/shared/AgentScope";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -2172,6 +2173,7 @@ export const layerWsRpc = (
         const settings = ServerSettings.redactServerSettingsForClient(
           yield* serverSettings.getSettings,
         );
+        const agentMemoryStatus = yield* (yield* AgentScope).memoryStatus;
         const e2eeIdentityKey = yield* e2eeIdentityDescriptor;
         const transportSecurity: TransportSecurity | undefined =
           e2eeIdentityKey === undefined
@@ -2234,6 +2236,7 @@ export const layerWsRpc = (
             otlpLogsEnabled: config.otlpLogsUrl !== undefined,
           },
           settings,
+          agentMemoryStatus,
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),

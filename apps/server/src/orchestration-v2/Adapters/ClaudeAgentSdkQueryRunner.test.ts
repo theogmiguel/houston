@@ -23,7 +23,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as HostProcess from "@houston-app/shared/HostProcess";
-import { AgentScope } from "@houston-app/shared/AgentScope";
+import { AgentScope, type AgentScopeShape } from "@houston-app/shared/AgentScope";
 import { ProviderEventLoggers } from "@houston-app/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
 import { signalProcessGroup } from "@houston-app/provider-core/server/processGroup";
@@ -492,6 +492,38 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* session.close;
       yield* Effect.promise(() => leftoverStopped);
       assert.strictEqual(yield* Deferred.await(stopped), "houston-claude-test.scope");
+    }),
+  );
+
+  it.effect("passes the agent limit to its scope instead of opting out", () =>
+    Effect.gen(function* () {
+      const cli = fakeClaudeCli("cat > /dev/null");
+      const dir = NodePath.dirname(cli);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+      );
+      const wrapped: Array<Parameters<AgentScopeShape["wrap"]>[0]> = [];
+      const session = yield* openFakeCli(cli).pipe(
+        Effect.provide(
+          realQueryRunner.pipe(
+            Layer.provide(
+              Layer.succeed(AgentScope, {
+                ...AgentScope.defaultValue(),
+                wrap: (input) => {
+                  wrapped.push(input);
+                  return Effect.succeed({ command: input.command, args: input.args });
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      // The real Claude launcher takes the agent limit through wrap's default.
+      assert.deepStrictEqual(
+        wrapped.map((input) => ({ name: input.name, memoryLimit: input.memoryLimit })),
+        [{ name: "claude", memoryLimit: undefined }],
+      );
+      yield* session.close;
     }),
   );
 

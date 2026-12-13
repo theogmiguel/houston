@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import {
+  AgentMemoryStatus,
   OtlpEndpointCheckInput,
   resolveEnvironmentMachineKind,
   ServerObservability,
@@ -145,5 +146,22 @@ describe("ServerProvider slash command aliases", () => {
   it("decodes the aliases a command carries", () => {
     const provider = withCommands([{ name: "usage", aliases: ["cost", "stats"] }]);
     expect(provider.slashCommands[0]?.aliases).toEqual(["cost", "stats"]);
+  });
+});
+
+describe("agent memory status", () => {
+  const decode = Schema.decodeUnknownSync(AgentMemoryStatus);
+
+  it("decodes an enforced limit and a named refusal", () => {
+    expect(decode({ limit: { state: "enforced" } })).toEqual({ limit: { state: "enforced" } });
+    expect(decode({ limit: { state: "not-enforced", reason: "windows" } })).toEqual({
+      limit: { state: "not-enforced", reason: "windows" },
+    });
+  });
+
+  it("keeps a reason this build does not know, so an older client still decodes the config", () => {
+    expect(decode({ limit: { state: "not-enforced", reason: "a-newer-refusal" } })).toEqual({
+      limit: { state: "not-enforced", reason: "a-newer-refusal" },
+    });
   });
 });

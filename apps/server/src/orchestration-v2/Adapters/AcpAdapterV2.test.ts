@@ -39,6 +39,7 @@ import {
   type ProviderUserInputAnswers,
 } from "@houston-app/contracts";
 import * as HostProcess from "@houston-app/shared/HostProcess";
+import { AgentScope, type AgentScopeShape } from "@houston-app/shared/AgentScope";
 import { deriveBlockedOnThreadWait } from "@houston-app/shared/orchestrationV2PendingBackgroundWork";
 import { resolveSelfInvocation } from "@houston-app/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
@@ -504,6 +505,8 @@ function makeMockRuntime(input: {
     runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
     runtimeOrdinal: number,
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"];
+  /** The scope the real runtime launches through; omitted, the reference default runs no scope. */
+  readonly agentScope?: AgentScopeShape;
 }): AcpAdapterV2Flavor["makeRuntime"] {
   let runtimeOrdinal = 0;
   return (runtimeInput) =>
@@ -576,7 +579,12 @@ function makeMockRuntime(input: {
               }),
         }).pipe(
           Layer.provide(
-            Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, input.childProcessSpawner),
+            Layer.mergeAll(
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, input.childProcessSpawner),
+              ...(input.agentScope === undefined
+                ? []
+                : [Layer.succeed(AgentScope, input.agentScope)]),
+            ),
           ),
         ),
       );
@@ -956,6 +964,7 @@ function assertReinjectedInstructions(
 
 const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
   environment: Readonly<Record<string, string>>,
+  wrapped?: Array<Parameters<AgentScopeShape["wrap"]>[0]>,
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const path = yield* Path.Path;
@@ -980,6 +989,17 @@ const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
         mockAgentPath,
         protocolEvents,
         environment,
+        ...(wrapped === undefined
+          ? {}
+          : {
+              agentScope: {
+                ...AgentScope.defaultValue(),
+                wrap: (input) => {
+                  wrapped.push(input);
+                  return Effect.succeed({ command: input.command, args: input.args });
+                },
+              } satisfies AgentScopeShape,
+            }),
       }),
     },
     selfInvocation,
@@ -3190,10 +3210,20 @@ describe("AcpAdapterV2", () => {
     "sends a bare /compact prompt with protocol compaction %s",
     (structured) =>
       Effect.gen(function* () {
-        const harness = yield* makeAdvertisedCompactionHarness({
-          HOUSTON_ACP_AVAILABLE_COMMANDS: "compact,plan",
-          HOUSTON_ACP_COMPACTION_PROMPT_ORDINALS: structured ? "1" : "",
-        });
+        const wrapped: Array<Parameters<AgentScopeShape["wrap"]>[0]> = [];
+        const harness = yield* makeAdvertisedCompactionHarness(
+          {
+            HOUSTON_ACP_AVAILABLE_COMMANDS: "compact,plan",
+            HOUSTON_ACP_COMPACTION_PROMPT_ORDINALS: structured ? "1" : "",
+          },
+          wrapped,
+        );
+        // The real ACP launcher takes the agent limit through wrap's default.
+        assert.isTrue(wrapped.length > 0);
+        assert.deepEqual(
+          wrapped.map((input) => ({ name: input.name, memoryLimit: input.memoryLimit })),
+          wrapped.map(() => ({ name: "acp", memoryLimit: undefined })),
+        );
         const compacted = yield* harness.compact();
         assert.isTrue(Exit.isSuccess(compacted));
         assert.deepEqual(yield* harness.nextPromptTexts(), [{ type: "text", text: "/compact" }]);

@@ -2392,6 +2392,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       name: "terminal",
       env: spawnEnv,
       survivesRestart: true,
+      memoryLimit: "none",
     });
     const attempt = yield* Effect.result(
       options.ptyAdapter.spawn({

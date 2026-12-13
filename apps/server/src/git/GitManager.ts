@@ -85,6 +85,7 @@ import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { GitManagerServiceError } from "@houston-app/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type { GitConfigSnapshot } from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@houston-app/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@houston-app/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -101,6 +102,12 @@ export interface GitRunStackedActionOptions {
 
 export interface GitRemoteStatusOptions extends GitVcsDriver.GitRemoteStatusOptions {
   readonly refreshMissingPullRequest?: boolean;
+}
+
+// The wire result plus the checked-out branch the remote read saw, for the broadcaster's
+// branch-switch guard without a second symbolic-ref read. The wire shape does not carry it.
+export interface GitRemoteStatusResult extends VcsStatusRemoteResult {
+  readonly branch?: string | null;
 }
 
 export type GitBranchPullRequest = NonNullable<VcsStatusResult["pr"]> & {
@@ -128,11 +135,12 @@ export class GitManager extends Context.Service<
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
     readonly localStatus: (
       input: VcsStatusInput,
+      options?: { readonly reuseConfigSnapshot?: boolean },
     ) => Effect.Effect<VcsStatusLocalResult, GitManagerServiceError>;
     readonly remoteStatus: (
       input: VcsStatusInput,
       options?: GitRemoteStatusOptions,
-    ) => Effect.Effect<VcsStatusRemoteResult | null, GitManagerServiceError>;
+    ) => Effect.Effect<GitRemoteStatusResult | null, GitManagerServiceError>;
     /** refresh queries the host; freshGitState rereads only git state and is required before persisting. */
     readonly branchPullRequest: (
       input: { readonly cwd: string; readonly branch: string },
@@ -766,8 +774,10 @@ export const make = Effect.gen(function* () {
     branch: string | null,
   ) {
     const result = yield* gitCore.pushCurrentBranch(cwd, branch);
-    if (result.status === "pushed" && result.branch) {
-      yield* shareBranchBase(cwd, result.branch);
+    if (result.status === "pushed") {
+      // A push can write branch.<name>.remote (push -u); no read after it may see the old value.
+      yield* forgetRetainedConfigSnapshot(cwd);
+      if (result.branch) yield* shareBranchBase(cwd, result.branch);
     }
     return result;
   });
@@ -981,6 +991,9 @@ export const make = Effect.gen(function* () {
         remoteName,
         remoteBranch: pullRequest.headBranch,
       });
+      // The checkout writes a remote and the branch's upstream: no read after it may reuse the
+      // config listing taken before the write.
+      yield* forgetRetainedConfigSnapshot(cwd);
     },
   );
 
@@ -1096,6 +1109,9 @@ export const make = Effect.gen(function* () {
         remoteName,
         remoteBranch: pullRequest.headBranch,
       });
+      // The checkout writes a remote and the branch's upstream: no read after it may reuse the
+      // config listing taken before the write.
+      yield* forgetRetainedConfigSnapshot(cwd);
     },
   );
 
@@ -1142,15 +1158,45 @@ export const make = Effect.gen(function* () {
     behindCount: 0,
     aheadOfDefaultCount: 0,
   };
-  const readLocalStatus = Effect.fn("readLocalStatus")(function* (cwd: string) {
+  const readLocalStatus = Effect.fn("readLocalStatus")(function* (cwd: string, freshConfig = true) {
+    // A local read must see config written just before it (git push -u), so it never reuses an
+    // older retained listing; it keeps its own for the driver reads of the same tick.
+    const configSnapshot = yield* configSnapshotForRefresh(cwd, freshConfig);
     const details = yield* gitCore
-      .statusDetailsLocal(cwd, { includeDivergence: false, includeBranchChanges: true })
+      .statusDetailsLocal(cwd, {
+        includeDivergence: false,
+        includeBranchChanges: true,
+        configSnapshot,
+      })
       .pipe(
         Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(nonRepositoryStatusDetails)),
       );
     const hostingProvider = details.isRepo
-      ? yield* resolveHostingProvider(cwd, details.branch)
+      ? yield* resolveHostingProvider(cwd, details.branch, configSnapshot)
       : null;
+    // A PR lookup following this refresh (turn end) reuses the branch remote and remote URL it
+    // just read, for the same 5-second window.
+    if (details.isRepo && configSnapshot !== null) {
+      const readAtMs = yield* Clock.currentTimeMillis;
+      const configValues = new Map<string, RememberedPrLookupValue>();
+      const note = (key: string) => {
+        const value = configSnapshot.values.get(key);
+        if (value !== undefined && value.length > 0) configValues.set(key, { readAtMs, value });
+      };
+      const branchRemote =
+        details.branch === null
+          ? null
+          : (configSnapshot.values.get(`branch.${details.branch}.remote`) ?? null);
+      note(`branch.${details.branch}.remote`);
+      note(`remote.${publishedRemoteName(branchRemote)}.url`);
+      note("remote.origin.url");
+      localStatusGitReads.delete(cwd);
+      if (localStatusGitReads.size >= STATUS_RESULT_CACHE_CAPACITY) {
+        const oldestCwd = localStatusGitReads.keys().next().value;
+        if (oldestCwd !== undefined) localStatusGitReads.delete(oldestCwd);
+      }
+      localStatusGitReads.set(cwd, { epoch: prLookupEpoch(cwd), configValues });
+    }
 
     return {
       isRepo: details.isRepo,
@@ -1174,12 +1220,83 @@ export const make = Effect.gen(function* () {
     );
   const prLookupEpochByCwd = new Map<string, number>();
   const prLookupEpoch = (cwd: string) => prLookupEpochByCwd.get(cwd) ?? 0;
+  // A monotonic sequence of explicit refreshes, so a backoff entry can tell a checkout's bump
+  // that happened after it was recorded from one that happened before.
+  let prLookupBumpSeq = 0;
+  const prLookupBumpSeqByCwd = new Map<string, number>();
   const bumpPrLookupEpoch = (cwd: string) =>
     normalizeStatusCacheKey(cwd).pipe(
       Effect.map((cacheKey) => {
         prLookupEpochByCwd.set(cacheKey, prLookupEpoch(cacheKey) + 1);
+        prLookupBumpSeq += 1;
+        prLookupBumpSeqByCwd.set(cacheKey, prLookupBumpSeq);
       }),
     );
+  // One config listing serves a status refresh's Git reads within the same tick; GitManager's
+  // lookups keep their own per-lookup memos. A bump of the epoch discards it.
+  const CONFIG_SNAPSHOT_RETAIN_TTL = Duration.seconds(5);
+  const retainedConfigSnapshots = new Map<
+    string,
+    {
+      readonly epoch: number;
+      readonly readAtMs: number;
+      readonly origin: "status" | "lookup";
+      readonly snapshot: GitConfigSnapshot | null;
+    }
+  >();
+  const rememberConfigSnapshot = (
+    cacheKey: string,
+    epoch: number,
+    readAtMs: number,
+    origin: "status" | "lookup",
+    snapshot: GitConfigSnapshot | null,
+  ) => {
+    retainedConfigSnapshots.delete(cacheKey);
+    if (retainedConfigSnapshots.size >= PR_LOOKUP_CACHE_CAPACITY) {
+      const oldestKey = retainedConfigSnapshots.keys().next().value;
+      if (oldestKey !== undefined) retainedConfigSnapshots.delete(oldestKey);
+    }
+    retainedConfigSnapshots.set(cacheKey, { epoch, readAtMs, origin, snapshot });
+  };
+  const peekRetainedConfigSnapshot = Effect.fn("GitManager.peekRetainedConfigSnapshot")(function* (
+    cwd: string,
+  ): Effect.fn.Return<GitConfigSnapshot | null | undefined> {
+    const cacheKey = yield* normalizeStatusCacheKey(cwd);
+    const remembered = retainedConfigSnapshots.get(cacheKey);
+    if (remembered === undefined || remembered.epoch !== prLookupEpoch(cacheKey)) {
+      return undefined;
+    }
+    const now = yield* Clock.currentTimeMillis;
+    if (now - remembered.readAtMs >= Duration.toMillis(CONFIG_SNAPSHOT_RETAIN_TTL)) {
+      return undefined;
+    }
+    // Most recently used last, like the lookup memory beside it.
+    retainedConfigSnapshots.delete(cacheKey);
+    retainedConfigSnapshots.set(cacheKey, remembered);
+    return remembered.snapshot;
+  });
+  const forgetRetainedConfigSnapshot = (cwd: string) =>
+    normalizeStatusCacheKey(cwd).pipe(
+      Effect.map((cacheKey) => {
+        retainedConfigSnapshots.delete(cacheKey);
+      }),
+    );
+  const configSnapshotForRefresh = Effect.fn("GitManager.configSnapshotForRefresh")(function* (
+    cwd: string,
+    fresh = false,
+    origin: "status" | "lookup" = "status",
+  ): Effect.fn.Return<GitConfigSnapshot | null> {
+    const retained = fresh ? undefined : yield* peekRetainedConfigSnapshot(cwd);
+    if (retained !== undefined) return retained;
+    const cacheKey = yield* normalizeStatusCacheKey(cwd);
+    const epoch = prLookupEpoch(cacheKey);
+    const readAtMs = yield* Clock.currentTimeMillis;
+    const snapshot = yield* gitCore
+      .readConfigSnapshot(cacheKey)
+      .pipe(Effect.orElseSucceed(() => null));
+    rememberConfigSnapshot(cacheKey, epoch, readAtMs, origin, snapshot);
+    return snapshot;
+  });
   interface RememberedPrLookupValue {
     readonly readAtMs: number;
     readonly value: string | null;
@@ -1193,6 +1310,8 @@ export const make = Effect.gen(function* () {
     readonly epoch: number;
     remotes: ReadonlyArray<string> | undefined;
     readonly configValues: Map<string, RememberedPrLookupValue>;
+    // The listing passed down the refresh that started this lookup; never a global cache.
+    readonly configSnapshot: GitConfigSnapshot | null | undefined;
   }
   const prLookupGitReads = Context.Reference<SharedPrLookupGitReads | null>(
     "houston/GitManager/prLookupGitReads",
@@ -1208,7 +1327,12 @@ export const make = Effect.gen(function* () {
     cwd: string,
   ): shared is SharedPrLookupGitReads =>
     shared !== null && shared.open && shared.cwd === cwd && prLookupEpoch(cwd) === shared.epoch;
-  const withPrLookupGitReads = <A, E, R>(effect: Effect.Effect<A, E, R>, cwd: string) =>
+  const withPrLookupGitReads = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    cwd: string,
+    handoff?: ReadonlyMap<string, RememberedPrLookupValue>,
+    configSnapshot?: GitConfigSnapshot | null,
+  ) =>
     Effect.suspend(() => {
       const shared: SharedPrLookupGitReads = {
         open: true,
@@ -1216,7 +1340,8 @@ export const make = Effect.gen(function* () {
         cwd,
         epoch: prLookupEpoch(cwd),
         remotes: undefined,
-        configValues: new Map(),
+        configValues: new Map(handoff ?? []),
+        configSnapshot,
       };
       return effect.pipe(
         Effect.provideService(prLookupGitReads, shared),
@@ -1230,9 +1355,35 @@ export const make = Effect.gen(function* () {
         ),
       );
     });
+  // Branch remote and remote URLs that local status just read, reused by the PR lookups that
+  // follow it (turn end runs the status lookup and the thread's PR backfill) instead of reading
+  // them again. A fresh lookup reads git itself and never takes the handoff.
+  const localStatusGitReads = new Map<
+    string,
+    { readonly epoch: number; readonly configValues: ReadonlyMap<string, RememberedPrLookupValue> }
+  >();
+  const recentLocalStatusGitReads = Effect.fn("GitManager.recentLocalStatusGitReads")(function* (
+    cwd: string,
+  ): Effect.fn.Return<ReadonlyMap<string, RememberedPrLookupValue> | undefined> {
+    const handoff = localStatusGitReads.get(cwd);
+    if (handoff === undefined || handoff.epoch !== prLookupEpoch(cwd)) return undefined;
+    const now = yield* Clock.currentTimeMillis;
+    const fresh = [...handoff.configValues].filter(
+      ([, entry]) => now - entry.readAtMs < Duration.toMillis(CONFIG_SNAPSHOT_RETAIN_TTL),
+    );
+    return fresh.length === 0 ? undefined : new Map(fresh);
+  });
+  const withRecentLocalStatusGitReads = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    cwd: string,
+    configSnapshot?: GitConfigSnapshot | null,
+  ) =>
+    Effect.flatMap(recentLocalStatusGitReads(cwd), (handoff) =>
+      withPrLookupGitReads(effect, cwd, handoff, configSnapshot),
+    );
   const withActivePrLookupGitReads = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
     Effect.flatMap(prLookupGitReads, (shared) =>
-      isActivePrLookupGitReads(shared, cwd) ? effect : withPrLookupGitReads(effect, cwd),
+      isActivePrLookupGitReads(shared, cwd) ? effect : withRecentLocalStatusGitReads(effect, cwd),
     );
   const prLookupCacheKey = (
     cwd: string,
@@ -1268,6 +1419,59 @@ export const make = Effect.gen(function* () {
     prLookupFailureStreakByKey.set(key, streak);
     return prLookupFailureTtl(streak);
   };
+  // A provider failure is answered once per repository, not once per branch: later lookups of
+  // the same repository are served from this entry until its window passes, the checkout asks
+  // after a lookup-epoch bump, or a forced refresh asks again. The entry keeps the first
+  // failure so a served lookup fails exactly as the host's answer did, without a host request.
+  interface PrLookupBackoff {
+    streak: number;
+    readonly untilMs: number;
+    // The bump sequence when this entry was recorded; a checkout bumped afterwards asks.
+    readonly recordedBumpSeq: number;
+    // Per checkout, the last bump sequence its served answer covers. A checkout never seen
+    // during the window is served only while its last bump predates the entry.
+    readonly servedBumpSeqByCwd: Map<string, number>;
+    // Cache entries served from this failure, dropped when a lookup succeeds.
+    readonly servedCacheKeys: Set<string>;
+    readonly error: GitManagerServiceError;
+  }
+  const prLookupBackoffByRepository = new Map<string, PrLookupBackoff>();
+  // Cache keys a refresh lookup is forcing past the repository backoff this once.
+  const forcedPrLookupKeys = new Set<string>();
+  const recordPrLookupBackoff = Effect.fn("GitManager.recordPrLookupBackoff")(function* (
+    repositoryKey: string,
+    error: GitManagerServiceError,
+  ) {
+    const previous = prLookupBackoffByRepository.get(repositoryKey);
+    if (previous === undefined && prLookupBackoffByRepository.size >= PR_LOOKUP_CACHE_CAPACITY) {
+      const oldestKey = prLookupBackoffByRepository.keys().next().value;
+      if (oldestKey !== undefined) prLookupBackoffByRepository.delete(oldestKey);
+    }
+    const streak = (previous?.streak ?? 0) + 1;
+    const now = yield* Clock.currentTimeMillis;
+    prLookupBackoffByRepository.set(repositoryKey, {
+      streak,
+      untilMs: now + Duration.toMillis(prLookupFailureTtl(streak)),
+      recordedBumpSeq: prLookupBumpSeq,
+      servedBumpSeqByCwd: new Map(),
+      // Answers served from the earlier failure are still cached, so a later success drops them too.
+      servedCacheKeys: new Set(previous?.servedCacheKeys ?? []),
+      error,
+    });
+  });
+  // A success ends the repository's failure, including the answers already served from it:
+  // their cache entries would otherwise keep handing back the old failure until they expire.
+  const clearPrLookupBackoff = (repositoryKey: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const entry = prLookupBackoffByRepository.get(repositoryKey);
+      prLookupBackoffByRepository.delete(repositoryKey);
+      if (entry === undefined || entry.servedCacheKeys.size === 0) return Effect.void;
+      return Effect.forEach(
+        entry.servedCacheKeys,
+        (cacheKey) => Cache.invalidate(prLookupCache, cacheKey),
+        { discard: true },
+      );
+    });
   const pullRequestStateChanges = yield* PubSub.sliding<ThreadPullRequestKey>(64);
   const lookupStates = new Map<
     string,
@@ -1313,20 +1517,47 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const { headContext, lookup } = yield* resolveLookupHeadContext(cwd, details);
           if (!lookup) {
-            return { latest: null, headContext };
+            return { latest: null, headContext, backedOff: null };
           }
           if (
             details.localBranchExists &&
             (details.upstreamRef === null || headContext.remoteName === null) &&
             (yield* isUnpublishedBranch(cwd, headContext))
           ) {
-            return { latest: null, headContext };
+            return { latest: null, headContext, backedOff: null };
+          }
+          const repositoryKey = headContext.targetRemoteUrlKey ?? headContext.headRemoteUrlKey;
+          const epochCwd = yield* normalizeStatusCacheKey(cwd);
+          const forced = forcedPrLookupKeys.delete(key);
+          const backoff =
+            repositoryKey === null ? undefined : prLookupBackoffByRepository.get(repositoryKey);
+          if (!forced && backoff !== undefined && repositoryKey !== null) {
+            const now = yield* Clock.currentTimeMillis;
+            const lastBumpSeq = prLookupBumpSeqByCwd.get(epochCwd) ?? 0;
+            const servedBumpSeq =
+              backoff.servedBumpSeqByCwd.get(epochCwd) ?? backoff.recordedBumpSeq;
+            if (now < backoff.untilMs && lastBumpSeq <= servedBumpSeq) {
+              backoff.servedBumpSeqByCwd.set(epochCwd, lastBumpSeq);
+              backoff.servedCacheKeys.add(key);
+              return {
+                latest: null,
+                headContext,
+                backedOff: { error: backoff.error, remainingMs: backoff.untilMs - now },
+              };
+            }
           }
           const shared = yield* prLookupGitReads;
           if (isActivePrLookupGitReads(shared, cwd)) shared.queriedProvider = true;
-          const latest = yield* findLatestPrForHeadContext(cwd, headContext);
+          // Only an ordinary failure is recorded for the repository: a defect is not an answer
+          // from the host, so it propagates without becoming the served error.
+          const latest = yield* findLatestPrForHeadContext(cwd, headContext).pipe(
+            Effect.tapError((error) =>
+              repositoryKey === null ? Effect.void : recordPrLookupBackoff(repositoryKey, error),
+            ),
+          );
+          if (repositoryKey !== null) yield* clearPrLookupBackoff(repositoryKey);
           if (latest !== null) yield* noteLookupState(latest);
-          return { latest, headContext };
+          return { latest, headContext, backedOff: null };
         }),
       );
     },
@@ -1334,6 +1565,11 @@ export const make = Effect.gen(function* () {
       capacity: PR_LOOKUP_CACHE_CAPACITY,
       timeToLive: (exit, key) => {
         if (Exit.isSuccess(exit)) {
+          // A served repeat lives only to the end of its repository window and leaves the
+          // per-branch failure streak untouched.
+          if (exit.value.backedOff !== null) {
+            return Duration.millis(Math.max(0, exit.value.backedOff.remainingMs));
+          }
           prLookupFailureStreakByKey.delete(key);
           return exit.value.latest?.state === "open"
             ? PR_LOOKUP_CACHE_TTL
@@ -1418,45 +1654,73 @@ export const make = Effect.gen(function* () {
       const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
         Effect.orElseSucceed(() => Option.none()),
       );
-      if (Option.isSome(cached) && cached.value.latest === null) {
+      // A cached failure is invisible to getOption, so it is invalidated sight unseen too: a
+      // turn-end refresh reads the host at once instead of serving either cached answer.
+      if (Option.isNone(cached) || cached.value.latest === null) {
         yield* Cache.invalidate(prLookupCache, cacheKey);
       }
     }
-    return yield* getPrLookup(cacheKey).pipe(
-      Effect.map(({ latest, headContext }) => {
-        if (!latest) return { pr: null, headSha: null, headContext };
-        // Merged/closed matches are usually reverse-merge history, not the thread's PR context.
-        if (details.isDefaultBranch && latest.state !== "open") {
-          return { pr: null, headSha: null, headContext };
-        }
-        return { pr: toStatusPr(latest), headSha: latest.headSha ?? null, headContext };
-      }),
-      Effect.tap(({ pr, headSha, headContext }) =>
-        Effect.sync(() =>
-          rememberLastKnownPr(branchKey, {
-            pr,
-            headSha,
-            upstreamRef: details.upstreamRef,
-            headBranch: headContext.headBranch,
-            remoteName: headContext.remoteName,
-            headRemoteUrlKey: headContext.headRemoteUrlKey,
+    const lastKnownFallback = Effect.suspend(() =>
+      lastKnownPrByBranchKey.get(branchKey)?.pr
+        ? resolveLookupHeadContext(cwd, details).pipe(
+            Effect.map(({ headContext }) =>
+              resolveLastKnownPr(branchKey, {
+                upstreamRef: details.upstreamRef,
+                headBranch: headContext.headBranch,
+                remoteName: headContext.remoteName,
+                headRemoteUrlKey: headContext.headRemoteUrlKey,
+              }),
+            ),
+          )
+        : Effect.succeed(null),
+    );
+    const lookup = Effect.suspend(() => {
+      if (refreshMissingPullRequest) forcedPrLookupKeys.add(cacheKey);
+      return getPrLookup(cacheKey).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (refreshMissingPullRequest) forcedPrLookupKeys.delete(cacheKey);
           }),
         ),
-      ),
-      Effect.map(({ pr, headSha }) => ({ pr, headSha })),
-      Effect.catch((error) => {
-        const fallback = lastKnownPrByBranchKey.get(branchKey)?.pr
-          ? resolveLookupHeadContext(cwd, details).pipe(
-              Effect.map(({ headContext }) =>
-                resolveLastKnownPr(branchKey, {
-                  upstreamRef: details.upstreamRef,
-                  headBranch: headContext.headBranch,
-                  remoteName: headContext.remoteName,
-                  headRemoteUrlKey: headContext.headRemoteUrlKey,
-                }),
-              ),
+      );
+    });
+    return yield* lookup.pipe(
+      Effect.flatMap(({ latest, headContext, backedOff }) =>
+        // A repeat served from the repository backoff takes the failure fallback without a
+        // host request and without another warning.
+        backedOff !== null
+          ? lastKnownFallback.pipe(
+              Effect.map((lastKnown) => ({
+                pr: lastKnown?.pr ?? null,
+                headSha: lastKnown?.headSha ?? null,
+              })),
             )
-          : Effect.succeed(null);
+          : Effect.succeed({ latest, headContext }).pipe(
+              Effect.map(({ latest, headContext }) => {
+                if (!latest) return { pr: null, headSha: null, headContext };
+                // Merged/closed matches are usually reverse-merge history, not the thread's PR context.
+                if (details.isDefaultBranch && latest.state !== "open") {
+                  return { pr: null, headSha: null, headContext };
+                }
+                return { pr: toStatusPr(latest), headSha: latest.headSha ?? null, headContext };
+              }),
+              Effect.tap(({ pr, headSha, headContext }) =>
+                Effect.sync(() =>
+                  rememberLastKnownPr(branchKey, {
+                    pr,
+                    headSha,
+                    upstreamRef: details.upstreamRef,
+                    headBranch: headContext.headBranch,
+                    remoteName: headContext.remoteName,
+                    headRemoteUrlKey: headContext.headRemoteUrlKey,
+                  }),
+                ),
+              ),
+              Effect.map(({ pr, headSha }) => ({ pr, headSha })),
+            ),
+      ),
+      Effect.catch((error) => {
+        const fallback = lastKnownFallback;
         return (
           pausedLookupWarning(error) ? Effect.logWarning("PR lookup failed.") : Effect.void
         ).pipe(
@@ -1489,8 +1753,10 @@ export const make = Effect.gen(function* () {
     cwd: string,
     options?: GitRemoteStatusOptions,
   ) {
+    // A remote read that follows a local one in the same refresh shares its listing.
+    const configSnapshot = yield* configSnapshotForRefresh(cwd);
     const details = yield* gitCore
-      .statusDetailsRemote(cwd, options)
+      .statusDetailsRemote(cwd, { ...options, configSnapshot })
       .pipe(Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(null)));
     if (details === null || !details.isRepo) {
       return null;
@@ -1538,7 +1804,9 @@ export const make = Effect.gen(function* () {
       behindCount: details.behindCount,
       aheadOfDefaultCount: shippedByMergedPr ? 0 : details.aheadOfDefaultCount,
       pr,
-    } satisfies VcsStatusRemoteResult;
+      // Internal: the broadcaster tags the remote part with it; the wire shape has no branch.
+      branch: details.branch,
+    } satisfies GitRemoteStatusResult;
   });
   const remoteStatusResultCache = yield* Cache.makeWith((cwd: string) => readRemoteStatus(cwd), {
     capacity: STATUS_RESULT_CACHE_CAPACITY,
@@ -1570,26 +1838,41 @@ export const make = Effect.gen(function* () {
           ),
         );
     });
-  const readLookupConfigValue = (cwd: string, key: string) =>
-    Effect.flatMap(prLookupGitReads, (shared) => {
-      if (isActivePrLookupGitReads(shared, cwd)) {
-        const cached = shared.configValues.get(key);
-        if (cached !== undefined) return Effect.succeed(cached.value);
+  const readLookupConfigValue = Effect.fn("readLookupConfigValue")(function* (
+    cwd: string,
+    key: string,
+  ) {
+    const shared = yield* prLookupGitReads;
+    if (isActivePrLookupGitReads(shared, cwd)) {
+      // The listing handed to this refresh answers without a process until the host is asked.
+      if (!shared.queriedProvider && shared.configSnapshot != null) {
+        const value = shared.configSnapshot.values.get(key);
+        return value !== undefined && value.length > 0 ? value : null;
       }
-      return Clock.currentTimeMillis.pipe(
-        Effect.flatMap((readAtMs) =>
-          gitCore.readConfigValue(cwd, key).pipe(
-            Effect.tap((value) =>
-              Effect.sync(() => {
-                if (isActivePrLookupGitReads(shared, cwd)) {
-                  shared.configValues.set(key, { readAtMs, value });
-                }
-              }),
-            ),
+      const cached = shared.configValues.get(key);
+      if (cached !== undefined) return cached.value;
+    }
+    // The lookup cache's loader runs outside this lookup's fiber context, so it reads the
+    // listing the refresh retained; a push discards that listing before config is read again.
+    const retained = yield* peekRetainedConfigSnapshot(cwd);
+    if (retained !== undefined && retained !== null) {
+      const value = retained.values.get(key);
+      return value !== undefined && value.length > 0 ? value : null;
+    }
+    return yield* Clock.currentTimeMillis.pipe(
+      Effect.flatMap((readAtMs) =>
+        gitCore.readConfigValue(cwd, key).pipe(
+          Effect.tap((value) =>
+            Effect.sync(() => {
+              if (isActivePrLookupGitReads(shared, cwd)) {
+                shared.configValues.set(key, { readAtMs, value });
+              }
+            }),
           ),
         ),
-      );
-    });
+      ),
+    );
+  });
   const readConfigValueNullable = (cwd: string, key: string) =>
     readLookupConfigValue(cwd, key).pipe(Effect.orElseSucceed(() => null));
 
@@ -1619,14 +1902,22 @@ export const make = Effect.gen(function* () {
   const resolveHostingProvider = Effect.fn("resolveHostingProvider")(function* (
     cwd: string,
     branch: string | null,
+    configSnapshot?: GitConfigSnapshot | null,
   ) {
+    const readConfigValueForHosting = (key: string) => {
+      if (configSnapshot === undefined || configSnapshot === null) {
+        return readConfigValueNullable(cwd, key);
+      }
+      const value = configSnapshot.values.get(key);
+      return Effect.succeed(value === undefined || value.length === 0 ? null : value);
+    };
     const preferredRemoteName =
       branch === null
         ? "origin"
-        : ((yield* readConfigValueNullable(cwd, `branch.${branch}.remote`)) ?? "origin");
+        : ((yield* readConfigValueForHosting(`branch.${branch}.remote`)) ?? "origin");
     const remoteUrl =
-      (yield* readConfigValueNullable(cwd, `remote.${preferredRemoteName}.url`)) ??
-      (yield* readConfigValueNullable(cwd, "remote.origin.url"));
+      (yield* readConfigValueForHosting(`remote.${preferredRemoteName}.url`)) ??
+      (yield* readConfigValueForHosting("remote.origin.url"));
 
     const provider = remoteUrl ? sourceControlDefinitions.recognizeRemote(remoteUrl) : null;
     if (!remoteUrl || provider?.kind !== "unknown") return provider;
@@ -1958,7 +2249,7 @@ export const make = Effect.gen(function* () {
       const [configuredRemote, configuredMerge] = yield* Effect.all(
         [
           readLookupConfigValue(cwd, `branch.${headContext.localBranch}.remote`),
-          gitCore.readConfigValue(cwd, `branch.${headContext.localBranch}.merge`),
+          readLookupConfigValue(cwd, `branch.${headContext.localBranch}.merge`),
         ],
         { concurrency: "unbounded" },
       );
@@ -2486,8 +2777,15 @@ export const make = Effect.gen(function* () {
   });
 
   const localStatus: GitManager["Service"]["localStatus"] = Effect.fn("localStatus")(
-    function* (input) {
+    function* (input, options) {
       const cacheKey = yield* normalizeStatusCacheKey(input.cwd);
+      if (options?.reuseConfigSnapshot === true) {
+        // The second half of a broadcaster tick reuses the listing its remote read took. The
+        // tick invalidated the cache just before, so keep this read for the next caller.
+        const result = yield* readLocalStatus(cacheKey, false);
+        yield* Cache.set(localStatusResultCache, cacheKey, result);
+        return result;
+      }
       return yield* Cache.get(localStatusResultCache, cacheKey);
     },
   );
@@ -2570,16 +2868,27 @@ export const make = Effect.gen(function* () {
         shared: SharedPrLookupGitReads | null,
       ): shared is SharedPrLookupGitReads =>
         isActivePrLookupGitReads(shared, cwd) && !shared.queriedProvider;
-      const readConfig = (key: string) =>
-        Effect.flatMap(prLookupGitReads, (shared) =>
-          rememberPrLookupGitState(
-            cwd,
-            `config\u0000${key}`,
-            fresh,
-            gitCore.readConfigValue(cwd, key),
-            canReuseMemo(shared) ? shared.configValues.get(key) : undefined,
-          ),
+      const shared = yield* prLookupGitReads;
+      // A listing taken before the host call cannot answer a read that must see the host call's
+      // effect; a fresh read takes a new listing (one process) instead of one per key.
+      const configSnapshot = canReuseMemo(shared)
+        ? shared.configSnapshot
+        : fresh
+          ? yield* configSnapshotForRefresh(cwd, true, "lookup")
+          : undefined;
+      const readConfig = Effect.fn("readConfig")(function* (key: string) {
+        if (configSnapshot != null) {
+          const value = configSnapshot.values.get(key);
+          return value !== undefined && value.length > 0 ? value : null;
+        }
+        return yield* rememberPrLookupGitState(
+          cwd,
+          `config\u0000${key}`,
+          fresh,
+          gitCore.readConfigValue(cwd, key),
+          canReuseMemo(shared) ? shared.configValues.get(key) : undefined,
         ).pipe(Effect.orElseSucceed(() => null));
+      });
       const readRemoteUrlKey = (remoteName: string | null) =>
         remoteName === null
           ? Effect.succeed(null)
@@ -2637,10 +2946,27 @@ export const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     ).pipe(Effect.map((parts) => parts.join("\u0000")));
+  // A fresh identity check, which confirms terminal results, must read git itself.
+  const withBranchPullRequestGitReads = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    cacheCwd: string,
+    _branch: string,
+    options: {
+      readonly freshGitState: boolean;
+      readonly configSnapshot: GitConfigSnapshot | null;
+    },
+  ) =>
+    options.freshGitState
+      ? withPrLookupGitReads(effect, cacheCwd, undefined, options.configSnapshot)
+      : withRecentLocalStatusGitReads(effect, cacheCwd, options.configSnapshot);
   const lookupBranchPullRequest = Effect.fn("lookupBranchPullRequest")(function* (
     cacheCwd: string,
     branch: string,
-    options: { readonly refresh: boolean; readonly freshGitState: boolean },
+    options: {
+      readonly refresh: boolean;
+      readonly freshGitState: boolean;
+      readonly configSnapshot: GitConfigSnapshot | null;
+    },
   ) {
     const remember = <E>(key: string, read: Effect.Effect<string | null, E>) =>
       rememberPrLookupGitState(cacheCwd, key, options.freshGitState, read);
@@ -2725,13 +3051,22 @@ export const make = Effect.gen(function* () {
       localBranchExists,
       ...(localBranchExists ? {} : { remoteName }),
     });
-    if (options.refresh) {
-      const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
-        Effect.orElseSucceed(() => Option.none()),
+    // A refresh lookup drops whatever the cache holds, failure included, and forces its
+    // reload past the repository backoff.
+    const getCachedLookup = Effect.suspend(() => {
+      if (options.refresh) forcedPrLookupKeys.add(cacheKey);
+      return getPrLookup(cacheKey).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (options.refresh) forcedPrLookupKeys.delete(cacheKey);
+          }),
+        ),
       );
-      if (Option.isSome(cached)) yield* Cache.invalidate(prLookupCache, cacheKey);
+    });
+    if (options.refresh) {
+      yield* Cache.invalidate(prLookupCache, cacheKey);
     }
-    let cached = yield* getPrLookup(cacheKey);
+    let cached = yield* getCachedLookup;
     // Lookup may use a fork instead of the saved upstream; verify the remote actually queried.
     const identityRemoteName = (headContext: BranchHeadContext) =>
       headContext.remoteName ?? remoteName ?? undefined;
@@ -2758,7 +3093,7 @@ export const make = Effect.gen(function* () {
     }
     if (!hasSameIdentity(cached.headContext, currentIdentity)) {
       yield* Cache.invalidate(prLookupCache, cacheKey);
-      cached = yield* withPrLookupGitReads(getPrLookup(cacheKey), cacheCwd);
+      cached = yield* withPrLookupGitReads(getCachedLookup, cacheCwd);
       // The identity check after the provider re-reads git instead of the lookup memo.
       const refreshedIdentity = yield* Effect.provideService(
         resolvePrLookupRepositoryIdentity(
@@ -2781,6 +3116,9 @@ export const make = Effect.gen(function* () {
         });
       }
     }
+    // Served from the repository backoff: fail with the host's recorded answer, as a lookup
+    // that asked and failed would, but without asking again.
+    if (cached.backedOff !== null) return yield* cached.backedOff.error;
     const { latest } = cached;
     if (latest === null) return null;
     if (
@@ -2798,16 +3136,23 @@ export const make = Effect.gen(function* () {
       // Hosting CLIs may target upstream; the PR URL identifies its actual repository.
       repositoryKey: pullRequestRepositoryKey(latest.url),
     };
-  }, withPrLookupGitReads);
+  }, withBranchPullRequestGitReads);
   const branchPullRequest: GitManager["Service"]["branchPullRequest"] = Effect.fn(
     "branchPullRequest",
   )(function* ({ cwd, branch }, options) {
     const cacheCwd = yield* normalizeStatusCacheKey(cwd);
     const refresh = options?.refresh === true;
     const freshGitState = refresh || options?.freshGitState === true;
+    // A lookup keeps its listing for itself: a second lookup may follow a repoint and reads
+    // again, while a listing left by local status is the turn-end handoff and is reused.
+    if (retainedConfigSnapshots.get(cacheCwd)?.origin === "lookup") {
+      retainedConfigSnapshots.delete(cacheCwd);
+    }
+    const configSnapshot = yield* configSnapshotForRefresh(cacheCwd, freshGitState, "lookup");
     const pullRequest = yield* lookupBranchPullRequest(cacheCwd, branch, {
       refresh,
       freshGitState,
+      configSnapshot,
     });
     if (pullRequest === null || pullRequest.state === "open" || freshGitState) return pullRequest;
     // A confirmed closed or merged result stays final until the branch or remotes change,
@@ -2828,6 +3173,8 @@ export const make = Effect.gen(function* () {
     const confirmed = yield* lookupBranchPullRequest(cacheCwd, branch, {
       refresh: false,
       freshGitState: true,
+      // A fresh lookup reads git itself; its identity check takes its own listing.
+      configSnapshot: null,
     });
     settledPrLookupByBranchKey.delete(settledKey);
     if (confirmed !== null && confirmed.state !== "open") {

@@ -12861,13 +12861,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
             }
             const buffers = yield* Ref.get(wakeBuffers);
+            const nestedTaskIds = yield* Ref.get(nestedSubagentTaskIds);
             for (const entry of buffers.values()) {
               if (
                 entry.messages.some(
                   (message) =>
                     message.type === "user" ||
                     message.type === "assistant" ||
-                    message.type === "result",
+                    message.type === "result" ||
+                    // A root-wake notice waits for its wake turn; a nested subagent's
+                    // notification never wakes the root, so it must not pin the session.
+                    (message.type === "system" &&
+                      message.subtype === "task_notification" &&
+                      !nestedTaskIds.has(message.task_id)),
                 )
               ) {
                 return true;

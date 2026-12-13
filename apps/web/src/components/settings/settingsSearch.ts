@@ -574,6 +574,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["idle timeout memory free release session resume provider process agent minutes"],
   },
   {
+    id: "agent-memory-limit",
+    title: "Agent memory limit",
+    to: "/settings/threads",
+    searchTerms: ["memory limit oom kill ceiling swap cgroup scope agent runaway"],
+  },
+  {
     id: "auto-resume-limited-threads",
     title: "Resume after usage limits",
     to: "/settings/threads",

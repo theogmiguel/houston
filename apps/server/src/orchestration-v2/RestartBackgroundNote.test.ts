@@ -11,9 +11,11 @@ import * as DateTime from "effect/DateTime";
 import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  cancelledWorkCauses,
   isAwaitedWork,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
+  restartCancelledBackgroundWorkNote,
   restartContinuationNote,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
@@ -147,6 +149,42 @@ it("keeps separate cancelled tasks that share a kind and label", () => {
   assert.deepEqual(merged, [first, second]);
   const legacy = { kind: "shell" as const, label: "sleep 20" };
   assert.lengthOf(mergeRestartCancelledBackgroundWork([legacy], [legacy]), 1);
+});
+
+it("names each cause in the cancelled-work note", () => {
+  const idle = [{ kind: "shell" as const, label: "sleep 300", cause: "idle_release" as const }];
+  const idleNote = restartCancelledBackgroundWorkNote(idle);
+  assert.include(idleNote, "Houston released your idle agent session");
+  assert.notInclude(idleNote, "restarted");
+  assert.notInclude(idleNote, "exited");
+
+  const exitAndIdle = [
+    { kind: "shell" as const, label: "sleep 300", cause: "provider_exit" as const },
+    { kind: "monitor" as const, label: "watch ci", cause: "idle_release" as const },
+  ];
+  const exitAndIdleNote = restartCancelledBackgroundWorkNote(exitAndIdle);
+  assert.include(exitAndIdleNote, "your agent process exited");
+  assert.include(exitAndIdleNote, "Houston released your idle agent session");
+
+  const restartAndIdle = [
+    { kind: "shell" as const, label: "sleep 300" },
+    { kind: "monitor" as const, label: "watch ci", cause: "idle_release" as const },
+  ];
+  const restartAndIdleNote = restartCancelledBackgroundWorkNote(restartAndIdle);
+  assert.include(restartAndIdleNote, "the Houston server restarted");
+  assert.include(restartAndIdleNote, "Houston released your idle agent session");
+});
+
+it("lists the causes present in one fixed order for the note and the summary", () => {
+  assert.deepEqual(
+    cancelledWorkCauses([
+      { kind: "shell", label: "idle", cause: "idle_release" },
+      { kind: "shell", label: "legacy" },
+      { kind: "shell", label: "exit", cause: "provider_exit" },
+    ]),
+    ["server_restart", "provider_exit", "idle_release"],
+  );
+  assert.deepEqual(cancelledWorkCauses([]), []);
 });
 
 it("does not repeat the note when a steer restarts the run on a new attempt", () => {
