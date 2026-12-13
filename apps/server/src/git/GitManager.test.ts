@@ -1149,6 +1149,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect((yield* lookup)?.state).toBe("merged");
       expect((yield* lookup)?.state).toBe("merged");
       expect(gitCommands.map((args) => args.split(" ", 1)[0]).toSorted()).toEqual([
+        // One config listing and one settled fingerprint per lookup.
+        "config",
+        "config",
         "config",
         "config",
         "for-each-ref",
@@ -1216,13 +1219,14 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(providerCalls).toHaveLength(0);
       console.info(
         `unpublished branch PR lookup: ${gitCommands.length} git processes, remote ` +
-          `${countsFor("remote")}, branch remote ` +
+          `${countsFor("remote")}, config listings ${countsFor("config --list -z")}, branch remote ` +
           `${countsFor("config --get branch.feature/no-upstream.remote")}, origin url ` +
           `${countsFor("config --get remote.origin.url")}: ${gitCommands.join("; ")}`,
       );
       expect(countsFor("remote")).toBe(1);
-      expect(countsFor("config --get branch.feature/no-upstream.remote")).toBe(1);
-      expect(countsFor("config --get remote.origin.url")).toBe(1);
+      expect(countsFor("config --list -z")).toBe(1);
+      expect(countsFor("config --get branch.feature/no-upstream.remote")).toBe(0);
+      expect(countsFor("config --get remote.origin.url")).toBe(0);
       expect(gitCommands.length).toBeLessThanOrEqual(9);
 
       // A refresh lookup reads fresh but still shares one read per key.
@@ -1235,15 +1239,108 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       ).toBeNull();
       console.info(
         `refresh branch PR lookup: ${gitCommands.length} git processes, remote ` +
-          `${countsFor("remote")}, branch remote ` +
+          `${countsFor("remote")}, config listings ${countsFor("config --list -z")}, branch remote ` +
           `${countsFor("config --get branch.feature/no-upstream.remote")}, origin url ` +
           `${countsFor("config --get remote.origin.url")}: ${gitCommands.join("; ")}`,
       );
       expect(countsFor("remote")).toBe(1);
-      expect(countsFor("config --get branch.feature/no-upstream.remote")).toBe(1);
-      expect(countsFor("config --get remote.origin.url")).toBe(1);
+      expect(countsFor("config --list -z")).toBe(1);
+      expect(countsFor("config --get branch.feature/no-upstream.remote")).toBe(0);
+      expect(countsFor("config --get remote.origin.url")).toBe(0);
       expect(gitCommands.length).toBeLessThanOrEqual(9);
     }),
+  );
+
+  it.effect("local status refresh starts at most five git processes with one config read", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/local-budget"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "feature.txt"), "local work\n");
+      yield* runGit(repoDir, ["add", "feature.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Local work"]);
+      const gitCommands: string[] = [];
+      const { manager } = yield* makeManager({ gitCommands });
+
+      // Warm the repository-path, default-branch, primary-remote and base caches.
+      yield* manager.localStatus({ cwd: repoDir });
+      yield* manager.invalidateLocalStatus(repoDir);
+      gitCommands.length = 0;
+      const status = yield* manager.localStatus({ cwd: repoDir });
+
+      expect(status.refName).toBe("feature/local-budget");
+      console.info(`local status refresh: ${gitCommands.length}: ${gitCommands.join("; ")}`);
+      expect(gitCommands.length).toBeLessThanOrEqual(5);
+      expect(gitCommands.filter((args) => args.startsWith("config"))).toEqual(["config --list -z"]);
+    }),
+  );
+
+  it.effect(
+    "a turn-end sequence reads config once across local status and a missing-PR lookup",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("houston-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        yield* runGit(repoDir, ["remote", "set-head", "origin", "main"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "https://github.com/pingdotgg/codething-mvp.git",
+          remoteDir,
+        );
+        yield* runGit(repoDir, ["checkout", "-b", "feature/turn-end"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "feature.txt"), "local work\n");
+        yield* runGit(repoDir, ["add", "feature.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Local work"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "feature/turn-end"]);
+        const gitCommands: string[] = [];
+        const { manager, providerCalls } = yield* makeManager({ gitCommands });
+
+        yield* manager.invalidateLocalStatus(repoDir);
+        yield* manager.localStatus({ cwd: repoDir });
+        yield* manager.invalidateRemoteStatus(repoDir);
+        yield* manager.remoteStatus(
+          { cwd: repoDir },
+          { refreshUpstream: false, refreshMissingPullRequest: true },
+        );
+
+        const configCommands = () => gitCommands.filter((args) => args.startsWith("config"));
+        console.info(`turn-end config reads: ${configCommands().join("; ")}`);
+        expect(configCommands()).toEqual(["config --list -z"]);
+        expect(listed(providerCalls).length).toBeGreaterThan(0);
+
+        // The lookup after the same refresh reuses the handoff for the branch remote and URL...
+        gitCommands.length = 0;
+        yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature/turn-end" });
+        expect(configCommands().filter((args) => args === "config --list -z")).toEqual([]);
+        expect(configCommands()).not.toContain("config --get branch.feature/turn-end.remote");
+        expect(configCommands()).not.toContain("config --get remote.origin.url");
+
+        // ...but a fresh lookup never consumes it: a repointed URL is read again, in a new listing.
+        yield* manager.invalidateLocalStatus(repoDir);
+        yield* manager.localStatus({ cwd: repoDir });
+        yield* runGit(repoDir, [
+          "remote",
+          "set-url",
+          "origin",
+          "https://github.com/pingdotgg/other-repository.git",
+        ]);
+        gitCommands.length = 0;
+        yield* manager.branchPullRequest(
+          { cwd: repoDir, branch: "feature/turn-end" },
+          { freshGitState: true },
+        );
+        expect(configCommands().filter((args) => args === "config --list -z")).toHaveLength(1);
+        expect(configCommands()).not.toContain("config --get branch.feature/turn-end.remote");
+        expect(configCommands()).not.toContain("config --get remote.origin.url");
+      }),
   );
 
   it.effect("branch PR lookup uses a saved tracked branch without changing checkout", () =>

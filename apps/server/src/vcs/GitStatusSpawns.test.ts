@@ -15,7 +15,7 @@ import * as VcsProcess from "./VcsProcess.ts";
 // 60 ms. Warm means the repository paths, default branch and remote caches are filled. One
 // process verifies the branch still exists after the status read, so a rename cannot keep a
 // guessed Changes base.
-const WARM_FEATURE_BRANCH_STATUS_GIT_BUDGET = 6;
+const WARM_FEATURE_BRANCH_STATUS_GIT_BUDGET = 5;
 
 const isGitCommand = (command: string) => {
   const name = command.split(/[\\/]/).at(-1)?.toLowerCase();

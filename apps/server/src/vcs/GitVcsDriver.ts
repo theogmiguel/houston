@@ -46,6 +46,7 @@ import {
   makeGitVcsDriverCore,
   PATCH_RENDER_PREFIX_ARGS,
   splitNullSeparatedGitStdoutPaths,
+  type GitConfigSnapshot,
 } from "./GitVcsDriverCore.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
@@ -96,6 +97,8 @@ export interface GitStatusDetails {
 export interface GitLocalStatusOptions {
   readonly includeDivergence?: boolean;
   readonly includeBranchChanges?: boolean;
+  /** A config listing the caller already read for this refresh; null means it failed. */
+  readonly configSnapshot?: GitConfigSnapshot | null;
 }
 
 export interface GitResolveBaseBranchOptions {
@@ -107,6 +110,8 @@ export interface GitResolveBaseBranchOptions {
   readonly allowUpstream?: boolean;
   /** The current branch may be compared against its own remote copy when it is the default. */
   readonly allowRemoteOfCurrent?: boolean;
+  /** A config listing the caller already read for this refresh. */
+  readonly configSnapshot?: GitConfigSnapshot;
 }
 
 export interface GitResolvedBaseBranch {
@@ -325,6 +330,8 @@ export interface GitSetBranchUpstreamInput {
 
 export interface GitRemoteStatusOptions {
   readonly refreshUpstream?: boolean;
+  /** A config listing the caller already read for this refresh; null means it failed. */
+  readonly configSnapshot?: GitConfigSnapshot | null;
 }
 
 /** Set by background discovery so its Git commands run in their own small lane, not the user's. */
@@ -399,6 +406,10 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       key: string,
     ) => Effect.Effect<string | null, GitCommandError>;
+    /** One `config --list` listing for a refresh; null when the listing failed. */
+    readonly readConfigSnapshot: (
+      cwd: string,
+    ) => Effect.Effect<GitConfigSnapshot | null, GitCommandError>;
     /**
      * The branch, named as on the host, that Houston recorded `branch` was cut from. Null when none
      * was recorded.
