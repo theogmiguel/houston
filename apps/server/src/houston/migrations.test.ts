@@ -271,8 +271,13 @@ describe("the output retention migration runs on the Houston track", () => {
         assert.deepEqual(yield* sql`SELECT id FROM houston_thread_output_retention_state`, [
           { id: 1 },
         ]);
-        const scanned = yield* sql<{ readonly name: string; readonly pk: number }>`
-          SELECT name, pk FROM pragma_table_info('houston_thread_output_retention_scanned')
+        const scanned = yield* sql<{
+          readonly name: string;
+          readonly pk: number;
+          readonly notnull: number;
+          readonly dflt_value: string | null;
+        }>`
+          SELECT name, pk, "notnull", dflt_value FROM pragma_table_info('houston_thread_output_retention_scanned')
         `;
         assert.deepEqual(
           scanned
@@ -281,6 +286,10 @@ describe("the output retention migration runs on the Houston track", () => {
             .map((column) => column.name),
           ["thread_id"],
         );
+        // The record says what it covered, so a later slice can re-read older records.
+        const version = scanned.find((column) => column.name === "version");
+        assert.strictEqual(version?.notnull, 1);
+        assert.strictEqual(version?.dflt_value, "1");
         const indexes = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_schema
           WHERE type = 'index' AND name = 'houston_thread_shell_retention_idx'

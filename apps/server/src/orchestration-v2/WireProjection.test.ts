@@ -328,6 +328,22 @@ describe("orchestration V2 wire projection", () => {
     ).toMatchObject({ outputIndicatesFailure: true });
   });
 
+  it("does not turn a trimmed command into a failure from its kept tail", () => {
+    const item = {
+      ...base,
+      type: "command_execution" as const,
+      input: "pnpm test",
+      // The kept tail holds failure-looking text the untrimmed head never reported.
+      output: `${"a".repeat(2_048)}[output trimmed: was 90000 bytes, removed 85904 bytes]${"ENOENT: no such file\n".repeat(100)}`,
+      outputTrimmed: {
+        originalBytes: 90_000,
+        trimmedAt: DateTime.makeUnsafe("2026-09-01T00:00:00.000Z"),
+      },
+      outputIndicatesFailure: false,
+    };
+    expect(projectTurnItemForWire(item)).not.toMatchObject({ outputIndicatesFailure: true });
+  });
+
   it("omits inline file bodies but preserves file identity and change counts", () => {
     const item = {
       ...base,

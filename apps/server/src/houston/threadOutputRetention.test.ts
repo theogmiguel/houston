@@ -144,6 +144,8 @@ const readState = Effect.flatMap(
 );
 
 const runPass = Effect.flatMap(ThreadOutputRetention, (service) => service.runNow());
+const runPassBefore = (beforeBatch: Effect.Effect<void>) =>
+  Effect.flatMap(ThreadOutputRetention, (service) => service.runNow(beforeBatch));
 // 2048 characters kept at each end of a 20,000-byte ASCII output, plus the note.
 const SAVED_20K = 20_000 - 4_096 - Buffer.byteLength(trimNote(20_000, 4_096));
 
@@ -184,6 +186,14 @@ describe("trimCommandOutput", () => {
     assert.notInclude(trimmed.output, "\uFFFD");
     // No lone surrogate: every code unit pairs as it did in the source.
     assert.isFalse(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u.test(trimmed.output));
+  });
+
+  it("leaves short multi-byte output whole instead of duplicating its middle", () => {
+    // Over the byte threshold but at most head + tail code points: the cut would overlap.
+    for (const output of ["中".repeat(3_000), "😀".repeat(2_100)]) {
+      assert.isAbove(Buffer.byteLength(output), 8_192);
+      assert.isNull(trimCommandOutput(output));
+    }
   });
 
   it("trims an envelope per field and changes nothing when no field is over 4096 characters", () => {
@@ -352,6 +362,12 @@ describe("the retention pass", () => {
           settledAt: daysAgo(50),
           settledOverride: "active",
         });
+        yield* insertThread({
+          id: "side-chat",
+          parentId: "owner",
+          sideChat: true,
+          settledAt: daysAgo(50),
+        });
         // A fork is listed: its subagent is protected by the fork, not by the fork's source.
         yield* insertThread({
           id: "source",
@@ -373,16 +389,70 @@ describe("the retention pass", () => {
           relationship: "subagent",
           settledAt: daysAgo(50),
         });
-        for (const id of [
+        // An eligible fork keeps its own subagent even when the fork's source is unsettled.
+        yield* insertThread({
+          id: "unsettled-source",
+          settledAt: daysAgo(90),
+          settledOverride: "active",
+        });
+        yield* insertThread({
+          id: "eligible-fork",
+          parentId: "unsettled-source",
+          rootId: "unsettled-source",
+          relationship: "fork",
+          settledAt: daysAgo(40),
+          settledOverride: "settled",
+        });
+        yield* insertThread({
+          id: "eligible-fork-sub",
+          parentId: "eligible-fork",
+          rootId: "unsettled-source",
+          relationship: "subagent",
+          settledAt: daysAgo(50),
+        });
+        // Pinning or unsettling the owner protects its children.
+        yield* insertThread({
+          id: "pinned-owner",
+          settledAt: daysAgo(60),
+          settledOverride: "settled",
+          pinnedAt: AT,
+        });
+        yield* insertThread({
+          id: "pinned-owner-child",
+          parentId: "pinned-owner",
+          relationship: "subagent",
+          settledAt: daysAgo(50),
+        });
+        yield* insertThread({
+          id: "unsettled-owner",
+          settledAt: daysAgo(60),
+          settledOverride: "active",
+        });
+        yield* insertThread({
+          id: "unsettled-owner-child",
+          parentId: "unsettled-owner",
+          relationship: "subagent",
+          settledAt: daysAgo(50),
+        });
+        const ids = [
           "owner",
           "child",
           "grandchild",
           "recent-child",
           "active-child",
+          "side-chat",
           "source",
           "fork",
           "fork-subagent",
-        ]) {
+          "unsettled-source",
+          "eligible-fork",
+          "eligible-fork-sub",
+          "pinned-owner",
+          "pinned-owner-child",
+          "unsettled-owner",
+          "unsettled-owner-child",
+        ];
+        for (const id of ids) {
           yield* insertItem({
             id,
             threadId: id,
@@ -390,12 +460,122 @@ describe("the retention pass", () => {
           });
         }
         yield* runPass;
-        for (const id of ["owner", "child", "grandchild", "recent-child", "source"]) {
+        for (const id of [
+          "owner",
+          "child",
+          "grandchild",
+          "recent-child",
+          "side-chat",
+          "source",
+          "eligible-fork",
+          "eligible-fork-sub",
+        ]) {
           assert.include(yield* readPayload(id), "outputTrimmed", id);
         }
-        for (const id of ["active-child", "fork", "fork-subagent"]) {
+        for (const id of [
+          "active-child",
+          "fork",
+          "fork-subagent",
+          "pinned-owner",
+          "pinned-owner-child",
+          "unsettled-owner",
+          "unsettled-owner-child",
+        ]) {
           assert.notInclude(yield* readPayload(id), "outputTrimmed", id);
         }
+      }).pipe(Effect.provide(serviceLayer(30))),
+    ),
+  );
+
+  it.effect("trims a child that settles after its owner was examined", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* insertThread({
+          id: "owner",
+          settledAt: daysAgo(60),
+          settledOverride: "settled",
+        });
+        yield* insertThread({
+          id: "child",
+          parentId: "owner",
+          relationship: "subagent",
+          settledAt: null,
+        });
+        for (const id of ["owner", "child"]) {
+          yield* insertItem({
+            id,
+            threadId: id,
+            payload: commandPayload({ id, threadId: id, output: "x".repeat(20_000) }),
+          });
+        }
+        assert.deepEqual(yield* runPass, { itemsTrimmed: 1, bytesSaved: SAVED_20K });
+        // The owner is recorded; the child settles later, backdated, and must still be read.
+        yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            UPDATE orchestration_v2_projection_threads
+            SET payload_json = json_set(payload_json, '$.settledAt', ${daysAgo(40)})
+            WHERE thread_id = 'child'
+          `,
+        );
+        assert.deepEqual(yield* runPass, { itemsTrimmed: 1, bytesSaved: SAVED_20K });
+        assert.include(yield* readPayload("child"), "outputTrimmed");
+      }).pipe(Effect.provide(serviceLayer(30))),
+    ),
+  );
+
+  it.effect("stops trimming when the setting is turned off during a pass", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* insertThread({
+          id: "root",
+          settledAt: daysAgo(60),
+          settledOverride: "settled",
+        });
+        yield* insertItem({
+          id: "item",
+          threadId: "root",
+          payload: commandPayload({
+            id: "item",
+            threadId: "root",
+            output: "x".repeat(20_000),
+          }),
+        });
+        const settings = yield* Settings.ServerSettingsService;
+        const off = settings
+          .updateSettings({ storageCleanup: { trimOutputAfterDays: null } })
+          .pipe(Effect.orDie, Effect.asVoid);
+        assert.deepEqual(yield* runPassBefore(off), { itemsTrimmed: 0, bytesSaved: 0 });
+        assert.notInclude(yield* readPayload("item"), "outputTrimmed");
+        assert.deepEqual((yield* readState)[0]?.total_items, 0);
+      }).pipe(Effect.provide(serviceLayer(30))),
+    ),
+  );
+
+  it.effect("stops when the retention window changes mid-pass", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* insertThread({
+          id: "root",
+          settledAt: daysAgo(40),
+          settledOverride: "settled",
+        });
+        yield* insertItem({
+          id: "item",
+          threadId: "root",
+          payload: commandPayload({
+            id: "item",
+            threadId: "root",
+            output: "x".repeat(20_000),
+          }),
+        });
+        const settings = yield* Settings.ServerSettingsService;
+        const longer = settings
+          .updateSettings({ storageCleanup: { trimOutputAfterDays: 60 } })
+          .pipe(Effect.orDie, Effect.asVoid);
+        // 40 days is past a 30-day cutoff but not a 60-day one: the old cutoff must not finish.
+        assert.deepEqual(yield* runPassBefore(longer), { itemsTrimmed: 0, bytesSaved: 0 });
+        assert.notInclude(yield* readPayload("item"), "outputTrimmed");
       }).pipe(Effect.provide(serviceLayer(30))),
     ),
   );
@@ -508,6 +688,47 @@ describe("the retention pass", () => {
     ),
   );
 
+  it.effect("reads a thread again when its examined record is from an older version", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* insertThread({
+          id: "root",
+          settledAt: daysAgo(60),
+          settledOverride: "settled",
+        });
+        yield* insertItem({
+          id: "item",
+          threadId: "root",
+          payload: commandPayload({
+            id: "item",
+            threadId: "root",
+            output: "x".repeat(20_000),
+          }),
+        });
+        assert.deepEqual(yield* runPass, { itemsTrimmed: 1, bytesSaved: SAVED_20K });
+        // A later slice bumps the version; the record then no longer covers the thread.
+        yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            UPDATE houston_thread_output_retention_scanned SET version = 0 WHERE thread_id = 'root'
+          `,
+        );
+        yield* insertItem({
+          id: "late",
+          threadId: "root",
+          ordinal: 2,
+          payload: commandPayload({
+            id: "late",
+            threadId: "root",
+            ordinal: 2,
+            output: "y".repeat(20_000),
+          }),
+        });
+        assert.deepEqual(yield* runPass, { itemsTrimmed: 1, bytesSaved: SAVED_20K });
+      }).pipe(Effect.provide(serviceLayer(30))),
+    ),
+  );
+
   it.effect("keeps the failure state when the failure text is in the removed middle", () =>
     withClock(
       Effect.gen(function* () {
@@ -523,6 +744,28 @@ describe("the retention pass", () => {
         assert.strictEqual(stored.outputIndicatesFailure, true);
         // The kept head no longer carries the failure text.
         assert.notInclude((stored.output as string).slice(0, 2_048), "ENOENT");
+        // The verdict is the untrimmed head's, always a boolean: failure text that only the
+        // kept tail carries must not flip the command.
+        const clean = trimCommandPayload(
+          JSON.stringify(
+            commandPayload({
+              id: "clean",
+              threadId: "root",
+              output: `${"a".repeat(40_000)}ENOENT: no such file or directory`,
+            }),
+          ),
+          iso(NOW_MS),
+        );
+        assert.strictEqual(clean.kind, "trimmed");
+        assert.strictEqual(
+          (
+            JSON.parse((clean as { readonly payloadJson: string }).payloadJson) as Record<
+              string,
+              unknown
+            >
+          ).outputIndicatesFailure,
+          false,
+        );
       }),
     ),
   );

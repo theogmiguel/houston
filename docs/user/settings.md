@@ -255,8 +255,8 @@ disk space next to the database for the write-ahead log and refuses, naming the 
 and what is free, when there is not enough. A database created before automatic shrinking can
 only be shrunk while Houston is stopped; the page then shows the `houston doctor` command to run.
 
-**Trim command and tool output of settled threads** (Settings → Maintenance → Storage, off by
-default) removes the middle of old command and tool output from threads that have settled,
+**Trim command output of settled threads** (Settings → Maintenance → Storage, off by
+default) removes the middle of old command output from threads that have settled,
 keeping the beginning and the end of each output around a size note. It applies after the chosen
 number of days, 30 when you switch it on. Messages, diffs and summaries are kept, and pinned
 threads keep their output. Trimmed output cannot be restored: it does not come back, and turning

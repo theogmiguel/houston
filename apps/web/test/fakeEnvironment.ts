@@ -66,6 +66,7 @@ import type {
 } from "@houston-app/client-runtime/connection";
 import type { WsRpcProtocolClient } from "@houston-app/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@houston-app/shared/keybindings";
+import { deepMerge } from "@houston-app/shared/Struct";
 import { normalizeTerminalOutput } from "@houston-app/shared/terminalOutput";
 import { APP_VERSION } from "~/branding";
 import * as DateTime from "effect/DateTime";
@@ -1225,12 +1226,26 @@ export function advertiseCapabilities(extra: Record<string, unknown>): Disposabl
  */
 export function setFakeSettings(patch: Record<string, unknown>): Disposable {
   const settings = serverConfig.settings as unknown as Record<string, unknown>;
-  const before = { ...settings };
-  Object.assign(settings, patch);
+  const before = new Map<string, unknown>();
+  // Deep-merge nested settings: replacing `storageCleanup` whole would leave its other rows
+  // with undefined values, a state the product cannot reach.
+  for (const [key, value] of Object.entries(patch)) {
+    before.set(key, settings[key]);
+    const current = settings[key];
+    settings[key] =
+      typeof current === "object" &&
+      current !== null &&
+      !Array.isArray(current) &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+        ? deepMerge(current as Record<string, unknown>, value as Record<string, unknown>)
+        : value;
+  }
   publishServerConfig();
   return {
     [Symbol.dispose]: () => {
-      for (const key of Object.keys(patch)) settings[key] = before[key];
+      for (const [key, value] of before) settings[key] = value;
       publishServerConfig();
     },
   };

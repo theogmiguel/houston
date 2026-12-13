@@ -190,6 +190,49 @@ describe("the retention pass in a file database", () => {
     ),
   );
 
+  it.effect("an owner pinned between the scan and the child's batch keeps the child's output", () =>
+    withDatabaseFile((file) =>
+      withClock(
+        Effect.gen(function* () {
+          yield* insertThread({
+            id: "owner",
+            settledAt: daysAgo(60),
+            settledOverride: "settled",
+          });
+          yield* insertThread({
+            id: "child",
+            parentId: "owner",
+            relationship: "subagent",
+            settledAt: daysAgo(50),
+          });
+          yield* command({
+            id: "child-item",
+            threadId: "child",
+            ordinal: 1,
+            output: "x".repeat(20_000),
+          });
+          const service = yield* ThreadOutputRetention;
+          const client = yield* SqlClient.SqlClient;
+          const pin = client`
+            UPDATE orchestration_v2_projection_threads
+            SET payload_json = json_set(payload_json, '$.pinnedAt', ${AT})
+            WHERE thread_id = 'owner'
+          `.pipe(Effect.orDie, Effect.provideService(SqlClient.SqlClient, client));
+          assert.deepEqual(yield* service.runNow(pin), { itemsTrimmed: 0, bytesSaved: 0 });
+          const scanned = yield* client<{ readonly thread_id: string }>`
+            SELECT thread_id FROM houston_thread_output_retention_scanned WHERE thread_id = 'child'
+          `;
+          assert.lengthOf(scanned, 0);
+          const payload = yield* client<{ readonly payload_json: string }>`
+            SELECT payload_json FROM orchestration_v2_projection_turn_items
+            WHERE turn_item_id = 'child-item'
+          `;
+          assert.notInclude(payload[0]!.payload_json, "outputTrimmed");
+        }),
+      ).pipe(Effect.provide(serviceLayer(file, 30))),
+    ),
+  );
+
   it.effect("leaves every other payload column byte-identical", () =>
     withDatabaseFile((file) =>
       withClock(

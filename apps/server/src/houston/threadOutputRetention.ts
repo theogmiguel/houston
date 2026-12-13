@@ -1,6 +1,6 @@
 import type { ThreadId } from "@houston-app/contracts";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
-import { toolOutputIndicatesFailure } from "@houston-app/shared/toolOutput";
+import { toolOutputIndicatesFailure, trimCommandOutput } from "@houston-app/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
@@ -15,26 +15,38 @@ import type * as SqlError from "effect/sql/SqlError";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 
-// Constants of the approved plan's fourth one-way door: a command's output is cut only when it is
-// over 8 KiB, keeping 2 KiB at each end around a size note. A `{stdout, stderr, interrupted}`
-// envelope is cut per field, which needs 4 KiB to lose anything and keeps 1 KiB at each end.
-export const TRIM_THRESHOLD_BYTES = 8_192;
-export const TRIM_HEAD_CHARS = 2_048;
-export const TRIM_TAIL_CHARS = 2_048;
-export const ENVELOPE_FIELD_THRESHOLD_CHARS = 4_096;
-export const ENVELOPE_FIELD_HEAD_CHARS = 1_024;
-export const ENVELOPE_FIELD_TAIL_CHARS = 1_024;
+// The trim rule itself is shared with the render capture, so a capture shows exactly what the
+// server stores for the same output.
+export {
+  ENVELOPE_FIELD_HEAD_CHARS,
+  ENVELOPE_FIELD_TAIL_CHARS,
+  ENVELOPE_FIELD_THRESHOLD_CHARS,
+  headCodePoints,
+  tailCodePoints,
+  TRIM_HEAD_CHARS,
+  TRIM_TAIL_CHARS,
+  TRIM_THRESHOLD_BYTES,
+  trimCommandOutput,
+  trimNote,
+  type TrimmedString,
+} from "@houston-app/shared/toolOutput";
 
 // Small transactions keep the single writer permit short. One item alone may exceed the byte cap:
 // otherwise the largest outputs, the ones worth trimming, could never be trimmed.
 const BATCH_MAX_ITEMS = 50;
 const BATCH_MAX_BYTES = 8 * 1024 * 1024;
 
-// Re-running the pass needs no restart; the setting is read at the start of each pass.
+// Re-running the pass needs no restart; the setting is read at the start of each pass and again
+// before every batch, so switching it off stops a pass that is already running.
 const PASS_INTERVAL = Duration.hours(6);
 const FIRST_PASS_DELAY = Duration.minutes(1);
-// A setting change starts a pass before the next interval, and switching off before it runs cancels it.
-const SETTING_CHANGE_DELAY = Duration.seconds(5);
+// The same minute as the first pass: switching off within it prevents any trim (AD-E16-5).
+const SETTING_CHANGE_DELAY = Duration.minutes(1);
+
+// The meaning of a `houston_thread_output_retention_scanned` record. A record written by an
+// older version is read again instead of skipped, so a later slice (tool output) does not
+// inherit threads that were examined for commands only.
+export const RETENTION_RECORD_VERSION = 1;
 
 const DAY_MS = 86_400_000;
 
@@ -48,102 +60,6 @@ export const isTerminalStatus = (status: string): boolean =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-
-function codePointLength(text: string): number {
-  let length = 0;
-  for (let index = 0; index < text.length; index += 1, length += 1) {
-    const code = text.charCodeAt(index);
-    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) index += 1;
-  }
-  return length;
-}
-
-/** The first `count` code points; a surrogate pair is kept or dropped whole. */
-export function headCodePoints(text: string, count: number): string {
-  let index = 0;
-  for (let taken = 0; taken < count && index < text.length; taken += 1) {
-    const code = text.charCodeAt(index);
-    index += code >= 0xd800 && code <= 0xdbff && index + 1 < text.length ? 2 : 1;
-  }
-  return text.slice(0, index);
-}
-
-/** The last `count` code points; a surrogate pair is kept or dropped whole. */
-export function tailCodePoints(text: string, count: number): string {
-  let index = text.length;
-  for (let taken = 0; taken < count && index > 0; taken += 1) {
-    const code = text.charCodeAt(index - 1);
-    index -= code >= 0xdc00 && code <= 0xdfff && index >= 2 ? 2 : 1;
-  }
-  return text.slice(index);
-}
-
-const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
-
-/** The note between the kept head and tail; X and Y count the strings actually kept. */
-export function trimNote(originalBytes: number, keptBytes: number): string {
-  return `[output trimmed: was ${originalBytes} bytes, removed ${originalBytes - keptBytes} bytes]`;
-}
-
-export interface TrimmedString {
-  readonly output: string;
-  readonly originalBytes: number;
-  readonly savedBytes: number;
-}
-
-interface CommandEnvelope {
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly interrupted: boolean;
-  readonly [key: string]: unknown;
-}
-
-function parseCommandEnvelope(output: string): CommandEnvelope | null {
-  if (!output.trimStart().startsWith('{"stdout"')) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(output);
-  } catch {
-    return null;
-  }
-  return isRecord(parsed) &&
-    typeof parsed.stdout === "string" &&
-    typeof parsed.stderr === "string" &&
-    typeof parsed.interrupted === "boolean"
-    ? (parsed as unknown as CommandEnvelope)
-    : null;
-}
-
-function trimEnvelopeField(value: string): string {
-  if (codePointLength(value) <= ENVELOPE_FIELD_THRESHOLD_CHARS) return value;
-  const head = headCodePoints(value, ENVELOPE_FIELD_HEAD_CHARS);
-  const tail = tailCodePoints(value, ENVELOPE_FIELD_TAIL_CHARS);
-  const originalBytes = utf8Bytes(value);
-  const keptBytes = utf8Bytes(head + tail);
-  return `${head}${trimNote(originalBytes, keptBytes)}${tail}`;
-}
-
-/**
- * One command output cut to head, note and tail. An envelope keeps its keys and is cut per field;
- * it changes only when at least one field did. Null means it stays as stored.
- */
-export function trimCommandOutput(output: string): TrimmedString | null {
-  const originalBytes = utf8Bytes(output);
-  if (originalBytes <= TRIM_THRESHOLD_BYTES) return null;
-  const envelope = parseCommandEnvelope(output);
-  if (envelope !== null) {
-    const stdout = trimEnvelopeField(envelope.stdout);
-    const stderr = trimEnvelopeField(envelope.stderr);
-    if (stdout === envelope.stdout && stderr === envelope.stderr) return null;
-    const next = JSON.stringify({ ...envelope, stdout, stderr });
-    return { output: next, originalBytes, savedBytes: originalBytes - utf8Bytes(next) };
-  }
-  const head = headCodePoints(output, TRIM_HEAD_CHARS);
-  const tail = tailCodePoints(output, TRIM_TAIL_CHARS);
-  const keptBytes = utf8Bytes(head + tail);
-  const next = `${head}${trimNote(originalBytes, keptBytes)}${tail}`;
-  return { output: next, originalBytes, savedBytes: originalBytes - utf8Bytes(next) };
-}
 
 export type CommandTrimResult =
   | { readonly kind: "unchanged" }
@@ -177,8 +93,10 @@ export function trimCommandPayload(payloadJson: string, trimmedAt: string): Comm
     output: trimmed.output,
     outputTrimmed: { originalBytes: trimmed.originalBytes, trimmedAt },
   };
-  if (parsed.exitCode === undefined && toolOutputIndicatesFailure(parsed.output.slice(0, 32_768))) {
-    next.outputIndicatesFailure = true;
+  if (parsed.exitCode === undefined) {
+    // Judge the untrimmed head, and always store the verdict: the wire must not rescan the kept
+    // tail and turn a command into a failure the original output never reported.
+    next.outputIndicatesFailure = toolOutputIndicatesFailure(parsed.output.slice(0, 32_768));
   }
   return {
     kind: "trimmed",
@@ -244,6 +162,10 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
     Effect.map((settings) => settings.storageCleanup.trimOutputAfterDays),
   );
 
+  interface ChildRow extends ShellRow {
+    readonly owner_id: ThreadId;
+  }
+
   const readEligibleRoots = (cutoff: string) =>
     sql<ShellRow>`
       SELECT shell.thread_id, shell.settled_at
@@ -253,31 +175,56 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
         AND NOT EXISTS (
           SELECT 1 FROM houston_thread_output_retention_scanned AS scanned
           WHERE scanned.thread_id = shell.thread_id AND scanned.settled_at = shell.settled_at
+            AND scanned.version = ${RETENTION_RECORD_VERSION}
         )
       ORDER BY shell.settled_at ASC, shell.thread_id ASC
     `.pipe(NodeSqliteClient.readOnly);
 
-  const readEligibleChildren = (rootId: ThreadId) =>
-    sql<ShellRow>`
-      WITH RECURSIVE family(thread_id) AS (
-        SELECT ${rootId}
-        UNION ALL
-        SELECT child.thread_id
-        FROM houston_thread_shell AS child
-        JOIN family ON child.parent_thread_id = family.thread_id
-        WHERE child.deleted = 0 AND child.archived = 0
-          AND (child.relationship_to_parent = 'subagent' OR child.side_chat = 1)
-      )
-      SELECT shell.thread_id, shell.settled_at
-      FROM family
-      JOIN houston_thread_shell AS shell ON shell.thread_id = family.thread_id
-      WHERE family.thread_id <> ${rootId}
-        AND shell.settled_at IS NOT NULL
-        AND shell.settled_override IS NOT 'active'
-        AND NOT EXISTS (
-          SELECT 1 FROM houston_thread_output_retention_scanned AS scanned
-          WHERE scanned.thread_id = shell.thread_id AND scanned.settled_at = shell.settled_at
+  // Children are selected on their own, then their owner is found by walking parent_thread_id up
+  // to the nearest listed thread. Selecting them under unexamined owners only would miss a child
+  // that settles after its owner was recorded.
+  const readEligibleChildren = (cutoff: string) =>
+    sql<ChildRow>`
+      WITH RECURSIVE
+        unexamined_child(thread_id, settled_at, parent_thread_id) AS (
+          SELECT shell.thread_id, shell.settled_at, shell.parent_thread_id
+          FROM houston_thread_shell AS shell
+          WHERE (shell.relationship_to_parent = 'subagent' OR shell.side_chat = 1)
+            AND shell.deleted = 0 AND shell.archived = 0
+            AND shell.settled_at IS NOT NULL
+            AND shell.settled_override IS NOT 'active'
+            AND NOT EXISTS (
+              SELECT 1 FROM houston_thread_output_retention_scanned AS scanned
+              WHERE scanned.thread_id = shell.thread_id AND scanned.settled_at = shell.settled_at
+                AND scanned.version = ${RETENTION_RECORD_VERSION}
+            )
+        ),
+        ancestors(child_id, ancestor_id, is_owner) AS (
+          SELECT child.thread_id, parent.thread_id,
+            CASE WHEN parent.relationship_to_parent IS NOT 'subagent' AND parent.side_chat IS NOT 1
+              THEN 1 ELSE 0 END
+          FROM unexamined_child AS child
+          JOIN houston_thread_shell AS parent ON parent.thread_id = child.parent_thread_id
+          UNION ALL
+          SELECT walk.child_id, parent.thread_id,
+            CASE WHEN parent.relationship_to_parent IS NOT 'subagent' AND parent.side_chat IS NOT 1
+              THEN 1 ELSE 0 END
+          FROM ancestors AS walk
+          JOIN houston_thread_shell AS current ON current.thread_id = walk.ancestor_id
+          JOIN houston_thread_shell AS parent ON parent.thread_id = current.parent_thread_id
+          WHERE walk.is_owner = 0
         )
+      SELECT walk.child_id AS thread_id, child.settled_at AS settled_at,
+        walk.ancestor_id AS owner_id
+      FROM ancestors AS walk
+      JOIN unexamined_child AS child ON child.thread_id = walk.child_id
+      WHERE walk.is_owner = 1
+        AND EXISTS (
+          SELECT 1 FROM houston_thread_shell AS owner
+          WHERE owner.thread_id = walk.ancestor_id AND ${LISTED_ELIGIBLE_SQL(sql)}
+            AND owner.settled_at < ${cutoff}
+        )
+      ORDER BY child.settled_at ASC, walk.child_id ASC
     `.pipe(NodeSqliteClient.readOnly);
 
   const readNextItem = (
@@ -388,10 +335,11 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
           // Only when the thread still settles at the time examined; otherwise the next pass
           // reads it again.
           const rows = yield* sql<{ readonly thread_id: string }>`
-            INSERT INTO houston_thread_output_retention_scanned (thread_id, settled_at)
-            SELECT thread_id, settled_at FROM houston_thread_shell
+            INSERT INTO houston_thread_output_retention_scanned (thread_id, settled_at, version)
+            SELECT thread_id, settled_at, ${RETENTION_RECORD_VERSION} FROM houston_thread_shell
             WHERE thread_id = ${input.threadId} AND settled_at = ${input.recordSettledAt}
-            ON CONFLICT (thread_id) DO UPDATE SET settled_at = excluded.settled_at
+            ON CONFLICT (thread_id) DO UPDATE
+              SET settled_at = excluded.settled_at, version = excluded.version
             RETURNING thread_id
           `;
           recorded = rows.length > 0;
@@ -408,13 +356,15 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
   });
 
   // One thread: read its command and tool items in ordinal order, one payload at a time, and
-  // trim commands in small batches. A thread is recorded only when every item was examined,
-  // none was non-terminal and none was skipped by the batch recheck.
+  // trim commands in small batches. It is recorded only when every item was examined, none was
+  // non-terminal and none was skipped by the recheck; the setting is read again before each
+  // batch, so switching it off (or changing it) stops the pass instead of trimming at the old cutoff.
   const examineThread = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId;
     readonly ownerId: ThreadId | null;
     readonly settledAt: string;
     readonly cutoff: string;
+    readonly days: number;
     readonly nowIso: string;
     readonly beforeBatch: Effect.Effect<void>;
   }) {
@@ -424,15 +374,17 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
     let skippedAny = false;
     let trimmedTotal = 0;
     let savedTotal = 0;
+    const stillEnabled = readSetting.pipe(Effect.map((days) => days === input.days));
     if (current === null) {
       // Nothing to trim, but the thread was examined: record it so later passes skip it.
+      if (!(yield* stillEnabled)) return { itemsTrimmed: 0, bytesSaved: 0, stopped: true };
       yield* commitBatch({
         ...input,
         trims: [],
         recordSettledAt: input.settledAt,
         recordable: true,
       });
-      return { itemsTrimmed: 0, bytesSaved: 0 };
+      return { itemsTrimmed: 0, bytesSaved: 0, stopped: false };
     }
     let batch: PlannedTrim[] = [];
     let batchBytes = 0;
@@ -457,6 +409,9 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
             (batch.length >= BATCH_MAX_ITEMS || batchBytes + bytes > BATCH_MAX_BYTES)
           ) {
             yield* input.beforeBatch;
+            if (!(yield* stillEnabled)) {
+              return { itemsTrimmed: trimmedTotal, bytesSaved: savedTotal, stopped: true };
+            }
             const outcome: BatchOutcome = yield* commitBatch({
               ...input,
               trims: batch,
@@ -481,6 +436,9 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
       }
       if (next === null || batch.length >= BATCH_MAX_ITEMS || batchBytes >= BATCH_MAX_BYTES) {
         yield* input.beforeBatch;
+        if (!(yield* stillEnabled)) {
+          return { itemsTrimmed: trimmedTotal, bytesSaved: savedTotal, stopped: true };
+        }
         const outcome: BatchOutcome = yield* commitBatch({
           ...input,
           trims: batch,
@@ -496,7 +454,7 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
       current = next;
       yield* Effect.yieldNow;
     }
-    return { itemsTrimmed: trimmedTotal, bytesSaved: savedTotal };
+    return { itemsTrimmed: trimmedTotal, bytesSaved: savedTotal, stopped: false };
   });
 
   const runPassOnce = Effect.fn("ThreadOutputRetention.runPass")(function* (
@@ -508,24 +466,31 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
     const cutoff = retentionCutoff(nowMs, days);
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
     const roots = yield* readEligibleRoots(cutoff);
+    const children = yield* readEligibleChildren(cutoff);
     let itemsTrimmed = 0;
     let bytesSaved = 0;
-    for (const root of roots) {
-      const children = yield* readEligibleChildren(root.thread_id);
-      for (const thread of [
-        { ...root, ownerId: null },
-        ...children.map((child) => ({ ...child, ownerId: root.thread_id })),
-      ]) {
-        const result = yield* examineThread({
-          threadId: thread.thread_id,
-          ownerId: thread.ownerId,
-          settledAt: thread.settled_at,
-          cutoff,
-          nowIso,
-          beforeBatch,
-        });
-        itemsTrimmed += result.itemsTrimmed;
-        bytesSaved += result.bytesSaved;
+    const queue = [
+      ...roots.map((root) => ({ ...root, ownerId: null })),
+      ...children.map((child) => ({
+        thread_id: child.thread_id,
+        settled_at: child.settled_at,
+        ownerId: child.owner_id,
+      })),
+    ];
+    for (const thread of queue) {
+      const result = yield* examineThread({
+        threadId: thread.thread_id,
+        ownerId: thread.ownerId,
+        settledAt: thread.settled_at,
+        cutoff,
+        days,
+        nowIso,
+        beforeBatch,
+      });
+      itemsTrimmed += result.itemsTrimmed;
+      bytesSaved += result.bytesSaved;
+      if (result.stopped) {
+        break;
       }
       yield* Effect.yieldNow;
     }

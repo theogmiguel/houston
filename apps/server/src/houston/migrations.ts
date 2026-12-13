@@ -1509,7 +1509,8 @@ const LimitWindows = Effect.gen(function* () {
 
 // Output retention keeps its totals in one row and one record per examined thread, at the
 // settled_at it was examined, so a pass reads a thread again only after it settles again. The
-// settled-thread index lives in the read-model list so a shell rebuild recreates it.
+// record's version says what the examination covered; a later slice bumps it to read old records
+// again. The settled-thread index lives in the read-model list so a shell rebuild recreates it.
 const ThreadOutputRetention = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
@@ -1528,7 +1529,8 @@ const ThreadOutputRetention = Effect.gen(function* () {
   yield* sql`
     CREATE TABLE IF NOT EXISTS houston_thread_output_retention_scanned (
       thread_id TEXT PRIMARY KEY,
-      settled_at TEXT NOT NULL
+      settled_at TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1
     ) WITHOUT ROWID
   `;
   yield* createRetentionReadIndexes;

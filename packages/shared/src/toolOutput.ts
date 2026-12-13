@@ -362,16 +362,133 @@ export function toolOutputIndicatesFailure(text: string): boolean {
   );
 }
 
+export const TRIM_THRESHOLD_BYTES = 8_192;
+export const TRIM_HEAD_CHARS = 2_048;
+export const TRIM_TAIL_CHARS = 2_048;
+export const ENVELOPE_FIELD_THRESHOLD_CHARS = 4_096;
+export const ENVELOPE_FIELD_HEAD_CHARS = 1_024;
+export const ENVELOPE_FIELD_TAIL_CHARS = 1_024;
+
+export interface TrimmedString {
+  readonly output: string;
+  readonly originalBytes: number;
+  readonly savedBytes: number;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export function codePointLength(text: string): number {
+  let length = 0;
+  for (let index = 0; index < text.length; index += 1, length += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) index += 1;
+  }
+  return length;
+}
+
+/** The first `count` code points; a surrogate pair is kept or dropped whole. */
+export function headCodePoints(text: string, count: number): string {
+  let index = 0;
+  for (let taken = 0; taken < count && index < text.length; taken += 1) {
+    const code = text.charCodeAt(index);
+    index += code >= 0xd800 && code <= 0xdbff && index + 1 < text.length ? 2 : 1;
+  }
+  return text.slice(0, index);
+}
+
+/** The last `count` code points; a surrogate pair is kept or dropped whole. */
+export function tailCodePoints(text: string, count: number): string {
+  let index = text.length;
+  for (let taken = 0; taken < count && index > 0; taken += 1) {
+    const code = text.charCodeAt(index - 1);
+    index -= code >= 0xdc00 && code <= 0xdfff && index >= 2 ? 2 : 1;
+  }
+  return text.slice(index);
+}
+
+const utf8Bytes = (text: string): number => encoder.encode(text).byteLength;
+
+/** The note between the kept head and tail; X and Y count the strings actually kept. */
+export function trimNote(originalBytes: number, keptBytes: number): string {
+  return `[output trimmed: was ${originalBytes} bytes, removed ${originalBytes - keptBytes} bytes]`;
+}
+
+interface CommandEnvelope {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly interrupted: boolean;
+  readonly [key: string]: unknown;
+}
+
+function parseCommandEnvelope(output: string): CommandEnvelope | null {
+  if (!output.trimStart().startsWith('{"stdout"')) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  return isRecord(parsed) &&
+    typeof parsed.stdout === "string" &&
+    typeof parsed.stderr === "string" &&
+    typeof parsed.interrupted === "boolean"
+    ? (parsed as unknown as CommandEnvelope)
+    : null;
+}
+
+function trimEnvelopeField(value: string): string {
+  if (codePointLength(value) <= ENVELOPE_FIELD_THRESHOLD_CHARS) return value;
+  const head = headCodePoints(value, ENVELOPE_FIELD_HEAD_CHARS);
+  const tail = tailCodePoints(value, ENVELOPE_FIELD_TAIL_CHARS);
+  const originalBytes = utf8Bytes(value);
+  const keptBytes = utf8Bytes(head + tail);
+  return `${head}${trimNote(originalBytes, keptBytes)}${tail}`;
+}
+
+/**
+ * One command output cut to head, note and tail. An envelope keeps its keys and is cut per field;
+ * it changes only when at least one field did. Null means it stays as stored.
+ */
+export function trimCommandOutput(output: string): TrimmedString | null {
+  const originalBytes = utf8Bytes(output);
+  if (originalBytes <= TRIM_THRESHOLD_BYTES) return null;
+  // The threshold counts bytes but the cut keeps code points: short multi-byte output (CJK,
+  // emoji) would have overlapping head and tail, duplicating the middle and counting a negative
+  // removal. Anything that only fits in the head and tail together is left whole.
+  if (codePointLength(output) <= TRIM_HEAD_CHARS + TRIM_TAIL_CHARS) return null;
+  const envelope = parseCommandEnvelope(output);
+  if (envelope !== null) {
+    const stdout = trimEnvelopeField(envelope.stdout);
+    const stderr = trimEnvelopeField(envelope.stderr);
+    if (stdout === envelope.stdout && stderr === envelope.stderr) return null;
+    const next = JSON.stringify({ ...envelope, stdout, stderr });
+    const savedBytes = originalBytes - utf8Bytes(next);
+    // Never rewrite an item into a larger payload or count a negative removal.
+    return savedBytes > 0 ? { output: next, originalBytes, savedBytes } : null;
+  }
+  const head = headCodePoints(output, TRIM_HEAD_CHARS);
+  const tail = tailCodePoints(output, TRIM_TAIL_CHARS);
+  const keptBytes = utf8Bytes(head + tail);
+  const next = `${head}${trimNote(originalBytes, keptBytes)}${tail}`;
+  const savedBytes = originalBytes - utf8Bytes(next);
+  return savedBytes > 0 ? { output: next, originalBytes, savedBytes } : null;
+}
+
 /** Whether a command failed. A reported exit code outranks text in its output. */
 export function commandIndicatesFailure(command: {
   readonly exitCode?: number | undefined;
   readonly outputIndicatesFailure?: boolean | undefined;
+  /** Set when the middle of the output is gone; the stored verdict judged the untrimmed head. */
+  readonly outputTrimmed?: unknown;
   readonly output?: string | undefined;
 }): boolean {
   if (command.exitCode !== undefined) return command.exitCode !== 0;
+  if (command.outputIndicatesFailure === true) return true;
+  // Rescanning a trimmed tail could turn a command into a failure the original never reported.
+  if (command.outputTrimmed !== undefined) return false;
   return (
-    command.outputIndicatesFailure === true ||
-    (command.output !== undefined && toolOutputIndicatesFailure(command.output.slice(0, 32_768)))
+    command.output !== undefined && toolOutputIndicatesFailure(command.output.slice(0, 32_768))
   );
 }
 

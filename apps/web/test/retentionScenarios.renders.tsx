@@ -5,6 +5,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 import { RunId, ThreadId } from "@houston-app/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
+import { trimCommandOutput } from "@houston-app/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page } from "vite-plus/test/browser";
@@ -17,7 +18,6 @@ import { getRouter } from "~/router";
 import {
   advertiseCapabilities,
   commandItem,
-  emitThreadEvent,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   setFakeSettings,
@@ -47,13 +47,14 @@ vi.mock("../../../packages/client-runtime/src/connection/driver.ts", async (impo
 });
 
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
-const HEAD = "h".repeat(2_048);
-const TAIL = "t".repeat(2_048);
-const NOTE = "[output trimmed: was 20000 bytes, removed 15904 bytes]";
 const FULL_OUTPUT = Array.from(
   { length: 400 },
   (_, index) => `line ${index}: ${"x".repeat(40)}`,
 ).join("\n");
+// The same trim the server applies, from the same shared function, so the after capture is
+// exactly the before output trimmed in place (not a hand-written lookalike).
+const TRIMMED = trimCommandOutput(FULL_OUTPUT);
+if (TRIMMED === null) throw new Error("The capture fixture must be over the trim threshold");
 
 const withCommand = (name: string, fields: Parameters<typeof commandItem>[4]): FakeThread => {
   const history = threadWithHistory(name, 1);
@@ -68,15 +69,15 @@ const withCommand = (name: string, fields: Parameters<typeof commandItem>[4]): F
 };
 
 const THREAD = "retention-thread";
-const THREAD_ID = ThreadId.make(THREAD);
 // Settled months before the capture, so a one-day retention cutoff makes it eligible.
 const SETTLED = { settledOverride: "settled" as const, settledAt: AT };
 const BEFORE = { ...withCommand(THREAD, { output: FULL_OUTPUT, exitCode: 0 }), ...SETTLED };
+// What the pass stores for that item: the same head, note and tail, with the marker.
 const AFTER = {
   ...withCommand(THREAD, {
-    output: `${HEAD}${NOTE}${TAIL}`,
+    output: TRIMMED.output,
     exitCode: 0,
-    outputTrimmed: { originalBytes: 20_000, trimmedAt: AT },
+    outputTrimmed: { originalBytes: TRIMMED.originalBytes, trimmedAt: AT },
   }),
   ...SETTLED,
 };
@@ -109,7 +110,7 @@ async function mountApp(path: string): Promise<MountedApp> {
   return mountedApp;
 }
 
-const TRIM_ROW = "Trim command and tool output of settled threads";
+const TRIM_ROW = "Trim command output of settled threads";
 
 /** Scrolls until the row is inside the viewport and stays there across a layout frame. */
 async function scrollIntoViewSettled(element: Element, block: ScrollLogicalPosition = "center") {
@@ -194,18 +195,30 @@ it("Storage settings: output retention on at 30 days", async () => {
 async function openCommandOutput(threadName: string, expected: RegExp) {
   const { screen } = await mountApp(`/${ENVIRONMENT_ID}/${threadName}`);
   await expect.element(page.getByText(`Answer 0 for ${threadName}.`).first()).toBeVisible();
-  const fold = [...screen.container.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-    /^Worked for/.test(button.textContent ?? ""),
+  // The turn and the work group can each fold; open every collapsed one carrying work text.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const folded = [
+      ...screen.container.querySelectorAll<HTMLElement>("button[aria-expanded='false']"),
+    ].filter((button) => /Worked for|command|ran /.test(button.textContent ?? ""));
+    if (folded.length === 0) break;
+    for (const button of folded) await act(async () => button.click());
+    await new Promise<void>((resolve) => setTimeout(resolve, 200));
+  }
+  // The work row is a div with a click handler; clicking its label bubbles to the row. The
+  // row's label can be split across elements, so click the most specific element holding it.
+  const row = await vi.waitFor(
+    () => {
+      const matches = [...screen.container.querySelectorAll<HTMLElement>("span, div, p")].filter(
+        (element) => element.textContent?.includes("pnpm test"),
+      );
+      const found = matches.sort(
+        (left, right) => left.textContent!.length - right.textContent!.length,
+      )[0];
+      expect(found, screen.container.textContent ?? "").toBeDefined();
+      return found!;
+    },
+    { timeout: 20_000 },
   );
-  if (fold) await act(async () => fold.click());
-  // The work row is a div with a click handler; clicking its label bubbles to the row.
-  const row = await vi.waitFor(() => {
-    const found = [...screen.container.querySelectorAll<HTMLElement>("span, div")].find(
-      (element) => element.children.length === 0 && element.textContent === "pnpm test",
-    );
-    expect(found, screen.container.textContent ?? "").toBeDefined();
-    return found!;
-  });
   await act(async () => row.click());
   const output = page.getByText(expected).first();
   await expect.element(output).toBeVisible();
@@ -220,10 +233,12 @@ it("Thread: the same command row before and after retention", async () => {
   await scrollOutput(/line 0:/, "start");
   await commands.writeCapture("thread-before");
 
-  // The pass rewrites the stored item in place; the open timeline receives the update.
-  const trimmed = AFTER.items.at(-1)!;
-  await emitThreadEvent(THREAD_ID, { type: "turn-item.updated", payload: trimmed });
-  await expect.element(page.getByText(/\[output trimmed: was 20000 bytes/).first()).toBeVisible();
-  await scrollOutput(/\[output trimmed: was 20000 bytes/, "center");
+  // The pass rewrites the stored item in place and emits no event; a reload (a remount here)
+  // shows the stored result, which is exactly the before output trimmed.
+  await mountedApp?.screen[Symbol.asyncDispose]();
+  mountedApp = undefined;
+  installFakeEnvironment([AFTER]);
+  await openCommandOutput(THREAD, /\[output trimmed: was/);
+  await scrollOutput(/\[output trimmed: was/, "center");
   await commands.writeCapture("thread-after");
 });

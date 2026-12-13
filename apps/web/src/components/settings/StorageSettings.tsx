@@ -901,13 +901,13 @@ export function StorageCleanupSections({ extraRows }: { readonly extraRows?: Rea
           <AnimatedHeight>
             <SettingsRow
               {...searchableSetting("storage-trim-output")}
-              title="Trim command and tool output of settled threads"
+              title="Trim command output of settled threads"
               managedPaths={["storageCleanup.trimOutputAfterDays"]}
-              description="After this many days, old command and tool output in settled threads keeps its start and end, with a size note. Pinned threads keep theirs. Trimmed output cannot be restored and does not come back."
+              description="After this many days, command output keeps its start and end. Pinned threads keep theirs. Trimmed output cannot be restored and does not come back. Turning this off stops future trims."
               serverScoped
               control={
                 <RetentionControl
-                  label="Trim command and tool output of settled threads"
+                  label="Trim command output of settled threads"
                   value={settings.trimOutputAfterDays}
                   enabledValue={30}
                   onChange={(trimOutputAfterDays) => update({ trimOutputAfterDays })}

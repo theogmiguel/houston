@@ -356,7 +356,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "storage-trim-output",
-    title: "Trim command and tool output of settled threads",
+    title: "Trim command output of settled threads",
     to: "/settings/maintenance",
     scope: "environment-defaults",
     searchTerms: [

@@ -245,12 +245,13 @@ it("settles mixed retention statuses independently across selected machines", as
 it("offers output retention only where the server advertises it, and switches it on at 30 days", async () => {
   setup();
   await using screen = await render(panel());
-  const label = "Trim command and tool output of settled threads";
+  const label = "Trim command output of settled threads";
   await expect.element(screen.getByRole("switch", { name: label })).toBeInTheDocument();
   await expect
     .element(screen.getByText(/Trimmed output cannot be restored and does not come back/))
     .toBeInTheDocument();
   await expect.element(screen.getByText(/Pinned threads keep theirs/)).toBeInTheDocument();
+  await expect.element(screen.getByText(/Turning this off stops future trims/)).toBeInTheDocument();
 
   // The unit test loads no CSS, so the styled span has no box; a DOM click is the event.
   const element = await screen.getByRole("switch", { name: label }).element();
