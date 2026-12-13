@@ -130,3 +130,22 @@ export function parkedUserInputIsResponding(input: {
     !deliveryFailed
   );
 }
+
+/**
+ * A second Park for a request already in flight is ignored, unless a delivery failure
+ * recorded after that attempt started has opened the retry.
+ */
+export function parkAttemptIsInFlight(
+  attempts: ReadonlyArray<{
+    readonly requestId: string;
+    readonly seenDeliveryFailureAt: string | null;
+  }>,
+  requestId: string,
+  seenDeliveryFailureAt: string | null,
+): boolean {
+  return attempts.some(
+    (attempt) =>
+      attempt.requestId === requestId &&
+      (seenDeliveryFailureAt === null || seenDeliveryFailureAt === attempt.seenDeliveryFailureAt),
+  );
+}

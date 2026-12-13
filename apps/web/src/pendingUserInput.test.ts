@@ -7,6 +7,7 @@ import { threadContextRecord } from "@houston-app/shared/composerContextReferenc
 import {
   carryDisplacedCustomAnswerIntoPrompt,
   derivePendingUserInputProgress,
+  parkAttemptIsInFlight,
   parkedUserInputIsResponding,
   projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
@@ -179,6 +180,34 @@ describe("parkedUserInputIsResponding", () => {
         seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z",
       }),
     ).toBe(false);
+  });
+});
+
+describe("parkAttemptIsInFlight", () => {
+  const requestId = "question-park";
+  const attempt = { requestId, seenDeliveryFailureAt: null };
+
+  it("ignores a second Park while the first is in flight", () => {
+    expect(parkAttemptIsInFlight([attempt], requestId, null)).toBe(true);
+    expect(
+      parkAttemptIsInFlight(
+        [{ requestId, seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z" }],
+        requestId,
+        "2026-10-23T00:00:01.000Z",
+      ),
+    ).toBe(true);
+  });
+
+  it("allows a retry once a newer delivery failure has landed", () => {
+    expect(
+      parkAttemptIsInFlight(
+        [{ requestId, seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z" }],
+        requestId,
+        "2026-10-23T00:00:02.000Z",
+      ),
+    ).toBe(false);
+    expect(parkAttemptIsInFlight([attempt], "another-question", null)).toBe(false);
+    expect(parkAttemptIsInFlight([], requestId, null)).toBe(false);
   });
 });
 

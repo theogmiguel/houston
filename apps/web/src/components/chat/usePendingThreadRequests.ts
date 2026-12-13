@@ -36,6 +36,7 @@ import {
 import {
   carryDisplacedCustomAnswerIntoPrompt,
   derivePendingUserInputProgress,
+  parkAttemptIsInFlight,
   parkedUserInputIsResponding,
   projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
@@ -425,14 +426,7 @@ export function usePendingThreadRequests(input: {
     const seenDeliveryFailureAt = userInputDeliveryFailureAt(requestId);
     // A second Park while this one is in flight is ignored; a new delivery failure opens
     // the retry, which then starts from that failure as its baseline.
-    if (
-      parkingUserInputRequests.some(
-        (attempt) =>
-          attempt.requestId === requestId &&
-          (seenDeliveryFailureAt === null ||
-            seenDeliveryFailureAt === attempt.seenDeliveryFailureAt),
-      )
-    ) {
+    if (parkAttemptIsInFlight(parkingUserInputRequests, requestId, seenDeliveryFailureAt)) {
       return;
     }
     setParkingUserInputRequests((existing) => [
