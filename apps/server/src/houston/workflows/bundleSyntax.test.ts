@@ -91,6 +91,29 @@ describe("readSyntax", () => {
   });
 });
 
+describe("syntax errors", () => {
+  it("are reported with their line for TypeScript and for JavaScript files alike", () => {
+    for (const [file, source, kind, line] of [
+      ["flow.ts", "const a = 1;\nconst b = (;\n", "TypeScript", 2],
+      ["flow.mts", "const = ;\n", "TypeScript", 1],
+      ["flow.js", "const a = 1;\nlet x = ;\nimport './x.js';\n", "JavaScript", 2],
+      ["flow.mjs", "Houston.workflow('x', {}, () => {\n", "JavaScript", 1],
+    ] as const) {
+      const syntax = readSyntax(file, source);
+      assert.include(syntax.problems.join("\n"), `${file} is not ${kind} Node can run`, file);
+      assert.equal(syntax.line, line, file);
+      // A file that does not parse names no imports to approve.
+      assert.deepStrictEqual(syntax.specifiers, [], file);
+    }
+  });
+
+  it("do not stop a JavaScript file that parses", () => {
+    const syntax = readSyntax("helper.js", "export const a = 1;\nimport './b.js';\n");
+    assert.deepStrictEqual(syntax.problems, []);
+    assert.deepStrictEqual(syntax.specifiers, ["./b.js"]);
+  });
+});
+
 describe("specifierKind", () => {
   it("tells a path in the bundle from a built-in, an absolute path or URL, and a package", () => {
     assert.equal(specifierKind("./a.ts"), "relative");

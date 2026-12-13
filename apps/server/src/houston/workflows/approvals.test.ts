@@ -472,3 +472,26 @@ it("confinement to the folder holds by Windows rules and by Unix ones", () => {
   assert.isFalse(Approvals.sameResolvedPath("/Work/a.ts", "/work/a.ts", "linux"));
   assert.isFalse(Approvals.sameResolvedPath("C:\\Work\\Flows\\a.ts", "C:\\Other\\a.ts", "win32"));
 });
+
+it.effect(
+  "a file with a syntax error cannot be asked for, and says which line before any approval",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory, write } = yield* setup();
+      for (const [name, source, line] of [
+        ["broken.ts", "const a = 1;\nconst b = (;\n", 2],
+        ["broken.mjs", "const a = 1;\nlet x = ;\n", 2],
+      ] as const) {
+        yield* write(name, source);
+        const found = yield* approvals.inspect(directory, name);
+        assert.isNull(found.hash);
+        assert.equal(found.state, "pending");
+        assert.include(found.problem ?? "", `${name} is not`);
+        assert.equal(found.problemLine, line);
+        // The hash of what was read is not known, and no hash can ask for it.
+        const refused = yield* Effect.flip(approvals.request(directory, name, "0".repeat(64)));
+        assert.include(refused.message, `${name} is not`);
+        assert.isNull((yield* approvals.inspect(directory, name)).pendingRequest);
+      }
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);

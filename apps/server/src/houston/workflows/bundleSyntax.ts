@@ -48,8 +48,11 @@ const lineOf = (code: string, index: number) => code.slice(0, index).split("\n")
 
 /** The JavaScript a TypeScript file runs as, with its types blanked and nothing else moved. */
 const asJavaScript = (file: string, source: string): string => {
-  if (!TYPESCRIPT_FILE.test(file)) return source;
-  return NodeModule.stripTypeScriptTypes(source);
+  // Every code file goes through Node's TypeScript parser, which refuses a syntax error, so one
+  // in a `.js` or `.mjs` file is reported when its approval is asked for and not when its run
+  // fails. A file that is not TypeScript is left as it was.
+  const stripped = NodeModule.stripTypeScriptTypes(source);
+  return TYPESCRIPT_FILE.test(file) ? stripped : source;
 };
 
 /** Reads `source`, the content of `file` in a bundle, for what it imports and what it must not. */
@@ -67,7 +70,9 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     return {
       specifiers: [],
       ...(Number.isInteger(line) ? { line } : {}),
-      problems: [`${file} is not TypeScript Node can run, so it cannot be read: ${reason}`],
+      problems: [
+        `${file} is not ${TYPESCRIPT_FILE.test(file) ? "TypeScript" : "JavaScript"} Node can run, so it cannot be read: ${reason}`,
+      ],
       runtimeModes: [],
       runtimeModeComputed: false,
     };
