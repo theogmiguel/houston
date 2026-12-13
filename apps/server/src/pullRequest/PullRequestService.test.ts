@@ -4433,6 +4433,130 @@ it.effect("pauses uncached activity on a host after one activity read is rate li
   }),
 );
 
+it.effect("sends a paused-allowed watch read to the provider while a plain read stays paused", () =>
+  Effect.gen(function* () {
+    let activityReads = 0;
+    let detailReads = 0;
+    let fingerprintReads = 0;
+    let threadCommentReads = 0;
+    const interactiveSeen: Array<boolean> = [];
+    const seenInteractive = Effect.gen(function* () {
+      interactiveSeen.push(yield* SourceControlRateLimit.Interactive);
+    });
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "web",
+          workspaceRoot: "/repo",
+          repository: "acme/web",
+          provider: "gitlab",
+          host: "gitlab.example.test",
+        }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+          getChangeRequest: () =>
+            seenInteractive.pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  detailReads++;
+                }),
+              ),
+              Effect.as(hostedChangeRequest("Body")),
+            ),
+          getChangeRequestWatchFingerprint: () =>
+            Effect.sync(() => {
+              fingerprintReads++;
+              return { status: "open", remarks: "none" };
+            }),
+          getChangeRequestActivity: () =>
+            Effect.suspend(() => {
+              activityReads++;
+              return activityReads === 1
+                ? Effect.fail(
+                    new PullRequestProviderError({
+                      provider: SourceControlProviderKind.make("gitlab"),
+                      operation: "getChangeRequestActivity",
+                      reason: "rate-limited",
+                      detail: "API rate limit exceeded.",
+                      retryAt: 600_000,
+                    }),
+                  )
+                : seenInteractive.pipe(
+                    Effect.as({
+                      comments: [],
+                      commentCount: 0,
+                      commentsTruncated: false,
+                      reviewThreads: [],
+                      commits: [],
+                    }),
+                  );
+            }),
+          getReviewThreadComments: () =>
+            seenInteractive.pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  threadCommentReads++;
+                }),
+              ),
+              Effect.as({ comments: [], nextCursor: null }),
+            ),
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+    // The rate-limited activity read pauses the host.
+    expect(yield* Effect.result(service.activity(reference))).toMatchObject({
+      _tag: "Failure",
+      failure: { cause: { reason: "rate-limited" } },
+    });
+    assert.strictEqual(activityReads, 1);
+
+    // Without the allowance the provider is not called while paused.
+    expect(yield* Effect.result(service.detail(reference))).toMatchObject({
+      _tag: "Failure",
+      failure: { cause: { reason: "rate-limited" } },
+    });
+    expect(yield* Effect.result(service.watchFingerprint(reference))).toMatchObject({
+      _tag: "Failure",
+      failure: { cause: { reason: "rate-limited" } },
+    });
+    expect(
+      yield* Effect.result(
+        service.threadComments({ ...reference, threadId: "thread-1", cursor: "c1" }),
+      ),
+    ).toMatchObject({
+      _tag: "Failure",
+      failure: { cause: { reason: "rate-limited" } },
+    });
+    assert.deepStrictEqual([detailReads, fingerprintReads, threadCommentReads], [0, 0, 0]);
+
+    // With the allowance each read goes out once, interactive inward.
+    assert.strictEqual((yield* service.detail(reference, { allowPaused: true })).number, 1);
+    assert.deepStrictEqual(yield* service.watchFingerprint(reference, { allowPaused: true }), {
+      status: "open",
+      remarks: "none",
+    });
+    yield* service.activity(reference, { allowPaused: true });
+    yield* service.threadComments(
+      { ...reference, threadId: "thread-1", cursor: "c1" },
+      { allowPaused: true },
+    );
+    assert.deepStrictEqual([detailReads, fingerprintReads, threadCommentReads], [1, 1, 1]);
+    assert.strictEqual(activityReads, 2);
+    assert.deepStrictEqual(interactiveSeen, [true, true, true]);
+
+    // The bypass reads succeeded, but the pause still holds for background callers.
+    expect(yield* Effect.result(service.activity({ ...reference, number: 2 }))).toMatchObject({
+      _tag: "Failure",
+      failure: { cause: { reason: "rate-limited" } },
+    });
+    assert.strictEqual(activityReads, 2);
+  }),
+);
+
 it.effect("authorizes cold source reads with paginated paths without fetching patch hunks", () =>
   Effect.gen(function* () {
     const pages: Array<string | undefined> = [];

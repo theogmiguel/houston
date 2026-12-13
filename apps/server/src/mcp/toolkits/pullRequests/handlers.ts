@@ -8,6 +8,7 @@ import {
 } from "@houston-app/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@houston-app/source-control-definitions/registry";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -60,7 +61,25 @@ interface TrackingResult {
   readonly next?: string;
 }
 
-function trackingOf(error: PullRequestService.PullRequestError): TrackingResult {
+/** What happens next when a tracking read could not finish, by whether this thread watches. */
+function pausedNext(watched: boolean, retryText: string): string {
+  return watched
+    ? `Houston could not finish reading this pull request from its host${retryText}. The watch stays on, and this thread will be woken when the pull request changes, or after 15 minutes without a successful read. End your turn; Houston will wake this thread.`
+    : `Houston could not finish reading this pull request from its host${retryText}. Houston retries in the background, but this thread will not be woken: call watch_pull_request to watch it for changes.`;
+}
+
+function retryAtOf(error: PullRequestService.PullRequestError): number | undefined {
+  const nested = (value: unknown): number | undefined => {
+    if (typeof value !== "object" || value === null) return undefined;
+    if (!("retryAt" in value) && !("cause" in value)) return undefined;
+    const retryAt = "retryAt" in value ? value.retryAt : undefined;
+    if (typeof retryAt === "number") return retryAt;
+    return "cause" in value ? nested(value.cause) : undefined;
+  };
+  return nested(error.cause);
+}
+
+function trackingOf(error: PullRequestService.PullRequestError, watched: boolean): TrackingResult {
   if (error._tag === "PullRequestUnavailableError") {
     return {
       tracking: "unauthenticated",
@@ -80,9 +99,14 @@ function trackingOf(error: PullRequestService.PullRequestError): TrackingResult 
     "reason" in cause &&
     cause.reason === "rate-limited"
   ) {
-    return { tracking: "rate-limited" };
+    const retryAt = retryAtOf(error);
+    const retryText =
+      retryAt === undefined
+        ? ""
+        : `; the host's pause ends at ${DateTime.formatIso(DateTime.makeUnsafe(retryAt))}`;
+    return { tracking: "rate-limited", next: pausedNext(watched, retryText) };
   }
-  return { tracking: "unverified" };
+  return { tracking: "unverified", next: pausedNext(watched, "") };
 }
 
 function joinNext(...parts: ReadonlyArray<string | undefined>): { readonly next?: string } {
@@ -241,28 +265,42 @@ const make = Effect.gen(function* () {
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
   const pullRequests = yield* PullRequestService.PullRequestService;
 
-  /** One host read, so a link or watch that will never update says so instead of succeeding. */
-  const track = (thread: OrchestrationV2ThreadShell, target: ResolvedTarget) =>
+  /**
+   * One host read, so a link or watch that will never update says so instead of succeeding.
+   * The read carries the paused allowance: a watch created while the host is paused still
+   * gets its one read out instead of failing at once.
+   */
+  const track = (thread: OrchestrationV2ThreadShell, target: ResolvedTarget, watched: boolean) =>
     pullRequests
-      .detail({
-        projectId: thread.projectId,
-        host: target.host,
-        repository: target.repository,
-        number: target.number,
-        allowStale: true,
-      })
+      .detail(
+        {
+          projectId: thread.projectId,
+          host: target.host,
+          repository: target.repository,
+          number: target.number,
+          allowStale: true,
+        },
+        { allowPaused: true },
+      )
       .pipe(
         Effect.as<TrackingResult>({ tracking: "ok" }),
         Effect.timeoutOrElse({
           duration: TRACKING_READ_TIMEOUT,
-          orElse: () => Effect.succeed<TrackingResult>({ tracking: "unverified" }),
+          orElse: () =>
+            Effect.succeed<TrackingResult>({
+              tracking: "unverified",
+              next: pausedNext(watched, ""),
+            }),
         }),
-        Effect.catch((error) => Effect.succeed(trackingOf(error))),
+        Effect.catch((error) => Effect.succeed(trackingOf(error, watched))),
         Effect.catchCauseIf(
           (cause) => !Cause.hasInterruptsOnly(cause),
           (cause) =>
             Effect.logWarning("pull request tracking read failed", { cause }).pipe(
-              Effect.as<TrackingResult>({ tracking: "unverified" }),
+              Effect.as<TrackingResult>({
+                tracking: "unverified",
+                next: pausedNext(watched, ""),
+              }),
             ),
         ),
       );
@@ -359,7 +397,9 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.catchCause(dispatchFailure(PullRequestWatchFailedError)));
     const after = yield* requireThread(PullRequestWatchFailedError, thread.id);
-    const tracked = watching ? yield* track(thread, target) : undefined;
+    const tracked = watching
+      ? yield* track(thread, target, before?.watch !== undefined || watching)
+      : undefined;
     return {
       host: target.host,
       repository: target.repository,
@@ -442,7 +482,7 @@ const make = Effect.gen(function* () {
           threadPullRequestKeysEqual(link, target),
         );
         if (existing && existing.source !== "stack-dismissed") {
-          const tracked = yield* track(thread, target);
+          const tracked = yield* track(thread, target, existing.watch !== undefined);
           return {
             ...target,
             alreadyLinked: true,
@@ -466,7 +506,13 @@ const make = Effect.gen(function* () {
 
             Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)),
           );
-        const tracked = yield* track(thread, target);
+        const tracked = yield* track(
+          thread,
+          target,
+          existing !== undefined &&
+            existing.source !== "stack-dismissed" &&
+            existing.watch !== undefined,
+        );
         return {
           ...target,
           alreadyLinked,
