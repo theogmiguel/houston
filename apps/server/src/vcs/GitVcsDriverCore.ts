@@ -218,6 +218,7 @@ interface GitRepositoryPaths {
   readonly worktreeRoot: string | null;
   readonly isAtRepositoryRoot: boolean | undefined;
   readonly currentBranch: string | null;
+  readonly indexPath?: string;
 }
 
 interface GitRefsSnapshot {
@@ -635,6 +636,11 @@ function isNonRepositoryGitStderr(stderr: string): boolean {
     normalized.includes("not a git repository") ||
     normalized.includes("gitfile does not point to a valid repository")
   );
+}
+// Unknown spellings count as hidden so their untracked files are still found by a full scan.
+const UNTRACKED_FILES_SHOWN_CONFIG_VALUES = new Set(["normal", "all", "true", "yes", "on", "1"]);
+export function untrackedFilesHiddenByConfig(value: string | null): boolean {
+  return value !== null && !UNTRACKED_FILES_SHOWN_CONFIG_VALUES.has(value.toLowerCase());
 }
 function isUnbornHeadStderr(stderr: string): boolean {
   const normalized = stderr.toLowerCase();
@@ -2522,20 +2528,62 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "-z",
       ...(includeDivergence ? [] : ["--no-ahead-behind"]),
     ];
-    const indexResult = yield* executeGitWithStableDiagnostics(
-      "GitVcsDriver.statusDetails.indexPath",
-      cwd,
-      ["rev-parse", "--git-path", "index"],
-      { allowNonZeroExit: true },
-    ).pipe(
-      Effect.catchTags({
-        GitCommandError: (error) =>
-          isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
-      }),
-    );
+    const repositoryPathsCacheKey = normalizeRepositoryPathsCacheKey(cwd);
+    // A warm repository-paths entry already holds the index path, so it costs no rev-parse.
+    const cachedRepositoryPaths = (yield* Cache.has(repositoryPathsCache, repositoryPathsCacheKey))
+      ? yield* Cache.get(repositoryPathsCache, repositoryPathsCacheKey)
+      : null;
+    const readPaths = (...args: ReadonlyArray<string>) =>
+      executeGitWithStableDiagnostics(
+        "GitVcsDriver.statusDetails.indexPath",
+        cwd,
+        ["rev-parse", ...args],
+        { allowNonZeroExit: true },
+      ).pipe(
+        Effect.catchTags({
+          GitCommandError: (error) =>
+            isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
+        }),
+      );
+    // One process reads the index path, common directory and worktree root on a cold read.
+    const paths =
+      cachedRepositoryPaths?.indexPath !== undefined
+        ? null
+        : yield* readPaths(
+            "--path-format=absolute",
+            "--git-path",
+            "index",
+            "--git-common-dir",
+            "--show-toplevel",
+          );
+    if (paths === null && cachedRepositoryPaths === null) return NON_REPOSITORY_STATUS_DETAILS;
+    if (paths !== null && paths.exitCode !== 0 && isNonRepositoryGitStderr(paths.stderr)) {
+      return NON_REPOSITORY_STATUS_DETAILS;
+    }
+    // Older Git may echo the flag. Newlines in paths also require the separate lookups.
+    const pathFields = paths === null ? [] : paths.stdout.replace(/\n$/, "").split("\n");
+    const batchedPaths =
+      paths !== null &&
+      paths.exitCode === 0 &&
+      pathFields.length === 3 &&
+      pathFields.every((field) => path.isAbsolute(field))
+        ? { index: pathFields[0]!, commonDir: pathFields[1]!, root: pathFields[2]! }
+        : null;
+    const indexResult =
+      batchedPaths !== null || cachedRepositoryPaths?.indexPath !== undefined
+        ? undefined
+        : yield* readPaths("--git-path", "index");
     if (indexResult === null) return NON_REPOSITORY_STATUS_DETAILS;
-    if (indexResult.exitCode === 0) {
-      const lockPath = `${path.resolve(cwd, indexResult.stdout.trim())}.lock`;
+    const indexPath =
+      batchedPaths?.index ??
+      cachedRepositoryPaths?.indexPath ??
+      (indexResult?.exitCode === 0
+        ? path.isAbsolute(indexResult.stdout.trim())
+          ? indexResult.stdout.trim()
+          : path.resolve(cwd, indexResult.stdout.trim())
+        : undefined);
+    if (indexPath !== undefined) {
+      const lockPath = `${path.resolve(cwd, indexPath)}.lock`;
       const lockError = new GitCommandError({
         operation: "GitVcsDriver.statusDetails.indexPath",
         command: "git",
@@ -2558,10 +2606,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return yield* lockError;
       }
     }
-    const repositoryPaths = yield* resolveRepositoryPaths(cwd).pipe(
-      Effect.catchTags({ GitCommandError: () => Effect.succeed(null) }),
-    );
+    const repositoryPaths =
+      batchedPaths !== null
+        ? {
+            gitCommonDir: yield* fileSystem
+              .realPath(batchedPaths.commonDir)
+              .pipe(Effect.orElseSucceed(() => path.normalize(batchedPaths.commonDir))),
+            worktreeRoot: path.normalize(batchedPaths.root),
+            ...(indexPath !== undefined ? { indexPath } : {}),
+          }
+        : yield* resolveRepositoryPaths(cwd).pipe(
+            Effect.catchTags({ GitCommandError: () => Effect.succeed(null) }),
+          );
     const statusCacheKey = repositoryPaths?.gitCommonDir;
+    const refsGeneration =
+      statusCacheKey === undefined ? undefined : currentListRefsGeneration(statusCacheKey);
     const readStatus = executeGitWithStableDiagnostics(
       "GitVcsDriver.statusDetails.status",
       cwd,
@@ -2754,6 +2813,30 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
     }
 
+    // Warm the repository-paths cache with everything the batched read learned, so a later read
+    // starts no rev-parse for the index path. A refs invalidation in between discards it.
+    if (batchedPaths !== null && repositoryPaths?.worktreeRoot) {
+      const { gitCommonDir, worktreeRoot } = repositoryPaths;
+      if (!(yield* Cache.has(repositoryPathsCache, repositoryPathsCacheKey))) {
+        const isAtRepositoryRoot = yield* fileSystem.realPath(cwd).pipe(
+          Effect.map((physicalCwd) => path.relative(worktreeRoot, physicalCwd) === ""),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (
+          currentListRefsGeneration(gitCommonDir) === refsGeneration &&
+          !(yield* Cache.has(repositoryPathsCache, repositoryPathsCacheKey))
+        ) {
+          yield* Cache.set(repositoryPathsCache, repositoryPathsCacheKey, {
+            gitCommonDir,
+            worktreeRoot,
+            isAtRepositoryRoot,
+            currentBranch: refName,
+            ...(indexPath !== undefined ? { indexPath } : {}),
+          });
+        }
+      }
+    }
+
     const isDefaultBranch =
       refName !== null &&
       (refName === defaultBranch ||
@@ -2771,6 +2854,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ? readBranchChangeTotals(repositoryPaths?.worktreeRoot ?? cwd, refName, {
               knownOriginDefaultBranch: defaultBranch,
               untrackedRoots,
+              ...(indexPath !== undefined ? { indexPath } : {}),
             }).pipe(Effect.orElseSucceed(() => undefined))
           : Effect.undefined,
       ],
@@ -3760,6 +3844,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     untrackedPaths: ReadonlyArray<string>,
     isolated: boolean,
+    knownIndexPath?: string,
   ) {
     const [stagedDeletionsStdout, indexValue] = yield* Effect.all(
       [
@@ -3780,8 +3865,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               ],
               { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
             ),
-        isolated
-          ? Effect.succeed("")
+        isolated || knownIndexPath !== undefined
+          ? Effect.succeed(knownIndexPath ?? "")
           : runGitStdout("GitVcsDriver.readUnifiedWorkingTreeReviewDiff.indexPath", cwd, [
               "rev-parse",
               "--git-path",
@@ -3808,9 +3893,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "splitIndex.sharedIndexExpire=never",
     ];
     if (!isolated) {
-      const indexPath = path.isAbsolute(indexValue.trim())
-        ? indexValue.trim()
-        : path.resolve(cwd, indexValue.trim());
+      const indexPath =
+        knownIndexPath ??
+        (path.isAbsolute(indexValue.trim())
+          ? indexValue.trim()
+          : path.resolve(cwd, indexValue.trim()));
       const indexExists = yield* fileSystem.exists(indexPath);
       if (indexExists) {
         const { mtime } = yield* fileSystem.stat(indexPath);
@@ -3868,6 +3955,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     pathArgs: ReadonlyArray<string>,
     onlyPath?: string,
+    knownIndexPath?: string,
   ) {
     // Only the untracked path itself in the pathspec: a rename's tracked previous path needs its
     // real index entry.
@@ -3907,7 +3995,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
     if (paths.length === 0) return { env: undefined };
     if (paths.length > REVIEW_UNTRACKED_MAX_FILES) return null;
-    const env = yield* prepareReviewIndex(cwd, paths, isolated).pipe(
+    const env = yield* prepareReviewIndex(cwd, paths, isolated, knownIndexPath).pipe(
       Effect.catchTags({
         PlatformError: (cause) =>
           Effect.fail(
@@ -3979,6 +4067,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     options?: {
       readonly knownOriginDefaultBranch: string | null;
       readonly untrackedRoots: ReadonlyArray<string>;
+      readonly indexPath?: string;
     },
   ) {
     const resolved = yield* resolveReviewMergeBase(
@@ -3998,8 +4087,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       roots.length <= 128 && roots.reduce((length, root) => length + root.length + 16, 0) < 8_000
         ? roots.map((root) => `:(top,literal)${root}`)
         : [];
-    // Empty status can mean untracked files are hidden; retain the full scan.
-    const untracked = yield* prepareUntrackedReviewIndex(cwd, pathspecs);
+    // Empty status means no untracked files unless config hides them; then scan the whole tree.
+    const untracked =
+      roots.length === 0 &&
+      !untrackedFilesHiddenByConfig(
+        yield* readConfigValue(cwd, "status.showUntrackedFiles").pipe(
+          Effect.orElseSucceed(() => "no"),
+        ),
+      )
+        ? { env: undefined }
+        : yield* prepareUntrackedReviewIndex(cwd, pathspecs, undefined, options?.indexPath);
     if (untracked === null) {
       return yield* new GitCommandError({
         operation: "GitVcsDriver.readBranchChangeTotals",

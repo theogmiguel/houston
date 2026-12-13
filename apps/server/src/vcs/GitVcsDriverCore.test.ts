@@ -40,6 +40,7 @@ import {
   makeGitVcsDriverCore,
   parseGitCheckoutProgressLine,
   splitNullSeparatedGitStdoutPaths,
+  untrackedFilesHiddenByConfig,
   windowsLongPathConfigEnv,
 } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -4148,6 +4149,63 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
                 ["bulk[1]/"],
               );
             }
+          }
+        }),
+    );
+
+    it.effect(
+      "skips the untracked scan when status lists no untracked roots unless config hides them",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          yield* git(cwd, ["branch", "-M", "main"]);
+          yield* git(cwd, ["checkout", "-b", "feature/clean"]);
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          let untrackedScans = 0;
+          const spawner = ChildProcessSpawner.make((command) => {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("ls-files") &&
+              command.args.includes("--others")
+            ) {
+              untrackedScans += 1;
+            }
+            return delegate.spawn(command);
+          });
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
+
+          // An absent key is Git's `normal` default; unknown spellings count as hidden.
+          assert.isFalse(untrackedFilesHiddenByConfig(null));
+          assert.isFalse(untrackedFilesHiddenByConfig("normal"));
+          assert.isFalse(untrackedFilesHiddenByConfig("ALL"));
+          assert.isFalse(untrackedFilesHiddenByConfig("yes"));
+          assert.isTrue(untrackedFilesHiddenByConfig("no"));
+          assert.isTrue(untrackedFilesHiddenByConfig("false"));
+          // Git rejects this spelling in status, so only the helper's fallback sees it.
+          assert.isTrue(untrackedFilesHiddenByConfig("bogus"));
+
+          for (const [value, expectedScans] of [
+            [undefined, 0],
+            ["normal", 0],
+            ["YES", 0],
+            ["all", 0],
+            ["true", 0],
+            ["no", 1],
+            ["false", 1],
+          ] as const) {
+            if (value !== undefined) {
+              yield* git(cwd, ["config", "status.showUntrackedFiles", value]);
+            }
+            untrackedScans = 0;
+            yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+            assert.equal(
+              untrackedScans,
+              expectedScans,
+              `status.showUntrackedFiles=${String(value)} ran ${untrackedScans} untracked scans`,
+            );
           }
         }),
     );
