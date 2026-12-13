@@ -207,6 +207,16 @@ export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread, so end your turn. Do not wait on it or poll it.";
 const OrchestratorMcpRunningTaskNext = Schema.Literal(ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
 
+// A delegated child waiting out a usage limit: it resumes itself at the reported reset.
+export const ORCHESTRATOR_MCP_WAITING_TASK_NEXT =
+  "The delegate is waiting for a usage-limit reset and resumes in place at that time. Do not cancel or relaunch it.";
+const OrchestratorMcpWaitingTaskNext = Schema.Literal(ORCHESTRATOR_MCP_WAITING_TASK_NEXT);
+
+// A limit with no reported reset: nothing will resume it automatically.
+export const ORCHESTRATOR_MCP_NO_RESET_TASK_NEXT =
+  "The provider reported no reset time; Houston will not resume this delegate automatically.";
+const OrchestratorMcpNoResetTaskNext = Schema.Literal(ORCHESTRATOR_MCP_NO_RESET_TASK_NEXT);
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -246,7 +256,15 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
-  next: Schema.optional(OrchestratorMcpRunningTaskNext),
+  /** The reset a waiting delegate resumes at, when a resume is eligible. */
+  usageLimitResetAt: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  next: Schema.optional(
+    Schema.Union([
+      OrchestratorMcpRunningTaskNext,
+      OrchestratorMcpWaitingTaskNext,
+      OrchestratorMcpNoResetTaskNext,
+    ]),
+  ),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 

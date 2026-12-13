@@ -52,7 +52,7 @@ const modelSelection = { instanceId, model: "claude-test" };
 // A delegated child that fails on a usage limit is armed to continue at the reset.
 // Once its parent cancels the task, nothing is waiting for that continuation.
 it.effect.each([
-  { cancel: "after its limit", cancelStatus: "failed", resumed: false },
+  { cancel: "after its limit", cancelStatus: "cancelled", resumed: false },
   { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
   { cancel: "never", cancelStatus: null, resumed: true },
 ] as const)(
