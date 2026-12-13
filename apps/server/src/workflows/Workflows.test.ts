@@ -11,6 +11,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
@@ -1167,7 +1168,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.scoped(Effect.provide(use, engineOf(registered))),
       Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
     );
-  return { counts, failures, latch, boot, agents, forge, clock, database, memory };
+  return { counts, failures, latch, boot, agents, forge, clock, database, memory, all };
 });
 
 /** The store the engine writes to, for a test to leave what a crash would have left. */
@@ -2968,7 +2969,7 @@ it.effect("a request to a hook starts a run, its retry is the same run, and a ba
       }),
     );
     // The token is in the secret store alone: not in a table, and not under the hook's own id.
-    const entries = [...memory.entries];
+    const entries = [...memory.entries].filter(([name]) => name !== "workflow-hook-index");
     assert.lengthOf(entries, 1);
     assert.match(entries[0]![0], /^workflow-hook-[0-9a-f]{32}$/);
     assert.equal(entries[0]![1], token);
@@ -2991,6 +2992,56 @@ it.effect("a request to a hook starts a run, its retry is the same run, and a ba
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a hook that disappears from the files has its token deleted from the secret store", () =>
+  Effect.gen(function* () {
+    const { boot, memory, all } = yield* harness();
+    const withoutHook = all.filter((definition) => definition.name !== "inbound");
+    yield* boot(Effect.void);
+    const hookEntries = () =>
+      [...memory.entries.keys()].filter((name) => /^workflow-hook-[0-9a-f]{32}$/.test(name));
+    assert.lengthOf(hookEntries(), 1);
+    // A server restarted on files that no longer define the hook.
+    yield* boot(Effect.void, withoutHook);
+    assert.lengthOf(hookEntries(), 0);
+    assert.lengthOf([...memory.entries.keys()], 0);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a hook whose token cannot be read is reported once, however many engines are built",
+  () =>
+    Effect.gen(function* () {
+      const { boot, memory } = yield* harness();
+      memory.failWith = "keyring locked";
+      const told: Array<string> = [];
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel === "Warn") told.push(String(Array.isArray(message) ? message[0] : message));
+      });
+      const quietly = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+      yield* quietly(boot(Effect.void));
+      yield* quietly(boot(Effect.void));
+      yield* quietly(boot(Effect.void));
+      assert.deepStrictEqual(
+        told.filter((line) => line.includes("webhook is not served")),
+        ["A workflow webhook is not served: its token is unavailable"],
+      );
+      // Once it reads again the hook is served, and a later failure is told again.
+      memory.failWith = null;
+      yield* boot(
+        Effect.gen(function* () {
+          assert.lengthOf(yield* (yield* Workflows.Workflows).hooks, 1);
+        }),
+      );
+      memory.failWith = "keyring locked again";
+      yield* quietly(boot(Effect.void));
+      assert.lengthOf(
+        told.filter((line) => line.includes("webhook is not served")),
+        2,
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a hook starts sixty runs a minute; a retry of one it started still answers", () =>

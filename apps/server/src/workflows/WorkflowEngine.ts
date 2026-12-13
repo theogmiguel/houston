@@ -122,6 +122,8 @@ const DELIVERY_HEADERS = [
 ];
 // How many runs one hook starts in a minute: a sender that loops cannot fill the run list.
 const HOOK_RUNS_PER_MINUTE = 60;
+/** Hooks whose missing token was already reported: a new engine is built at every change to the files. */
+const hooksWithoutToken = new Set<string>();
 const CANCEL_WAITS = Duration.seconds(30);
 const decodeTurnWatch = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnWatch));
 const encodeTurnEnd = Schema.encodeEffect(Schema.toCodecJson(TurnEnd));
@@ -702,13 +704,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const token = yield* hookTokens.token(hookId, yield* random.uuidV4()).pipe(Effect.result);
       // Without its token in the secret store a hook has no URL to serve, so it is left out.
       if (Result.isFailure(token)) {
-        yield* Effect.logWarning("A workflow webhook is not served: its token is unavailable", {
-          workflow: definition.name,
-          hook: trigger.name,
-          reason: token.failure.message,
-        });
+        // Told once per hook until its token reads again, not at every engine that is built.
+        if (!hooksWithoutToken.has(hookId)) {
+          hooksWithoutToken.add(hookId);
+          yield* Effect.logWarning("A workflow webhook is not served: its token is unavailable", {
+            workflow: definition.name,
+            hook: trigger.name,
+            reason: token.failure.message,
+          });
+        }
         return [];
       }
+      hooksWithoutToken.delete(hookId);
       return [
         {
           hookId,
@@ -721,6 +728,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ];
     }),
   )).flat();
+  // A hook that is gone leaves no token in the secret store. A store that cannot be used now is
+  // tried again at the next engine.
+  yield* hookTokens
+    .retain(
+      latestDefinitions.flatMap((definition) =>
+        definition.triggers.flatMap((trigger) =>
+          trigger.kind === "webhook" ? [hookIdOf(definition.name, trigger.name)] : [],
+        ),
+      ),
+    )
+    .pipe(
+      Effect.catch((error) =>
+        // A store that cannot be read is already told of by each hook that wants a token.
+        Effect.logDebug("A workflow webhook's old token could not be deleted", {
+          reason: error.message,
+        }),
+      ),
+    );
   const hookStarts = new Map<string, ReadonlyArray<number>>();
   // What an unknown hook id is compared against, so it takes the same steps as a known one.
   const decoyToken = yield* random.uuidV4();

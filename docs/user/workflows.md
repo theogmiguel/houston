@@ -213,7 +213,8 @@ The Workflows page in the app is not part of this release; use the commands abov
 `houston workflow hooks` lists each webhook's path with its secret token withheld.
 `--reveal` reads the token from this machine's secret store and prints the whole path; anyone
 holding the path can start a run, so do not paste it where others read it. Tokens are never in
-the database, logs, MCP output or settings.
+the database, logs, MCP output or settings. When a file stops defining a webhook, its token is
+deleted from the secret store at the next reload; if the file defines it again, the URL is new.
 
 Only `POST` starts a run: a `GET`, `PUT` or `PATCH` is refused with `405`, so a link a crawler or
 a preview follows starts nothing. The token is checked before the body is read, and a wrong

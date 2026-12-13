@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - The win32 and posix path modules are tested directly, which Effect's Path does not expose.
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";

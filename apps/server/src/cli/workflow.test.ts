@@ -12,6 +12,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { vi } from "vite-plus/test";
@@ -78,7 +80,15 @@ const runCli = (
   env: NodeJS.ProcessEnv = {},
   prepare: (
     baseDir: string,
-  ) => Effect.Effect<void, unknown, FileSystem.FileSystem | Path.Path> = () => Effect.void,
+  ) => Effect.Effect<
+    void,
+    never,
+    | FileSystem.FileSystem
+    | Path.Path
+    | Digest.Digest
+    | NetService.NetService
+    | SecureRandom.SecureRandom
+  > = () => Effect.void,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -287,7 +297,7 @@ it.effect("hooks withholds each secret token, and --reveal reads it from the sec
         const config = yield* resolveCliAuthConfig(
           { baseDir: Option.some(baseDir) },
           Option.none(),
-        );
+        ).pipe(Effect.orDie);
         yield* Effect.gen(function* () {
           const secrets = yield* HoustonSecrets.HoustonSecrets;
           yield* secrets.set(
@@ -302,7 +312,7 @@ it.effect("hooks withholds each secret token, and --reveal reads it from the sec
             ),
           ),
         );
-      });
+      }).pipe(Effect.orDie);
     const revealed = yield* runCli(["hooks", "--reveal"], call, {}, stored);
     assert.isUndefined(revealed.error);
     assert.deepStrictEqual(revealed.logs, [
