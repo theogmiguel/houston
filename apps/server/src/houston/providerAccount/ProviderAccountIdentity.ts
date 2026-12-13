@@ -9,6 +9,7 @@ import type {
 import type { ProviderAccountIdentity } from "@houston-app/contracts/houston/providerAccount";
 import { mergeProviderInstanceEnvironment } from "@houston-app/provider-core/server/instanceEnvironment";
 import { providerAccountId } from "@houston-app/provider-core/server/providerAccount";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -45,10 +46,14 @@ export const trimmed = (value: string | undefined): string | undefined => {
   return result === undefined || result.length === 0 ? undefined : result;
 };
 
-/** The instance environment as a process environment, without inheriting the host's. */
+/**
+ * The instance environment as a process environment, over the host's: the CLI the probe and the
+ * reader describe runs with both, so a host `CLAUDE_CONFIG_DIR` or `XAI_API_KEY` selects the
+ * login the reader must name.
+ */
 export const instanceEnvironment = Effect.fn("ProviderAccountIdentity.instanceEnvironment")(
   function* (environment: ProviderInstanceEnvironment): Effect.fn.Return<NodeJS.ProcessEnv> {
-    return yield* mergeProviderInstanceEnvironment(environment, {});
+    return yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment);
   },
 );
 
@@ -128,6 +133,10 @@ export const readClaudeAccountIdentity = Effect.fn("ProviderAccountIdentity.read
     never,
     FileSystem.FileSystem | Path.Path
   > {
+    const processEnvironment = yield* instanceEnvironment(input.environment);
+    // An OAuth-token login is not a subscription even when the CLI still reports a plan:
+    // never stamp the leftover `oauthAccount` on it.
+    if (processEnvironment.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return undefined;
     if (claudeSubscriptionPlan(input.auth) === undefined) return undefined;
     const filePath = yield* claudeAccountPath(input.config, input.environment);
     const document = yield* readIdentityDocument(filePath, ClaudeAccountConfig);

@@ -190,7 +190,7 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
       ),
       Effect.map(stampIdentity),
       Effect.flatMap((snapshot) =>
-        readGrokAccountIdentity({ environment }).pipe(
+        readGrokAccountIdentity({ auth: snapshot.auth, environment }).pipe(
           Effect.map((account) => withProviderAccount(snapshot, account)),
         ),
       ),

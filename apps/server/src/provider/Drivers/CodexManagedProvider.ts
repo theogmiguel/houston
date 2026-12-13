@@ -166,55 +166,54 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
               operation: "models",
               detail: "The ChatGPT connection changed while checking Codex. Retry.",
             });
-          const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
-            Effect.provideService(HttpClient.HttpClient, http),
-          );
           // The managed profile's id token names the same ChatGPT account a file-based home does.
+          // Derive it before the model list so a model-list failure does not decide the account.
           const account = codexAccountIdentityFromIdToken(
             credentials.idToken,
             saved.value.email ?? undefined,
           );
+          const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
+            Effect.provideService(HttpClient.HttpClient, http),
+          );
           return { draft: { ...draft, models }, account };
         }),
       ),
-      Effect.map(({ draft, account }) =>
-        withProviderAccount(
-          stamp(
-            withCodexGatewayStatus(
-              {
-                ...draft,
-                auth: managedAuth,
-                version: draft.version ?? executable.value.version,
-                usageLimits,
-                models: draft.models.map((model) => ({
-                  ...model,
-                  ...(model.capabilities
-                    ? {
-                        capabilities: {
-                          ...model.capabilities,
-                          optionDescriptors: (model.capabilities.optionDescriptors ?? []).filter(
-                            (option) => option.id !== "serviceTier",
-                          ),
-                        },
-                      }
-                    : {}),
-                })),
-                setup,
-                runtimePaths,
-                ...(draft.slashCommands
+      Effect.map(({ draft, account }) => {
+        const snapshot = stamp(
+          withCodexGatewayStatus(
+            {
+              ...draft,
+              auth: managedAuth,
+              version: draft.version ?? executable.value.version,
+              usageLimits,
+              models: draft.models.map((model) => ({
+                ...model,
+                ...(model.capabilities
                   ? {
-                      slashCommands: draft.slashCommands.filter(
-                        (command) => command.name !== "feedback",
-                      ),
+                      capabilities: {
+                        ...model.capabilities,
+                        optionDescriptors: (model.capabilities.optionDescriptors ?? []).filter(
+                          (option) => option.id !== "serviceTier",
+                        ),
+                      },
                     }
                   : {}),
-              },
-              gatewayResolution,
-            ),
+              })),
+              setup,
+              runtimePaths,
+              ...(draft.slashCommands
+                ? {
+                    slashCommands: draft.slashCommands.filter(
+                      (command) => command.name !== "feedback",
+                    ),
+                  }
+                : {}),
+            },
+            gatewayResolution,
           ),
-          account,
-        ),
-      ),
+        );
+        return withProviderAccount(snapshot, account);
+      }),
       Effect.catch(() =>
         runtime.auth.read.pipe(
           Effect.orElseSucceed(() => Option.none()),

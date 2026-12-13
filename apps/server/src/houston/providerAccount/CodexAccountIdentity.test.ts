@@ -1,5 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CodexSettings, type ServerProviderAuth } from "@houston-app/contracts";
+import {
+  CodexSettings,
+  ProviderInstanceEnvironmentVariableName,
+  type ProviderInstanceEnvironment,
+  type ServerProviderAuth,
+} from "@houston-app/contracts";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -30,8 +36,15 @@ const claimsFor = (accountId: string, plan = "plus") => ({
 
 const configFor = (homePath: string) => decodeCodexSettings({ enabled: true, homePath });
 
-const read = (homePath: string, auth: ServerProviderAuth = chatGptAuth) =>
-  readCodexAccountIdentity({ auth, config: configFor(homePath), environment: [] });
+const read = (
+  homePath: string,
+  auth: ServerProviderAuth = chatGptAuth,
+  environment: ProviderInstanceEnvironment = [],
+) =>
+  readCodexAccountIdentity({ auth, config: configFor(homePath), environment }).pipe(
+    // The host environment is the CLI's base; keep it empty so the test is deterministic.
+    Effect.provideService(HostProcess.Environment, {}),
+  );
 
 const makeTempDir = Effect.fn("CodexAccountIdentity.test.makeTempDir")(function* (prefix: string) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -113,6 +126,51 @@ it.layer(NodeServices.layer)("CodexAccountIdentity", (it) => {
       const identity = yield* read(home);
       expect(identity).toBeUndefined();
       expect(JSON.stringify(identity ?? null)).not.toContain(token);
+    }),
+  );
+
+  it.effect("never puts a raw organization id on the identity", () =>
+    Effect.gen(function* () {
+      const home = yield* makeTempDir("codex-org-");
+      const organizationId = "org-1234567890abcdef";
+      yield* writeAuth(home, {
+        tokens: {
+          account_id: "account-1",
+          id_token: idToken({
+            ...claimsFor("account-1"),
+            "https://api.openai.com/auth": {
+              chatgpt_account_id: "account-1",
+              chatgpt_plan_type: "plus",
+              organization_id: organizationId,
+              organizations: [{ id: organizationId, title: "Acme", is_default: true }],
+            },
+          }),
+        },
+      });
+      const identity = yield* read(home);
+      expect(identity).toBeDefined();
+      // A raw provider id is never a display value, whatever claim carries it.
+      expect(JSON.stringify(identity)).not.toContain(organizationId);
+    }),
+  );
+
+  it.effect("honours an instance CODEX_HOME when no home is configured", () =>
+    Effect.gen(function* () {
+      const home = yield* makeTempDir("codex-env-home-");
+      yield* writeAuth(home, {
+        tokens: { account_id: "account-env", id_token: idToken(claimsFor("account-env")) },
+      });
+      const environment: ProviderInstanceEnvironment = [
+        {
+          name: ProviderInstanceEnvironmentVariableName.make("CODEX_HOME"),
+          value: home,
+          sensitive: false,
+        },
+      ];
+      const identity = yield* read("", chatGptAuth, environment);
+      expect(identity!.id).toBe(
+        codexAccountIdentityFromIdToken(idToken(claimsFor("account-env")))!.id,
+      );
     }),
   );
 });

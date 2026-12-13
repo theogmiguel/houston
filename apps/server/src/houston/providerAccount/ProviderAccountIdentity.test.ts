@@ -1,9 +1,10 @@
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type {
-  ProviderInstanceEnvironment,
-  ServerProvider,
-  ServerProviderAuth,
+import {
+  ProviderInstanceEnvironmentVariableName,
+  type ProviderInstanceEnvironment,
+  type ServerProvider,
+  type ServerProviderAuth,
 } from "@houston-app/contracts";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -54,12 +55,16 @@ const writeConfig = Effect.fn("ProviderAccountIdentity.test.writeConfig")(functi
   );
 });
 
-const read = (directory: string, auth: ServerProviderAuth = subscriptionAuth) =>
+const read = (
+  directory: string,
+  auth: ServerProviderAuth = subscriptionAuth,
+  hostEnvironment: NodeJS.ProcessEnv = {},
+) =>
   readClaudeAccountIdentity({
     auth,
     config: { homePath: directory },
     environment: NO_ENVIRONMENT,
-  });
+  }).pipe(Effect.provideService(HostProcess.Environment, hostEnvironment));
 
 const snapshot: ServerProvider = {
   instanceId: "claude" as ServerProvider["instanceId"],
@@ -164,6 +169,49 @@ it.layer(NodeServices.layer)("ProviderAccountIdentity", (it) => {
         for (const auth of refused) {
           assert.isUndefined(yield* read(directory, auth));
         }
+        // A CLAUDE_CODE_OAUTH_TOKEN login is an OAuth token, not a subscription, even when the
+        // CLI still reports a subscription type next to a leftover oauthAccount.
+        const oauthTokenEnvironment: ProviderInstanceEnvironment = [
+          {
+            name: ProviderInstanceEnvironmentVariableName.make("CLAUDE_CODE_OAUTH_TOKEN"),
+            value: "oauth-token",
+            sensitive: true,
+          },
+        ];
+        assert.isUndefined(
+          yield* readClaudeAccountIdentity({
+            auth: subscriptionAuth,
+            config: { homePath: directory },
+            environment: oauthTokenEnvironment,
+          }),
+        );
+      }),
+    );
+
+    it.effect("reads the host CLAUDE_CONFIG_DIR the CLI runs with", () =>
+      Effect.gen(function* () {
+        const home = yield* makeTempDir("houston-claude-host-home-");
+        const configDir = yield* makeTempDir("houston-claude-host-config-");
+        yield* writeConfig(home, {
+          oauthAccount: { ...accountDocument.oauthAccount, accountUuid: "home-account" },
+        });
+        yield* writeConfig(configDir, accountDocument);
+        const readHosted = (hostEnvironment: NodeJS.ProcessEnv) =>
+          readClaudeAccountIdentity({
+            auth: subscriptionAuth,
+            config: { homePath: "" },
+            environment: NO_ENVIRONMENT,
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, hostEnvironment),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+          );
+
+        const fromHome = yield* readHosted({ HOME: home });
+        const fromConfigDir = yield* readHosted({ HOME: home, CLAUDE_CONFIG_DIR: configDir });
+        expect(fromHome).toMatchObject({ email: "dev@example.com", organization: "Acme" });
+        expect(fromConfigDir).toMatchObject({ email: "dev@example.com", organization: "Acme" });
+        // Different files, different accounts: the config dir is the one Claude actually reads.
+        expect(fromConfigDir!.id).not.toBe(fromHome!.id);
       }),
     );
 
@@ -234,6 +282,7 @@ it.layer(NodeServices.layer)("ProviderAccountIdentity", (it) => {
           Effect.provideService(Path.Path, win32Path),
           Effect.provideService(FileSystem.FileSystem, windowsFileSystem),
           Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\dev"),
+          Effect.provideService(HostProcess.Environment, {}),
         );
         expect(expected).toBeDefined();
         expect(actual).toEqual(expected);

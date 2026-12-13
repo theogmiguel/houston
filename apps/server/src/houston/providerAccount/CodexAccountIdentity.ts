@@ -7,7 +7,9 @@ import type {
   ServerProviderAuth,
 } from "@houston-app/contracts";
 import type { ProviderAccountIdentity } from "@houston-app/contracts/houston/providerAccount";
+import { mergeProviderInstanceEnvironment } from "@houston-app/provider-core/server/instanceEnvironment";
 import { providerAccountId } from "@houston-app/provider-core/server/providerAccount";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -32,13 +34,13 @@ const CodexAuthFile = Schema.Struct({
   ),
 });
 
+// The organization is shown only as a name from a provider's own claim, never as a raw id.
 const CodexAuthClaims = Schema.Struct({
   email: Schema.optional(Schema.String),
   "https://api.openai.com/auth": Schema.optional(
     Schema.Struct({
       chatgpt_account_id: Schema.optional(Schema.String),
       chatgpt_plan_type: Schema.optional(Schema.String),
-      organization_id: Schema.optional(Schema.String),
     }),
   ),
 });
@@ -72,12 +74,10 @@ export function codexAccountIdentityFromIdToken(
   if (accountId === undefined) return undefined;
   const email = trimmed(claims?.email) ?? trimmed(fallbackEmail);
   const plan = codexPlanLabel(auth?.chatgpt_plan_type);
-  const organization = trimmed(auth?.organization_id);
   return {
     id: providerAccountId(`codex:${accountId}`),
     ...(email === undefined ? {} : { email }),
     ...(plan === undefined ? {} : { plan }),
-    ...(organization === undefined ? {} : { organization }),
   };
 }
 
@@ -97,7 +97,18 @@ export const readCodexAccountIdentity = Effect.fn("CodexAccountIdentity.read")(f
 > {
   if (!codexAuthIsSubscription(input.auth)) return undefined;
   const path = yield* Path.Path;
-  const layout = yield* resolveCodexHomeLayout(input.config);
+  // The same home resolution as CodexDriver: an instance's CODEX_HOME applies when neither
+  // configured path does, and the host environment is the base the CLI runs with.
+  const processEnvironment = yield* mergeProviderInstanceEnvironment(
+    input.environment,
+    yield* HostProcess.Environment,
+  );
+  const environmentHome = processEnvironment.CODEX_HOME;
+  const layout = yield* resolveCodexHomeLayout(
+    !input.config.homePath.trim() && !input.config.shadowHomePath.trim() && environmentHome?.trim()
+      ? { ...input.config, homePath: environmentHome }
+      : input.config,
+  );
   const home = layout.effectiveHomePath ?? layout.sharedHomePath;
   const document = yield* readIdentityDocument(path.join(home, "auth.json"), CodexAuthFile);
   if (Option.isNone(document)) return undefined;
@@ -112,11 +123,9 @@ export const readCodexAccountIdentity = Effect.fn("CodexAccountIdentity.read")(f
   const auth = claims?.["https://api.openai.com/auth"];
   const email = trimmed(claims?.email) ?? trimmed(input.auth.email);
   const plan = codexPlanLabel(auth?.chatgpt_plan_type);
-  const organization = trimmed(auth?.organization_id);
   return {
     id: providerAccountId(`codex:${accountId}`),
     ...(email === undefined ? {} : { email }),
     ...(plan === undefined ? {} : { plan }),
-    ...(organization === undefined ? {} : { organization }),
   };
 });
