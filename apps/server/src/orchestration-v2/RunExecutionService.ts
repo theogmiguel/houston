@@ -48,6 +48,7 @@ import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdap
 import { isCompactionCommandMessage } from "@houston-app/contracts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
+import { isRoutableSubagent } from "./TurnStartReads.ts";
 import {
   knownProviderFailureMessage,
   makeProviderFailure,
@@ -173,7 +174,7 @@ function childTurnsContinue(terminal: ProviderTerminalEvent): boolean {
 
 /** Launching runs still ingest running subagents; taking them over would duplicate events. */
 export function canRouteRelatedSubagent(status: OrchestrationV2Subagent["status"]): boolean {
-  return status === "completed";
+  return isRoutableSubagent({ status });
 }
 
 function emptyOpenRunOwnedSubagentProjection(): OpenRunOwnedSubagentProjection {
