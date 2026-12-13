@@ -325,6 +325,7 @@ patchedDependencies:
   '@ff-labs/fff-node@0.11.0': d937169b96162b9361668e59c4b32846c7e112d538d6a65534687db0f6b02223
   '@legendapp/list@3.3.5': 89a4981ab3d4ab2a29f56a5e9a8d703409419efd34fe77278dc0cbb216e6412a
   '@muse-code/sdk@1.4.6': 7b495b607fc5d76b444c7c4d58821e839726a30e6f3c53564f0d59f2d5b42101
+  '@opencode/schema@2.0.28': 538730db1cd032e967024c85a0e6e49d073481f2d8c13a927b4ebacdbc2e9d7a
   '@pierre/diffs@1.6.1': 322ac5f5db8b5715189c010802047f8235c3a45d8ed5ca0ba60fac266e2eba34
   mdast-util-math@3.0.0: afe6b2c89e1eaddfd3c90cf2723f12c9a17d513e65beff51653781486013251c
   mdast-util-to-hast@13.2.1: 57ea46c73aea3c876ab8d351fe0482ddd081dcb4a0610576e399dbe5eb59d2b1
@@ -1422,7 +1423,7 @@ importers:
         version: 2.0.28
       '@opencode/schema':
         specifier: 2.0.28
-        version: 2.0.28
+        version: 2.0.28(patch_hash=538730db1cd032e967024c85a0e6e49d073481f2d8c13a927b4ebacdbc2e9d7a)
       effect:
         specifier: 4.2.0
         version: 4.2.0
@@ -10538,16 +10539,16 @@ snapshots:
   '@opencode/client@2.0.28(effect@4.2.0)':
     dependencies:
       '@opencode/protocol': 2.0.28
-      '@opencode/schema': 2.0.28
+      '@opencode/schema': 2.0.28(patch_hash=538730db1cd032e967024c85a0e6e49d073481f2d8c13a927b4ebacdbc2e9d7a)
     optionalDependencies:
       effect: 4.2.0
 
   '@opencode/protocol@2.0.28':
     dependencies:
-      '@opencode/schema': 2.0.28
+      '@opencode/schema': 2.0.28(patch_hash=538730db1cd032e967024c85a0e6e49d073481f2d8c13a927b4ebacdbc2e9d7a)
       effect: 4.2.0
 
-  '@opencode/schema@2.0.28':
+  '@opencode/schema@2.0.28(patch_hash=538730db1cd032e967024c85a0e6e49d073481f2d8c13a927b4ebacdbc2e9d7a)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       effect: 4.2.0

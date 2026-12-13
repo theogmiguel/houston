@@ -322,6 +322,7 @@ patchedDependencies:
   node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
   # Observe the owned host exit independently of descendants retaining its stdio.
   "@muse-code/sdk@1.4.6": patches/@muse-code__sdk@1.4.6.patch
+  "@opencode/schema@2.0.28": patches/@opencode__schema@2.0.28.patch
 
 peerDependencyRules:
   allowAny:

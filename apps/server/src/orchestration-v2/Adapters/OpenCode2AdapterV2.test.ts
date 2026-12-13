@@ -495,6 +495,15 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
   it.effect.each([
     ["provider.quota", "usage_limit"],
     ["provider.rate-limit", "usage_limit"],
+    ["provider.go-limit", "usage_limit"],
+    ["provider.free-limit", "usage_limit"],
+    ["provider.chatgpt-limit", "usage_limit"],
+    ["provider.chatgpt-workspace-limit", "usage_limit"],
+    ["provider.budget-limit", "usage_limit"],
+    ["provider.model-budget-limit", "usage_limit"],
+    // Go's standing or a model choice is not a spent allowance.
+    ["provider.go-access", "provider_error"],
+    ["provider.go-active", "provider_error"],
     ["provider", "provider_error"],
   ] as const)("classifies a %s execution failure as %s", ([code, failureClass]) =>
     Effect.gen(function* () {
@@ -626,6 +635,63 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           resetAt: "2026-11-02T20:00:00.000Z",
         });
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("takes a free-tier reset from the error's retryAfterMs", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-10-19T12:00:00.000Z"));
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.failed", {
+          sessionID: SESSION,
+          error: {
+            type: "provider.free-limit",
+            message: "Free usage exceeded.",
+            status: 429,
+            retryAfterMs: 21_486_000,
+          },
+        }),
+      ]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      const ended = yield* Fiber.join(terminal);
+      assert.equal(ended?.status, "failed");
+      // 5 h 58 m 6 s after the pinned failure time.
+      assert.deepEqual(ended?.failure, {
+        class: "usage_limit",
+        code: "provider.free-limit",
+        message: "Free usage exceeded.",
+        retryable: null,
+        resetAt: "2026-10-19T17:58:06.000Z",
+      });
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps the provider's reset text over its retry hint", () =>
+    Effect.gen(function* () {
+      const message =
+        "You've hit your session limit · resets 9pm (Europe/Paris) Resets at 2026-11-02T20:00:00.000Z.";
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.failed", {
+          sessionID: SESSION,
+          error: { type: "provider.unknown", message, status: 429, retryAfterMs: 1_000 },
+        }),
+      ]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      const ended = yield* Fiber.join(terminal);
+      assert.equal(ended?.status, "failed");
+      assert.deepEqual(ended?.failure, {
+        class: "usage_limit",
+        code: "provider.unknown",
+        message,
+        retryable: null,
+        resetAt: "2026-11-02T20:00:00.000Z",
+      });
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
   it.effect("ends the turn when its terminal event is one this build cannot decode", () =>
@@ -3202,6 +3268,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     { type: "provider.rate-limit", status: 429, expected: "usage_limit" },
     { type: "provider.quota", status: 429, expected: "usage_limit" },
     { type: "provider.quota", status: 402, expected: "provider_error" },
+    { type: "provider.go-limit", status: 429, expected: "usage_limit" },
+    { type: "provider.free-limit", status: 429, expected: "usage_limit" },
     { type: "provider.unknown", status: 500, expected: "provider_error" },
   ] as const)("classifies a $type $status retry as $expected", ({ type, status, expected }) =>
     Effect.gen(function* () {
