@@ -677,6 +677,8 @@ export interface ProviderAdapterV2InterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+  /** Houston: the retry budget, not the user, stops the turn; an adapter may classify its final failure. */
+  readonly retryBudget?: true;
 }
 
 export interface ProviderAdapterV2RuntimeRequestResponseInput {

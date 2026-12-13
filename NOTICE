@@ -54,10 +54,11 @@ linking and the Environments map from pull requests 39426, 39445, 43017 and 4314
 30e7a1f84; the workspace icon picker from the project icon picker at d7f5fbed; the
 ownership lock check from pull request 50583 at d1739763; the bounded VCS status
 backlog from pull request 50772 at 190c60a9df; the delegated usage-limit recovery
-protections from pull request 47946 at 71469b0f; the Git status path reuse and empty
-untracked scan from pull requests 38707 and 36870 at d06eaff2f and 3cbc0a4f6; the
-local-status config handoff from pull request 40533 at 6247463bd; the missing pull
-request sync hold from pull request 17800 at 0dda98931). MIT asks
+protections from pull request 47946 at 71469b0f; the stalled-429 classification and
+the Codex reset-text parser from pull request 54416 at 374996a8; the Git status path
+reuse and empty untracked scan from pull requests 38707 and 36870 at d06eaff2f and
+3cbc0a4f6; the local-status config handoff from pull request 40533 at 6247463bd; the
+missing pull request sync hold from pull request 17800 at 0dda98931). MIT asks
 that a copy of the software carry this notice, so here it is in full:
 
   MIT License
