@@ -834,10 +834,12 @@ export function ProviderInstanceCard({
     text !== undefined &&
     text.toLowerCase().includes(accountPlan.toLowerCase());
   const statusText = isAuthenticated && authEmail ? authLabel : summary.headline;
-  // A label ending in "Subscription" is the fresher plan; the account's can be stale after a change.
+  // A label ending in "Subscription" is the fresher plan, but only while that label is the text on
+  // screen; otherwise the headline or the account's own plan is what the card shows.
+  const authLabelVisible = isAuthenticated && authEmail !== undefined && authLabel !== null;
   const accountPlanDetail =
     accountPlan === undefined ||
-    (authLabel?.trim().toLowerCase().endsWith("subscription") ?? false) ||
+    (authLabelVisible && (authLabel?.trim().toLowerCase().endsWith("subscription") ?? false)) ||
     statusNamesPlan(statusText)
       ? undefined
       : accountPlan;

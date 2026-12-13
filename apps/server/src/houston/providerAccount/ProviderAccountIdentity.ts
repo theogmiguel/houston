@@ -94,15 +94,27 @@ const NOT_ALPHANUMERIC = /[^a-z0-9]+/;
 /**
  * Whether an organization name carries the login itself. Claude names a personal organization
  * after the account (`<email>'s Organization`), so the name would show the email, or its local
- * part, in clear text beside the masked one.
+ * part, in clear text beside the masked one. The check errs on the private side: it also hides an
+ * ordinary name that happens to contain the local part, with or without its separators.
  */
 export function organizationEmbedsLogin(organization: string, email: string): boolean {
   const normalizedOrganization = organization.toLowerCase();
   const normalizedEmail = email.toLowerCase();
-  if (normalizedOrganization.includes(normalizedEmail)) return true;
+  if (normalizedEmail.length > 0 && normalizedOrganization.includes(normalizedEmail)) return true;
   const at = normalizedEmail.indexOf("@");
   const localPart = at === -1 ? normalizedEmail : normalizedEmail.slice(0, at);
+  if (localPart.length === 0) return false;
   const tokens = new Set(normalizedOrganization.split(NOT_ALPHANUMERIC));
+  // The whole local part, even short (`jd`), can name the organization on its own.
+  if (tokens.has(localPart)) return true;
+  // A name may drop the local part's separators (`john.smith` becomes `johnsmith`).
+  const compactLocalPart = localPart.replace(NOT_ALPHANUMERIC, "");
+  if (
+    compactLocalPart.length >= 3 &&
+    normalizedOrganization.replace(NOT_ALPHANUMERIC, "").includes(compactLocalPart)
+  ) {
+    return true;
+  }
   return localPart
     .split(NOT_ALPHANUMERIC)
     .some((segment) => segment.length >= 3 && tokens.has(segment));
@@ -120,11 +132,16 @@ export function claudeAccountIdentity(input: {
   const organizationUuid = trimmed(account?.organizationUuid);
   if (accountUuid === undefined || organizationUuid === undefined) return undefined;
   const email = trimmed(account?.emailAddress);
+  // The probe can name the login when the account file does not; it is only used to compare.
+  const login = email ?? trimmed(input.auth.email);
   const organizationName = trimmed(account?.organizationName);
   const organization =
-    email === undefined ||
     organizationName === undefined ||
-    !organizationEmbedsLogin(organizationName, email)
+    (login === undefined
+      ? organizationName.includes("@")
+        ? undefined
+        : organizationName
+      : !organizationEmbedsLogin(organizationName, login))
       ? organizationName
       : undefined;
   return {

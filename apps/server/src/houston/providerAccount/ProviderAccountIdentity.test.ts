@@ -131,6 +131,47 @@ it.layer(NodeServices.layer)("ProviderAccountIdentity", (it) => {
       }),
     );
 
+    it.effect("drops short, run-together and probe-named organizations", () =>
+      Effect.gen(function* () {
+        const cases = [
+          { email: "jd@example.com", organizationName: "JD's Organization" },
+          { email: "john.smith@example.com", organizationName: "johnsmith's Organization" },
+        ];
+        for (const { email, organizationName } of cases) {
+          const directory = yield* makeTempDir("houston-claude-login-org-shape-");
+          yield* writeConfig(directory, {
+            oauthAccount: {
+              ...accountDocument.oauthAccount,
+              emailAddress: email,
+              organizationName,
+            },
+          });
+          const identity = yield* read(directory);
+          expect(identity!.organization).toBeUndefined();
+        }
+        // No email in the file: the probe's login is the one to compare against.
+        const directory = yield* makeTempDir("houston-claude-login-org-probe-");
+        yield* writeConfig(directory, {
+          oauthAccount: {
+            ...accountDocument.oauthAccount,
+            emailAddress: undefined,
+            organizationName: "dev's Organization",
+          },
+        });
+        expect((yield* read(directory))!.organization).toBeUndefined();
+        // No login anywhere: a name with an address in it is not shown either.
+        yield* writeConfig(directory, {
+          oauthAccount: {
+            ...accountDocument.oauthAccount,
+            emailAddress: undefined,
+            organizationName: "team@example.com",
+          },
+        });
+        const withoutLogin = yield* read(directory, { ...subscriptionAuth, email: undefined });
+        expect(withoutLogin!.organization).toBeUndefined();
+      }),
+    );
+
     it.effect("omits the account when the file is missing, unreadable or incomplete", () =>
       Effect.gen(function* () {
         const missing = yield* makeTempDir("houston-claude-missing-");
