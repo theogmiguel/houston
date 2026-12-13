@@ -72,11 +72,12 @@ const event = (
   type: string,
   data: Record<string, unknown>,
   label?: string,
+  created = 1,
 ): ProviderReplayEntry => ({
   type: "emit_inbound",
   frame: {
     type: "sdk.event",
-    event: { id: `evt_${type.replaceAll(".", "")}0000`, created: 1, type, data, ...durable },
+    event: { id: `evt_${type.replaceAll(".", "")}0000`, created, type, data, ...durable },
   },
   ...(label === undefined ? {} : { label }),
 });
@@ -639,31 +640,37 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
 
   it.effect("takes a free-tier reset from the error's retryAfterMs", () =>
     Effect.gen(function* () {
+      // The event was recorded two hours before it is processed; the hint counts from the record.
       yield* TestClock.setTime(Date.parse("2026-10-19T12:00:00.000Z"));
       const { runtime, thread } = yield* resumed([
         out("session.prompt", { sessionID: SESSION, text: "<any>" }),
         promptAccepted,
-        event("session.execution.failed", {
-          sessionID: SESSION,
-          error: {
-            type: "provider.free-limit",
-            message: "Free usage exceeded.",
-            status: 429,
-            retryAfterMs: 21_486_000,
+        event(
+          "session.execution.failed",
+          {
+            sessionID: SESSION,
+            error: {
+              type: "provider.free-limit",
+              message: "Free usage exceeded.",
+              status: 429,
+              retryAfterMs: 21_486_000,
+            },
           },
-        }),
+          undefined,
+          Date.parse("2026-10-19T10:00:00.000Z"),
+        ),
       ]);
       const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
       yield* runtime.startTurn(turnInput(thread));
       const ended = yield* Fiber.join(terminal);
       assert.equal(ended?.status, "failed");
-      // 5 h 58 m 6 s after the pinned failure time.
+      // 5 h 58 m 6 s after the recorded failure time, not after the processing time.
       assert.deepEqual(ended?.failure, {
         class: "usage_limit",
         code: "provider.free-limit",
         message: "Free usage exceeded.",
         retryable: null,
-        resetAt: "2026-10-19T17:58:06.000Z",
+        resetAt: "2026-10-19T15:58:06.000Z",
       });
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
@@ -3167,15 +3174,22 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       readonly type: string;
       readonly message: string;
       readonly status: number;
+      readonly retryAfterMs?: number;
     } = rateLimited,
+    created = 1,
   ) =>
-    event("session.retry.scheduled", {
-      sessionID: SESSION,
-      assistantMessageID: ASSISTANT,
-      attempt,
-      at: 1 + delayMs,
-      error,
-    });
+    event(
+      "session.retry.scheduled",
+      {
+        sessionID: SESSION,
+        assistantMessageID: ASSISTANT,
+        attempt,
+        at: created + delayMs,
+        error,
+      },
+      undefined,
+      created,
+    );
   // A rate-limit retry is a usage limit, as the failure that ends the turn is.
   const retrying = {
     class: "usage_limit",
@@ -3280,6 +3294,30 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const rows = errorRows(seen);
       assert.isAtLeast(rows.length, 1);
       for (const row of rows) assert.equal(row.failure.class, expected);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("counts a retry's retry hint from the event's created time", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-10-19T12:00:00.000Z"));
+      const seen = yield* runRetryTurn([
+        retryScheduled(
+          2,
+          2_000,
+          {
+            type: "provider.free-limit",
+            message: "Free usage exceeded.",
+            status: 429,
+            retryAfterMs: 60_000,
+          },
+          Date.parse("2026-10-19T10:00:00.000Z"),
+        ),
+        event("session.execution.interrupted", { sessionID: SESSION, reason: "user" }),
+      ]);
+      const running = errorRows(seen)
+        .filter((row) => row.status === "running")
+        .at(-1);
+      assert.equal(running?.failure.resetAt, "2026-10-19T10:01:00.000Z");
     }).pipe(Effect.scoped),
   );
 

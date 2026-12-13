@@ -640,6 +640,10 @@ const retryAfterMsOf = (error: object): number | undefined => {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 };
 
+// retryAfterMs counts from when the provider recorded the failure, not from when Houston reads it.
+const recordedAt = (created: number) =>
+  Number.isFinite(created) ? Effect.succeed(DateTime.makeUnsafe(created)) : DateTime.now;
+
 // OpenCode types an empty balance as provider.quota too, but it answers
 // that with HTTP 402 and it never resets. Usage windows and budgets are 429.
 const openCodeUsageLimit = (
@@ -1225,9 +1229,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       turn: ActiveTurn,
       { attempt, error }: Pick<EventOf<"session.retry.scheduled">["data"], "attempt" | "error">,
       delayMs: number,
+      recordedAt?: DateTime.Utc,
     ) {
       const now = yield* DateTime.now;
-      const usageLimit = openCodeUsageLimit(error, now);
+      const usageLimit = openCodeUsageLimit(error, recordedAt ?? now);
       turn.retry = {
         retry: {
           // OpenCode counts the first request as attempt 1, so its first retry is attempt 2.
@@ -2278,7 +2283,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return;
         }
         case "session.retry.scheduled":
-          return yield* updateRetry(state, turn, event.data, event.data.at - event.created);
+          return yield* updateRetry(
+            state,
+            turn,
+            event.data,
+            event.data.at - event.created,
+            yield* recordedAt(event.created),
+          );
         case "session.execution.started":
           turn.heldEnd = undefined;
           return;
@@ -2290,7 +2301,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return yield* endExecution(state, turn, { status: "interrupted" });
         case "session.execution.failed": {
           const { type, message, status, response } = event.data.error;
-          const usageLimit = openCodeUsageLimit(event.data.error, yield* DateTime.now);
+          const usageLimit = openCodeUsageLimit(event.data.error, yield* recordedAt(event.created));
           return yield* endExecution(state, turn, {
             status: "failed",
             failure: makeProviderFailure({
