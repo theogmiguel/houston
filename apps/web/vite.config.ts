@@ -139,6 +139,11 @@ const browserTestProject = {
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: ["./test/browserSetup.ts"],
+    // Vitest reads the iframe startup window from the test env in the browser page. The
+    // benchmark runner raises it; the default suite keeps Vitest's 60 s.
+    ...(process.env.VITEST_BROWSER_IFRAME_TIMEOUT === undefined
+      ? {}
+      : { env: { VITEST_BROWSER_IFRAME_TIMEOUT: process.env.VITEST_BROWSER_IFRAME_TIMEOUT } }),
     api: { port: browserTestApiPort, strictPort: false },
     browser: {
       enabled: true,

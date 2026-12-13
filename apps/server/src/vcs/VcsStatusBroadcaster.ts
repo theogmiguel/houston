@@ -128,6 +128,87 @@ interface VcsStatusChange {
   readonly event: VcsStatusStreamEvent;
 }
 
+const MAX_PENDING_CHANGES = 16;
+
+interface LatestVcsStatus {
+  readonly local: VcsStatusLocalResult;
+  readonly remote: VcsStatusRemoteResult | null;
+}
+
+interface PendingStatusChanges {
+  readonly recent: ReadonlyArray<{
+    readonly sequence: number;
+    readonly event: VcsStatusStreamEvent;
+  }>;
+  readonly droppedThroughSequence: number;
+  readonly latest: LatestVcsStatus;
+  readonly nextSequence: number;
+}
+
+// The subscription is drained into a one-slot buffer from the stream's first pull, before the
+// reader takes the snapshot, so a connection that stops reading keeps a bounded backlog. A
+// reader that keeps up gets every change; one more than MAX_PENDING_CHANGES behind gets the
+// latest state instead.
+const withBoundedStatusBacklog = (
+  changes: Stream.Stream<VcsStatusStreamEvent>,
+  first: VcsStatusStreamEvent,
+  initial: LatestVcsStatus,
+): Stream.Stream<VcsStatusStreamEvent> =>
+  changes.pipe(
+    Stream.scan(
+      (): PendingStatusChanges => ({
+        recent: [],
+        droppedThroughSequence: 0,
+        latest: initial,
+        nextSequence: 1,
+      }),
+      (pending, event): PendingStatusChanges => {
+        const recent: Array<{ readonly sequence: number; readonly event: VcsStatusStreamEvent }> = [
+          ...pending.recent,
+          { sequence: pending.nextSequence, event },
+        ];
+        const dropped = recent.length > MAX_PENDING_CHANGES ? recent.shift() : undefined;
+        return {
+          recent,
+          droppedThroughSequence: dropped?.sequence ?? pending.droppedThroughSequence,
+          latest:
+            event._tag === "localUpdated"
+              ? { ...pending.latest, local: event.local }
+              : event._tag === "remoteUpdated"
+                ? { ...pending.latest, remote: event.remote }
+                : pending.latest,
+          nextSequence: pending.nextSequence + 1,
+        };
+      },
+    ),
+    Stream.buffer({ capacity: 1, strategy: "sliding" }),
+    Stream.mapAccum(
+      (): number | null => null,
+      (previousSequence, pending) => {
+        const sentSequence = previousSequence ?? 0;
+        // Cleared first, as a checkout publishes, so no state pairs one branch's local status
+        // with another branch's remote.
+        const catchUp: ReadonlyArray<VcsStatusStreamEvent> = [
+          { _tag: "remoteUpdated", remote: null },
+          { _tag: "localUpdated", local: pending.latest.local },
+          ...(pending.latest.remote
+            ? [{ _tag: "remoteUpdated" as const, remote: pending.latest.remote }]
+            : []),
+        ];
+        const unsent =
+          pending.droppedThroughSequence > sentSequence
+            ? catchUp
+            : pending.recent
+                .filter((item) => item.sequence > sentSequence)
+                .map((item) => item.event);
+        return [
+          Math.max(sentSequence, pending.recent.at(-1)?.sequence ?? sentSequence),
+          previousSequence === null ? [first, ...unsent] : unsent,
+        ] as const;
+      },
+    ),
+  );
+
 interface CachedValue<T> {
   readonly fingerprint: string;
   readonly value: T;
@@ -800,16 +881,17 @@ export const make = Effect.gen(function* () {
             ? Effect.void
             : releaseRemotePoller(cwd, input.cwd).pipe(Effect.ignore, Effect.asVoid);
 
-        return Stream.concat(
-          Stream.make({
-            _tag: "snapshot" as const,
-            local: yield* withPollingLimit(cwd, initialLocal),
-            remote: initialRemote,
-          }),
+        const initial: LatestVcsStatus = {
+          local: yield* withPollingLimit(cwd, initialLocal),
+          remote: initialRemote,
+        };
+        return withBoundedStatusBacklog(
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((event) => event.cwd === cwd),
-            Stream.map((event) => event.event),
+            Stream.filter((change) => change.cwd === cwd),
+            Stream.map((change) => change.event),
           ),
+          { _tag: "snapshot", ...initial },
+          initial,
         ).pipe(Stream.ensuring(release));
       }),
     );

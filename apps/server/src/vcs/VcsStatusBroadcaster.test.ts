@@ -1,3 +1,6 @@
+import * as NodeV8 from "node:v8";
+import * as NodeVM from "node:vm";
+
 import { SourceControlProviderKind } from "@houston-app/contracts";
 import { assert, it, describe } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -11,6 +14,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Scheduler from "effect/Scheduler";
@@ -29,6 +33,14 @@ import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { symlinksSupported } from "@houston-app/shared/testing/symlinks";
+
+NodeV8.setFlagsFromString("--expose-gc");
+const collectGarbage = NodeVM.runInNewContext("gc") as () => void;
+// WeakRefs created in a job keep their targets alive until it ends.
+const eventLoopTurn = Effect.promise(
+  // oxlint-disable-next-line houston/no-real-time-wait-in-tests -- a zero-delay macrotask boundary that ends the job holding the WeakRef targets, not a wait for time
+  () => new Promise<void>((resolve) => setImmediate(resolve)),
+);
 
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 
@@ -1111,6 +1123,271 @@ describe("VcsStatusBroadcaster", () => {
       yield* Deferred.await(remoteInterrupted);
       assert.isTrue(Option.isSome(yield* Deferred.poll(remoteInterrupted)));
     }).pipe(Effect.provide(layerTest));
+  });
+
+  it.effect("a subscriber that stops reading does not keep every change it missed", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    const statusWithInsertions = (insertions: number): VcsStatusLocalResult => ({
+      ...baseLocalStatus,
+      hasWorkingTreeChanges: true,
+      workingTree: { files: [], insertions, deletions: 0 },
+    });
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const snapshotSeen = yield* Deferred.make<void>();
+      const resumeReading = yield* Deferred.make<void>();
+      const updates = yield* Queue.unbounded<VcsStatusStreamEvent>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach((event) =>
+          event._tag === "snapshot"
+            ? Deferred.succeed(snapshotSeen, undefined).pipe(
+                Effect.andThen(Deferred.await(resumeReading)),
+              )
+            : Queue.offer(updates, event),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      // Like a client that stopped acknowledging chunks while its repository kept changing.
+      const missed = 200;
+      for (let insertions = 1; insertions <= missed; insertions++) {
+        state.currentLocalStatus = statusWithInsertions(insertions);
+        yield* broadcaster.refreshLocalStatus("/repo");
+      }
+      const latest = missed + 1;
+      state.currentLocalStatus = statusWithInsertions(latest);
+      yield* broadcaster.refreshLocalStatus("/repo");
+      yield* Deferred.succeed(resumeReading, undefined);
+
+      let delivered = 0;
+      while (true) {
+        const update = yield* Queue.take(updates);
+        delivered += 1;
+        if (update._tag === "localUpdated" && update.local.workingTree.insertions === latest) {
+          break;
+        }
+      }
+      // The reader only needs the newest status; holding every missed change grows without bound.
+      assert.isAtMost(delivered, 2);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
+
+  it.effect("a subscriber blocked on its snapshot does not keep the changes it missed", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: null,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      const snapshotSeen = yield* Deferred.make<void>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach(() =>
+          Deferred.succeed(snapshotSeen, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      const published: Array<WeakRef<VcsStatusLocalResult["workingTree"]>> = [];
+      for (let insertions = 1; insertions <= 200; insertions++) {
+        const workingTree = { files: [], insertions, deletions: 0 };
+        published.push(new WeakRef(workingTree));
+        state.currentLocalStatus = { ...baseLocalStatus, hasWorkingTreeChanges: true, workingTree };
+        yield* broadcaster.refreshLocalStatus("/repo");
+      }
+      yield* eventLoopTurn;
+      collectGarbage();
+
+      const retained = published.filter((ref) => ref.deref() !== undefined).length;
+      // At most the recent changes kept for a reader that keeps up, plus the cached status.
+      assert.isAtMost(retained, 20);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
+
+  it.effect(
+    "a stalled subscriber with an upstream receives the exact catch-up sequence on resume",
+    () => {
+      const state: Parameters<typeof layerTestFor>[0] = {
+        currentLocalStatus: baseLocalStatus,
+        currentRemoteStatus: baseRemoteStatus,
+        localStatusCalls: 0,
+        remoteStatusCalls: 0,
+        localInvalidationCalls: 0,
+        remoteInvalidationCalls: 0,
+        fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+      };
+      const statusWithInsertions = (insertions: number): VcsStatusLocalResult => ({
+        ...baseLocalStatus,
+        hasWorkingTreeChanges: true,
+        workingTree: { files: [], insertions, deletions: 0 },
+      });
+      const latestLocal = statusWithInsertions(61);
+      const latestRemote: VcsStatusRemoteResult = {
+        ...remoteStatusWithPr,
+        aheadCount: 7,
+        behindCount: 2,
+      };
+      return Effect.gen(function* () {
+        const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+        yield* broadcaster.getStatus({ cwd: "/repo" });
+        const snapshotSeen = yield* Deferred.make<void>();
+        const resumeReading = yield* Deferred.make<void>();
+        const latestRemoteSeen = yield* Deferred.make<void>();
+        const collected: Array<VcsStatusStreamEvent> = [];
+        yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+          Stream.runForEach((event) =>
+            event._tag === "snapshot"
+              ? Deferred.succeed(snapshotSeen, undefined).pipe(
+                  Effect.andThen(Deferred.await(resumeReading)),
+                )
+              : Effect.sync(() => {
+                  collected.push(event);
+                  return (
+                    event._tag === "remoteUpdated" &&
+                    JSON.stringify(event.remote) === JSON.stringify(latestRemote)
+                  );
+                }).pipe(
+                  Effect.flatMap((isLatestRemote) =>
+                    isLatestRemote ? Deferred.succeed(latestRemoteSeen, undefined) : Effect.void,
+                  ),
+                ),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(snapshotSeen);
+
+        for (let insertions = 1; insertions <= 30; insertions++) {
+          state.currentLocalStatus = statusWithInsertions(insertions);
+          yield* broadcaster.refreshLocalStatus("/repo");
+        }
+        state.currentRemoteStatus = { ...baseRemoteStatus, aheadCount: 3 };
+        yield* broadcaster.refreshStatus("/repo");
+        for (let insertions = 31; insertions <= 60; insertions++) {
+          state.currentLocalStatus = statusWithInsertions(insertions);
+          yield* broadcaster.refreshLocalStatus("/repo");
+        }
+        state.currentLocalStatus = latestLocal;
+        state.currentRemoteStatus = latestRemote;
+        yield* broadcaster.refreshStatus("/repo");
+        yield* Effect.forEach(Array.from({ length: 50 }), () => Effect.yieldNow, { discard: true });
+        yield* Deferred.succeed(resumeReading, undefined);
+        yield* Deferred.await(latestRemoteSeen);
+
+        assert.deepStrictEqual(collected, [
+          { _tag: "remoteUpdated", remote: null },
+          { _tag: "localUpdated", local: latestLocal },
+          { _tag: "remoteUpdated", remote: latestRemote },
+        ]);
+        let foldedLocal: VcsStatusLocalResult = baseLocalStatus;
+        let foldedRemote: VcsStatusRemoteResult | null = baseRemoteStatus;
+        for (const event of collected) {
+          if (event._tag === "localUpdated") foldedLocal = event.local;
+          if (event._tag === "remoteUpdated") foldedRemote = event.remote;
+        }
+        assert.deepStrictEqual(foldedLocal, latestLocal);
+        assert.deepStrictEqual(foldedRemote, latestRemote);
+      }).pipe(Effect.provide(layerTestFor(state)));
+    },
+  );
+
+  it.effect("changes for another repository during a stall do not enter the catch-up", () => {
+    const state: Parameters<typeof layerTestFor>[0] = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: baseRemoteStatus,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      fileSystem: FileSystem.makeNoop({ realPath: (cwd) => Effect.succeed(cwd) }),
+    };
+    const repoStatusWithInsertions = (insertions: number): VcsStatusLocalResult => ({
+      ...baseLocalStatus,
+      hasWorkingTreeChanges: true,
+      workingTree: { files: [], insertions, deletions: 0 },
+    });
+    const otherStatusWithInsertions = (insertions: number): VcsStatusLocalResult => ({
+      ...baseLocalStatus,
+      refName: "other-branch",
+      hasWorkingTreeChanges: true,
+      workingTree: { files: [], insertions: 9000 + insertions, deletions: 0 },
+    });
+    const latestLocal = repoStatusWithInsertions(21);
+    const latestRemote: VcsStatusRemoteResult = {
+      ...remoteStatusWithPr,
+      aheadCount: 7,
+      behindCount: 2,
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* broadcaster.getStatus({ cwd: "/repo" });
+      const snapshotSeen = yield* Deferred.make<void>();
+      const resumeReading = yield* Deferred.make<void>();
+      const latestRemoteSeen = yield* Deferred.make<void>();
+      const collected: Array<VcsStatusStreamEvent> = [];
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach((event) =>
+          event._tag === "snapshot"
+            ? Deferred.succeed(snapshotSeen, undefined).pipe(
+                Effect.andThen(Deferred.await(resumeReading)),
+              )
+            : Effect.sync(() => {
+                collected.push(event);
+                return (
+                  event._tag === "remoteUpdated" &&
+                  JSON.stringify(event.remote) === JSON.stringify(latestRemote)
+                );
+              }).pipe(
+                Effect.flatMap((isLatestRemote) =>
+                  isLatestRemote ? Deferred.succeed(latestRemoteSeen, undefined) : Effect.void,
+                ),
+              ),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(snapshotSeen);
+
+      for (let insertions = 1; insertions <= 20; insertions++) {
+        state.currentLocalStatus = repoStatusWithInsertions(insertions);
+        yield* broadcaster.refreshLocalStatus("/repo");
+        state.currentLocalStatus = otherStatusWithInsertions(insertions);
+        yield* broadcaster.refreshLocalStatus("/other-repo");
+      }
+      state.currentLocalStatus = latestLocal;
+      state.currentRemoteStatus = latestRemote;
+      yield* broadcaster.refreshStatus("/repo");
+      for (let insertions = 21; insertions <= 40; insertions++) {
+        state.currentLocalStatus = otherStatusWithInsertions(insertions);
+        yield* broadcaster.refreshLocalStatus("/other-repo");
+      }
+      yield* Effect.forEach(Array.from({ length: 50 }), () => Effect.yieldNow, { discard: true });
+      yield* Deferred.succeed(resumeReading, undefined);
+      yield* Deferred.await(latestRemoteSeen);
+
+      assert.deepStrictEqual(collected, [
+        { _tag: "remoteUpdated", remote: null },
+        { _tag: "localUpdated", local: latestLocal },
+        { _tag: "remoteUpdated", remote: latestRemote },
+      ]);
+      for (const event of collected) {
+        if (event._tag !== "localUpdated") continue;
+        assert.equal(event.local.refName, baseLocalStatus.refName);
+        assert.isBelow(event.local.workingTree.insertions, 9000);
+      }
+    }).pipe(Effect.provide(layerTestFor(state)));
   });
 
   it.effect("caps concurrent remote pollers and names the repository that fell back", () => {
