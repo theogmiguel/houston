@@ -6,7 +6,7 @@ import { memo, useState } from "react";
 import { StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { redactedPlaceholder } from "../settings/RedactedSensitiveText";
+import { REDACTED_EMAIL_MASK } from "../settings/RedactedSensitiveText";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import {
@@ -187,7 +187,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             // Settings hides the email until revealed, so the picker shows its redacted form too;
             // the plan and organization stay visible.
             const accountLabel = providerAccountLabel(entry.snapshot.account, {
-              formatEmail: redactedPlaceholder,
+              formatEmail: () => REDACTED_EMAIL_MASK,
             });
             const label = `${
               entry.snapshot.inference === "local"

@@ -89,6 +89,25 @@ const ClaudeAccountConfig = Schema.Struct({
 
 export type ClaudeAccountConfig = typeof ClaudeAccountConfig.Type;
 
+const NOT_ALPHANUMERIC = /[^a-z0-9]+/;
+
+/**
+ * Whether an organization name carries the login itself. Claude names a personal organization
+ * after the account (`<email>'s Organization`), so the name would show the email, or its local
+ * part, in clear text beside the masked one.
+ */
+export function organizationEmbedsLogin(organization: string, email: string): boolean {
+  const normalizedOrganization = organization.toLowerCase();
+  const normalizedEmail = email.toLowerCase();
+  if (normalizedOrganization.includes(normalizedEmail)) return true;
+  const at = normalizedEmail.indexOf("@");
+  const localPart = at === -1 ? normalizedEmail : normalizedEmail.slice(0, at);
+  const tokens = new Set(normalizedOrganization.split(NOT_ALPHANUMERIC));
+  return localPart
+    .split(NOT_ALPHANUMERIC)
+    .some((segment) => segment.length >= 3 && tokens.has(segment));
+}
+
 /** The account one `.claude.json` document names, gated on a subscription login. */
 export function claudeAccountIdentity(input: {
   readonly auth: ServerProviderAuth;
@@ -101,7 +120,13 @@ export function claudeAccountIdentity(input: {
   const organizationUuid = trimmed(account?.organizationUuid);
   if (accountUuid === undefined || organizationUuid === undefined) return undefined;
   const email = trimmed(account?.emailAddress);
-  const organization = trimmed(account?.organizationName);
+  const organizationName = trimmed(account?.organizationName);
+  const organization =
+    email === undefined ||
+    organizationName === undefined ||
+    !organizationEmbedsLogin(organizationName, email)
+      ? organizationName
+      : undefined;
   return {
     // One login can hold several organizations with separate allowances, so both ids are keyed.
     id: providerAccountId(`claude:${accountUuid}:${organizationUuid}`),

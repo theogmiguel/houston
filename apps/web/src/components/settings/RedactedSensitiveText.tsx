@@ -6,6 +6,12 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 
+/**
+ * A fixed stand-in for an email on a surface with no reveal: the shaped placeholder below keeps
+ * the address's punctuation, so at full contrast it can pass for a real, odd address.
+ */
+export const REDACTED_EMAIL_MASK = "•••@•••";
+
 export function redactedPlaceholder(value: string): string {
   let state = 0x811c9dc5;
   for (let index = 0; index < value.length; index += 1) {

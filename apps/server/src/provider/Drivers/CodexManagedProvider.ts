@@ -167,7 +167,6 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
               detail: "The ChatGPT connection changed while checking Codex. Retry.",
             });
           // The managed profile's id token names the same ChatGPT account a file-based home does.
-          // Derive it before the model list so a model-list failure does not decide the account.
           const account = codexAccountIdentityFromIdToken(
             credentials.idToken,
             saved.value.email ?? undefined,

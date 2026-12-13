@@ -34,7 +34,6 @@ const CodexAuthFile = Schema.Struct({
   ),
 });
 
-// The organization is shown only as a name from a provider's own claim, never as a raw id.
 const CodexAuthClaims = Schema.Struct({
   email: Schema.optional(Schema.String),
   "https://api.openai.com/auth": Schema.optional(

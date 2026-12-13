@@ -10,7 +10,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
-import { redactedPlaceholder } from "~/components/settings/RedactedSensitiveText";
+import { REDACTED_EMAIL_MASK } from "~/components/settings/RedactedSensitiveText";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
@@ -91,9 +91,9 @@ it("names the account beside the instance in the model picker", async () => {
   await using _screen = await mountThread();
   const entry = await openPickerEntry();
   const label = entry.getAttribute("aria-label") ?? "";
-  // The email is redacted as Settings hides it; the plan and organization stay visible.
+  // The email is masked as Settings hides it; the plan and organization stay visible.
   expect(label).not.toContain("dev@example.com");
-  expect(label).toContain(redactedPlaceholder("dev@example.com"));
+  expect(label).toContain(REDACTED_EMAIL_MASK);
   expect(label).toContain("Max");
   expect(label).toContain("Acme");
 });

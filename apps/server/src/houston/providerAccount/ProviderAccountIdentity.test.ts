@@ -111,6 +111,26 @@ it.layer(NodeServices.layer)("ProviderAccountIdentity", (it) => {
       }),
     );
 
+    it.effect("never shows an organization name that embeds the login", () =>
+      Effect.gen(function* () {
+        const directory = yield* makeTempDir("houston-claude-login-org-");
+        const names = ["dev@example.com's Organization", "Dev's Organization"];
+        for (const organizationName of names) {
+          yield* writeConfig(directory, {
+            oauthAccount: { ...accountDocument.oauthAccount, organizationName },
+          });
+          const identity = yield* read(directory);
+          expect(identity).toMatchObject({ email: "dev@example.com", plan: "Max" });
+          expect(identity!.organization).toBeUndefined();
+          // The serialized identity holds the email only in `email`.
+          expect(JSON.stringify(identity).match(/dev@example\.com/g)).toHaveLength(1);
+        }
+        // An ordinary organization name is still shown.
+        yield* writeConfig(directory, accountDocument);
+        expect((yield* read(directory))!.organization).toBe("Acme");
+      }),
+    );
+
     it.effect("omits the account when the file is missing, unreadable or incomplete", () =>
       Effect.gen(function* () {
         const missing = yield* makeTempDir("houston-claude-missing-");
