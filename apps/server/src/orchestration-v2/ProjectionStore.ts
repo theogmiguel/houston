@@ -2054,6 +2054,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       OR item.payload_json LIKE '%"viewedImagePath"%'
       OR item.payload_json LIKE '%"toolName":"%delegate_task"%')`;
 
+    // A todo list outlives its run: a long thread holds one per old run, and counting it as live
+    // work carries that run's nodes, subagents, turns and checkpoints into every window.
+    const todoListOfSettledRun = (row: Statement.Fragment) => sql`(
+      ${row}.kind = 'todo_list' AND ${row}.run_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs AS todo_run
+        WHERE todo_run.run_id = ${row}.run_id
+          AND todo_run.status IN ('queued','preparing','starting','running','waiting')
+      ))`;
+
     // Start from the few owned provider threads; a thread can have a large settled node history.
     const nodesOwningProviderThreads = (threadId: ThreadId) => sql`
       SELECT owner.node_id
@@ -3119,18 +3128,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT ordinal, (SELECT MAX(ordinal) FROM user_anchors) AS latest FROM boundary
               `;
       const boundary = anchors[0]!;
-      // Grouping work needs whole segments, not the whole history. Rows of other types always keep
-      // their own place, so the window never reaches below the newest `tailRows` of them. Work is
-      // grouped from the latest segment start, at or below that row, of each run that reaches it.
-      const tailRows = Math.max(window.rowLimit, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
+      // Grouping work needs whole segments, not the whole history. Rows of other types keep
+      // their own place, so the window never reaches below the newest `tailRows` of them, and
+      // a turn longer than a page tails at the row limit. Work is grouped from the latest
+      // segment start, at or below the tail, of each run that reaches it.
+      const longTurnRows =
+        // SQLite reads a negative limit as none.
+        window.deferWork === true && boundary.latest !== null && window.rowLimit >= 0
+          ? yield* sql<{ readonly long_turn: number }>`
+                ${eligible}, long_turn AS (
+                  SELECT 1 FROM eligible
+                  WHERE ordinal >= ${boundary.latest}
+                    AND type NOT IN ${Statement.literal(conversationIndexExcludedTypes)}
+                  LIMIT ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems + 1}
+                )
+                SELECT COUNT(*) > ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems} AS long_turn
+                FROM long_turn
+              `
+          : [];
+      const longTurn = longTurnRows[0]?.long_turn === 1;
+      const tailRows = longTurn
+        ? window.rowLimit
+        : Math.max(window.rowLimit, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
       const workStartRows =
         // SQLite reads a negative limit as none.
         window.deferWork === true && boundary.latest !== null && window.rowLimit >= 0
           ? yield* sql<{ readonly ordinal: number | null }>`
                 ${eligible}, visible_tail AS (
+                  -- The newest rows sure to keep their own row: conversation rows, which never
+                  -- fold, and the live runs' rows, which cannot. Spell the type list literally so
+                  -- the partial conversation index matches.
                   SELECT ordinal FROM eligible
                   WHERE ordinal >= ${boundary.ordinal}
-                    AND type NOT IN ${sql.in(DEFERRED_WORK_ITEM_TYPES)}
+                    AND type NOT IN ${Statement.literal(conversationIndexExcludedTypes)}
+                  UNION
+                  SELECT item.ordinal
+                  FROM orchestration_v2_projection_runs AS live_run
+                  CROSS JOIN orchestration_v2_projection_turn_items AS item
+                    ON item.run_id = live_run.run_id
+                  WHERE live_run.thread_id = ${threadId}
+                    AND live_run.status IN ('queued','preparing','starting','running','waiting')
+                    -- The unary plus keeps the thread a filter: as an index term it would pull
+                    -- the walk onto the timeline index instead of the run's ordinal order.
+                    AND +item.thread_id = ${threadId}
+                    AND item.ordinal >= ${boundary.ordinal}
+                    AND item.ordinal <= ${lastOrdinal}
                   ORDER BY ordinal DESC
                   LIMIT ${tailRows}
                 ), tail AS (
@@ -3179,6 +3221,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     )
                     AND (type IN ('run_interrupt_request', 'run_interrupt_result')
                       OR (type = 'error' AND status = 'failed' AND parent_item_id IS NULL))
+                    -- Only a run that can fold asks whether it is blocked: a completed run, or
+                    -- one of whose attempts was superseded. A live run keeps every row.
+                    AND (EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_runs AS blocked_run
+                      WHERE blocked_run.run_id = orchestration_v2_projection_turn_items.run_id
+                        AND blocked_run.status = 'completed'
+                    ) OR EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_run_attempts AS blocked_attempt
+                      WHERE blocked_attempt.run_id = orchestration_v2_projection_turn_items.run_id
+                        AND blocked_attempt.status = 'superseded'
+                    ))
                 ), work_segments AS (
                   SELECT item_rowid, ordinal, turn_item_id, run_id, type, attempt_id,
                     MAX(CASE WHEN type = 'user_message' THEN ordinal ELSE 0 END)
@@ -3229,6 +3282,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   -- No limit here or in latest_user_turn may exceed tailRows: work below workStart is not grouped.
                   LIMIT CASE
                     WHEN ${window.rowLimit} = 0 THEN 0
+                    -- A long turn's folded count can fall under the turn budget though the tail
+                    -- is only the row limit, so this branch must come before latest_user_turn.
+                    WHEN ${longTurn ? 1 : 0} = 1 THEN ${window.rowLimit}
                     WHEN (SELECT row_count FROM latest_user_turn)
                       BETWEEN 1 AND ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems}
                       THEN ${THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT}
@@ -3400,8 +3456,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             WITH RECURSIVE retained(node_id) AS (
               SELECT value FROM json_each(${cohortJson("nodeId")})
               UNION
-              SELECT node_id FROM orchestration_v2_projection_nodes
+              SELECT node_id FROM orchestration_v2_projection_nodes AS live
               WHERE thread_id = ${threadId} AND status IN ('pending','starting','running','waiting')
+                AND NOT ${todoListOfSettledRun(sql`live`)}
               UNION
               SELECT root_node_id FROM orchestration_v2_projection_run_attempts
               WHERE thread_id = ${threadId} AND (
@@ -3855,18 +3912,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ORDER BY message.created_at ASC, message.message_id ASC
               `
               : sql<PayloadRow>`
-                SELECT payload_json FROM orchestration_v2_projection_messages AS message
-                WHERE message.thread_id = ${threadId}
-                  AND (
-                    message.message_id IN (
-                      SELECT value FROM json_each(${cohortMessageIds})
-                    )
-                    OR message.run_id IN (
-                      SELECT run_id FROM orchestration_v2_projection_runs
-                      WHERE thread_id = ${threadId}
-                        AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-                    )
-                  )
+                -- Look the window's messages up by key and the live runs' by run. A filter
+                -- over the thread reads every message the thread ever had.
+                SELECT payload_json FROM (
+                  SELECT message.payload_json, message.created_at, message.message_id
+                  FROM json_each(${cohortMessageIds}) AS wanted
+                  CROSS JOIN orchestration_v2_projection_messages AS message
+                    ON message.message_id = wanted.value
+                  WHERE message.thread_id = ${threadId}
+                  UNION
+                  SELECT message.payload_json, message.created_at, message.message_id
+                  FROM orchestration_v2_projection_runs AS run
+                  CROSS JOIN orchestration_v2_projection_messages AS message
+                    ON message.run_id = run.run_id
+                  WHERE run.thread_id = ${threadId}
+                    AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                    AND message.thread_id = ${threadId}
+                )
                 ORDER BY created_at ASC, message_id ASC
               `,
           fields !== undefined && !fields.includes("plans")
@@ -3880,7 +3942,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT payload_json FROM orchestration_v2_projection_plans AS plan
                 WHERE plan.thread_id = ${threadId}
                   AND (
-                    plan.status = 'active'
+                    (plan.status = 'active' AND NOT ${todoListOfSettledRun(sql`plan`)})
                     OR plan.plan_id = ${latestTodoList?.plan_id ?? null}
                     OR plan.plan_id IN (
                       SELECT value FROM json_each(${cohortPlanIds})
@@ -3921,6 +3983,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             WHERE thread_id = ${threadId}
               AND (status IN ('pending','capturing')
                 OR (run_id IS NULL AND ordinal_within_scope = 0 AND status = 'ready')
+                -- The diff of the last finished turn stays in reach while a long run is at work.
+                OR checkpoint_id IN (
+                  SELECT checkpoint_id FROM orchestration_v2_projection_checkpoints
+                  WHERE thread_id = ${threadId} AND status = 'ready'
+                    AND app_run_ordinal = (
+                      SELECT MAX(newest.app_run_ordinal)
+                      FROM orchestration_v2_projection_checkpoints AS newest
+                      WHERE newest.thread_id = ${threadId} AND newest.status = 'ready'
+                    )
+                )
                 OR checkpoint_id IN (SELECT value FROM json_each(${cohortCheckpointIds}))
                 OR run_id IN (SELECT value FROM json_each(${cohortRunIds}))
                 OR node_id IN (SELECT value FROM json_each(${cohortNodeIds})))
@@ -6631,6 +6703,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               rowLimit: options.rowLimit,
               userTurnLimit: options.userTurnLimit,
               deferWork: options.deferWork,
+              requiredRunId: options.requiredRunId,
               ...(historyAnchor?.threadId === threadId
                 ? { anchorItemId: historyAnchor.itemId }
                 : {}),
