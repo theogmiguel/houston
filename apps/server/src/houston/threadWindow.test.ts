@@ -3,7 +3,7 @@
 // is the one a grouping of the whole history gives, and that its cost stops following the history.
 // The threads are composed: rows are inserted straight into the projection tables.
 import { assert, describe, it } from "@effect/vitest";
-import { ThreadId, TurnItemId } from "@houston-app/contracts";
+import { RunId, ThreadId, TurnItemId } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -743,6 +743,19 @@ describe("the deferred thread window", () => {
         );
         assert.deepEqual(window, whole.window);
       }
+    }).pipe(Effect.provide(storeLayer)),
+  );
+
+  it.effect("a required run without an anchor ignores a later live run's rows", () =>
+    Effect.gen(function* () {
+      const { threadId } = yield* seedThread("required", [
+        ...manyUserTurns(6),
+        { status: "running", items: [user(), ...times(700, () => command)] },
+      ]);
+      const option = { ...OPEN, requiredRunId: RunId.make("run:required:6") };
+      const whole = yield* readWholeHistoryWindow(threadId, option);
+      const window = yield* readWindow(threadId, option, () => null);
+      assert.deepEqual(window, whole.window);
     }).pipe(Effect.provide(storeLayer)),
   );
 
