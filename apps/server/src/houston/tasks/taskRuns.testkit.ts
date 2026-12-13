@@ -28,6 +28,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ThreadRepositoryResolver } from "../../project/threadRepositories.ts";
+import * as VcsStatusBroadcaster from "../../vcs/VcsStatusBroadcaster.ts";
 import { TestClock } from "effect/testing";
 
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
@@ -154,6 +155,10 @@ const layerLaunchServices = (harness: RunsHarness) =>
       namedProjectsRoot: harness.root,
       isScratchProject: () => Effect.succeed(false),
       folderForThread: () => Effect.succeedNone,
+    }),
+    Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+      isAutoPullEnabled: () => Effect.succeed(false),
+      autoPullForLaunch: () => Effect.succeed("skipped:disabled"),
     }),
   );
 

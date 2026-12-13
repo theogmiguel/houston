@@ -5,6 +5,11 @@ import {
 } from "@houston-app/contracts";
 import { formatDuration } from "@houston-app/shared/orchestrationTiming";
 import {
+  hasPullStage,
+  pullSetupHeader,
+  pullStageDetailText,
+} from "@houston-app/client-runtime/worktree-setup";
+import {
   CheckIcon,
   CircleAlertIcon,
   CircleIcon,
@@ -19,6 +24,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import { MorphIcon } from "~/components/MorphIcon";
 import { Spinner } from "~/components/ui/spinner";
+import { useT } from "~/i18n/useT";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { cn } from "~/lib/utils";
@@ -125,11 +131,12 @@ function headerLabel(snapshot: WorktreeSetupSnapshot): string {
 }
 
 function SetupHeaderRow({ snapshot }: { snapshot: WorktreeSetupSnapshot }) {
+  const t = useT();
   const running = snapshot.phase === "running";
   const failed = snapshot.phase === "failed";
   const finishedWithFailedStage =
     snapshot.phase === "done" && snapshot.stages.some((stage) => stage.status === "failed");
-  const text = headerLabel(snapshot);
+  const text = t(pullSetupHeader(snapshot) ?? headerLabel(snapshot));
   const tone = failed
     ? "text-destructive-foreground"
     : finishedWithFailedStage
@@ -169,17 +176,25 @@ function StageRow({
   setupEndedAt: string | null;
   scriptName: string | null;
 }) {
+  const t = useT();
   const label =
-    stage.id === "setup-script" && scriptName ? scriptName : worktreeSetupStageLabel(stage.id);
+    stage.id === "setup-script" && scriptName ? scriptName : t(worktreeSetupStageLabel(stage.id));
   const running = stage.status === "running";
+  const pullDetail = stage.id === "pull" ? pullStageDetailText(stage.detail) : null;
   const trailing =
     stage.status === "pending"
       ? null
       : stage.status === "skipped"
-        ? (stage.detail ?? "skipped")
+        ? stage.id === "pull"
+          ? null
+          : (stage.detail ?? "skipped")
         : stage.id === "checkout" && running && stage.percent !== null
           ? `${stage.percent}%`
-          : stage.detail;
+          : stage.id === "pull"
+            ? pullDetail === null
+              ? null
+              : t(pullDetail)
+            : stage.detail;
   return (
     <WorkLogRow
       data-worktree-setup-stage={stage.id}
@@ -320,19 +335,24 @@ export function WorktreeSetupCard({
 }: WorktreeSetupCardProps & {
   embedded?: boolean;
 }) {
+  const t = useT();
   const running = snapshot.phase === "running";
+  const pull = hasPullStage(snapshot);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const setupStage = snapshot.stages.find((stage) => stage.id === "setup-script");
   const showTerminal = onOpenTerminal && setupStage && setupStage.status !== "pending";
-  const collapsed = embedded && !running;
-  const showHeader = !embedded && !running && snapshot.phase !== "done";
+  const collapsed = embedded && !running && !pull;
+  const showHeader = pull ? true : !embedded && !running && snapshot.phase !== "done";
   const showTail =
     setupStage !== undefined &&
     (setupStage.status === "failed" ||
       (setupStage.status === "running" && setupStage.tail.length > 0));
 
   return (
-    <section aria-label="Worktree setup" data-worktree-setup-phase={snapshot.phase}>
+    <section
+      aria-label={pull ? t("Checkout update") : "Worktree setup"}
+      data-worktree-setup-phase={snapshot.phase}
+    >
       {showHeader ? <SetupHeaderRow snapshot={snapshot} /> : null}
       {collapsed ? (
         <CollapsedSummaryRow snapshot={snapshot} />
@@ -375,13 +395,13 @@ export function WorktreeSetupCard({
             Open terminal
           </Button>
         ) : null}
-        {onWorkLocally ? (
+        {onWorkLocally && !pull ? (
           <Button type="button" size="xs" variant="ghost-muted" onClick={onWorkLocally}>
             <LaptopIcon aria-hidden />
             Work locally
           </Button>
         ) : null}
-        {onCancel && running ? (
+        {onCancel && running && !pull ? (
           <Button type="button" size="xs" variant="ghost-muted" onClick={onCancel}>
             <XIcon aria-hidden />
             Cancel

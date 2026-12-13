@@ -40,6 +40,7 @@ import {
 } from "@houston-app/shared/git";
 
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
 import type { HoustonTaskFoldersShape } from "../houston/worktrees/TaskFolders.ts";
 import type { HoustonTaskFolderRecord } from "@houston-app/contracts/houston/taskFolders";
@@ -213,6 +214,7 @@ const make = Effect.gen(function* () {
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
   const terminals = yield* TerminalManager.TerminalManager;
   const git = yield* GitWorkflow.GitWorkflowService;
+  const vcs = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -344,6 +346,37 @@ const make = Effect.gen(function* () {
     }
     yield* Effect.gen(function* () {
       const initialMessage = input.initialMessage;
+      // A project-root launch updates the checkout before its first turn. The policy is asked
+      // through the broadcaster, with the raw workspace root, so the launch never reads
+      // settings itself and a symlinked root cannot read as disabled.
+      if (
+        input.workspaceStrategy.type === "root" &&
+        initialMessage !== undefined &&
+        !(yield* managedFolders.isScratchProject(input.projectId))
+      ) {
+        const autoPullEnabled = yield* vcs.isAutoPullEnabled(project.workspaceRoot);
+        if (autoPullEnabled) {
+          yield* setupTracker.begin({
+            threadId,
+            branch: null,
+            baseRef: null,
+            stages: ["pull", "agent"],
+            fiber: null,
+          });
+          yield* setupTracker.stageStatus(threadId, "pull", "running");
+          const pull = yield* vcs
+            .autoPullForLaunch(project.workspaceRoot, (status, detail) =>
+              setupTracker.stageStatus(threadId, "pull", status, detail),
+            )
+            .pipe(Effect.exit);
+          // A stopped run leaves the pull row finished and starts no provider turn: no
+          // release, no prepared-run.fail. A merge already started completed inside.
+          if (Exit.isFailure(pull) && Cause.hasInterruptsOnly(pull.cause)) {
+            yield* setupTracker.finish(threadId, "cancelled");
+            return;
+          }
+        }
+      }
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
         function* (cwd: string, message: ThreadLaunchInitialMessage) {
           const settings = resolveProjectSettings(
@@ -903,9 +936,14 @@ const make = Effect.gen(function* () {
   ) {
     const preparation = Effect.gen(function* () {
       const prepare = prepareInBackground(input, threadId, runId);
+      // A root pull launch races the run's stop too: the pull attempt must be interruptible.
+      const rootPullLaunch =
+        input.workspaceStrategy.type === "root" && input.initialMessage !== undefined;
       if (
         runId === null ||
-        (input.workspaceStrategy.type !== "worktree" && input.reusedWorktree === undefined)
+        (!rootPullLaunch &&
+          input.workspaceStrategy.type !== "worktree" &&
+          input.reusedWorktree === undefined)
       ) {
         return yield* prepare;
       }

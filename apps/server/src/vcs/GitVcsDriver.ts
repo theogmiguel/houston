@@ -327,6 +327,13 @@ export interface GitRemoteStatusOptions {
   readonly refreshUpstream?: boolean;
 }
 
+/** The current branch and the upstream Git resolves for it (branch.<name>.remote and .merge). */
+export interface GitCurrentUpstream {
+  readonly branchName: string;
+  readonly remoteName: string;
+  readonly upstreamRef: string;
+}
+
 /** Set by background discovery so its Git commands run in their own small lane, not the user's. */
 export const BackgroundGitWork = Context.Reference<boolean>("houston/vcs/BackgroundGitWork", {
   defaultValue: () => false,
@@ -449,6 +456,12 @@ export class GitVcsDriver extends Context.Service<
       remoteName: string,
     ) => Effect.Effect<string | null, GitCommandError>;
     readonly fetchRemote: (input: GitFetchRemoteInput) => Effect.Effect<void, GitCommandError>;
+    /** Resolves the checked-out branch and its upstream; null when detached or without an upstream. */
+    readonly currentUpstream: (
+      cwd: string,
+    ) => Effect.Effect<GitCurrentUpstream | null, GitCommandError>;
+    /** Fast-forwards the checkout to the already-fetched upstream; never fetches or rebases. */
+    readonly fastForwardToUpstream: (cwd: string) => Effect.Effect<void, GitCommandError>;
     readonly remoteExists: (input: GitRemoteExistsInput) => Effect.Effect<boolean, GitCommandError>;
     readonly remoteBranchExists: (
       input: GitRemoteBranchExistsInput,

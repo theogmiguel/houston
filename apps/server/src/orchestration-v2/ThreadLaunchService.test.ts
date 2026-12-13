@@ -32,6 +32,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -42,6 +43,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -134,6 +137,8 @@ interface HarnessOptions {
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
+  readonly vcs?: Partial<VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]>;
+  readonly vcsLayer?: Layer.Layer<VcsStatusBroadcaster.VcsStatusBroadcaster>;
 }
 
 function makeHarness(options: HarnessOptions = {}) {
@@ -221,6 +226,12 @@ function makeHarness(options: HarnessOptions = {}) {
       deleteLocalBranch,
       ...options.git,
     }),
+    options.vcsLayer ??
+      Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+        isAutoPullEnabled: () => Effect.succeed(false),
+        autoPullForLaunch: () => Effect.succeed("skipped:disabled"),
+        ...options.vcs,
+      }),
     Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
       runForThread: runSetup,
     }),
@@ -2843,4 +2854,251 @@ it.effect("replays an accepted send after the project disables the instance", ()
       assert.fail(`expected ThreadManagementProviderInstanceDisabledError, got ${fresh._tag}`);
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
+});
+
+it.effect(
+  "asks the broadcaster's policy with the raw project root and begins pull then agent",
+  () => {
+    const seenCwds: Array<string> = [];
+    const stagesWritten: Array<string> = [];
+    const harness = makeHarness({
+      vcs: {
+        isAutoPullEnabled: (cwd) =>
+          Effect.sync(() => {
+            seenCwds.push(cwd);
+            return true;
+          }),
+        autoPullForLaunch: (_cwd, onPullStage) =>
+          Effect.gen(function* () {
+            stagesWritten.push("pull");
+            if (onPullStage) yield* onPullStage("done", "pulled");
+            return "pulled" as const;
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:launch:root-pull",
+          thread: "thread:launch:root-pull",
+          message: "First message",
+        }),
+      );
+      yield* preparationSettled(launched.threadId);
+      assert.deepEqual(seenCwds, ["/repo"]);
+      assert.deepEqual(stagesWritten, ["pull"]);
+      const snapshot = yield* tracker.get(launched.threadId);
+      assert.deepEqual(
+        snapshot?.stages.map((stage) => stage.id),
+        ["pull", "agent"],
+      );
+      const pull = snapshot?.stages.find((stage) => stage.id === "pull");
+      assert.equal(pull?.status, "done");
+      assert.equal(pull?.detail, "pulled");
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect("begins no pull stage when automatic pull is off for the project", () => {
+  let pullCalls = 0;
+  const harness = makeHarness({
+    vcs: {
+      isAutoPullEnabled: () => Effect.succeed(false),
+      autoPullForLaunch: () =>
+        Effect.sync(() => {
+          pullCalls += 1;
+          return "pulled" as const;
+        }),
+    },
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:root-pull-off",
+        thread: "thread:launch:root-pull-off",
+        message: "First message",
+      }),
+    );
+    yield* preparationSettled(launched.threadId);
+    assert.equal(pullCalls, 0);
+    assert.isNull(yield* tracker.get(launched.threadId));
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a run stopped during the pre-turn pull gets no release and no failed card", () => {
+  const pullStarted = Deferred.makeUnsafe<void>();
+  const harness = makeHarness({
+    vcs: {
+      isAutoPullEnabled: () => Effect.succeed(true),
+      autoPullForLaunch: () =>
+        Deferred.succeed(pullStarted, undefined).pipe(Effect.andThen(Effect.never)),
+    },
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:root-pull-stop",
+        thread: "thread:launch:root-pull-stop",
+        message: "First message",
+      }),
+    );
+    yield* Deferred.await(pullStarted);
+    const finished = yield* tracker.stream(launched.threadId).pipe(
+      Stream.filter((snapshot) => snapshot !== null && snapshot.phase === "cancelled"),
+      Stream.runHead,
+      Effect.forkScoped,
+    );
+    yield* threads.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("command:launch:root-pull-stop:interrupt"),
+      threadId: launched.threadId,
+      runId: launched.projection.runs[0]!.id,
+    });
+    yield* Fiber.join(finished);
+    const snapshot = yield* tracker.get(launched.threadId);
+    assert.equal(snapshot?.phase, "cancelled");
+    assert.equal(snapshot?.stages.find((stage) => stage.id === "pull")?.status, "skipped");
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const released = yield* outbox.listByCommandId(
+      CommandId.make("command:launch:root-pull-stop:release"),
+    );
+    assert.isFalse(
+      released.some(
+        (effect) =>
+          effect.request.type === "provider-turn.start" &&
+          effect.request.runId === launched.projection.runs[0]?.id,
+      ),
+    );
+    const failed = yield* outbox.listByCommandId(
+      CommandId.make("command:launch:root-pull-stop:fail"),
+    );
+    assert.lengthOf(failed, 0);
+  }).pipe(Effect.provide(harness.layer), Effect.scoped);
+});
+
+it.effect("the production layers begin a pull stage when the project setting is on", () => {
+  const projectRow = {
+    projectId,
+    title: project.title,
+    workspaceRoot: project.workspaceRoot,
+    defaultModelSelection: project.defaultModelSelection,
+    defaultThreadEnvMode: null,
+    autoPull: false,
+    faviconPath: null,
+    projectIcon: null,
+    scripts: project.scripts,
+    pinnedAt: null,
+    archivedAt: null,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    deletedAt: project.deletedAt,
+  } as const;
+  const layerSettings = ServerSettings.layerTest({
+    projectSettingsOverrides: { [projectId]: { defaultAutoPull: true } },
+  });
+  const layerProjects = Layer.mock(ProjectStore.ProjectStoreV2)({
+    findActiveByWorkspaceRoot: (cwd) =>
+      Effect.succeed(cwd === project.workspaceRoot ? Option.some(projectRow) : Option.none()),
+  });
+  const layerBackground = Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+    reportClientActivity: () => Effect.void,
+    removeRpcClient: () => Effect.void,
+    snapshot: Effect.succeed({
+      hostPower: {
+        source: "unknown",
+        idle: "unknown",
+        idleSeconds: null,
+        locked: "unknown",
+        suspended: false,
+        onBattery: "unknown",
+        lowPowerMode: "unknown",
+        thermalState: "unknown",
+        stale: true,
+        updatedAt: DateTime.makeUnsafe("1970-01-01T00:00:00.000Z"),
+      },
+      leases: [],
+      activeForegroundLeaseCount: 0,
+      activeScopeKeys: [],
+      shouldRunOpportunisticWork: false,
+      updatedAt: DateTime.makeUnsafe("1970-01-01T00:00:00.000Z"),
+    }),
+    shouldRunScopeWork: () => Effect.succeed(true),
+    shouldRunOpportunisticWork: Effect.succeed(true),
+  });
+  const layerGit = Layer.mock(GitWorkflow.GitWorkflowService)({
+    localStatus: () =>
+      Effect.succeed({
+        isRepo: true,
+        hasPrimaryRemote: true,
+        isDefaultRef: true,
+        refName: "main",
+        hasWorkingTreeChanges: false,
+        workingTree: { files: [], insertions: 0, deletions: 0 },
+      }),
+    currentBranch: () => Effect.succeed("main"),
+    currentUpstream: () =>
+      Effect.succeed({ branchName: "main", remoteName: "origin", upstreamRef: "origin/main" }),
+    fetchRemote: () => Effect.void,
+    statusDetailsRemote: () =>
+      Effect.succeed({
+        isRepo: true,
+        defaultBranch: "main",
+        isDefaultBranch: true,
+        branch: "main",
+        upstreamRef: "origin/main",
+        hasUpstream: true,
+        aheadCount: 0,
+        behindCount: 2,
+        aheadOfDefaultCount: 0,
+      }),
+    fastForwardToUpstream: () => Effect.void,
+    resolveCommit: () => Effect.succeed({ commitSha: "0123456789abcdef" }),
+    invalidateStatus: () => Effect.void,
+    invalidateLocalStatus: () => Effect.void,
+    invalidateRemoteStatus: () => Effect.void,
+    remoteStatus: () => Effect.succeed(null),
+  });
+  const layerBroadcaster = VcsStatusBroadcaster.layer.pipe(
+    Layer.provide(layerGit),
+    Layer.provide(
+      Layer.succeed(
+        VcsStatusBroadcaster.VcsAutomaticFetchInterval,
+        Effect.succeed(Duration.seconds(30)),
+      ),
+    ),
+    Layer.provide(
+      VcsStatusBroadcaster.layerAutoPullPolicy.pipe(
+        Layer.provide(layerProjects),
+        Layer.provide(layerSettings),
+      ),
+    ),
+    Layer.provide(layerBackground),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  const harness = makeHarness({ vcsLayer: Layer.orDie(layerBroadcaster) });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:root-pull-composed",
+        thread: "thread:launch:root-pull-composed",
+        message: "First message",
+      }),
+    );
+    yield* preparationSettled(launched.threadId);
+    const snapshot = yield* tracker.get(launched.threadId);
+    assert.deepEqual(
+      snapshot?.stages.map((stage) => stage.id),
+      ["pull", "agent"],
+    );
+    assert.equal(snapshot?.stages.find((stage) => stage.id === "pull")?.detail, "pulled");
+  }).pipe(Effect.provide(harness.layer));
 });

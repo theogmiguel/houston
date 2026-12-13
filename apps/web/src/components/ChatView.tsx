@@ -1740,6 +1740,7 @@ export default function ChatView(props: ChatViewProps) {
   const {
     worktreeSetup,
     isPreparingWorktree,
+    isUpdatingCheckout,
     blocksSend: worktreeSetupBlocksSend,
     retryableRunIds: retryableWorkspacePreparationRunIds,
     begin: beginWorktreeSetup,
@@ -3931,6 +3932,7 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                   isPreparingWorktree={isPreparingWorktree}
+                  isUpdatingCheckout={isUpdatingCheckout}
                   footer={timelineFooter}
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
@@ -4262,7 +4264,11 @@ export default function ChatView(props: ChatViewProps) {
                                           : repositorySendBlockReason
                                             ? t(repositorySendBlockReason)
                                             : worktreeSetupBlocksSend
-                                              ? t("Preparing worktree")
+                                              ? t(
+                                                  isUpdatingCheckout
+                                                    ? "Updating checkout…"
+                                                    : "Preparing worktree",
+                                                )
                                               : projectCloneSendBlockReason
                               }
                               isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}

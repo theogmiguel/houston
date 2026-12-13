@@ -308,14 +308,21 @@ const INTERRUPT_HINT = "Esc to interrupt";
 
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const t = useT();
-  const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup, threadStatusPill } =
-    use(TimelineRowActivityCtx);
+  const {
+    isCompacting,
+    isPreparingWorktree,
+    isUpdatingCheckout,
+    backgroundWorktreeSetup,
+    threadStatusPill,
+  } = use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
-  const shimmer = isPreparingWorktree || compacting;
+  const shimmer = isPreparingWorktree || isUpdatingCheckout || compacting;
   // The sidebar's own status says when the turn is blocked on the user. The row keeps
   // the turn's timer, but the needs mark replaces the running spinner.
   const needsUser = resolveBlockedThreadStatus(threadStatusPill);
-  const label = isPreparingWorktree ? (
+  const label = isUpdatingCheckout ? (
+    t("Updating checkout…")
+  ) : isPreparingWorktree ? (
     t("Setting up worktree…")
   ) : compacting ? (
     <CompactingLabel createdAt={row.createdAt} />

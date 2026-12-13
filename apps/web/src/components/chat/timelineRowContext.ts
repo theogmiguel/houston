@@ -125,6 +125,7 @@ export interface TimelineRowActivityState {
   /** The thread's status as the sidebar derives it; drives the live row's mark. */
   threadStatusPill: ThreadStatusPill | null;
   isPreparingWorktree: boolean;
+  isUpdatingCheckout: boolean;
   latestRunId: RunId | null;
   backgroundWorktreeSetup: WorktreeSetupSnapshot | null;
   liveAnswerPreview: string | null;
