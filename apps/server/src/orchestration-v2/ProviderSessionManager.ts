@@ -1230,6 +1230,52 @@ export const layerWithOptions = (
         ReturnType<typeof readReleasedBackgroundTasks>
       >[number];
 
+      /**
+       * Running work a process-bound release would kill with the process: a non-empty
+       * provider-thread roster for the session, or a running provider-native subagent turn
+       * item on one of its provider threads. Claude background subagents are projected as
+       * turn items and never reach the roster.
+       */
+      const readRunningBackgroundWork = Effect.fn(
+        "ProviderSessionManager.readRunningBackgroundWork",
+      )(function* (entry: LiveSessionEntry) {
+        const providerSessionId = entry.runtime.providerSessionId;
+        for (const threadId of entry.attachedThreadIds) {
+          const projection = yield* projectionStore.getThreadRecords(threadId, [
+            "providerThreads",
+            "turnItems",
+          ]);
+          const providerThreadIds = new Set(
+            projection.providerThreads
+              .filter((providerThread) => providerThread.providerSessionId === providerSessionId)
+              .map((providerThread) => providerThread.id),
+          );
+          if (providerThreadIds.size === 0) continue;
+          if (
+            projection.providerThreads.some(
+              (providerThread) =>
+                providerThread.providerSessionId === providerSessionId &&
+                (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+            )
+          ) {
+            return true;
+          }
+          if (
+            projection.turnItems.some(
+              (item) =>
+                item.type === "subagent" &&
+                item.origin === "provider_native" &&
+                isOrchestrationV2WorkActive(item.status) &&
+                item.providerThreadId !== null &&
+                providerThreadIds.has(item.providerThreadId),
+            )
+          ) {
+            return true;
+          }
+        }
+        return false;
+      });
+
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedBackgroundTasks>,
@@ -1605,16 +1651,45 @@ export const layerWithOptions = (
           }
           // Capture runtime identity before yielding; replacements can reuse the session id.
           const probedRuntime = entry.runtime;
-          const hasPendingWork =
-            probedRuntime.hasPendingBackgroundWork === undefined
-              ? false
-              : yield* probedRuntime.hasPendingBackgroundWork.pipe(
-                  Effect.catchCause(() => Effect.succeed(false)),
-                );
+          let hasPendingWork = false;
+          let probeFailed = false;
+          if (probedRuntime.hasPendingBackgroundWork !== undefined) {
+            const probed = yield* probedRuntime.hasPendingBackgroundWork.pipe(Effect.exit);
+            if (Exit.isSuccess(probed)) {
+              hasPendingWork = probed.value;
+            } else if (Cause.hasInterruptsOnly(probed.cause)) {
+              return;
+            } else {
+              // A broken probe pins for this window like pending work, but never exempts the cap.
+              probeFailed = true;
+              hasPendingWork = true;
+              yield* Effect.logWarning(
+                "orchestration-v2.driver-session.idle-release-probe-failed",
+                { providerSessionId: input.providerSessionId, cause: probed.cause },
+              );
+            }
+          }
+          // Only running work that dies with the process is exempt from the cap. A failed
+          // exemption read stays capped: a stale roster is cheaper to lose than a pinned process.
+          let exempt = false;
+          if (
+            hasPendingWork &&
+            !probeFailed &&
+            probedRuntime.backgroundTasksEndWithProcess === true
+          ) {
+            exempt = yield* readRunningBackgroundWork(entry).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  "orchestration-v2.driver-session.idle-release-roster-read-failed",
+                  { providerSessionId: input.providerSessionId, cause },
+                ).pipe(Effect.as(false)),
+              ),
+            );
+          }
           if (hasPendingWork) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
-            if (now - pinnedSinceMs < maxIdlePinMs) {
+            if (exempt || now - pinnedSinceMs < maxIdlePinMs) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
                 if (
