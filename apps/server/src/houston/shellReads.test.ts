@@ -4,7 +4,11 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   type OrchestrationV2DomainEvent,
   OrchestrationV2ShellStreamItem,
+  EventId,
   ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
   ThreadId,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
@@ -310,6 +314,105 @@ describe("shell stream reads over a replayed Claude turn", () => {
       // Each frame carries a whole shell, as the contract has no delta. Measured: 19 frames, 45.5 KB.
       assert.isAtMost(updates.length, 19);
       assert.isAtMost(bytes, 46_000);
+    }),
+  );
+
+  it.effect("pushes a new shell when a queued run's hold is set and released", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:hold-stream");
+      const runId = RunId.make("run:hold-stream");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const driver = ProviderDriverKind.make("codex");
+      const now = DateTime.makeUnsafe("2026-07-28T15:00:00.000Z");
+      const runPayload = (queueHeldReason?: {
+        readonly kind: "load";
+        readonly message: string;
+      }) => ({
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+        providerThreadId: null,
+        userMessageId: "message:hold-stream" as never,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "queued" as const,
+        ...(queueHeldReason === undefined ? {} : { queueHeld: true, queueHeldReason }),
+        requestedAt: now,
+        startedAt: null,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      });
+      const events = [
+        {
+          id: EventId.make("event:hold-stream:thread"),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project:hold-stream"),
+            title: "Hold stream",
+            providerInstanceId,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        },
+        {
+          id: EventId.make("event:hold-stream:run-held"),
+          type: "run.created",
+          threadId,
+          runId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: runPayload({ kind: "load", message: "memory" }),
+        },
+        {
+          id: EventId.make("event:hold-stream:run-released"),
+          type: "run.updated",
+          threadId,
+          runId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: runPayload(),
+        },
+      ] as unknown as ReadonlyArray<OrchestrationV2DomainEvent>;
+      const run = yield* runShellSubscribers(events, 1);
+      const holds = run.received[0]!.map(
+        (wire) =>
+          JSON.parse(wire) as {
+            kind: string;
+            thread?: { id: string; pendingStartHold?: { kind: string } | null };
+          },
+      )
+        .filter((item) => item.kind === "thread.updated" && item.thread?.id === threadId)
+        .map((item) => item.thread?.pendingStartHold?.kind ?? null);
+      // The thread arrives with no hold, then the queued run's hold, then its release:
+      // the client follows the stream and needs no refetch.
+      assert.deepEqual(holds, [null, "load", null]);
     }),
   );
 });

@@ -1,6 +1,8 @@
 import type { EnvironmentServerConfig } from "@houston-app/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@houston-app/client-runtime/environment";
 import { isShownUnderParent } from "@houston-app/client-runtime/state/threads";
+import { threadWaitReason } from "@houston-app/client-runtime/state/thread-waiting";
+import type { ThreadWaitReason } from "@houston-app/shared/threadWaiting";
 import { backgroundWorkHoldsCompletion } from "@houston-app/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@houston-app/shared/threadPullRequests";
 import * as React from "react";
@@ -819,6 +821,11 @@ type SidebarThreadStatusInput = Pick<
   | "runtime"
   | "blockedOnThreadWait"
 >;
+
+/** The one waiting reason a sidebar row shows, from the same derivation as the header. */
+export function resolveSidebarWaitReason(thread: SidebarThreadSummary): ThreadWaitReason | null {
+  return threadWaitReason(thread);
+}
 
 export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): SidebarThreadStatus {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {

@@ -229,14 +229,27 @@ export function backgroundWorkNowItem(input: {
     ...(only
       ? {}
       : {
-          details: rows.map((row) => (
-            <span key={row.task.taskId} className={cn(isCommand(row) && "font-mono")}>
-              {row.task.label}
-              {row.activity ? (
-                <span className={THREAD_NOW_DETAIL_ACTIVITY_CLS}> · {row.activity}</span>
-              ) : null}
-            </span>
-          )),
+          details: rows.map((row) => {
+            const childThreadId = row.childThreadId;
+            return (
+              <span key={row.task.taskId} className={cn(isCommand(row) && "font-mono")}>
+                {row.task.label}
+                {row.activity ? (
+                  <span className={THREAD_NOW_DETAIL_ACTIVITY_CLS}> · {row.activity}</span>
+                ) : null}
+                {childThreadId === undefined ? null : (
+                  <InlineButton
+                    tone="muted"
+                    className="ms-1.5"
+                    aria-label={t("Open {title}", { title: row.task.label })}
+                    onClick={() => onOpenThread(childThreadId)}
+                  >
+                    {t("Open")}
+                  </InlineButton>
+                )}
+              </span>
+            );
+          }),
           detailsLabel: t("Show details: {title}", { title: presentation.title }),
         }),
     spaced: true,
@@ -252,7 +265,11 @@ export function backgroundWorkNowItem(input: {
           />
         )}
         {onlyThreadId === undefined ? null : (
-          <InlineButton tone="muted" onClick={() => onOpenThread(onlyThreadId)}>
+          <InlineButton
+            tone="muted"
+            aria-label={t("Open {title}", { title: only?.task.label ?? "" })}
+            onClick={() => onOpenThread(onlyThreadId)}
+          >
             {t("Open")}
           </InlineButton>
         )}

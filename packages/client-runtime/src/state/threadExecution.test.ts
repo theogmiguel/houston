@@ -685,4 +685,25 @@ describe("presentPendingBackgroundWork", () => {
     ]);
     expect(presentation?.items[0]?.label).toBe("mv a.ts b.ts\ncat > b.ts <<'EOF'\nexport {};\nEOF");
   });
+
+  it("counts only subagents in the title and keeps a monitor as its own row", () => {
+    const presentation = presentPendingBackgroundWork([
+      { taskId: "sub-1", kind: "subagent", description: "Review the plan" },
+      { taskId: "sub-2", kind: "subagent", description: "Check the tests" },
+      { taskId: "watch", kind: "monitor", description: "Live updates · auto-armed on publish" },
+    ]);
+    expect(presentation?.title).toBe("Waiting on 2 subagents");
+    expect(presentation?.items.map((item) => item.kind)).toEqual([
+      "subagent",
+      "subagent",
+      "monitor",
+    ]);
+  });
+
+  it("still names a lone monitor", () => {
+    const presentation = presentPendingBackgroundWork([
+      { taskId: "watch", kind: "monitor", description: "Watching pull request #7" },
+    ]);
+    expect(presentation?.title).toBe("Running: Watching pull request #7");
+  });
 });

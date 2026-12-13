@@ -17,6 +17,8 @@ import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixt
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { childThreadInputsTitle, createEnvironmentThreadShellAtoms } from "./threadShell.ts";
+import { presentThreadShell } from "./models.ts";
+import { threadWaitReason } from "./threadWaiting.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
 const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
@@ -632,5 +634,17 @@ describe("v2 thread shell lists", () => {
       dispose();
       harness.registry.dispose();
     }
+  });
+});
+
+describe("a parent's waiting reason from its children", () => {
+  it("reads a side chat's question and a subagent's approval as the parent's own", () => {
+    expect(
+      threadWaitReason(presentThreadShell(environmentId, v2ThreadShell, "user_input")),
+    ).toEqual({ kind: "question" });
+    expect(threadWaitReason(presentThreadShell(environmentId, v2ThreadShell, "approval"))).toEqual({
+      kind: "approval",
+    });
+    expect(threadWaitReason(presentThreadShell(environmentId, v2ThreadShell))).toBeNull();
   });
 });

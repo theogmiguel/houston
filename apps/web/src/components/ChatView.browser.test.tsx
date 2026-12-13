@@ -16,11 +16,14 @@ import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
+  emitShellThreadUpdate,
   installFakeEnvironment,
+  threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { loadEmptyLayout } from "../../test/loadedLayout";
 import { render } from "../../test/render";
+import * as DateTime from "effect/DateTime";
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -72,6 +75,47 @@ it(
       .filter((url) => url.includes(`/api/orchestration/threads/${threadId}/`));
     // A 404 here marks the thread deleted, and the view never loads it once the send creates it.
     expect(threadRequests).toEqual([]);
+  },
+  APP_BOOT_TEST_TIMEOUT_MS,
+);
+
+it(
+  "draws a waiting thread's line in the pane tab bar beside the details toggle",
+  async () => {
+    using _environment = installFakeEnvironment([threadWithHistory("wait-pane", 1)]);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    loadEmptyLayout();
+    await page.viewport(1440, 900);
+    const threadId = ThreadId.make("wait-pane");
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threadId}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+
+    await emitShellThreadUpdate(threadId, {
+      pendingRuntimeRequest: {
+        id: "wait-request" as never,
+        kind: "user_input",
+        createdAt: DateTime.makeUnsafe("2026-03-18T08:18:30.000Z"),
+        blocking: true,
+      },
+    });
+
+    const bar = document.querySelector<HTMLElement>("[data-layout-bar-pane]");
+    expect(bar).not.toBeNull();
+    const actions = bar!.querySelector<HTMLElement>("[data-layout-bar-actions]");
+    expect(actions).not.toBeNull();
+    await vi.waitFor(() =>
+      expect(actions!.querySelector<HTMLElement>("[data-thread-waiting-line]")).not.toBeNull(),
+    );
+    const line = actions!.querySelector<HTMLElement>("[data-thread-waiting-line]")!;
+    await expect.element(page.elementLocator(line)).toBeVisible();
+    expect(line.textContent).toContain("Question for you");
   },
   APP_BOOT_TEST_TIMEOUT_MS,
 );
