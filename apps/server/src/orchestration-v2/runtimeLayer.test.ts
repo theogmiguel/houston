@@ -9810,12 +9810,23 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.requestId,
         away.commandId,
       );
+      // The sweep must not re-read a thread whose failed run is on another provider.
+      const candidatesNow = Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        return (yield* projections.getLimitRecoveryCandidates({
+          now: yield* DateTime.now,
+          autoResume: true,
+          snooze: false,
+        })).some((row) => row.id === threadId);
+      });
+      assert.isFalse(yield* candidatesNow);
       yield* orchestrator.dispatch({
         type: "provider.switch",
         commandId: CommandId.make("settle-limit:switch-back"),
         threadId,
         modelSelection,
       });
+      assert.isTrue(yield* candidatesNow);
       const back = limitRecoveryCommand(
         yield* shellOf(threadId),
         true,
