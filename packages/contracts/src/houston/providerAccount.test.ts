@@ -78,4 +78,13 @@ describe("providerAccountLabel", () => {
     expect(providerAccountLabel({ id: "opaque" })).toBe("Account unknown");
     expect(providerAccountLabel(undefined)).toBe("Account unknown");
   });
+
+  it("redacts only the email when the surface asks for it", () => {
+    expect(
+      providerAccountLabel(
+        { id: "opaque", email: "dev@example.com", plan: "Max", organization: "Acme" },
+        { formatEmail: () => "hidden" },
+      ),
+    ).toBe("hidden · Max · Acme");
+  });
 });

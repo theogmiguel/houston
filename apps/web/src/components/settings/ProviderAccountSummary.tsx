@@ -22,6 +22,7 @@ export function ProviderAccountSummary({ provider }: { readonly provider: Server
           ariaLabel="Toggle account email visibility"
           revealTooltip="Click to reveal email"
           hideTooltip="Click to hide email"
+          className="max-w-full truncate"
         />
       ) : null}
       {details.length > 0 ? <span>{email ? ` · ${details}` : details}</span> : null}

@@ -106,8 +106,10 @@ Each provider shows its readiness and one action to resolve it. See
 
 Each instance shows the account behind it: its email, plan and organization when the provider
 records them in that instance's own local files, or **Account unknown** when it stores no
-readable account. The account is read only on this machine; other clients receive an opaque
-digest, never the email or the provider's raw account ids.
+readable account. The email stays hidden until you reveal it, and the model picker shows it
+redacted as well, so sharing your screen does not expose it; the plan and organization stay
+visible. Houston reads the account only on this machine, and the id it compares is an opaque
+digest - never the provider's raw account ids.
 
 When Houston starts and finds Pi or OpenCode on the machine's `PATH` without an instance of
 that agent, it does not turn the agent on. **Settings → Providers** shows a suggestion such as

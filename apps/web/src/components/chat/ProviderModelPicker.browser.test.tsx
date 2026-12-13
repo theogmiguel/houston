@@ -16,6 +16,7 @@ import { runtimeModeConfig, runtimeModeOptions } from "./runtimeModeConfig";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ComposerEffortPanel, ComposerPickerFooter } from "../ui/composer-model-effort";
 import { TooltipProvider } from "../ui/tooltip";
+import { redactedPlaceholder } from "../settings/RedactedSensitiveText";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const CLAUDE = ProviderInstanceId.make("claude");
@@ -879,9 +880,14 @@ it("names each instance's account beside its label in the picker", async () => {
   );
 
   await page.getByRole("button", { name: /Opus 5\.5/ }).click();
-  await expect
-    .element(page.getByRole("button", { name: /Claude · dev@example\.com/ }))
-    .toBeVisible();
+  const entry = page.getByRole("button", { name: /Claude · / });
+  await expect.element(entry).toBeVisible();
+  const label = entry.element().getAttribute("aria-label");
+  // The email is redacted exactly as Settings hides it; the plan and organization stay visible.
+  expect(label).not.toContain("dev@example.com");
+  expect(label).toContain(redactedPlaceholder("dev@example.com"));
+  expect(label).toContain("Max");
+  expect(label).toContain("Acme");
   // The opaque id is for comparison, never for display.
   expect(document.body.textContent).not.toContain("opaque-digest");
 });

@@ -1,10 +1,12 @@
 import { Toolbar } from "@base-ui/react/toolbar";
 import type { TimestampFormat } from "@houston-app/contracts/settings";
 import { type ProviderInstanceId } from "@houston-app/contracts";
+import { providerAccountLabel } from "@houston-app/contracts/houston/providerAccount";
 import { memo, useState } from "react";
 import { StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { redactedPlaceholder } from "../settings/RedactedSensitiveText";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import {
@@ -182,7 +184,11 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const isHovered = hoveredInstanceId === entry.instanceId;
             const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
             // The account rides beside the instance name: two instances of one driver differ by it.
-            const accountLabel = entry.snapshot.account?.email?.trim() ?? "Account unknown";
+            // Settings hides the email until revealed, so the picker shows its redacted form too;
+            // the plan and organization stay visible.
+            const accountLabel = providerAccountLabel(entry.snapshot.account, {
+              formatEmail: redactedPlaceholder,
+            });
             const label = `${
               entry.snapshot.inference === "local"
                 ? `${entry.displayName} · Local`

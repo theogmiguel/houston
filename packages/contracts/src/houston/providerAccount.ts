@@ -20,16 +20,21 @@ export type ProviderAccountIdentity = ServerProviderAccount;
 
 /**
  * The account named in one line: its email, then its plan and organization when the provider
- * records them. Nothing to show is stated, never guessed.
+ * records them. Nothing to show is stated, never guessed. `formatEmail` lets a surface redact the
+ * email the way it does elsewhere while the plan and organization stay visible.
  */
-export function providerAccountLabel(account: ServerProviderAccount | undefined): string {
+export function providerAccountLabel(
+  account: ServerProviderAccount | undefined,
+  options: { readonly formatEmail?: (email: string) => string } = {},
+): string {
   if (account === undefined) return "Account unknown";
   const email = account.email?.trim();
   const details = [account.plan?.trim(), account.organization?.trim()].filter(
     (value): value is string => value !== undefined && value.length > 0,
   );
   if (email !== undefined && email.length > 0) {
-    return details.length === 0 ? email : `${email} · ${details.join(" · ")}`;
+    const shownEmail = options.formatEmail?.(email) ?? email;
+    return details.length === 0 ? shownEmail : `${shownEmail} · ${details.join(" · ")}`;
   }
   return details.length === 0 ? "Account unknown" : details.join(" · ");
 }

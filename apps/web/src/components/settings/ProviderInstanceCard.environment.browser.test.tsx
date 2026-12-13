@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -6,9 +7,9 @@ import {
   type ServerProvider,
 } from "@houston-app/contracts";
 
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { render } from "../../../test/render";
-import { ProviderAccountSummary } from "./ProviderAccountSummary";
-import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
+import { ProviderEnvironmentSection, ProviderInstanceCard } from "./ProviderInstanceCard";
 
 const savedSecret = {
   name: "FAKE_API_KEY",
@@ -60,34 +61,76 @@ describe("ProviderEnvironmentSection saved secrets", () => {
   });
 });
 
-describe("ProviderAccountSummary", () => {
-  const accountProvider: ServerProvider = {
-    instanceId: ProviderInstanceId.make("claude"),
-    driver: ProviderDriverKind.make("claudeAgent"),
+function snapshot(
+  input: Pick<ServerProvider, "instanceId" | "driver" | "auth"> &
+    Partial<Pick<ServerProvider, "account">>,
+): ServerProvider {
+  return {
     enabled: true,
     installed: true,
     version: "1.0.0",
     status: "ready",
-    auth: {
-      status: "authenticated",
-      type: "claude_max_subscription",
-      label: "Claude Max Subscription",
-      email: "dev@example.com",
-    },
-    account: {
-      id: "opaque-account-digest",
-      email: "dev@example.com",
-      plan: "Max",
-      organization: "Acme",
-    },
     checkedAt: "2026-12-12T12:00:00.000Z",
     models: [],
     skills: [],
     slashCommands: [],
+    ...input,
   };
+}
 
-  it("shows the email on reveal, with the plan and organization and no raw id", async () => {
-    await using screen = await render(<ProviderAccountSummary provider={accountProvider} />);
+const claudeSnapshot = snapshot({
+  instanceId: ProviderInstanceId.make("claude"),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  auth: {
+    status: "authenticated",
+    type: "claude_max_subscription",
+    label: "Claude Max Subscription",
+    email: "dev@example.com",
+  },
+  account: {
+    id: "opaque-account-digest",
+    email: "dev@example.com",
+    plan: "Max",
+    organization: "Acme",
+  },
+});
+
+const openCodeSnapshot = snapshot({
+  instanceId: ProviderInstanceId.make("opencode"),
+  driver: ProviderDriverKind.make("opencode"),
+  auth: { status: "unknown" },
+});
+
+async function renderCard(provider: ServerProvider) {
+  return render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <ProviderInstanceCard
+        instanceId={provider.instanceId}
+        instance={{
+          driver: provider.driver,
+          displayName: String(provider.instanceId),
+          enabled: true,
+        }}
+        driverOption={undefined}
+        liveProvider={provider}
+        mode="editor"
+        onUpdate={() => {}}
+        hiddenModels={[]}
+        favoriteModels={[]}
+        modelOrder={[]}
+        onHiddenModelsChange={() => {}}
+        onFavoriteModelsChange={() => {}}
+        onToggleFavorite={() => {}}
+        onModelOrderChange={() => {}}
+      />
+    </RegistryContext.Provider>,
+    { router: false },
+  );
+}
+
+describe("ProviderInstanceCard account", () => {
+  it("shows a Claude instance's email, plan and organization, and no raw id", async () => {
+    await using screen = await renderCard(claudeSnapshot);
     await userEvent.click(screen.getByRole("button", { name: "Toggle account email visibility" }));
     expect(document.body.textContent).toContain("dev@example.com");
     expect(document.body.textContent).toContain("Max");
@@ -95,13 +138,8 @@ describe("ProviderAccountSummary", () => {
     expect(document.body.textContent).not.toContain("opaque-account-digest");
   });
 
-  it("renders nothing when the instance records no account", async () => {
-    const { account: _account, ...withoutAccount } = accountProvider;
-    await using _screen = await render(
-      <ProviderAccountSummary
-        provider={{ ...withoutAccount, auth: { status: "authenticated" } }}
-      />,
-    );
-    expect(document.body.textContent?.trim()).toBe("");
+  it("states Account unknown for an instance that stores no account", async () => {
+    await using _screen = await renderCard(openCodeSnapshot);
+    expect(document.body.textContent).toContain("Account unknown");
   });
 });

@@ -41,6 +41,7 @@ import {
   readCustomModelEntries,
   toCustomModelSetting,
 } from "@houston-app/shared/model";
+import { providerAccountLabel } from "@houston-app/contracts/houston/providerAccount";
 import { cn } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { normalizeProviderAccentColor } from "../../providerInstances";
@@ -822,6 +823,19 @@ export function ProviderInstanceCard({
     enabled && liveProvider?.auth.status === "authenticated"
       ? (liveProvider.auth.label ?? liveProvider.auth.type ?? null)
       : null;
+  const account = liveProvider?.account;
+  const accountPlan = account?.plan?.trim();
+  // The auth label already names the plan ("Claude Max Subscription"), so it is not repeated.
+  const accountDetail = [
+    accountPlan !== undefined &&
+    authLabel !== null &&
+    authLabel.toLowerCase().includes(accountPlan.toLowerCase())
+      ? undefined
+      : accountPlan,
+    account?.organization?.trim(),
+  ]
+    .filter((value): value is string => value !== undefined && value.length > 0)
+    .join(" · ");
   const versionLabel = getProviderVersionLabel(liveProvider?.version);
   const versionAdvisory = getProviderVersionAdvisoryPresentation(
     liveProvider?.versionAdvisory,
@@ -1011,13 +1025,16 @@ export function ProviderInstanceCard({
         {inlineStatusDotNode}
         Authenticated as <ProviderAuthEmail email={authEmail} />
         {authLabel ? ` · ${authLabel}` : null}
+        {accountDetail ? ` · ${accountDetail}` : null}
         {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
+        {account === undefined ? ` · ${providerAccountLabel(account)}` : null}
       </>
     ) : (
       <>
         {inlineStatusDotNode}
         {summary.headline}
         {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
+        {` · ${providerAccountLabel(account)}`}
       </>
     );
   const versionAdvisoryNode = versionAdvisory ? (
