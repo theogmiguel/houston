@@ -574,7 +574,7 @@ export type AskAnswer<Choice extends string> = {
   readonly answeredAt?: string;
 };
 
-const ASK_OPTIONS = ["title", "choices", "kind", "data", "links", "timeout"];
+const ASK_OPTIONS = ["title", "choices", "kind", "data", "links", "timeout", "humanOnly"];
 const ASK_CHOICE_OPTIONS = ["value", "description", "requireReason"];
 const ASK_LINK_OPTIONS = ["label", "url"];
 
@@ -641,6 +641,11 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoiceInput>
     readonly kind?: string;
     readonly data?: Schema.Json;
     readonly links?: ReadonlyArray<AskLinkInput>;
+    /**
+     * Only a person in a Houston client may answer: an MCP tool or the CLI is refused, however
+     * the agent got its credential. Use it for a question whose answer authorises something.
+     */
+    readonly humanOnly?: boolean;
     readonly timeout?: Parameters<typeof waitAs>[2]["timeout"];
   },
 ): Effect.Effect<Option.Option<AskAnswer<ChoiceValue<Choices[number]>>>, never, InRun> =>
@@ -654,6 +659,9 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoiceInput>
     }
     if (options.links !== undefined && !Array.isArray(options.links)) {
       throw new Error(`ask("${name}")'s links are a list of \`{ label, url }\`.`);
+    }
+    if (options.humanOnly !== undefined && typeof options.humanOnly !== "boolean") {
+      throw new Error(`ask("${name}")'s humanOnly is true or false.`);
     }
     const choices = options.choices.map((choice) => readChoice(name, choice));
     const links = (options.links ?? []).map((link) => readLink(name, link));
@@ -684,6 +692,7 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoiceInput>
           ...(described.length === 0 ? {} : { choiceDetails: described }),
           ...(links.length === 0 ? {} : { links }),
           ...(kind === undefined ? {} : { kind }),
+          ...(options.humanOnly === true ? { humanOnly: true } : {}),
           ...(options.data === undefined ? {} : { data: options.data }),
         },
       }),

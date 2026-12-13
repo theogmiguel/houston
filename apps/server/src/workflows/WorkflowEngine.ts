@@ -1210,6 +1210,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     );
     return answer === undefined ? undefined : { expired: false, value: answer };
   };
+  /** Whether the question is one only a person's own client may answer. */
+  const isHumanOnly = (wait: { readonly request_json: string | null }) => {
+    if (wait.request_json === null) return false;
+    const request = WorkflowStore.jsonValue(wait.request_json);
+    return (
+      typeof request === "object" &&
+      request !== null &&
+      !Array.isArray(request) &&
+      (request as Schema.JsonObject).humanOnly === true
+    );
+  };
   const notForQueue = (name: string) =>
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
@@ -1241,6 +1252,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // that opened since the sender was checked is still seen here.
       if (!grant && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
+      }
+      if (isHumanOnly(wait) && options.interactive !== true) {
+        return yield* new WorkflowInputError({
+          problem: `${wait.name} of run ${wait.run_id} asks for a person: it takes an answer only from a Houston client a person is using, never from an MCP tool or the CLI. Answer it in the Houston app.`,
+        });
       }
       const answered = yield* answerOf(wait, value, sender);
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
@@ -1318,7 +1334,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         id: `answer:${wait.token}`,
         ...(answeredBy === undefined
           ? {}
-          : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
+          : {
+              answeredBy: answeredBy.label,
+              answeredBySession: answeredBy.sessionId,
+              interactive: answeredBy.interactive,
+            }),
       });
     },
   );
@@ -1346,6 +1366,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     let woken = 0;
     for (const wait of yield* store.waitsOn(address.channel, address.workflow)) {
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+      // A question for a person is answered by one, not by a message to the channel it listens on.
+      if (isHumanOnly(wait)) continue;
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
       const woke = { expired: false, value };

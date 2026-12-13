@@ -552,6 +552,12 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     request: options.request !== undefined,
     schemaJson: WorkflowStore.jsonText(schema),
   };
+  // A signal that came before the question was asked is not a person's answer to it.
+  const humanOnly =
+    typeof options.request === "object" &&
+    options.request !== null &&
+    !Array.isArray(options.request) &&
+    (options.request as Schema.JsonObject).humanOnly === true;
   const codec = Schema.toCodecJson(options.returns);
   const decode = Schema.decodeEffect(codec);
   const fits = (value: Schema.Json) => Effect.result(decode(value));
@@ -565,6 +571,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     wake: ReturnType<typeof wakeOf>,
     token: DurableDeferred.Token,
   ) {
+    if (humanOnly) return;
     const passed = new Set<string>();
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);

@@ -107,6 +107,11 @@ export class Workflows extends Context.Service<
         readonly answeredBy?: string | undefined;
         /** The client session that sent it, where one did. A name is shared; this is not. */
         readonly answeredBySession?: string | undefined;
+        /**
+         * Whether a person's own Houston client sent it, as the session's scopes show. A question
+         * asked with `humanOnly` takes no other answer.
+         */
+        readonly interactive?: boolean | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**
@@ -118,7 +123,12 @@ export class Workflows extends Context.Service<
       name: string,
       value: Schema.Json,
       /** Who answered, as the server knows them; kept with the answer. */
-      answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
+      answeredBy?: {
+        readonly label: string;
+        readonly sessionId?: string | undefined;
+        /** Whether the answering session is a person's own client. See `signal`. */
+        readonly interactive?: boolean | undefined;
+      },
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
     readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;

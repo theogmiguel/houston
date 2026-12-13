@@ -456,6 +456,21 @@ const control = [
         }),
       ),
   ),
+  /** Asks something only a person's own client may answer. */
+  workflow(
+    "human-gate",
+    { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+    () =>
+      Effect.gen(function* () {
+        yield* sleep("settle", "1 minute");
+        const answer = yield* ask("ship", {
+          title: "Ship it?",
+          choices: ["Ship", "Hold"],
+          humanOnly: true,
+        });
+        return Option.isSome(answer) ? answer.value.choice : "none";
+      }),
+  ),
   /** Tries to speak into a thread that no step of the run started. */
   workflow(
     "foreign-thread",
@@ -1545,6 +1560,44 @@ it.effect("a cancelled run ends, and two steps with one name pause their run", (
         assert.isTrue(Exit.isFailure(cut));
         const again = yield* workflows.start("versioned", {}, { idempotencyKey: "v3" });
         assert.equal((yield* workflows.waitFor(again.runId, status("completed"))).result, 1);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a question for a person takes an answer only from a person's own client", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("human-gate", {}, { idempotencyKey: "h1" });
+        // Sent before the question is asked, as an agent could, it answers nothing once it is.
+        const early = yield* workflows.signal(
+          { runId, wait: "ship" },
+          { choice: "Ship" },
+          { id: "early" },
+        );
+        assert.equal(early, "buffered");
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.waitFor(runId, (run) => run.status === "waiting");
+        const viaTool = yield* Effect.exit(
+          workflows.signal({ runId, wait: "ship" }, { choice: "Ship" }, { id: "tool" }),
+        );
+        assert.isTrue(Exit.isFailure(viaTool));
+        assert.include(String(Exit.isFailure(viaTool) ? viaTool.cause : ""), "asks for a person");
+        const viaCli = yield* Effect.exit(
+          workflows.answer(runId, "ship", { choice: "Ship" }, { label: "cli", interactive: false }),
+        );
+        assert.isTrue(Exit.isFailure(viaCli));
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+        yield* workflows.answer(
+          runId,
+          "ship",
+          { choice: "Hold" },
+          { label: "Theo's laptop", sessionId: "s1", interactive: true },
+        );
+        assert.equal((yield* workflows.waitFor(runId, status("completed"))).result, "Hold");
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

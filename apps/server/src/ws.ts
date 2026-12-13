@@ -34,6 +34,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
   type AuthEnvironmentScope,
   type ScheduledTaskListResult,
   AuthSessionId,
@@ -3041,7 +3042,13 @@ export const layerWsRpc = (
             ),
             Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
             // The label names it to others; the session tells its own client the answer is its own.
-            Effect.map((label) => ({ label, sessionId: currentSessionId })),
+            // A session that holds the terminal scope is a person's own client: an agent's MCP or
+            // CLI session never does.
+            Effect.map((label) => ({
+              label,
+              sessionId: currentSessionId,
+              interactive: currentSession.scopes.includes(AuthTerminalOperateScope),
+            })),
             Effect.flatMap((answeredBy) =>
               workflows.answer(
                 input.runId,
