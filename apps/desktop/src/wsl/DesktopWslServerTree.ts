@@ -86,6 +86,9 @@ const copyTree = (
         }
         if (info.type === "File") {
           const bytes = yield* fs.readFile(sourcePath);
+          // No mode is written: extraction runs only on win32, where stat carries no
+          // POSIX execute bits. The WSL server reaches this tree through the drvfs
+          // mount, which supplies them.
           yield* fs.writeFile(targetPath, bytes);
         }
         return [];
