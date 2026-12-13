@@ -127,7 +127,8 @@ describe("parkedUserInputIsResponding", () => {
         requestId,
         responseCapability: "live",
         parkingRequestIds: [requestId],
-        deliveryFailed: false,
+        deliveryFailureAt: null,
+        seenDeliveryFailureAt: null,
       }),
     ).toBe(true);
   });
@@ -138,18 +139,44 @@ describe("parkedUserInputIsResponding", () => {
         requestId,
         responseCapability: "message",
         parkingRequestIds: [requestId],
-        deliveryFailed: false,
+        deliveryFailureAt: null,
+        seenDeliveryFailureAt: null,
       }),
     ).toBe(false);
   });
 
-  it("releases the question for a retry after a delivery failure", () => {
+  it("releases the question for a retry after a new delivery failure", () => {
     expect(
       parkedUserInputIsResponding({
         requestId,
         responseCapability: "live",
         parkingRequestIds: [requestId],
-        deliveryFailed: true,
+        deliveryFailureAt: "2026-10-23T00:00:01.000Z",
+        seenDeliveryFailureAt: null,
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps a retry locked while only the earlier delivery failure is listed", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailureAt: "2026-10-23T00:00:01.000Z",
+        seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z",
+      }),
+    ).toBe(true);
+  });
+
+  it("releases a retry when a newer delivery failure lands", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailureAt: "2026-10-23T00:00:02.000Z",
+        seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z",
       }),
     ).toBe(false);
   });

@@ -111,17 +111,22 @@ export function derivePendingUserInputProgress(
 
 /**
  * A park runs as an effect after its command returns, so the question's controls stay
- * locked while it is live. The parked capability or a recorded delivery failure ends it.
+ * locked while it is live. The parked capability or a delivery failure recorded after
+ * this park started ends it: the failure item persists, so only a newer one is this
+ * park's, and an old one must not unlock a retry.
  */
 export function parkedUserInputIsResponding(input: {
   readonly requestId: string;
   readonly responseCapability: "live" | "message" | "not_resumable";
   readonly parkingRequestIds: ReadonlyArray<string>;
-  readonly deliveryFailed: boolean;
+  readonly deliveryFailureAt: string | null;
+  readonly seenDeliveryFailureAt: string | null;
 }): boolean {
+  const deliveryFailed =
+    input.deliveryFailureAt !== null && input.deliveryFailureAt !== input.seenDeliveryFailureAt;
   return (
     input.responseCapability === "live" &&
     input.parkingRequestIds.includes(input.requestId) &&
-    !input.deliveryFailed
+    !deliveryFailed
   );
 }
