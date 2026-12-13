@@ -144,6 +144,11 @@ helpers in a subfolder. Keep an older `version` defined while it has unfinished 
   configured, disabled or not installed, or that cannot return a checked result, is refused: the
   run pauses and its detail names the provider and what it lacks.
 - Triggers are `every`, `daily`, `webhook`, `issues.opened` and `pullRequests.opened`.
+- `pullRequests.wait(name, { until: "checks" })` reads the checks the host lists at that moment.
+  The host reports no placeholder for a required check that has not started, so right after a push
+  a pull request can read `passing` before a required check reports, and `none` counts only once
+  no check has been listed for two minutes. A workflow that must not act before a given check
+  reports should wait for it by name in its own step.
 
 ### Agent steps
 

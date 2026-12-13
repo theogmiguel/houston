@@ -83,6 +83,8 @@ export const pullRequests = {
   /**
    * Wait in the body until the pull request gets somewhere, without holding anything: `checks`
    * until none of its checks is still running, `merged` or `closed` until it is no longer open.
+   * A required check that has not reported yet is not listed, so right after a push `checks` can
+   * settle on `passing` before it does.
    * A pull request that is merged or closed ends any of them. Gives where it stands, or nothing
    * after `timeout`. The host is asked about once a minute.
    */
