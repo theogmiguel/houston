@@ -219,6 +219,7 @@ export const replayServer = (
     };
     const borrowers = options?.borrowers;
     return OpenCode2Server.OpenCode2Server.of({
+      external: connection.external,
       withConnection: (use) =>
         borrowers === undefined
           ? use(connection)

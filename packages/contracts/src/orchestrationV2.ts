@@ -778,10 +778,16 @@ export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
 /** Why a run that was asked for a result will not get one. */
 export const OrchestrationV2RunOutputError = Schema.Struct({
-  /** Names the limit, the number of rejected submissions and what the last one got wrong. */
+  /** Says what happened, names the limit that tripped when one did, and what the agent last got wrong. */
   message: Schema.String,
-  rejections: PositiveInt,
-  limit: PositiveInt,
+  /** `rejections_limit`: too many rejected submissions. `not_submitted`: turns ended without one. `run_ended`: the run failed or was stopped. `tools_unavailable`: the agent could not reach the tool. */
+  kind: Schema.optional(
+    Schema.Literals(["rejections_limit", "not_submitted", "run_ended", "tools_unavailable"]),
+  ),
+  /** Set when `kind` is `rejections_limit`: how many submissions were turned down. */
+  rejections: Schema.optional(PositiveInt),
+  /** Set when a limit ended the wait: the limit that was reached. */
+  limit: Schema.optional(PositiveInt),
   failedAt: IsoDateTime,
 });
 export type OrchestrationV2RunOutputError = typeof OrchestrationV2RunOutputError.Type;
@@ -837,6 +843,12 @@ export const OrchestrationV2Run = Schema.Struct({
   /** How many submissions of the result were turned down, counted against the limit. */
   outputRejections: Schema.optional(PositiveInt),
   outputError: Schema.optional(OrchestrationV2RunOutputError),
+  /**
+   * Set on a run that works toward another run's result: a re-prompt after a turn ended without
+   * it, or a continuation of a run that was cut short. The result, its rejections and its error
+   * are recorded on that run, so a waiter and the submit limit see one result across the chain.
+   */
+  outputOfRunId: Schema.optional(RunId),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -853,6 +865,13 @@ export const OrchestrationV2RunOutputRejected = Schema.Struct({
   error: Schema.optional(OrchestrationV2RunOutputError),
 });
 export type OrchestrationV2RunOutputRejected = typeof OrchestrationV2RunOutputRejected.Type;
+
+/** A run that was asked for a result ended without one and will get none. */
+export const OrchestrationV2RunOutputFailed = Schema.Struct({
+  runId: RunId,
+  error: OrchestrationV2RunOutputError,
+});
+export type OrchestrationV2RunOutputFailed = typeof OrchestrationV2RunOutputFailed.Type;
 
 export function orchestrationV2RunWorkStartedAt(
   run: Pick<OrchestrationV2Run, "workStartedAt" | "startedAt" | "requestedAt">,
@@ -2133,6 +2152,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.output-failed"),
+    payload: OrchestrationV2RunOutputFailed,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("run-attempt.created"),
     payload: OrchestrationV2RunAttempt,
   }),
@@ -3041,6 +3065,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.output-failed"),
+    payload: OrchestrationV2RunOutputFailed,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("run-attempt.created"),
     payload: OrchestrationV2RunAttemptJson,
   }),
@@ -3404,6 +3433,8 @@ export const OrchestrationV2Command = Schema.Union([
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    /** Set by the server when this turn works toward another run's result; see `Run.outputOfRunId`. */
+    outputOfRunId: Schema.optional(RunId),
     /** Who asked for this start; only `automatic` work may be held before it reaches the provider. */
     startOrigin: Schema.optionalKey(RunStartOrigin),
     commandId: CommandId,
@@ -3659,8 +3690,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     type: Schema.Literal("run.output.submit"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** The run that owns the result. */
     runId: RunId,
     value: Schema.Json,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("run.output.settle"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** A run that ended; decides whether it owes a re-prompt or an `outputError`. */
+    runId: RunId,
   }),
   Schema.Struct({
     type: Schema.Literal("run.output.reject"),

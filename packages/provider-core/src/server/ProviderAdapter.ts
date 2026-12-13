@@ -626,6 +626,11 @@ export interface ProviderAdapterV2TurnInput {
   readonly rootNodeId: NodeId;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly message: ProviderAdapterV2TurnMessage;
+  /**
+   * The turn must hand its result back through Houston's MCP tool. An adapter that cannot attach
+   * that server fails the turn, naming why, rather than run one that can never answer.
+   */
+  readonly requiresHoustonMcp?: true;
   /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;

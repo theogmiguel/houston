@@ -3456,10 +3456,13 @@ const make = Effect.gen(function* () {
           : {
               resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
             }),
-        ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
-        ...(result.run?.outputError === undefined
+        // The result sits on the run that was asked for it, not on a re-prompt or a continuation.
+        ...(result.outputRun?.output === undefined
           ? {}
-          : { outputError: result.run.outputError.message }),
+          : { output: result.outputRun.output.value }),
+        ...(result.outputRun?.outputError === undefined
+          ? {}
+          : { outputError: result.outputRun.outputError.message }),
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {

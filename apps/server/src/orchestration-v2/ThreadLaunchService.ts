@@ -139,6 +139,7 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   {
     operation: Schema.Literals([
       "resolve-project",
+      "check-output-request",
       "read-receipt",
       "generate-metadata",
       "provision-worktree",
@@ -979,6 +980,23 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         instanceId: input.modelSelection.instanceId,
       });
+      // Before anything is created: a launch the provider cannot return a result for leaves no thread.
+      if (input.initialMessage?.outputSchema !== undefined && Option.isNone(launchReceipt)) {
+        const problem = yield* threads
+          .outputRequestProblem({
+            commandId: input.commandId,
+            providerInstanceId: input.modelSelection.instanceId,
+            schema: input.initialMessage.outputSchema,
+            message: input.initialMessage,
+          })
+          .pipe(Effect.mapError(mapError(input, "check-output-request")));
+        if (problem !== null) {
+          return yield* mapError(
+            input,
+            "check-output-request",
+          )(`${problem} No thread was created.`);
+        }
+      }
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
         const reusableLaunchReceipt =

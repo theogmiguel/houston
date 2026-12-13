@@ -232,14 +232,17 @@ const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   { status: 403, headers: { "cache-control": "no-store" } },
 );
 
-// Houston: the only tools a task's planner or reviewer credential may call.
+// Houston: the only tools a task's planner or reviewer credential may call. `houston_submit_output`
+// is among them because it writes only the caller's own run, and a planner or reviewer sent a
+// message with an `outputSchema` must be able to answer it.
 const HOUSTON_TASK_SUBMIT_TOOLS: ReadonlySet<string> = new Set([
   "houston_task_plan_submit",
   "houston_task_review_submit",
+  "houston_submit_output",
 ]);
 
 const houstonTaskSubmitDenial = (scope: McpInvocationContext.McpInvocationScope, tool: string) =>
-  `capability_denied: thread ${scope.thread?.threadId ?? "unknown"} plans or reviews a Houston task, so its credential may call only ${[...HOUSTON_TASK_SUBMIT_TOOLS].join(" and ")}, not ${tool}.`;
+  `capability_denied: thread ${scope.thread?.threadId ?? "unknown"} plans or reviews a Houston task, so its credential may call only ${[...HOUSTON_TASK_SUBMIT_TOOLS].join(", ")}, not ${tool}.`;
 
 const parseJsonOrUndefined = (text: string): unknown => {
   try {

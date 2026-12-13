@@ -1670,6 +1670,7 @@ export const layer: Layer.Layer<
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           yield* start({
             ...(noteContinuation ? promptedInput : turnInput),
+            ...(run.outputSchema === undefined ? {} : { requiresHoustonMcp: true as const }),
             message: {
               ...turnInput.message,
               text: goalCommand ? userText : withInlineContext(context, userText),

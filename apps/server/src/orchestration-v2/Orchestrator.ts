@@ -105,9 +105,17 @@ import {
 import { loadAdmission, liveReservations } from "../houston/runStart/LoadAdmission.ts";
 import {
   RUN_OUTPUT_MAX_REJECTIONS,
+  RUN_OUTPUT_MAX_UNSUBMITTED_TURNS,
+  outputChain,
   outputErrorMessage,
+  outputNotSubmittedMessage,
+  outputOwner,
   outputProviderProblem,
+  outputReprompt,
   outputRequestProblem,
+  outputRunEndedMessage,
+  outputToolsUnavailableMessage,
+  owesOutput,
 } from "../houston/runOutput.ts";
 import { LimitWindowRegistry } from "../houston/runStart/LimitWindowRegistry.ts";
 import { stoppedThreadAdmission } from "../houston/runStart/StoppedThreadAdmission.ts";
@@ -448,6 +456,19 @@ export interface OrchestratorV2Shape {
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
+  /**
+   * Why a message cannot be asked for a result under this schema on this provider, or null when
+   * it can. A launch asks before it creates a thread, so a refusal leaves nothing behind.
+   */
+  readonly outputRequestProblem: (input: {
+    readonly commandId: CommandId;
+    readonly providerInstanceId: ProviderInstanceId;
+    readonly schema: Readonly<Record<string, Schema.Json>>;
+    readonly message: {
+      readonly text: string;
+      readonly attachments?: ReadonlyArray<unknown> | undefined;
+    };
+  }) => Effect.Effect<string | null, OrchestratorProviderAdapterError>;
   readonly dispatch: (
     command: OrchestrationV2ServerCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
@@ -684,6 +705,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "run.interrupt":
     case "run.output.submit":
     case "run.output.reject":
+    case "run.output.settle":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
     case "queued-run.release":
@@ -7376,36 +7398,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const freshContext = command.freshContext === true;
     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
-    // A run that continues one cut short still owes that run's result.
+    // A run that continues one cut short still owes that run's result, unless it already has it or
+    // gave up on it: then the continuation is not asked again.
     const continuedRunId =
       command.restartContinuationOfRunId ??
       command.usageLimitContinuationOfRunId ??
       command.manualContinuationOfRunId;
-    const outputSchema =
-      command.outputSchema ??
-      (continuedRunId === undefined
+    const continuedOutputRun =
+      continuedRunId === undefined
         ? undefined
-        : projection.runs.find((run) => run.id === continuedRunId)?.outputSchema);
+        : projection.runs.find((run) => run.id === continuedRunId);
+    const continuedOwner =
+      continuedOutputRun === undefined
+        ? undefined
+        : outputOwner(projection.runs, continuedOutputRun);
+    const owedOwner =
+      command.outputOfRunId !== undefined
+        ? projection.runs.find((run) => run.id === command.outputOfRunId)
+        : continuedOwner !== undefined && owesOutput(continuedOwner)
+          ? continuedOwner
+          : undefined;
+    if (
+      command.outputOfRunId !== undefined &&
+      (owedOwner === undefined || !owesOutput(owedOwner))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Run ${command.outputOfRunId} is not waiting for a result, so a turn cannot work toward it.`,
+      });
+    }
+    const outputSchema = command.outputSchema ?? owedOwner?.outputSchema;
     if (command.outputSchema !== undefined) {
-      const schemaProblem = outputRequestProblem(command.outputSchema, command);
-      const providerProblem =
-        schemaProblem === null
-          ? yield* providerAdapters.get(modelSelection.instanceId).pipe(
-              Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.map((capabilities) =>
-                outputProviderProblem(modelSelection.instanceId, capabilities),
-              ),
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorProviderAdapterError({
-                    commandId: command.commandId,
-                    providerInstanceId: modelSelection.instanceId,
-                    cause,
-                  }),
-              ),
-            )
-          : null;
-      const problem = schemaProblem ?? providerProblem;
+      const problem =
+        outputRequestProblem(command.outputSchema, command) ??
+        (yield* providerOutputProblem(command.commandId, modelSelection.instanceId));
       if (problem !== null) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -7414,9 +7441,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
-    const output = outputSchema === undefined ? {} : { outputSchema };
+    const output =
+      outputSchema === undefined
+        ? {}
+        : {
+            outputSchema,
+            ...(owedOwner === undefined ? {} : { outputOfRunId: owedOwner.id }),
+          };
     if (
-      (freshContext || command.outputSchema !== undefined) &&
+      (freshContext || command.outputSchema !== undefined || command.outputOfRunId !== undefined) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       dispatchMode = { type: "queue_after_active" };
@@ -13596,7 +13629,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return;
   });
 
-  /** The run a result command is about, when it still takes a result. */
+  /** Why this provider cannot be asked for a result right now, or null when it can. */
+  const providerOutputProblem = Effect.fnUntraced(function* (
+    commandId: CommandId,
+    providerInstanceId: ProviderInstanceId,
+  ) {
+    return yield* providerAdapters.get(providerInstanceId).pipe(
+      Effect.flatMap((adapter) => adapter.getCapabilities()),
+      Effect.map((capabilities) => outputProviderProblem(providerInstanceId, capabilities)),
+      Effect.mapError(
+        (cause) => new OrchestratorProviderAdapterError({ commandId, providerInstanceId, cause }),
+      ),
+    );
+  });
+
+  /**
+   * The run that owns the result a command is about, when it still takes one. The turn that
+   * submits may be the owner's or one working toward it, such as a re-prompt or a continuation.
+   */
   const runTakingOutput = Effect.fnUntraced(function* (
     command: Extract<
       OrchestrationV2InternalCommand,
@@ -13606,43 +13656,46 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const projection = yield* projectionStore
       .getThreadRecords(command.threadId, ["runs"])
       .pipe(mapDispatchError(command));
-    const run = projection.runs.find((candidate) => candidate.id === command.runId);
-    if (run?.outputSchema === undefined) {
+    const owner = projection.runs.find((candidate) => candidate.id === command.runId);
+    if (owner?.outputSchema === undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
         cause: `Run ${command.runId} was not asked for a result.`,
       });
     }
-    // The service picks the active run, but the run can end before this command is its turn. A
-    // turn that completed without its result still owes it, and a later turn may give it.
-    const owes = run.status === "completed" && run.output === undefined;
-    if (!isActiveRun(run) && !owes) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Run ${command.runId} is ${run.status} and takes no result.`,
-      });
-    }
-    if (run.output !== undefined || run.outputError !== undefined) {
+    if (owner.output !== undefined || owner.outputError !== undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
         cause:
-          run.output !== undefined
+          owner.output !== undefined
             ? `Run ${command.runId} already has its result.`
-            : `Run ${command.runId} takes no more submissions: ${run.outputError?.message}`,
+            : `Run ${command.runId} takes no more submissions: ${owner.outputError?.message}`,
       });
     }
-    // A stopped run stays active until its provider settles; what it submits then is not kept.
-    if (yield* stopReachedRun(command, command.threadId, run.id)) {
+    // The service picks the turn, but it can end before this command is its turn. A turn that
+    // completed without its result still owes it, and a later turn may give it.
+    const chain = outputChain(projection.runs, owner);
+    const live = chain.findLast(isActiveRun);
+    const latest = chain.at(-1);
+    const turn = live ?? (latest?.status === "completed" ? latest : undefined);
+    if (turn === undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: `Run ${command.runId} was stopped and takes no result.`,
+        cause: `Run ${command.runId} is ${latest?.status ?? owner.status} and takes no result.`,
       });
     }
-    return run;
+    // A stopped run stays active until its provider settles; what it submits then is not kept.
+    if (yield* stopReachedRun(command, command.threadId, turn.id)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Run ${turn.id} was stopped and takes no result.`,
+      });
+    }
+    return owner;
   });
 
   const dispatchRunOutputSubmit = Effect.fn("Orchestrator.dispatchRunOutputSubmit")(function* (
@@ -13704,6 +13757,125 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
       },
     });
+  });
+
+  /**
+   * A run that was asked for a result ended. Decides, under the thread lock, whether it owes the
+   * agent one more turn or the waiter an `outputError`, so a waiter always settles with one or
+   * the other. Running it again, or for a run that is not the end of its chain, changes nothing.
+   */
+  const dispatchRunOutputSettle = Effect.fn("Orchestrator.dispatchRunOutputSettle")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "run.output.settle" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const projection = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs", "subagents"])
+      .pipe(mapDispatchError(command));
+    const ended = projection.runs.find((candidate) => candidate.id === command.runId);
+    if (ended?.outputSchema === undefined) return;
+    const owner = outputOwner(projection.runs, ended);
+    const chain = outputChain(projection.runs, owner);
+    // A turn that came after this one speaks for the result, and one still running may submit it.
+    const ownerSchema = owner.outputSchema;
+    if (ownerSchema === undefined || !owesOutput(owner) || chain.at(-1)?.id !== ended.id) return;
+    if (
+      ended.status !== "completed" &&
+      ended.status !== "failed" &&
+      ended.status !== "cancelled" &&
+      ended.status !== "interrupted" &&
+      ended.status !== "rolled_back"
+    ) {
+      return;
+    }
+    if (
+      ended.status !== "completed" &&
+      (yield* awaitsRestartContinuation(ended).pipe(mapDispatchError(command)))
+    ) {
+      return;
+    }
+    const now = yield* DateTime.now;
+    const fail = (error: {
+      readonly message: string;
+      readonly kind: NonNullable<OrchestrationV2Run["outputError"]>["kind"];
+      readonly rejections?: number;
+      readonly limit?: number;
+    }) =>
+      emit(
+        events,
+        command,
+      )({
+        type: "run.output-failed",
+        threadId: command.threadId,
+        runId: owner.id,
+        ...(owner.rootNodeId === null ? {} : { nodeId: owner.rootNodeId }),
+        providerInstanceId: owner.providerInstanceId,
+        occurredAt: now,
+        payload: { runId: owner.id, error: { ...error, failedAt: DateTime.formatIso(now) } },
+      });
+    if (ended.status !== "completed") {
+      return yield* fail({
+        kind: "run_ended",
+        message: outputRunEndedMessage({ runId: ended.id, status: ended.status }),
+      });
+    }
+    // The provider can lose the tool between the first turn and the re-prompt, and the re-prompt
+    // would then be refused at its own dispatch.
+    const unavailable = yield* providerOutputProblem(
+      command.commandId,
+      projection.thread.modelSelection.instanceId,
+    ).pipe(mapDispatchError(command));
+    if (unavailable !== null) {
+      return yield* fail({
+        kind: "tools_unavailable",
+        message: outputToolsUnavailableMessage(unavailable),
+      });
+    }
+    // The agent may have ended the turn to wait for delegated work and answer from the turn that
+    // wakes it, and a turn that follows is not for this result either: both settle again when over.
+    const turnsEnded = chain.filter((candidate) => candidate.status === "completed").length;
+    if (
+      projection.subagents.some((task) =>
+        ["pending", "running", "waiting"].includes(task.status),
+      ) ||
+      projection.runs.some(
+        (candidate) =>
+          candidate.ordinal > ended.ordinal &&
+          (candidate.status === "queued" || isActiveRun(candidate)),
+      )
+    ) {
+      return;
+    }
+    if (turnsEnded >= RUN_OUTPUT_MAX_UNSUBMITTED_TURNS) {
+      return yield* fail({
+        kind: "not_submitted",
+        message: outputNotSubmittedMessage(turnsEnded),
+        limit: RUN_OUTPUT_MAX_UNSUBMITTED_TURNS,
+      });
+    }
+    yield* dispatchMessage(
+      {
+        type: "message.dispatch",
+        commandId: command.commandId,
+        threadId: command.threadId,
+        messageId: MessageId.make(`message:run-output-reprompt:${owner.id}:${turnsEnded}`),
+        text: outputReprompt(ownerSchema),
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "Asked the agent for the result it still owes",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        outputSchema: ownerSchema,
+        outputOfRunId: owner.id,
+        createdBy: "agent",
+        creationSource: "server",
+        startOrigin: "automatic",
+      },
+      events,
+      effects,
+    );
   });
 
   const dispatchRunInterrupt = Effect.fn("Orchestrator.dispatchRunInterrupt")(function* (
@@ -15888,6 +16060,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "run.output.reject":
         yield* dispatchRunOutputReject(command, events);
         break;
+      case "run.output.settle":
+        yield* dispatchRunOutputSettle(command, events, effects);
+        break;
       case "run.interrupt":
         cancelUnsettledEffects = yield* dispatchRunInterrupt(command, events, effects);
         if (command.holdQueue === true) {
@@ -17065,6 +17240,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
       },
     ),
+    outputRequestProblem: Effect.fn("OrchestratorV2.outputRequestProblem")(function* (input) {
+      return (
+        outputRequestProblem(input.schema, input.message) ??
+        (yield* providerOutputProblem(input.commandId, input.providerInstanceId))
+      );
+    }),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),

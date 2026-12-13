@@ -701,6 +701,9 @@ const CLEAR_PROMPT_REJECTIONS: ReadonlySet<string> = new Set([
   "SkillNotFoundError",
 ]);
 
+export const OPENCODE_2_RESULT_NEEDS_MCP =
+  "OpenCode could not attach Houston's MCP server to this turn, so it cannot hand back the result this run was asked for (houston_submit_output). Send the message again, or without an outputSchema.";
+
 export const OPENCODE_2_STILL_STOPPING =
   "OpenCode is still stopping the previous turn. Send the message again in a moment.";
 const REQUEST_REPLY_TIMEOUT = "10 seconds";
@@ -804,6 +807,18 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
         hasSubagents: turn.usedSubagents,
       };
 
+/**
+ * An external server may not reach Houston's MCP endpoint, so its agent cannot call Houston's
+ * tools, and a run asked for a result needs one of them to hand it back.
+ */
+const capabilitiesFor = (external: boolean): OrchestrationV2ProviderCapabilities =>
+  external
+    ? {
+        ...OpenCode2ProviderCapabilities,
+        tools: { ...OpenCode2ProviderCapabilities.tools, supportsMcpTools: false },
+      }
+    : OpenCode2ProviderCapabilities;
+
 export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -858,7 +873,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       status: "ready",
       cwd: input.runtimePolicy.cwd ?? host.paths.cwd,
       model: input.modelSelection.model,
-      capabilities: OpenCode2ProviderCapabilities,
+      capabilities: capabilitiesFor(initial.connection.external),
       createdAt: now,
       updatedAt: now,
       lastError: null,
@@ -3391,6 +3406,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         });
         state.instructions = instructions;
       }
+      return { mcpAvailable };
     });
 
     const markBefore = (sessionId: string, before: string | null) =>
@@ -3914,7 +3930,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               // Old undelivered steers would run first; failed rollback stages would commit on this prompt.
               yield* cancelStrandedSteers(state);
               if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
-              yield* prepareTurn(sessionId, state, turnInput);
+              const prepared = yield* prepareTurn(sessionId, state, turnInput);
+              // A run asked for a result hands it back through Houston's MCP tool; without the
+              // server attached, the turn would run and never be able to answer.
+              if (turnInput.requiresHoustonMcp === true && !prepared.mcpAvailable) {
+                yield* begin;
+                return yield* finishTurn(state, {
+                  status: "failed",
+                  failure: makeProviderFailure({
+                    message: OPENCODE_2_RESULT_NEEDS_MCP,
+                    class: "provider_error",
+                  }),
+                });
+              }
               const turn = yield* begin;
               turn.unsent = true;
               yield* lock.withPermit(takeRunningWake(state));
@@ -4388,7 +4416,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     instanceId,
     driver,
     getCapabilities: Effect.fn("OpencodeAdapter.getCapabilities")(function () {
-      return Effect.succeed(OpenCode2ProviderCapabilities);
+      return Effect.succeed(capabilitiesFor(server.external));
     }),
     planSelectionTransition: Effect.fn("OpencodeAdapter.planSelectionTransition")(function () {
       return Effect.succeed(turnScopedSelectionTransition());

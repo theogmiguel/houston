@@ -285,6 +285,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 message: error.message,
               });
             }
+            // The caller asked for a result that cannot be delivered; say why, and that nothing was made.
+            if (error._tag === "ThreadLaunchError" && error.operation === "check-output-request") {
+              return new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error.cause instanceof Error ? error.cause.message : String(error.cause),
+              });
+            }
             // The administrator's ceiling refuses the mode; say so rather than "unavailable".
             if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
               return new OrchestratorMcpFailure({

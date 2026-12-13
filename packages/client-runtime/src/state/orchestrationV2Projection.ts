@@ -335,6 +335,13 @@ export function applyOrchestrationV2ProjectionEvent(
             : run,
         ),
       };
+    case "run.output-failed":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId ? { ...run, outputError: event.payload.error } : run,
+        ),
+      };
     case "run.background-work-cancelled":
       return {
         ...base,

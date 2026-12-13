@@ -964,6 +964,13 @@ export function applyToProjection(
             : run,
         ),
       };
+    case "run.output-failed":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId ? { ...run, outputError: event.payload.error } : run,
+        ),
+      };
     case "run-attempt.created":
     case "run-attempt.updated":
       return withLocalVisibleTurnItems({
@@ -2310,6 +2317,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
               `;
               }
+              break;
+            }
+            case "run.output-failed": {
+              // Only this field changes, so a concurrent lifecycle write is never regressed.
+              const errorJson = yield* encodeRunOutputError(event.payload.error);
+              yield* sql`
+              UPDATE orchestration_v2_projection_runs
+              SET payload_json = json_set(payload_json, '$.outputError', json(${errorJson}))
+              WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
+            `;
               break;
             }
             case "run-attempt.created":

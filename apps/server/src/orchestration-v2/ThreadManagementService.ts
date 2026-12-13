@@ -64,10 +64,16 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import {
   checkOutput,
+  outputChain,
+  outputOwner,
   outputRequestProblem,
+  owesOutput,
+  RUN_OUTPUT_ERROR_DETAIL_CHARS,
   RUN_OUTPUT_MAX_REJECTIONS,
   rejectionText,
+  truncateForRecord,
 } from "../houston/runOutput.ts";
+import { settleRunOutput } from "../houston/runOutputReactor.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -193,8 +199,9 @@ export interface ThreadManagementWaitInput {
    */
   readonly untilDelegatedWorkSettled?: boolean;
   /**
-   * Also wait for the result the run was asked for. A turn that ended without submitting it
-   * still owes it while a later turn may; a run that used up its rejected submissions settles.
+   * Also wait for the result the run was asked for. The wait settles once the run has ended and
+   * holds an `output` or an `outputError`: a turn that ended without submitting is asked once
+   * more, and a run that failed, was stopped or used up its attempts records why it has none.
    */
   readonly untilOutput?: boolean;
 }
@@ -205,6 +212,11 @@ export interface ThreadManagementWaitResult {
   readonly timedOut: boolean;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
   readonly resultRun?: OrchestrationV2Run;
+  /**
+   * With `untilOutput`: the run that holds the result. `run` is the newest turn working toward
+   * it, a re-prompt or a continuation, which does not hold it.
+   */
+  readonly outputRun?: OrchestrationV2Run;
 }
 
 export interface ThreadManagementInterruptInput {
@@ -482,6 +494,8 @@ export interface ThreadManagementServiceShape {
     readonly commandId: CommandId;
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<void, ThreadManagementProviderInstanceDisabledError>;
+  /** See `OrchestratorV2Shape.outputRequestProblem`. */
+  readonly outputRequestProblem: Orchestrator.OrchestratorV2Shape["outputRequestProblem"];
   readonly isProviderInstanceEnabledForProject: (input: {
     readonly projectId: ProjectId;
     readonly instanceId: ProviderInstanceId;
@@ -993,7 +1007,9 @@ const make = Effect.gen(function* () {
     const active = latestActiveRun(records);
     // A turn that ended without its result still owes it: the agent may have ended it to wait
     // for something, and answer from the turn that woke it. Only the newest started run asked for
-    // one can owe it, and only while the agent's conversation still reaches it.
+    // one can owe it, and only while the agent's conversation still reaches it. A re-prompt or a
+    // continuation works toward the run that holds the result, so it is that run that is checked
+    // and written.
     const asked = records.runs
       .filter(
         (candidate) =>
@@ -1002,12 +1018,22 @@ const make = Effect.gen(function* () {
           !cancelledBeforeStart(candidate),
       )
       .toSorted((left, right) => right.ordinal - left.ordinal)[0];
-    const owing = asked?.status === "completed" && asked.output === undefined ? asked : undefined;
+    const askedOwner = asked === undefined ? undefined : outputOwner(records.runs, asked);
+    const owing =
+      asked?.status === "completed" && askedOwner !== undefined && owesOutput(askedOwner)
+        ? askedOwner
+        : undefined;
     const forgotten =
+      asked !== undefined &&
       owing !== undefined &&
-      records.runs.some((later) => later.freshContext === true && later.ordinal > owing.ordinal) &&
-      Orchestrator.contextBoundaryOrdinal(records.runs) > owing.ordinal;
-    const run = active?.outputSchema !== undefined ? active : forgotten ? undefined : owing;
+      records.runs.some((later) => later.freshContext === true && later.ordinal > asked.ordinal) &&
+      Orchestrator.contextBoundaryOrdinal(records.runs) > asked.ordinal;
+    const run =
+      active?.outputSchema !== undefined
+        ? outputOwner(records.runs, active)
+        : forgotten
+          ? undefined
+          : owing;
     if (active === undefined || run?.outputSchema === undefined) {
       return yield* new ThreadManagementRunOutputRejectedError({
         threadId: input.threadId,
@@ -1025,14 +1051,19 @@ const make = Effect.gen(function* () {
     }
     const checked = yield* checkOutput(run.outputSchema, input.json);
     if (Result.isFailure(checked)) {
-      const rejections = (run.outputRejections ?? 0) + 1;
-      yield* dispatch({
+      const rejected = yield* dispatch({
         type: "run.output.reject",
         commandId: input.commandId,
         threadId: input.threadId,
         runId: run.id,
-        problem: rejectionText(checked.failure),
+        // Kept on the run when it is the last attempt, so it is bounded like the rest of the record.
+        problem: truncateForRecord(rejectionText(checked.failure), RUN_OUTPUT_ERROR_DETAIL_CHARS),
       });
+      // The orchestrator counts under the thread lock; the read above may be one submission behind.
+      const rejections =
+        rejected.storedEvents.flatMap((stored) =>
+          stored.event.type === "run.output-rejected" ? [stored.event.payload.rejections] : [],
+        )[0] ?? (run.outputRejections ?? 0) + 1;
       return yield* new ThreadManagementRunOutputRejectedError({
         threadId: input.threadId,
         problem:
@@ -1091,17 +1122,21 @@ const make = Effect.gen(function* () {
           runId: selectedRun.id,
         });
       }
-      const run = latestRestartContinuation(runs, current);
+      // The result lives on one run however many turns work toward it, so the wait follows them
+      // all: a re-prompt or a continuation is the answer while the first turn is not.
+      const holder = input.untilOutput === true ? outputOwner(runs, current) : undefined;
+      const turns = holder === undefined ? undefined : outputChain(runs, holder).at(-1);
+      const run = latestRestartContinuation(runs, turns ?? current);
       const pending =
         isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
-      // A completed turn that never submitted still owes its result: a later turn may.
-      const owesOutput =
-        input.untilOutput === true &&
-        run.status === "completed" &&
-        run.outputSchema !== undefined &&
-        run.output === undefined &&
-        run.outputError === undefined;
-      return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
+      const owed = holder !== undefined && owesOutput(holder);
+      return {
+        run,
+        pending,
+        owed,
+        outputRun: holder?.outputSchema === undefined ? undefined : holder,
+        settled: isTerminalRunStatus(run.status) && !pending && !owed,
+      };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const delegatedWorkResult = Effect.gen(function* () {
@@ -1127,7 +1162,26 @@ const make = Effect.gen(function* () {
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
-      const current = yield* outcome(runs);
+      let current = yield* outcome(runs);
+      // A run that ended owing its result is settled here as well as by the reactor, which sees
+      // only a run's own end: it misses a turn that woke from delegated work, and any end from
+      // before the server started. Settling is safe to repeat, and an owed result always ends
+      // in a re-prompt or an `outputError`.
+      if (current.owed && isTerminalRunStatus(current.run.status) && !current.pending) {
+        yield* settleRunOutput(orchestrator, {
+          threadId: input.threadId,
+          runId: current.run.id,
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("settling the result of an ended run failed", {
+              threadId: input.threadId,
+              runId: current.run.id,
+              cause,
+            }),
+          ),
+        );
+        current = yield* outcome((yield* getProjectThreadRecords(input, ["runs"])).runs);
+      }
       if (!current.settled || !untilDelegatedWorkSettled) {
         return { ...current, resultRun: undefined };
       }
@@ -1139,6 +1193,7 @@ const make = Effect.gen(function* () {
       run: current.run,
       timedOut: !current.settled,
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
+      ...(current.outputRun === undefined ? {} : { outputRun: current.outputRun }),
     });
     const initial = yield* evaluate(target.runs);
     if (initial.settled) return settledResult(initial);
@@ -1152,7 +1207,12 @@ const make = Effect.gen(function* () {
             "run.updated",
             "thread.deleted",
             ...(input.untilOutput === true
-              ? (["run.output-submitted", "run.output-rejected"] as const)
+              ? ([
+                  "run.created",
+                  "run.output-submitted",
+                  "run.output-rejected",
+                  "run.output-failed",
+                ] as const)
               : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
@@ -1173,6 +1233,7 @@ const make = Effect.gen(function* () {
         Stream.filter(
           (stored) =>
             untilDelegatedWorkSettled ||
+            input.untilOutput === true ||
             stored.event.type !== "run.updated" ||
             stored.event.payload.id === selectedRun.id ||
             stored.event.payload.restartContinuationOfRunId !== undefined,
@@ -1771,6 +1832,7 @@ const make = Effect.gen(function* () {
     listProjectThreads,
     sendToThread,
     assertProviderInstanceEnabled,
+    outputRequestProblem: orchestrator.outputRequestProblem,
     isProviderInstanceEnabledForProject,
     hasReceipt,
     submitRunOutput,
