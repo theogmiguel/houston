@@ -164,4 +164,20 @@ describe("agent memory status", () => {
       limit: { state: "not-enforced", reason: "a-newer-refusal" },
     });
   });
+
+  it("decodes the pressure stop's availability beside the limit", () => {
+    expect(
+      decode({
+        limit: { state: "enforced" },
+        pressureStop: { state: "not-available", reason: "no-pressure-files" },
+      }),
+    ).toEqual({
+      limit: { state: "enforced" },
+      pressureStop: { state: "not-available", reason: "no-pressure-files" },
+    });
+    expect(decode({ limit: { state: "enforced" }, pressureStop: { state: "available" } })).toEqual({
+      limit: { state: "enforced" },
+      pressureStop: { state: "available" },
+    });
+  });
 });

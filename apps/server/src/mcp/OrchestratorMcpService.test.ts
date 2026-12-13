@@ -401,6 +401,124 @@ describe("OrchestratorMcpService", () => {
       }),
   );
 
+  it.effect(
+    "reports a delegated child stopped for memory pressure as failed with its message",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-pressure-parent");
+        const childThreadId = ThreadId.make("thread:mcp-pressure-child");
+        const childRunId = RunId.make("run:mcp-pressure-child");
+        const taskId = NodeId.make("node:mcp-pressure-task");
+        const pressureMessage =
+          "Stopped for machine memory pressure: memory pressure was 42% for 60 s (threshold 10%).";
+        const at = DateTime.makeUnsafe("2026-10-03T10:00:00Z");
+        const errorItem = {
+          id: "turn-item:mcp-pressure-error",
+          threadId: childThreadId,
+          runId: childRunId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "error",
+          failure: {
+            class: "provider_error",
+            message: pressureMessage,
+            code: "memory_pressure_stop",
+            retryable: false,
+          },
+        };
+        const parentProjection = {
+          thread: { id: parentThreadId },
+          runs: [],
+          contextTransfers: [],
+          subagents: [
+            {
+              id: taskId,
+              threadId: parentThreadId,
+              origin: "app_owned",
+              childThreadId,
+              driver: "codex",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.6-terra",
+              status: "failed",
+              result: null,
+              completionDelivery: { state: "disposed" },
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const childProjection = {
+          thread: { id: childThreadId },
+          runs: [
+            {
+              id: childRunId,
+              ordinal: 1,
+              status: "failed",
+              delegatedTaskId: taskId,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.6-terra",
+              },
+              startedAt: at,
+              completedAt: at,
+            },
+          ],
+          messages: [],
+          turnItems: [errorItem],
+          subagents: [],
+          providerThreads: [],
+          runtimeRequests: [],
+          nodes: [],
+          contextTransfers: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: (threadId) =>
+              Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({} as never),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([]),
+          }),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        const scope: McpInvocationScope = {
+          environmentId: EnvironmentId.make("environment:mcp-pressure"),
+          requestNamespace: "provider-session:mcp-pressure",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-pressure",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.taskStatus(scope, taskId);
+          assert.equal(result.status, "failed");
+          assert.equal(result.summary, pressureMessage);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
+  );
+
   it.effect("acknowledges a remote task from its parent's active run alone", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-remote-ack-parent");
