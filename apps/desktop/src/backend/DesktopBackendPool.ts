@@ -20,6 +20,7 @@ import * as DesktopServerStatus from "./DesktopServerStatus.ts";
 import { noticeTopologyChanges } from "./DesktopBackendTopologyNotice.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import { markStartup } from "../app/DesktopStartupTrace.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
@@ -221,6 +222,7 @@ export const layer = Layer.effect(
         }),
       // Absorb window errors so readiness can reset restartAttempt.
       onReady: Effect.fn("desktop.backendPool.onReady")(function* (httpBaseUrl, pid) {
+        markStartup("server.ready", { origin: httpBaseUrl.origin });
         yield* serverStatus.publish({
           state: "ready",
           origin: httpBaseUrl.origin,
