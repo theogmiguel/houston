@@ -1,12 +1,10 @@
-import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
-import * as NodeTimers from "node:timers";
 import * as NodeURL from "node:url";
 import * as NodeVM from "node:vm";
 import { parse } from "acorn";
 
-const expectedDesktopBridgeApis = [
+const expectedHostBridgeApis = [
   "getClientPlatform",
   "getLocalEnvironmentBootstraps",
   "getPathForFile",
@@ -73,21 +71,18 @@ const createSandboxModules = (exposedGlobals) => {
     },
   };
 
+  // Electron 45 keeps only electron and its renderer modules in the sandbox: events, timers
+  // and url were removed. Buffer, setImmediate and clearImmediate are gone from the globals.
   return new Map([
     ["electron", electron],
     ["electron/common", electron],
     ["electron/renderer", electron],
-    ["events", NodeEvents.default],
-    ["node:events", NodeEvents.default],
-    ["timers", NodeTimers.default],
-    ["node:timers", NodeTimers.default],
-    ["url", NodeURL.default],
-    ["node:url", NodeURL.default],
   ]);
 };
 
-const executeBundle = (source, sandboxModules) => {
+const executeBundle = (source, sandboxModules, rendererGlobals = {}) => {
   const sandboxProcess = {
+    argv: [],
     contextIsolated: true,
     // oxlint-disable-next-line houston/no-global-process-runtime -- This standalone CI verifier supplies the preload's host platform without loading Effect.
     platform: process.platform,
@@ -105,6 +100,7 @@ const executeBundle = (source, sandboxModules) => {
   NodeVM.runInNewContext(
     source,
     {
+      ...rendererGlobals,
       process: sandboxProcess,
       require: requireSandboxModule,
     },
@@ -115,7 +111,26 @@ const executeBundle = (source, sandboxModules) => {
   );
 };
 
-export const verifyPreloadBundle = (source) => {
+const assertExposedGlobal = (exposedGlobals, globalName, requiredApis = []) => {
+  const exposed = exposedGlobals.get(globalName);
+  const missingApis = requiredApis.filter((api) => typeof exposed?.[api] !== "function");
+  if (!exposedGlobals.has(globalName)) missingApis.unshift(`${globalName} exposure`);
+
+  if (missingApis.length > 0) {
+    throw new Error(`Desktop preload bundle is missing executable APIs: ${missingApis.join(", ")}`);
+  }
+};
+
+/** Verifies one built preload against the Electron 45 sandbox contract. */
+export const verifyPreloadBundle = (
+  source,
+  {
+    exposedGlobal = "hostBridge",
+    requiredApis = expectedHostBridgeApis,
+    rendererGlobals,
+    modulesOnly,
+  } = {},
+) => {
   const runtimeImports = inspectBundle(source);
   const exposedGlobals = new Map();
   const sandboxModules = createSandboxModules(exposedGlobals);
@@ -129,21 +144,35 @@ export const verifyPreloadBundle = (source) => {
     );
   }
 
-  executeBundle(source, sandboxModules);
+  if (modulesOnly) return;
 
-  const desktopBridge = exposedGlobals.get("desktopBridge");
-  const missingApis = expectedDesktopBridgeApis.filter(
-    (api) => typeof desktopBridge?.[api] !== "function",
-  );
-  if (!exposedGlobals.has("desktopBridge")) missingApis.unshift("desktopBridge exposure");
+  executeBundle(source, sandboxModules, rendererGlobals);
 
-  if (missingApis.length > 0) {
-    throw new Error(`Desktop preload bundle is missing executable APIs: ${missingApis.join(", ")}`);
-  }
+  if (exposedGlobal) assertExposedGlobal(exposedGlobals, exposedGlobal, requiredApis);
 };
 
 if (process.argv[1] && NodeURL.pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const preloadUrl = new URL("../dist-electron/preload.cjs", import.meta.url);
-  const source = await NodeFSP.readFile(preloadUrl, "utf8");
-  verifyPreloadBundle(source);
+  const preloadBundles = [
+    { file: "preload.cjs" },
+    { file: "preview-pip-preload.cjs", exposedGlobal: "previewPictureInPicture", requiredApis: [] },
+    {
+      file: "mac-permission-preload.cjs",
+      exposedGlobal: null,
+      rendererGlobals: {
+        window: { addEventListener: () => undefined },
+        document: { addEventListener: () => undefined, getElementById: () => null },
+      },
+    },
+    // The pick preload installs a full annotation UI, so it needs a renderer DOM to execute.
+    { file: "preview-pick-preload.cjs", modulesOnly: true },
+  ];
+
+  for (const { file, ...options } of preloadBundles) {
+    const source = await NodeFSP.readFile(
+      new URL(`../dist-electron/${file}`, import.meta.url),
+      "utf8",
+    );
+    verifyPreloadBundle(source, options);
+    process.stdout.write(`verified ${file}\n`);
+  }
 }
