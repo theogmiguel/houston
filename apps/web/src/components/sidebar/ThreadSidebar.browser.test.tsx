@@ -1026,6 +1026,7 @@ describe("ThreadCard move to workspace", () => {
     );
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
     await userEvent.click(screen.getByRole("button", { name: /Thread actions for/ }));
+    await userEvent.hover(page.getByRole("menuitem", { name: "Organise" }));
     await userEvent.hover(page.getByRole("menuitem", { name: /Move to workspace/ }));
     return screen;
   }
@@ -1051,6 +1052,8 @@ describe("ThreadCard move to workspace", () => {
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
     await userEvent.click(screen.getByRole("button", { name: /Thread actions for/ }));
     await expect.element(page.getByRole("menuitem", { name: /Rename thread/ })).toBeVisible();
+    await userEvent.hover(page.getByRole("menuitem", { name: "Organise" }));
+    await expect.element(page.getByRole("menuitem", { name: "Tags" })).toBeVisible();
     expect(page.getByRole("menuitem", { name: /Move to workspace/ }).elements()).toHaveLength(0);
   });
 

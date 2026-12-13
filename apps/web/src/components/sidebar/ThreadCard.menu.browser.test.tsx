@@ -160,6 +160,11 @@ function labels(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): stri
   return items.map((item) => item.label);
 }
 
+/** Every label at any depth: related actions sit behind Hand off, Organise and Copy. */
+function allLabels(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): string[] {
+  return items.flatMap((item) => [item.label, ...allLabels(item.children ?? [])]);
+}
+
 function resetMenu() {
   menu.show.mockReset().mockImplementation(() => new Promise(() => {}));
   menu.close.mockReset();
@@ -251,7 +256,7 @@ describe("ThreadCard thread menu", () => {
       .querySelector<HTMLElement>("[data-thread-key]")!
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(menu.show).toHaveBeenCalledOnce());
-    expect(labels(menuItems())).not.toContain("Filter by Houston");
+    expect(allLabels(menuItems())).not.toContain("Filter by Houston");
 
     resetMenu();
     await using withFilter = await render(
@@ -261,7 +266,7 @@ describe("ThreadCard thread menu", () => {
       .querySelector<HTMLElement>("[data-thread-key]")!
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(menu.show).toHaveBeenCalledOnce());
-    expect(labels(menuItems())).toContain("Filter by Houston");
+    expect(allLabels(menuItems())).toContain("Filter by Houston");
   });
 
   it("toggles the project filter when Filter by project is chosen, and offers Show all projects while it is on", async () => {
@@ -276,6 +281,6 @@ describe("ThreadCard thread menu", () => {
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
     await vi.waitFor(() => expect(onToggle).toHaveBeenCalledOnce());
-    expect(labels(menuItems())).toContain("Show all projects");
+    expect(allLabels(menuItems())).toContain("Show all projects");
   });
 });
