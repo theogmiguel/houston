@@ -327,13 +327,23 @@ function isUnsettled(thread: ProjectionStore.ProjectionThreadPullRequests): bool
   return thread.settledOverride !== "settled" && thread.settledAt === null;
 }
 
+/** Who asked for a sync again: a reader always wins its read; an event never bypasses a failure backoff. */
+export type PullRequestSyncRequestSource = "reader" | "event";
+
 export class PullRequestSyncReactor extends Context.Service<
   PullRequestSyncReactor,
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     readonly drain: Effect.Effect<void>;
-    /** Forces reread on the next sweep, including terminal snapshots; rate-limited hosts wait until the pause ends. */
-    readonly requestSync: (key: ThreadPullRequestKey) => Effect.Effect<void>;
+    /**
+     * Forces reread on the next sweep, including terminal snapshots; rate-limited hosts wait
+     * until the pause ends. A reader request (the default) bypasses a failure backoff; an
+     * event request never does.
+     */
+    readonly requestSync: (
+      key: ThreadPullRequestKey,
+      source?: PullRequestSyncRequestSource,
+    ) => Effect.Effect<void>;
   }
 >()("@houston-app/cli/orchestration-v2/PullRequestSyncReactor") {}
 
@@ -346,9 +356,12 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
 
   const lastSyncedAt = new Map<string, number>();
-  const requested = new Set<string>();
-  // Requests arriving during a host read wait for the next sweep.
-  const pendingRequests = new Set<string>();
+  // Reader requests bypass a link's failure backoff; event requests never do. A request is
+  // consumed by the read it causes, success or failure alike, unless the failure is a rate limit.
+  const readerRequested = new Set<string>();
+  const eventRequested = new Set<string>();
+  // Requests arriving during a host read wait for the next sweep; a reader request wins over an event.
+  const pendingRequests = new Map<string, PullRequestSyncRequestSource>();
   // PR keys wait in `pendingRequests` for one queued sweep, so a burst of links (an agent
   // linking dozens of pull requests) is read together and shares the summary batches.
   let requestedSweepQueued = false;
@@ -358,13 +371,22 @@ export const make = Effect.gen(function* () {
   // Failures per link, and when its next read may start; both clear as soon as a read succeeds.
   const failedAttempts = new Map<string, number>();
   const nextAttemptAt = new Map<string, number>();
+  // Links whose last failure was not a rate limit. A rate-limited failure keeps its event
+  // request so the read happens once the pause and backoff pass; only a harder failure
+  // leaves that request inert.
+  const hardFailed = new Set<string>();
 
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
-    if (requested.has(key)) return true;
+    if (readerRequested.has(key)) return true;
     const next = nextAttemptAt.get(key);
     if (next !== undefined && nowMs < next) return false;
+    if (eventRequested.has(key) && !hardFailed.has(key)) return true;
     if (retryStacks.has(key)) return true;
-    if (entries.some((entry) => entry.link.snapshot === null)) return true;
+    // A snapshot that is still missing is due only while one of its threads is unsettled; a
+    // settled thread's missing link is read by its link event above, never on a cadence.
+    if (entries.some((entry) => entry.link.snapshot === null && isUnsettled(entry.thread))) {
+      return true;
+    }
     const active = entries.filter((entry) => isUnsettled(entry.thread));
     // Merged snapshots without mergedAt cannot settle threads; reread slowly until supplied.
     const isFinal = ({ link: { snapshot } }: LinkEntry) =>
@@ -410,15 +432,19 @@ export const make = Effect.gen(function* () {
 
     // A host-level refresh reaches every project, each retaining its own pending retry.
     for (const [key, entries] of groups) {
-      if (pendingRequests.has(threadPullRequestKeyOf(entries[0]!.link))) requested.add(key);
+      const source = pendingRequests.get(threadPullRequestKeyOf(entries[0]!.link));
+      if (source === "reader") readerRequested.add(key);
+      else if (source === "event") eventRequested.add(key);
     }
     pendingRequests.clear();
 
     for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
     for (const key of retryStacks) if (!groups.has(key)) retryStacks.delete(key);
-    for (const key of requested.keys()) if (!groups.has(key)) requested.delete(key);
+    for (const key of readerRequested.keys()) if (!groups.has(key)) readerRequested.delete(key);
+    for (const key of eventRequested.keys()) if (!groups.has(key)) eventRequested.delete(key);
     for (const key of failedAttempts.keys()) if (!groups.has(key)) failedAttempts.delete(key);
     for (const key of nextAttemptAt.keys()) if (!groups.has(key)) nextAttemptAt.delete(key);
+    for (const key of hardFailed) if (!groups.has(key)) hardFailed.delete(key);
 
     const linkedThisSweep = new Set<string>();
     // Fresh stack reads by group, so a member flagged by a sibling is compared against what the
@@ -494,7 +520,7 @@ export const make = Effect.gen(function* () {
         repository: first.link.repository,
         number: first.link.number,
       };
-      const refreshRequested = requested.has(key);
+      const refreshRequested = readerRequested.has(key);
       // A held merged summary is served without asking the host, so a snapshot still missing its
       // merge time has to drop it or the slow-cadence re-read would hand back the same gap.
       const missingMergedAt = entries.some(
@@ -577,7 +603,8 @@ export const make = Effect.gen(function* () {
       }
       // The host answered, so the cadence clock ticks even if a dispatch below is rejected.
       lastSyncedAt.set(key, nowMs);
-      requested.delete(key);
+      readerRequested.delete(key);
+      eventRequested.delete(key);
       yield* Effect.forEach(
         entries,
         (entry) =>
@@ -599,8 +626,12 @@ export const make = Effect.gen(function* () {
       syncGroup(key, entries).pipe(
         Effect.tap(() =>
           Effect.sync(() => {
+            // The read consumed whichever request caused it, reader or event alike.
+            readerRequested.delete(key);
+            eventRequested.delete(key);
             failedAttempts.delete(key);
             nextAttemptAt.delete(key);
+            hardFailed.delete(key);
           }),
         ),
         Effect.catchCause((cause) => {
@@ -608,6 +639,14 @@ export const make = Effect.gen(function* () {
           const retryAt = rateLimitRetryAt(cause);
           if (retryAt !== undefined) {
             pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
+            // A rate limit is not a hard failure: its kept event request stays usable.
+            hardFailed.delete(key);
+          } else {
+            // Only a rate-limited failure keeps its request; every other failure is consumed
+            // by the read it caused, so the backoff below is the only thing that re-reads.
+            readerRequested.delete(key);
+            eventRequested.delete(key);
+            hardFailed.add(key);
           }
           const attempt = (failedAttempts.get(key) ?? 0) + 1;
           failedAttempts.set(key, attempt);
@@ -631,7 +670,12 @@ export const make = Effect.gen(function* () {
     yield* Effect.forEach(
       groups,
       ([key, entries]) => {
-        if (!((scope === "all" || requested.has(key)) && isDue(key, entries, nowMs))) {
+        if (
+          !(
+            (scope === "all" || readerRequested.has(key) || eventRequested.has(key)) &&
+            isDue(key, entries, nowMs)
+          )
+        ) {
           return Effect.void;
         }
         const first = entries[0]!;
@@ -671,7 +715,8 @@ export const make = Effect.gen(function* () {
               (link) => link.snapshot?.state === "open" || link.snapshot?.state === "closed",
             ),
           ),
-          requestSync,
+          // A reader request: this refresh only targets links with open or closed snapshots.
+          (link) => requestSync(link),
           { discard: true },
         ),
       ),
@@ -710,26 +755,31 @@ export const make = Effect.gen(function* () {
     "PullRequestSyncReactor.start",
   )(function* () {
     const events = engine.streamDomainEvents;
-    const stateChanges = Stream.merge(
-      yield* pullRequests.subscribeStateChanges,
-      yield* git.subscribePullRequestStateChanges,
-    );
+    // A reader's own state change refreshes at once; GitManager's lookup stream is an event,
+    // so it never bypasses a link's failure backoff.
     yield* forkParked(
-      Stream.runForEach(stateChanges, requestSync).pipe(
+      Stream.runForEach(yield* pullRequests.subscribeStateChanges, (key) => requestSync(key)).pipe(
         Effect.catchCause(logSkipped("pull request state change stream failed", {})),
       ),
+    );
+    yield* forkParked(
+      Stream.runForEach(yield* git.subscribePullRequestStateChanges, (key) =>
+        requestSync(key, "event"),
+      ).pipe(Effect.catchCause(logSkipped("pull request state change stream failed", {}))),
     );
     yield* forkParked(
       Stream.runForEach(events, (event) => {
         switch (event.type) {
           case "thread.pull-request-link-updated":
-            return event.payload.snapshot === null ? requestSync(event.payload) : Effect.void;
+            return event.payload.snapshot === null
+              ? requestSync(event.payload, "event")
+              : Effect.void;
           case "thread.pull-request-synced":
             return Effect.forEach(
               visibleThreadPullRequests(event.payload.pullRequests ?? []).filter(
                 (link) => link.snapshot === null,
               ),
-              requestSync,
+              (link) => requestSync(link, "event"),
               { discard: true },
             );
           // An agent can merge or close its pull request from a shell with its host's CLI, which
@@ -764,9 +814,12 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const requestSync: PullRequestSyncReactor["Service"]["requestSync"] = (key) =>
+  const requestSync: PullRequestSyncReactor["Service"]["requestSync"] = (key, source = "reader") =>
     Effect.suspend(() => {
-      pendingRequests.add(threadPullRequestKeyOf(key));
+      const pendingKey = threadPullRequestKeyOf(key);
+      if (source === "reader" || !pendingRequests.has(pendingKey)) {
+        pendingRequests.set(pendingKey, source);
+      }
       if (requestedSweepQueued) return Effect.void;
       requestedSweepQueued = true;
       return worker.enqueue("requested");
