@@ -1,0 +1,293 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import { type WorkflowDefinition, sleep, workflow } from "../../workflows/workflow.ts";
+import * as Workflows from "../../workflows/Workflows.ts";
+import { cron } from "../../workflows/triggers.ts";
+import { Tick } from "../../workflows/triggers.ts";
+import { primitivesHarness } from "./workflowTestkit.ts";
+
+const inEnvironment = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+const at = (iso: string) => Date.parse(iso);
+const ID = "cron:0 9 * * *:UTC";
+
+const daily9 = workflow(
+  "nine",
+  { version: 1, payload: Tick, triggers: [cron("0 9 * * *", { timezone: "UTC" })] },
+  () => Effect.void,
+);
+
+/** Runs a sweep and reads what it did: the runs by key, and the next time each trigger saved. */
+const world = Effect.gen(function* () {
+  const workflows = yield* Workflows.Workflows;
+  const sql = yield* SqlClient.SqlClient;
+  return {
+    sweep: workflows.sweep,
+    runs: Effect.map(
+      Effect.orDie(sql<{ idempotency_key: string; status: string; detail: string | null }>`
+        SELECT idempotency_key, status, detail FROM workflow_runs ORDER BY started_at, rowid
+      `),
+      (rows) => rows.map((row) => ({ key: row.idempotency_key, status: row.status, detail: row.detail })),
+    ),
+    saved: Effect.map(
+      Effect.orDie(
+        sql<{ trigger_id: string; next_at: string }>`SELECT trigger_id, next_at FROM workflow_triggers`,
+      ),
+      (rows) =>
+        Object.fromEntries(
+          rows.filter((row) => !row.trigger_id.endsWith("#queued")).map((row) => [row.trigger_id, row.next_at]),
+        ),
+    ),
+    workflows,
+  };
+});
+
+const scenario = <A>(
+  definition: WorkflowDefinition,
+  body: (
+    harness: Effect.Success<typeof world>,
+    controls: { readonly clock: { readonly close: Effect.Effect<void> } },
+  ) => Effect.Effect<A, never, never>,
+) =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const { boot, clock, database } = yield* primitivesHarness({ definitions: [definition] });
+      yield* clock.close;
+      return yield* boot(
+        Effect.gen(function* () {
+          const harness = yield* world;
+          return yield* body(harness, { clock });
+        }).pipe(Effect.provide(database)),
+      );
+    }),
+  );
+
+/**
+ * Server stops and starts: each `phase` is a server that runs its sweep at the time the test clock
+ * has been set to, so a clock set between phases is a clock that jumped while the server was down
+ * and no sweep saw the time in between.
+ */
+const phases = (
+  definition: WorkflowDefinition,
+  body: (
+    phase: <A>(
+      time: string,
+      use: (harness: Effect.Success<typeof world>) => Effect.Effect<A, never, never>,
+    ) => Effect.Effect<A, never, never>,
+  ) => Effect.Effect<void, never, never>,
+) =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const { boot, clock, database } = yield* primitivesHarness({ definitions: [definition] });
+      yield* clock.close;
+      yield* body((time, use) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(at(time));
+          return yield* Effect.orDie(
+            boot(
+              Effect.gen(function* () {
+                return yield* use(yield* world);
+              }).pipe(Effect.provide(database)),
+            ),
+          );
+        }),
+      );
+    }),
+  );
+
+const keyAt = (iso: string) => `trigger:nine/${ID}:${iso}`;
+
+it.effect("a cron schedule runs at each time it names, once", () =>
+  scenario(daily9, (it_) =>
+    Effect.gen(function* () {
+      yield* it_.sweep;
+      assert.deepStrictEqual(yield* it_.saved, { [`nine/${ID}`]: "1970-01-01T09:00:00.000Z" });
+      yield* TestClock.setTime(at("1970-01-01T09:00:30Z"));
+      yield* it_.sweep;
+      yield* it_.sweep;
+      assert.deepStrictEqual(
+        (yield* it_.runs).map((run) => run.key),
+        [keyAt("1970-01-01T09:00:00.000Z")],
+      );
+      assert.deepStrictEqual(yield* it_.saved, { [`nine/${ID}`]: "1970-01-02T09:00:00.000Z" });
+      yield* TestClock.setTime(at("1970-01-02T09:00:10Z"));
+      yield* it_.sweep;
+      assert.lengthOf(yield* it_.runs, 2);
+    }),
+  ),
+);
+
+it.effect("a time missed by more than ten minutes is skipped, one inside them still runs", () =>
+  phases(daily9, (phase) =>
+    Effect.gen(function* () {
+      yield* phase("1970-01-01T00:00:00Z", (it_) => it_.sweep);
+      // Back at 09:20: the 09:00 run is not made up.
+      yield* phase("1970-01-01T09:20:00Z", (it_) =>
+        Effect.gen(function* () {
+          yield* it_.sweep;
+          assert.lengthOf(yield* it_.runs, 0);
+          assert.deepStrictEqual(yield* it_.saved, { [`nine/${ID}`]: "1970-01-02T09:00:00.000Z" });
+        }),
+      );
+      // Down across the next two times, back five minutes into the third: only that one runs.
+      yield* phase("1970-01-04T09:05:00Z", (it_) =>
+        Effect.gen(function* () {
+          yield* it_.sweep;
+          assert.deepStrictEqual(
+            (yield* it_.runs).map((run) => run.key),
+            [keyAt("1970-01-04T09:00:00.000Z")],
+          );
+        }),
+      );
+    }),
+  ),
+);
+
+it.effect("a clock set back does not run a time again, and one set forward is on time for what it is on time for", () =>
+  phases(daily9, (phase) =>
+    Effect.gen(function* () {
+      yield* phase("1970-01-01T00:00:00Z", (it_) => it_.sweep);
+      yield* phase("1970-01-01T09:00:05Z", (it_) =>
+        Effect.gen(function* () {
+          yield* it_.sweep;
+          assert.lengthOf(yield* it_.runs, 1);
+        }),
+      );
+      // Set back two hours, so 09:00 is in front of the clock again: the saved next time is the
+      // next day's, and nothing runs.
+      yield* phase("1970-01-01T07:00:00Z", (it_) =>
+        Effect.gen(function* () {
+          yield* it_.sweep;
+          assert.lengthOf(yield* it_.runs, 1);
+          assert.deepStrictEqual(yield* it_.saved, { [`nine/${ID}`]: "1970-01-02T09:00:00.000Z" });
+        }),
+      );
+      // Forward to a minute past the next day's time: it runs, and the first is not run again.
+      yield* phase("1970-01-02T09:01:00Z", (it_) =>
+        Effect.gen(function* () {
+          yield* it_.sweep;
+          assert.deepStrictEqual(
+            (yield* it_.runs).map((run) => run.key),
+            [keyAt("1970-01-01T09:00:00.000Z"), keyAt("1970-01-02T09:00:00.000Z")],
+          );
+        }),
+      );
+    }),
+  ),
+);
+
+const holdWith = (overlap: "queue" | "skip" | "allow") =>
+  workflow(
+    "hold",
+    {
+      version: 1,
+      payload: Tick,
+      returns: Schema.String,
+      overlap,
+      triggers: [cron("0 * * * *", { timezone: "UTC" })],
+    },
+    Effect.fn(function* (tick) {
+      yield* sleep("hold", "90 minutes");
+      return tick.scheduledAt;
+    }),
+  );
+
+const holdKey = (iso: string) => `trigger:hold/cron:0 * * * *:UTC:${iso}`;
+
+it.effect("overlap: skip records a skipped run, with the reason, for a time that finds one running", () =>
+  scenario(holdWith("skip"), (it_, { clock }) =>
+    Effect.gen(function* () {
+      yield* it_.sweep;
+      yield* TestClock.setTime(at("1970-01-01T01:00:10Z"));
+      yield* it_.sweep;
+      yield* TestClock.setTime(at("1970-01-01T02:00:10Z"));
+      yield* it_.sweep;
+      const runs = yield* it_.runs;
+      assert.deepStrictEqual(
+        runs.map((run) => [run.key, run.status === "skipped"]),
+        [
+          [holdKey("1970-01-01T01:00:00.000Z"), false],
+          [holdKey("1970-01-01T02:00:00.000Z"), true],
+        ],
+      );
+      assert.include(runs[1]?.detail ?? "", 'had not ended when 1970-01-01T02:00:00.000Z came');
+      assert.include(runs[1]?.detail ?? "", 'overlap is "skip"');
+      void clock;
+    }),
+  ),
+);
+
+it.effect("overlap: allow starts a run at every time, whatever is running", () =>
+  scenario(holdWith("allow"), (it_) =>
+    Effect.gen(function* () {
+      yield* it_.sweep;
+      for (const hour of ["01", "02", "03"]) {
+        yield* TestClock.setTime(at(`1970-01-01T${hour}:00:10Z`));
+        yield* it_.sweep;
+      }
+      const runs = yield* it_.runs;
+      assert.lengthOf(runs, 3);
+      assert.isFalse(runs.some((run) => run.status === "skipped"));
+    }),
+  ),
+);
+
+it.effect("overlap: queue holds a time until the run before it ends, then starts it with its own time", () =>
+  scenario(holdWith("queue"), (it_) =>
+    Effect.gen(function* () {
+      yield* it_.sweep;
+      yield* TestClock.setTime(at("1970-01-01T01:00:10Z"));
+      yield* it_.sweep;
+      yield* TestClock.setTime(at("1970-01-01T02:00:10Z"));
+      yield* it_.sweep;
+      yield* TestClock.setTime(at("1970-01-01T03:00:10Z"));
+      yield* it_.sweep;
+      // The first run sleeps until 02:30: the 02:00 and 03:00 times wait behind it.
+      assert.deepStrictEqual(
+        (yield* it_.runs).map((run) => run.key),
+        [holdKey("1970-01-01T01:00:00.000Z"), holdKey("1970-01-01T02:00:00.000Z")],
+      );
+    }),
+  ),
+);
+
+it.effect("overlap: queue stops at its limit and records the time it would not queue, naming the limit", () =>
+  scenario(
+    workflow(
+      "hold",
+      {
+        version: 1,
+        payload: Tick,
+        returns: Schema.String,
+        triggers: [cron("0 * * * *", { timezone: "UTC" })],
+      },
+      Effect.fn(function* (tick) {
+        yield* sleep("hold", "30 days");
+        return tick.scheduledAt;
+      }),
+    ),
+    (it_) =>
+      Effect.gen(function* () {
+        yield* it_.sweep;
+        yield* TestClock.setTime(at("1970-01-01T12:00:10Z"));
+        yield* it_.sweep;
+        const runs = yield* it_.runs;
+        // One running; ten waiting are not runs yet; the twelfth hour found the queue full.
+        assert.deepStrictEqual(
+          runs.map((run) => run.status === "skipped"),
+          [false, true],
+        );
+        const skipped = runs[1];
+        assert.equal(skipped?.key, holdKey("1970-01-01T12:00:00.000Z"));
+        assert.include(skipped?.detail ?? "", "10 times of this schedule were already waiting");
+        assert.include(skipped?.detail ?? "", "the most that wait (10)");
+        assert.include(skipped?.detail ?? "", "1970-01-01T12:00:00.000Z");
+      }),
+  ),
+);

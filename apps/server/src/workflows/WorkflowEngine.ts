@@ -39,11 +39,7 @@ import {
 
 import { checkOutput, rejectionText } from "../houston/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import {
-  currentFixedTimeSlot,
-  isMissedFixedTimeRun,
-  nextScheduledRunAt,
-} from "../scheduledTasks/Schedule.ts";
+import { currentSlot, isMissed, nextRunOf } from "../houston/workflows/scheduling.ts";
 import { currentScheduleId } from "./triggers.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
@@ -493,11 +489,114 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   yield* store.triggersKeep(
     latestDefinitions.flatMap((definition) =>
       definition.triggers.flatMap((trigger) =>
-        trigger.kind === "webhook" ? [] : [stateId(definition, trigger)],
+        trigger.kind === "webhook"
+          ? []
+          : trigger.kind === "schedule"
+            ? [stateId(definition, trigger), `${stateId(definition, trigger)}#queued`]
+            : [stateId(definition, trigger)],
       ),
     ),
   );
   const unrepresentableSchedules = new Set<string>();
+
+  // How many times one schedule may have waiting behind a run that has not ended. A schedule that
+  // piles up more than a workflow could ever catch up on is one whose runs take longer than its
+  // period; at this many the next time is recorded as skipped instead of queued.
+  const QUEUED_SLOTS_MAX = 10;
+  const queuedOf = (id: string) =>
+    Effect.map(store.triggerNext(`${id}#queued`), (kept) =>
+      kept === undefined || kept === "" ? [] : kept.split("\n"),
+    );
+  /** The run this schedule started that has not ended, if any; the run under `exceptKey` is not one. */
+  const unfinishedRun = (definition: WorkflowDefinition, id: string, exceptKey: string) =>
+    Effect.map(
+      store.runsWhere({ workflow: definition.name, keyPrefix: `trigger:${id}:`, limit: 25 }),
+      (rows) => rows.find((row) => row.ended_at === null && row.idempotency_key !== exceptKey),
+    );
+  const startSlot = (definition: WorkflowDefinition, id: string, scheduledAt: string) =>
+    // The key is the time it was due, so a crash before the next line starts no second run.
+    start(
+      definition.name,
+      { scheduledAt },
+      { idempotencyKey: `trigger:${id}:${scheduledAt}` },
+    ).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning("A scheduled workflow run did not start", { trigger: id, error }),
+          false,
+        ),
+      ),
+    );
+  /** A run that never ran, kept in the list so a person sees the time was not forgotten. */
+  const skipSlot = Effect.fnUntraced(function* (
+    definition: WorkflowDefinition,
+    id: string,
+    scheduledAt: string,
+    reason: string,
+  ) {
+    const key = `trigger:${id}:${scheduledAt}`;
+    if ((yield* store.runSeen(definition.name, key)) === true) return;
+    const [current, engine] = latest(definition.name)!;
+    const payload = { idempotencyKey: key, input: { scheduledAt } as Schema.Json };
+    const runId = yield* engine.executionId(payload);
+    yield* store.runStarted({
+      runId,
+      workflow: current.name,
+      version: current.version,
+      engineTag: engineTag(current),
+      idempotencyKey: key,
+      input: payload.input,
+      parent: undefined,
+    });
+    yield* store.runEnded(runId, "skipped", reason, null);
+  });
+  /** Start the time a schedule has waiting, oldest first, once the run before it has ended. */
+  const drainQueued = Effect.fnUntraced(function* (definition: WorkflowDefinition, id: string) {
+    const queued = yield* queuedOf(id);
+    const first = queued[0];
+    if (first === undefined) return;
+    if ((yield* unfinishedRun(definition, id, `trigger:${id}:${first}`)) !== undefined) return;
+    if (yield* startSlot(definition, id, first)) {
+      yield* store.triggerSet(`${id}#queued`, queued.slice(1).join("\n"));
+    }
+  });
+  /** Handle a time that came due under the workflow's `overlap`; false when it has to be tried again. */
+  const startDue = Effect.fnUntraced(function* (
+    definition: WorkflowDefinition,
+    id: string,
+    scheduledAt: string,
+  ) {
+    const key = `trigger:${id}:${scheduledAt}`;
+    if (definition.overlap === "allow") return yield* startSlot(definition, id, scheduledAt);
+    const running = yield* unfinishedRun(definition, id, key);
+    if (definition.overlap === "skip") {
+      if (running === undefined) return yield* startSlot(definition, id, scheduledAt);
+      yield* skipSlot(
+        definition,
+        id,
+        scheduledAt,
+        `Skipped: run ${running.run_id} of ${definition.name}, started by this schedule, had not ended when ${scheduledAt} came, and the workflow's overlap is "skip".`,
+      );
+      return true;
+    }
+    const queued = yield* queuedOf(id);
+    if (!queued.includes(scheduledAt) && !(yield* store.runSeen(definition.name, key))) {
+      if (queued.length >= QUEUED_SLOTS_MAX) {
+        yield* skipSlot(
+          definition,
+          id,
+          scheduledAt,
+          `Skipped: ${queued.length} times of this schedule were already waiting for run ${running?.run_id ?? "before them"} to end, which is the most that wait (${QUEUED_SLOTS_MAX}); ${scheduledAt} was the next. Its overlap is "queue".`,
+        );
+        return true;
+      }
+      yield* store.triggerSet(`${id}#queued`, [...queued, scheduledAt].join("\n"));
+    }
+    yield* drainQueued(definition, id);
+    return true;
+  });
+
   /** Start what each schedule is due for, once, however long ago that was. */
   const fireSchedules = Effect.gen(function* () {
     const now = yield* localNow;
@@ -505,37 +604,22 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       for (const trigger of definition.triggers) {
         if (trigger.kind !== "schedule") continue;
         const id = stateId(definition, trigger);
+        if (definition.overlap === "queue") yield* drainQueued(definition, id);
         const due = yield* store.triggerNext(id);
         if (due !== undefined) {
           const dueAt = DateTime.makeUnsafe(due);
           if (DateTime.isLessThan(now, dueAt)) continue;
-          const missed = isMissedFixedTimeRun(trigger.schedule, dueAt, now);
+          const missed = isMissed(trigger.schedule, dueAt, now);
           // A missed daily time does not skip a later one the server is back in time for.
-          const slot = missed ? currentFixedTimeSlot(trigger.schedule, now) : dueAt;
+          const slot = missed ? currentSlot(trigger.schedule, now) : dueAt;
           if (slot !== null) {
             const scheduledAt = missed ? DateTime.formatIso(slot) : due;
-            // The key is the time it was due, so a crash before the next line starts no second run.
-            const started = yield* start(
-              definition.name,
-              { scheduledAt },
-              { idempotencyKey: `trigger:${id}:${scheduledAt}` },
-            ).pipe(
-              Effect.as(true),
-              Effect.catch((error) =>
-                Effect.as(
-                  Effect.logWarning("A scheduled workflow run did not start", {
-                    trigger: id,
-                    error,
-                  }),
-                  false,
-                ),
-              ),
-            );
+            const started = yield* startDue(definition, id, scheduledAt);
             // Not moved past a time it has not started: the next sweep tries that one again.
             if (!started) continue;
           }
         }
-        const next = nextScheduledRunAt(trigger.schedule, now);
+        const next = nextRunOf(trigger.schedule, now);
         if (next === null) continue;
         const nextAt = DateTime.toDateUtc(next);
         if (Number.isNaN(nextAt.getTime())) {
@@ -1147,6 +1231,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
     if (trigger.schedule.type === "interval") {
       return `every ${Duration.format(Duration.millis(trigger.schedule.everyMs))}`;
+    }
+    if (trigger.schedule.type === "cron") {
+      return `cron ${trigger.schedule.expression} (${trigger.schedule.timezone})`;
     }
     // Read as the schedule does: repeats once, in order, and all seven are every day.
     const days = [...new Set(trigger.schedule.weekdays)].toSorted();

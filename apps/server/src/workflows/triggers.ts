@@ -3,6 +3,7 @@
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 
+import { checkTimeZone, parseCron, serverTimeZone } from "../houston/workflows/cron.ts";
 import { parseTimeOfDay } from "../scheduledTasks/Schedule.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import type {
@@ -34,7 +35,8 @@ export interface ScheduleTrigger {
         readonly type: "fixed_time";
         readonly timeOfDay: string;
         readonly weekdays?: ReadonlyArray<number>;
-      };
+      }
+    | { readonly type: "cron"; readonly expression: string; readonly timezone: string };
 }
 export interface WebhookTrigger {
   readonly kind: "webhook";
@@ -119,6 +121,31 @@ export const daily = (
     // From what the schedule reads, not how it was written: `"9:00"` and `"09:00"` are one time.
     id: dailyId(time, days),
     schedule: { type: "fixed_time", timeOfDay, ...(weekdays === undefined ? {} : { weekdays }) },
+  };
+};
+
+/**
+ * A run at every time a five-field cron expression names (`"30 9 * * 1-5"`: 09:30 on weekdays), in
+ * `timezone` (an IANA name) or the server's own. A time missed by more than ten minutes, for a
+ * server that was down, is skipped, as for `daily`. A time the clocks skip does not run that day;
+ * one they repeat runs once. What happens when a run is still going at the next time is the
+ * workflow's `overlap`.
+ */
+export const cron = (
+  expression: string,
+  options?: { readonly timezone?: string },
+): Trigger<Tick> => {
+  checkOptions(`cron("${expression}")`, options, ["timezone"]);
+  const parsed = parseCron(expression);
+  const timezone =
+    options?.timezone === undefined
+      ? serverTimeZone()
+      : checkTimeZone(`cron("${expression}")`, options.timezone);
+  return {
+    kind: "schedule",
+    // From what the expression reads, not how it was spaced.
+    id: `cron:${parsed.expression}:${timezone}`,
+    schedule: { type: "cron", expression: parsed.expression, timezone },
   };
 };
 

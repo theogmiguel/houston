@@ -45,10 +45,10 @@ const polling = (probes: { calls: number }) =>
 
 const ended = (run: WorkflowRun) => run.status === "completed";
 
-const start = (
+const start = <E>(
   probes: { calls: number },
   payload: typeof Payload.Type,
-  check: (workflows: Workflows.Workflows["Service"], runId: string) => Effect.Effect<void>,
+  check: (workflows: Workflows.Workflows["Service"], runId: string) => Effect.Effect<void, E>,
 ) =>
   inEnvironment(
     Effect.gen(function* () {

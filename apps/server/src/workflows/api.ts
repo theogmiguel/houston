@@ -7,7 +7,7 @@ export * as Option from "effect/Option";
 export * as Schedule from "effect/Schedule";
 export * as Schema from "effect/Schema";
 
-export { daily, every, Tick, webhook } from "./triggers.ts";
+export { cron, daily, every, Tick, webhook } from "./triggers.ts";
 export { WebhookRequestView as WebhookRequest } from "../houston/workflows/untrustedSchemas.ts";
 export { issues, pullRequests } from "./forgeApi.ts";
 export { isUntrusted, quoteUntrusted as untrusted } from "../houston/workflows/untrusted.ts";
