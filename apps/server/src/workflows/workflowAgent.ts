@@ -32,6 +32,7 @@ import {
   type AgentModel,
   AgentResult,
   AgentTurn,
+  WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -248,7 +249,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
-  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+  const begin = (key: string, prompt: string, thread: AgentThread | undefined) =>
     agents
       .start({
         key: `${run.runId}/${name}/${key}`,
@@ -285,6 +286,25 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
             ),
       );
+  // A step sends only to a thread this run's own steps started: a thread of a person, or of
+  // another run, is not the workflow's to speak into.
+  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+    thread === undefined
+      ? begin(key, prompt, thread)
+      : Effect.flatMap(
+          run.store.runOwnsThread(run.runId, thread.threadId, thread.environment),
+          (owned) => {
+            if (owned) return begin(key, prompt, thread);
+            const refusal = new WorkflowAgentError({
+              reason: `Step "${name}" of run ${run.runId} cannot continue thread ${thread.threadId}: no step of this run started it. A step continues a thread that an earlier step of the same run started.`,
+              final: true,
+            });
+            // Like any other refusal to start: a step that takes failure as an answer gets one.
+            return onFailure === "pause"
+              ? Effect.fail(refusal)
+              : Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(refusal) });
+          },
+        );
   /**
    * The turn's result. The engine watches the turn outside the run and wakes the run once it
    * ends, so an engine that stops while an agent works is not held up by it.

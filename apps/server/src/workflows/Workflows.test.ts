@@ -456,6 +456,20 @@ const control = [
         }),
       ),
   ),
+  /** Tries to speak into a thread that no step of the run started. */
+  workflow(
+    "foreign-thread",
+    { version: 1, payload: Schema.Struct({ thread: Schema.String }), returns: Schema.String },
+    (payload) =>
+      Effect.gen(function* () {
+        const sent = yield* agent.try("sneak", {
+          brief: "Do something else.",
+          thread: { threadId: payload.thread },
+          returns: Schema.Struct({ head: Schema.String }),
+        });
+        return sent.outcome === "done" ? "sent" : sent.reason;
+      }),
+  ),
   /** Gives the job to a second agent when the first one fails, and says how it went. */
   workflow(
     "fallback",
@@ -1531,6 +1545,26 @@ it.effect("a cancelled run ends, and two steps with one name pause their run", (
         assert.isTrue(Exit.isFailure(cut));
         const again = yield* workflows.start("versioned", {}, { idempotencyKey: "v3" });
         assert.equal((yield* workflows.waitFor(again.runId, status("completed"))).result, 1);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a step cannot send to a thread that no step of its run started", () =>
+  Effect.gen(function* () {
+    const { boot, agents } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "foreign-thread",
+          { thread: "thread-of-a-person" },
+          { idempotencyKey: "foreign" },
+        );
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.include(String(done.result), "cannot continue thread thread-of-a-person");
+        assert.include(String(done.result), "no step of this run started it");
+        assert.equal(agents.interrupted.length, 0);
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

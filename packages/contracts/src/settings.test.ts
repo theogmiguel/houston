@@ -924,6 +924,8 @@ describe("workflow settings", () => {
     expect(settings.workflowsEnabled).toBe(false);
     expect(settings.workflowWebhooksEnabled).toBe(false);
     expect(settings.workflowForgePollingEnabled).toBe(false);
+    // No cap above the project's own default mode until a person sets one.
+    expect(settings.workflowMaxRuntimeMode).toBeNull();
   });
 
   it("need the terminal scope an agent's MCP or CLI session never holds", () => {
@@ -932,6 +934,7 @@ describe("workflow settings", () => {
       { workflowWebhooksEnabled: true },
       { workflowForgePollingEnabled: true },
       { workflowSkippedRunsKept: 5 },
+      { workflowMaxRuntimeMode: "full-access" },
     ] as const) {
       expect(requiredScopesForServerSettingsPatch(patch)).toEqual([
         AuthSettingsWriteScope,

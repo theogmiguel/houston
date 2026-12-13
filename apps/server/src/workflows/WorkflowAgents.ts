@@ -4,6 +4,7 @@ import type {
   ProviderInteractionMode,
   RuntimeMode,
 } from "@houston-app/contracts";
+import { isRuntimeModeAbove } from "@houston-app/contracts";
 import { isWindowsDrivePath } from "@houston-app/shared/path";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -66,6 +67,27 @@ export const launchOnContinue = new WorkflowAgentError({
   reason:
     "`workspace`, `runtimeMode` and `interactionMode` shape a new thread. A continued `thread` keeps how it started.",
 });
+
+/**
+ * Why a step may not start a thread in `requested`, or undefined when it may. A step gets the
+ * project's own default mode unless it asks for another, and may ask for no more than that default
+ * or the user's `workflowMaxRuntimeMode`, whichever is higher. A thread elsewhere has a default
+ * this server cannot see, so there only the setting allows an explicit mode above the lowest.
+ */
+export const runtimeModeProblem = (input: {
+  readonly requested: RuntimeMode | undefined;
+  readonly projectDefault: RuntimeMode | undefined;
+  readonly ceiling: RuntimeMode | null;
+  readonly where: string;
+}): string | undefined => {
+  const { requested, projectDefault, ceiling } = input;
+  if (requested === undefined) return undefined;
+  const floor = projectDefault ?? "approval-required";
+  if (!isRuntimeModeAbove(requested, floor)) return undefined;
+  if (ceiling !== null && !isRuntimeModeAbove(requested, ceiling)) return undefined;
+  const most = ceiling !== null && isRuntimeModeAbove(ceiling, floor) ? ceiling : floor;
+  return `An agent step asked for runtime mode "${requested}" in ${input.where}, but workflows may start threads in at most "${most}" (the project's default is ${projectDefault === undefined ? "not known here" : `"${projectDefault}"`}; the workflowMaxRuntimeMode setting is ${ceiling === null ? "not set" : `"${ceiling}"`}). Raise workflowMaxRuntimeMode in the settings to allow more.`;
+};
 
 /** A project named by its folder instead of its id. */
 export const isProjectPath = (project: string) =>

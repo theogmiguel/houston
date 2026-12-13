@@ -1618,6 +1618,13 @@ export const ServerSettings = Schema.Struct({
   workflowForgePollingEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  /**
+   * The most a workflow's agent step may ask a new thread to be allowed to do. Null: no more than
+   * the project's own default mode, which a step that names none gets.
+   */
+  workflowMaxRuntimeMode: Schema.NullOr(RuntimeMode).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)),
@@ -2098,6 +2105,7 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowWebhooksEnabled: Schema.optionalKey(Schema.Boolean),
   workflowForgePollingEnabled: Schema.optionalKey(Schema.Boolean),
+  workflowMaxRuntimeMode: Schema.optionalKey(Schema.NullOr(RuntimeMode)),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   requireApprovalForNewDevices: Schema.optionalKey(Schema.Boolean),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),

@@ -37,6 +37,7 @@ import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   isProjectPath,
   launchOnContinue,
+  runtimeModeProblem,
   WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -181,7 +182,10 @@ const make = Effect.gen(function* () {
     const current = yield* settings.getSettings.pipe(
       Effect.mapError(failed("Could not read settings")),
     );
-    return resolveProjectSettings(current, projectId, project.value).settings;
+    return {
+      defaults: resolveProjectSettings(current, projectId, project.value).settings,
+      ceiling: current.workflowMaxRuntimeMode,
+    };
   });
 
   const projectIdOf = Effect.fn("WorkflowAgentThreads.projectIdOf")(function* (project: string) {
@@ -201,7 +205,20 @@ const make = Effect.gen(function* () {
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
       const environment = elsewhere(input.environment);
-      if (environment !== undefined) return yield* linked.start(input, environment, id, here);
+      if (environment !== undefined) {
+        const tooMuch = runtimeModeProblem({
+          requested: input.launch?.runtimeMode,
+          projectDefault: undefined,
+          ceiling: (yield* settings.getSettings.pipe(
+            Effect.mapError(failed("Could not read settings")),
+          )).workflowMaxRuntimeMode,
+          where: `environment ${environment}`,
+        });
+        if (tooMuch !== undefined) {
+          return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
+        }
+        return yield* linked.start(input, environment, id, here);
+      }
       const commandId = CommandId.make(id);
       const messageId = MessageId.make(id);
       const outputSchema =
@@ -242,7 +259,14 @@ const make = Effect.gen(function* () {
         });
       }
       const projectId = yield* projectIdOf(input.project);
-      const defaults = yield* projectDefaults(projectId);
+      const { defaults, ceiling } = yield* projectDefaults(projectId);
+      const tooMuch = runtimeModeProblem({
+        requested: input.launch?.runtimeMode,
+        projectDefault: defaults.defaultRuntimeMode,
+        ceiling,
+        where: `project ${input.project}`,
+      });
+      if (tooMuch !== undefined) return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
       if (input.model !== undefined) {
         const problem = providerProblem(
           input.model.instanceId,

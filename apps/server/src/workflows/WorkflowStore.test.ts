@@ -198,6 +198,11 @@ it.effect("counts what waits on a person, and finds the run's latest agent threa
       yield* store.stepStarted("r3", "write", "agent");
       yield* store.stepThread("r3", "write", "thread-3", null, "turn-3");
       yield* store.stepStarted("r3", "check", "step");
+      // Only the run's own steps' threads are its own, in the environment they were started in.
+      assert.isTrue(yield* store.runOwnsThread("r2", "thread-1", undefined));
+      assert.isTrue(yield* store.runOwnsThread("r2", "thread-2", "env-b"));
+      assert.isFalse(yield* store.runOwnsThread("r2", "thread-2", undefined));
+      assert.isFalse(yield* store.runOwnsThread("r2", "thread-3", undefined));
       assert.deepStrictEqual(
         yield* store.latestThreads(["r1", "r2", "r3", "r2", "missing"]),
         new Map([
