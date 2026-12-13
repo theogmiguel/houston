@@ -31,6 +31,7 @@ import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironm
 import * as DesktopServerControl from "../../backend/DesktopServerControl.ts";
 import * as DesktopServerStatus from "../../backend/DesktopServerStatus.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import * as DesktopCustomFrontend from "../../houston/customFrontend/DesktopCustomFrontend.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWslBackend from "../../wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
@@ -64,6 +65,24 @@ const ContextMenuPosition = Schema.Struct({
 const ContextMenuInput = Schema.Struct({
   items: Schema.Array(ContextMenuItemSchema),
   position: Schema.optionalKey(ContextMenuPosition),
+});
+
+export const isCustomFrontend = DesktopIpc.makeSyncIpcMethod({
+  channel: IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.window.isCustomFrontend")(function* () {
+    return (yield* DesktopCustomFrontend.DesktopCustomFrontend).current() !== undefined;
+  }),
+});
+
+// Takes no argument: only the native picker can select a frontend, never the renderer.
+export const restoreBundledFrontend = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.restoreBundledFrontend")(function* () {
+    yield* (yield* DesktopCustomFrontend.DesktopCustomFrontend).restore;
+  }),
 });
 
 export const getAppBranding = DesktopIpc.makeSyncIpcMethod({

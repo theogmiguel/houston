@@ -61,6 +61,11 @@ open and close without animation either way.
 **Word wrap** wraps long lines in code blocks, diffs and file previews. It is off by default, so
 long lines scroll sideways; diffs and file previews also have their own wrap toggle.
 
+## Custom frontend
+
+To run the desktop app on a UI of your own, or to watch an agent's edits live, see
+[Custom frontends](custom-frontends.md).
+
 ## Layout
 
 The layout settings in **Settings ▸ Appearance** are saved on this device and apply to every

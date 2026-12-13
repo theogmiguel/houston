@@ -25,6 +25,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { tailwindPlugins } from "./vite/tailwind";
 import { hostLicenseManifestPlugin } from "./vite/hostLicenseManifest";
+import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 
 const repoEnv = loadRepoEnv();
@@ -290,6 +291,7 @@ export default defineConfig(() => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       devCompressionPlugin(),
+      desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
       !hasUpstreamLicenseCorpus()
         ? hostLicenseManifestPlugin(

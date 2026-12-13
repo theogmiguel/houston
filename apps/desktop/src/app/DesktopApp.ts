@@ -2,6 +2,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -33,6 +34,7 @@ import * as DesktopPreReadyPlatform from "./DesktopPreReadyPlatform.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import * as DesktopCustomFrontend from "../houston/customFrontend/DesktopCustomFrontend.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopStartupRecovery from "./DesktopStartupRecovery.ts";
 import * as DesktopState from "./DesktopState.ts";
@@ -260,8 +262,11 @@ const bootstrap = Effect.gen(function* () {
 
   const settings = yield* desktopSettings.get;
   const electronProtocol = yield* ElectronProtocol.ElectronProtocol;
+  const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
   yield* electronProtocol.registerDesktopProtocol({
     scheme: ElectronProtocol.getDesktopScheme(environment.isDevelopment),
+    custom: frontend.current,
+    unavailablePage: frontend.unavailablePage,
     ...(environment.isDevelopment
       ? { targetOrigin: Option.getOrThrow(environment.devServerUrl) }
       : { assetDirectory: environment.clientAssetsDir }),
@@ -275,9 +280,14 @@ const bootstrap = Effect.gen(function* () {
 
   yield* snapShot.initialize;
 
+  // The saved frontend resolves while the backend port is chosen, so the first window loads it
+  // instead of the bundle. The window never opens before this settles.
+  const frontendStarted = yield* Effect.forkScoped(frontend.start, { startImmediately: true });
+
   if (!settings.localEnvironmentEnabled) {
     yield* logBootstrapInfo("bootstrap skipping local environment (disabled in settings)");
     if (!(yield* Ref.get(state.quitting))) {
+      yield* Fiber.join(frontendStarted);
       yield* desktopWindow.createMainIfBackendReady;
     }
     return;
@@ -338,7 +348,8 @@ const bootstrap = Effect.gen(function* () {
         baseDir: environment.baseDir,
         logPath: DesktopBackendPool.primaryServerLogFilePath(environment),
       }),
-      createMainWindow: desktopWindow.createMainEarly.pipe(
+      createMainWindow: Fiber.join(frontendStarted).pipe(
+        Effect.andThen(desktopWindow.createMainEarly),
         Effect.catch((error) =>
           logStartupError("failed to open the main window before the server", { error }),
         ),

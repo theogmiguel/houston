@@ -29,6 +29,8 @@ For an installed build, use the documentation at its version tag from the
 - [Keybindings](user/keybindings.md) — defaults, conditions and terminal keys
 - [Dictation](user/dictation.md) — voice input, the speech model download and where audio goes
 - [Appearance](user/appearance.md) — themes, typography, chat and diff settings
+- [Custom frontends](user/custom-frontends.md) — run the desktop app on a build folder or a Vite
+  server, and how it is trusted
 - [Notifications](user/notifications.md) — thread and in-app notices
 - [Updating Houston](user/updating.md) — the update check, and the one-time Houston 1 import
 - [Privacy and diagnostics](user/privacy.md) — what leaves the machine, usage and crash data,
