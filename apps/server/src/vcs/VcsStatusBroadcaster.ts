@@ -496,7 +496,7 @@ export const make = Effect.gen(function* () {
     { readonly startedAt: number; readonly local: VcsStatusLocalResult }
   >();
   const refreshLocalStatusCore = Effect.fn("VcsStatusBroadcaster.refreshLocalStatusCore")(
-    function* (cwd: string) {
+    function* (cwd: string, options?: { readonly reuseConfigSnapshot?: boolean }) {
       const requestedAt = (localRefreshRequests.get(cwd) ?? 0) + 1;
       localRefreshRequests.set(cwd, requestedAt);
       return yield* localRefreshLocks.withLock(
@@ -506,7 +506,7 @@ export const make = Effect.gen(function* () {
           if (shared !== undefined && shared.startedAt >= requestedAt) return shared.local;
           const startedAt = localRefreshRequests.get(cwd) ?? requestedAt;
           yield* workflow.invalidateLocalStatus(cwd);
-          const local = yield* workflow.localStatus({ cwd });
+          const local = yield* workflow.localStatus({ cwd }, options);
           localRefreshResults.set(cwd, { startedAt, local });
           return yield* updateCachedLocalStatus(cwd, local, { publish: true });
         }),
@@ -525,18 +525,22 @@ export const make = Effect.gen(function* () {
     cwd: string,
     options?: Parameters<GitWorkflowService.GitWorkflowService["Service"]["remoteStatus"]>[1],
   ) {
-    const branch = yield* workflow.currentBranch(cwd);
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
     yield* workflow.invalidateRemoteStatus(cwd);
     const value = yield* workflow.remoteStatus({ cwd }, options);
-    const currentBranch = yield* workflow.currentBranch(cwd);
+    // The remote read reports the branch it saw; tests' workflow fakes may omit it.
+    const branch = value?.branch !== undefined ? value.branch : yield* workflow.currentBranch(cwd);
+    // Read after the remote read: a concurrent local refresh may have moved the checkout.
     const cached = yield* getCachedStatus(cwd);
-    if (branch !== currentBranch || cached?.local?.value.refName !== currentBranch) {
-      yield* refreshLocalStatusCore(cwd);
+    if (branch !== null && cached?.local != null && cached.local.value.refName !== branch) {
+      // The checkout moved outside a turn: publish the new branch's remote part in this tick,
+      // not one poll later, once the local read agrees with what the remote read saw. A remote
+      // read that already saw the previous branch keeps that branch's own part until the next
+      // local refresh; the pair is never mixed, so the display is at most one refresh late.
+      const local = yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
+      if (local.refName !== branch) return null;
     }
-    return branch === currentBranch
-      ? { branch, value, fingerprint: fingerprintStatusPart(value) }
-      : null;
+    return branch === null ? null : { branch, value, fingerprint: fingerprintStatusPart(value) };
   });
 
   const maybeAutoPull = Effect.fn("VcsStatusBroadcaster.maybeAutoPull")(function* (
@@ -573,7 +577,7 @@ export const make = Effect.gen(function* () {
       pullAttempted = true;
       yield* workflow.pullCurrentBranch(cwd);
       yield* workflow.invalidateStatus(cwd);
-      yield* refreshLocalStatusCore(cwd);
+      yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
       const refreshedRemote = yield* readRemoteStatus(cwd, { refreshUpstream: false });
       yield* updateCachedRemoteStatus(cwd, refreshedRemote, { publish: true });
       return yield* getStatusParts(cwd);
@@ -587,7 +591,7 @@ export const make = Effect.gen(function* () {
           if (!pullAttempted) return null;
           // A pull or its follow-up reads can fail after local state has changed.
           // Let a failed reconciliation reach the caller instead of publishing old status.
-          yield* refreshLocalStatusCore(cwd);
+          yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
           yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
           return yield* getStatusParts(cwd);
         }),
@@ -612,7 +616,7 @@ export const make = Effect.gen(function* () {
             : yield* maybeAutoPull(cwd, remoteRead, options?.policyCwds ?? [cwd]);
         if (pulled !== null) return pulled.remote;
         // Base refs and merge bases can move without changing divergence counts.
-        yield* refreshLocalStatusCore(cwd);
+        yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
         return yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
       }),
     );
@@ -649,7 +653,7 @@ export const make = Effect.gen(function* () {
         yield* workflow.invalidateStatus(cwd);
         const remoteRead = yield* readRemoteStatus(cwd, { refreshUpstream });
         // Fetch can move the base used for local Changes totals.
-        yield* refreshLocalStatusCore(cwd);
+        yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
         // Without a fetch, the cached behind count cannot justify an automatic pull.
         const pulled = refreshUpstream ? yield* maybeAutoPull(cwd, remoteRead, [rawCwd]) : null;
         if (pulled !== null) return mergeGitStatusParts(pulled.local, pulled.remote);

@@ -15,7 +15,7 @@ import * as VcsProcess from "./VcsProcess.ts";
 // 60 ms. Warm means the repository paths, default branch and remote caches are filled. One
 // process verifies the branch still exists after the status read, so a rename cannot keep a
 // guessed Changes base.
-const WARM_FEATURE_BRANCH_STATUS_GIT_BUDGET = 14;
+const WARM_FEATURE_BRANCH_STATUS_GIT_BUDGET = 5;
 
 const isGitCommand = (command: string) => {
   const name = command.split(/[\\/]/).at(-1)?.toLowerCase();
@@ -96,6 +96,19 @@ it.effect("refreshes a feature branch's local status within its git budget", () 
       spawns.length,
       WARM_FEATURE_BRANCH_STATUS_GIT_BUDGET,
       `local status started ${spawns.length} git processes: ${spawns.map((args) => args.join(" ")).join("; ")}`,
+    );
+    // The cold read cached the index path with the repository paths, so a warm read runs none.
+    assert.deepEqual(
+      spawns.filter((args) => args[0] === "rev-parse"),
+      [],
+      `local status re-resolved repository paths: ${spawns
+        .map((args) => args.join(" "))
+        .join("; ")}`,
+    );
+    assert.isAtMost(
+      spawns.filter((args) => args[0] === "config").length,
+      2,
+      `local status read config ${spawns.filter((args) => args[0] === "config").length} times`,
     );
   }).pipe(Effect.scoped, Effect.provide(makeLayer(spawns)));
 });
