@@ -3156,8 +3156,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ? yield* sql<{ readonly ordinal: number | null }>`
                 ${eligible}, visible_tail AS (
                   -- The newest rows sure to keep their own row: conversation rows, which never
-                  -- fold, and the live runs' rows, which cannot. Spell the type list literally so
-                  -- the partial conversation index matches.
+                  -- fold, and the rows of a live run whose work cannot fold. A run with a
+                  -- superseded attempt can still fold its completed first-attempt rows, so it is
+                  -- left to the first branch. Spell the type list literally so the partial
+                  -- conversation index matches.
                   SELECT ordinal FROM eligible
                   WHERE ordinal >= ${boundary.ordinal}
                     AND type NOT IN ${Statement.literal(conversationIndexExcludedTypes)}
@@ -3168,6 +3170,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     ON item.run_id = live_run.run_id
                   WHERE live_run.thread_id = ${threadId}
                     AND live_run.status IN ('queued','preparing','starting','running','waiting')
+                    AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_run_attempts AS live_attempt
+                      WHERE live_attempt.run_id = live_run.run_id
+                        AND live_attempt.status = 'superseded'
+                    )
+                    -- A caller with a required run also passes an anchor today, which already
+                    -- bounds this branch. Keep the required-run cut here so a future caller
+                    -- without one cannot count a later run's rows.
+                    AND (${window.requiredRunId ?? null} IS NULL
+                      OR live_run.ordinal <= (
+                        SELECT required_live_run.ordinal
+                        FROM orchestration_v2_projection_runs AS required_live_run
+                        WHERE required_live_run.thread_id = ${threadId}
+                          AND required_live_run.run_id = ${window.requiredRunId ?? null}
+                        LIMIT 1
+                      ))
                     -- The unary plus keeps the thread a filter: as an index term it would pull
                     -- the walk onto the timeline index instead of the run's ordinal order.
                     AND +item.thread_id = ${threadId}

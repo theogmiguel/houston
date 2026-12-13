@@ -615,6 +615,24 @@ const SHAPES: ReadonlyArray<readonly [name: string, runs: ReadonlyArray<RunSpec>
     ],
   ],
   [
+    // A steer restart leaves the run running with its first attempt superseded and no
+    // interrupt row: its completed tool rows fold, so the tail must not count them.
+    "a running run steered onto a new attempt without an interrupt",
+    [
+      ...manyUserTurns(4),
+      {
+        status: "running",
+        superseded: true,
+        items: [
+          user(),
+          ...times(700, () => ({ ...command, firstAttempt: true as const })),
+          user("steer"),
+          ...times(10, () => reply),
+        ],
+      },
+    ],
+  ],
+  [
     "a steered segment across the start",
     [...fewUserTurns(4), { items: [user("steer"), ...straddling] }],
   ],

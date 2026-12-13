@@ -3743,6 +3743,373 @@ it.effect("a rolled-back run does not make a short newest turn long", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+// The diff of the last finished turn stays in reach while a long run is at work: the newest
+// ready checkpoint is kept even when its run is outside the window and no other branch reaches it.
+it.effect("keeps the newest ready checkpoint that no other branch reaches", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:newest-checkpoint");
+    const AT = "2026-06-01T00:00:00.000Z";
+    type Row = Record<string, unknown>;
+    const insertRows = (
+      table: string,
+      columns: ReadonlyArray<string>,
+      expressions: ReadonlyArray<string>,
+      rows: ReadonlyArray<Row>,
+    ) =>
+      sql`
+        INSERT INTO ${sql(table)} (${Statement.literal(columns.join(", "))})
+        SELECT ${Statement.literal(expressions.join(", "))}
+        FROM json_each(${encodeUnknownJsonString(rows)})
+      `;
+    const thread: Row = {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "project:newest-checkpoint",
+      title: "Newest checkpoint",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: AT,
+      updatedAt: AT,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    };
+    const runSuffixes = ["old", "new-2", "new-3", "new-4"];
+    const run = (suffix: string, ordinal: number): Row => ({
+      id: `run:newest-checkpoint:${suffix}`,
+      threadId,
+      ordinal,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: `message:newest-checkpoint:${suffix}-user`,
+      rootNodeId: `node:newest-checkpoint:${suffix}:root`,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: AT,
+      startedAt: AT,
+      completedAt: AT,
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+    const runs = runSuffixes.map((suffix, index) => run(suffix, index + 1));
+    const rootNode = (suffix: string): Row => ({
+      id: `node:newest-checkpoint:${suffix}:root`,
+      threadId,
+      runId: `run:newest-checkpoint:${suffix}`,
+      parentNodeId: null,
+      rootNodeId: `node:newest-checkpoint:${suffix}:root`,
+      kind: "root_turn",
+      status: "completed",
+      countsForRun: true,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: AT,
+      completedAt: AT,
+    });
+    const nodes = runSuffixes.map(rootNode);
+    const item = (
+      suffix: string,
+      runSuffix: string,
+      ordinal: number,
+      type: string,
+      extra: Row = {},
+    ): Row => ({
+      id: `item:newest-checkpoint:${suffix}`,
+      threadId,
+      runId: `run:newest-checkpoint:${runSuffix}`,
+      nodeId: `node:newest-checkpoint:${runSuffix}:root`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      type,
+      status: "completed",
+      title: null,
+      startedAt: AT,
+      completedAt: AT,
+      updatedAt: AT,
+      ...(type.endsWith("_message") ? { messageId: `message:newest-checkpoint:${suffix}` } : {}),
+      ...extra,
+    });
+    // Four user turns: with one turn per page the oldest run lies below the history boundary.
+    const user = (suffix: string, runSuffix: string, ordinal: number): Row =>
+      item(suffix, runSuffix, ordinal, "user_message", {
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "go",
+        attachments: [],
+      });
+    const reply = (suffix: string, runSuffix: string, ordinal: number): Row =>
+      item(suffix, runSuffix, ordinal, "assistant_message", {
+        text: "done",
+        streaming: false,
+      });
+    const items: Array<Row> = [
+      user("old-user", "old", 1),
+      ...Array.from({ length: 5 }, (_, index) => reply(`old-${index + 1}`, "old", 2 + index)),
+      user("new-2-user", "new-2", 7),
+      reply("new-2-reply", "new-2", 8),
+      user("new-3-user", "new-3", 9),
+      reply("new-3-reply", "new-3", 10),
+      user("new-4-user", "new-4", 11),
+      reply("new-4-reply", "new-4", 12),
+    ];
+    const scope = (suffix: string, owner: string | null, nodeSuffix: string): Row => ({
+      id: `scope:newest-checkpoint:${suffix}`,
+      threadId,
+      runId: owner === null ? null : `run:newest-checkpoint:${owner}`,
+      nodeId: `node:newest-checkpoint:${nodeSuffix}`,
+      parentScopeId: null,
+      providerThreadId: null,
+      kind: "root_run",
+      ordinalWithinParent: 0,
+      advancesAppRunCount: true,
+      cwd: "/repo/worktree",
+      createdAt: AT,
+    });
+    const scopes = [scope("baseline", null, "new-4"), scope("old", "old", "old")];
+    const checkpoint = (
+      suffix: string,
+      scopeSuffix: string,
+      owner: string | null,
+      nodeSuffix: string,
+      ordinal: number,
+      appRunOrdinal: number | null,
+      status: string,
+    ): Row => ({
+      id: `checkpoint:newest-checkpoint:${suffix}`,
+      threadId,
+      scopeId: `scope:newest-checkpoint:${scopeSuffix}`,
+      runId: owner === null ? null : `run:newest-checkpoint:${owner}`,
+      nodeId: `node:newest-checkpoint:${nodeSuffix}`,
+      parentCheckpointId: null,
+      ordinalWithinScope: ordinal,
+      appRunOrdinal,
+      ref: `refs/houston/newest-checkpoint/${suffix}`,
+      status,
+      files: [],
+      capturedAt: AT,
+    });
+    const insertCheckpoints = (rows: ReadonlyArray<Row>) =>
+      insertRows(
+        "orchestration_v2_projection_checkpoints",
+        [
+          "checkpoint_id",
+          "thread_id",
+          "scope_id",
+          "run_id",
+          "node_id",
+          "parent_checkpoint_id",
+          "ordinal_within_scope",
+          "app_run_ordinal",
+          "status",
+          "captured_at",
+          "payload_json",
+        ],
+        [
+          "value ->> 'id'",
+          "value ->> 'threadId'",
+          "value ->> 'scopeId'",
+          "value ->> 'runId'",
+          "value ->> 'nodeId'",
+          "value ->> 'parentCheckpointId'",
+          "value ->> 'ordinalWithinScope'",
+          "value ->> 'appRunOrdinal'",
+          "value ->> 'status'",
+          "value ->> 'capturedAt'",
+          "value",
+        ],
+        rows,
+      );
+
+    yield* insertRows(
+      "orchestration_v2_projection_threads",
+      [
+        "thread_id",
+        "project_id",
+        "title",
+        "default_provider",
+        "runtime_mode",
+        "interaction_mode",
+        "created_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'projectId'",
+        "value ->> 'title'",
+        "'codex'",
+        "value ->> 'runtimeMode'",
+        "value ->> 'interactionMode'",
+        "value ->> 'createdAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      [thread],
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_runs",
+      [
+        "run_id",
+        "thread_id",
+        "ordinal",
+        "provider",
+        "provider_thread_id",
+        "status",
+        "requested_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'ordinal'",
+        "'codex'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'status'",
+        "value ->> 'requestedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      runs,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_nodes",
+      [
+        "node_id",
+        "thread_id",
+        "run_id",
+        "parent_node_id",
+        "root_node_id",
+        "kind",
+        "status",
+        "started_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'parentNodeId'",
+        "value ->> 'rootNodeId'",
+        "value ->> 'kind'",
+        "value ->> 'status'",
+        "value ->> 'startedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      nodes,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_turn_items",
+      [
+        "turn_item_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "provider_thread_id",
+        "provider_turn_id",
+        "parent_item_id",
+        "ordinal",
+        "type",
+        "status",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'parentItemId'",
+        "value ->> 'ordinal'",
+        "value ->> 'type'",
+        "value ->> 'status'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      items,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_checkpoint_scopes",
+      [
+        "scope_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "parent_scope_id",
+        "provider_thread_id",
+        "kind",
+        "ordinal_within_parent",
+        "advances_app_run_count",
+        "created_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'parentScopeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'kind'",
+        "value ->> 'ordinalWithinParent'",
+        "CASE value ->> 'advancesAppRunCount' WHEN 'true' THEN 1 ELSE 0 END",
+        "value ->> 'createdAt'",
+        "value",
+      ],
+      scopes,
+    );
+    yield* insertCheckpoints([
+      checkpoint("baseline", "baseline", null, "new-4", 0, null, "ready"),
+      checkpoint("null-ordinal", "old", "old", "old", 1, null, "ready"),
+    ]);
+
+    const window = () =>
+      store.getThreadSnapshotWindow(threadId, {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: 1,
+        deferWork: true,
+      });
+    // No ready checkpoint carries an ordinal: today's rows only, the runless ready baseline.
+    // The ready checkpoint with a null ordinal of the run outside the window adds nothing.
+    assert.deepEqual(
+      (yield* window()).projection.checkpoints.map((row) => row.id),
+      ["checkpoint:newest-checkpoint:baseline"],
+    );
+
+    yield* insertCheckpoints([checkpoint("newest", "old", "old", "old", 2, 100, "ready")]);
+    // The newest ready checkpoint is the only branch that reaches it: its run and node are
+    // outside the window.
+    assert.deepEqual(
+      (yield* window()).projection.checkpoints.map((row) => row.id),
+      ["checkpoint:newest-checkpoint:baseline", "checkpoint:newest-checkpoint:newest"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 // The messages read looks the window's ids up by key and the live runs' by run. A message that is
 // both must appear once, and the order is the projection's, not the union's.
 it.effect("messages of the window and of live runs are read once, in projection order", () =>

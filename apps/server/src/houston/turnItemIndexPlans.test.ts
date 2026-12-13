@@ -48,6 +48,20 @@ const plansOf = <A, E, R>(marker: string, read: Effect.Effect<A, E, R>) =>
     return plans;
   });
 
+/** Runs `read`, then returns the compiled SQL of each statement it ran that mentions `marker`. */
+const statementsOf = <A, E, R>(marker: string, read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const statements: Array<string> = [];
+    const record: Statement.Transformer = (statement) => {
+      const [query] = statement.compile();
+      if (query.includes(marker)) statements.push(query);
+      return Effect.succeed(statement);
+    };
+    yield* read.pipe(Effect.provideService(Statement.CurrentTransformer, record));
+    assert.isNotEmpty(statements, `a statement mentions ${marker}`);
+    return statements;
+  });
+
 /** Each plan searches `alias` `count` times, each through an index that `index` matches. */
 const assertSearches = (
   plans: ReadonlyArray<ReadonlyArray<string>>,
@@ -274,6 +288,14 @@ describe("the thread window seeks its retained rows", () => {
       );
       // Neither branch walks the thread through the covering timeline index.
       assert.notInclude(details, `SEARCH item USING COVERING INDEX ${TIMELINE_INDEX}`);
+      // Both seeks of the live-run branch bind the thread: the run and the item.
+      for (const query of yield* statementsOf(
+        "visible_tail",
+        store.getThreadSnapshotWindow(threadId, OPEN),
+      )) {
+        assert.include(query, "live_run.thread_id = ?");
+        assert.include(query, "+item.thread_id = ?");
+      }
     }).pipe(Effect.provide(layer)),
   );
 
