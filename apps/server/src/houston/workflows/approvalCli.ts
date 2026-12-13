@@ -1,8 +1,6 @@
-// Approving a workflow file is a person's decision, made in the Houston app. These commands go
-// through the running server like every other `houston workflow` command: they list the files,
-// print one the way a person must read it, and ask for an approval, which records a pending request
-// and prints a one-time code. Nothing is approved from here; the server accepts the confirmation
-// only from a person's own client. They read no database and no signing key.
+// These commands ask the running server and read no database or signing key. `approve` only
+// records a pending request and prints its one-time code: the server takes the confirmation
+// only from a person's own client.
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

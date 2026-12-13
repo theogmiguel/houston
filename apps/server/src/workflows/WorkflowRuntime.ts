@@ -156,11 +156,9 @@ const PATH_SEPARATOR = /[\\/]/;
 const DEFINITION_CANDIDATE = /^[^.].*\.(ts|mts|js|mjs)$/;
 
 /**
- * Hooks that serve approved workflow code from memory (see `bundleLoader.ts`): a file of an
- * approved bundle imports only the files signed with it, by a relative path, or Node built-ins; and
- * the loader reads its text from the registry, never from the disk. Everything else is passed
- * through untouched, at the cost of one prefix test, so the server's own module loading is not
- * slowed or changed. They are installed with the first load and removed when workflows turn off.
+ * Hooks that serve approved code from memory (see `bundleLoader.ts`): a bundle's files import only
+ * the files signed with it or Node built-ins, and their text never comes from the disk. Any other
+ * module is passed through after one prefix test. Installed with the first load.
  */
 const installHooks = () => {
   if (typeof NodeModule.registerHooks !== "function") {
@@ -217,11 +215,9 @@ const within = <A>(work: Promise<A>, ms: number): Promise<A | undefined> => {
 };
 
 /**
- * The tables and functions of the authoring API, frozen one level deep: an approved file cannot
- * replace `Houston.issues.comment` for the workflows loaded after it. Schemas and other class
- * instances are left alone, since the libraries that made them may still adjust them. This stops
- * a file from reaching the API by assignment, not from `Object.prototype` pollution: without
- * isolation, approved code can still change what every object in the server inherits.
+ * The tables and functions of the authoring API, frozen one level deep so an approved file cannot
+ * replace them by assignment. Class instances such as schemas are left alone. This does not stop
+ * `Object.prototype` pollution: without isolation, approved code can change what everything inherits.
  */
 export const freezeMembers = <A extends Record<string, unknown>>(api: A): A => {
   for (const member of Object.values(api)) {
@@ -325,10 +321,8 @@ const evaluate = async (
 
 /**
  * The workflows a file defines: every `Houston.workflow(…)` it calls, and any list it exports.
- * `load` tells one loading of a file from the next: Node keeps a module by its address, so the
- * same address would give back the file as it was the first time. `module` is the path an
- * approved bundle's entry is registered under (see `bundleLoader.ts`): its text comes from
- * memory, and so does every file it imports.
+ * `load` tells one loading from the next, since Node keeps a module by its address. `module` is the
+ * path the approved bundle's entry is registered under (see `bundleLoader.ts`).
  */
 export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(function* (
   module: string,

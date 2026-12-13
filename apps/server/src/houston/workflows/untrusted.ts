@@ -54,7 +54,8 @@ export const quoteUntrusted = (source: string, text: string): string =>
   ].join("\n");
 
 const INLINE_LIMIT = 120;
-const escapeForPattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PATTERN_SPECIALS = /[.*+?^${}()|[\]\\]/g;
+const escapeForPattern = (text: string) => text.replace(PATTERN_SPECIALS, "\\$&");
 // The label line goes with the block: one line has room for one attribution, not two.
 const FENCED_BLOCK = new RegExp(
   `(?:${escapeForPattern(HOUSTON_ISSUE_UNTRUSTED_LABEL)}\\n)?<<<HOUSTON-UNTRUSTED from ([^\\n]*?)>>>\\n([\\s\\S]*?)\\n<<<HOUSTON-UNTRUSTED-END>>>`,
@@ -179,7 +180,11 @@ export const withoutUntrusted = (value: unknown): unknown => {
 };
 
 /** Square brackets become fullwidth, so words cannot close the attribution they sit in. */
-const bracketsOut = (text: string): string => text.replace(/\[/g, "［").replace(/\]/g, "］");
+const OPENING_BRACKET = /\[/g;
+const CLOSING_BRACKET = /\]/g;
+const bracketsOut = (text: string): string =>
+  text.replace(OPENING_BRACKET, "［").replace(CLOSING_BRACKET, "］");
+const WHITESPACE_RUN = /\s+/g;
 
 /**
  * `text` for a place that shows one line (a title, a label): each fenced block becomes the
@@ -187,7 +192,7 @@ const bracketsOut = (text: string): string => text.replace(/\[/g, "［").replace
  */
 export const inlineUntrusted = (text: string): string =>
   text.replace(FENCED_BLOCK, (_block, source: string, words: string) => {
-    const line = words.replace(/\s+/g, " ").trim();
+    const line = words.replace(WHITESPACE_RUN, " ").trim();
     const cut = line.length > INLINE_LIMIT ? `${line.slice(0, INLINE_LIMIT)}…` : line;
     return `[untrusted, ${bracketsOut(source)}: ${bracketsOut(cut)}]`;
   });

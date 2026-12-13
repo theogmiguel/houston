@@ -1,12 +1,7 @@
 // A workflow file runs with the server's authority, so none of it runs until its owner approves
-// its exact content: a bundle of the file and the local files it imports, hashed together. The
-// bundle runs from the signed copy in the database, served from memory, so edits to the files on
-// disk never change the code that runs.
-//
-// Approval is two steps. Anyone who can reach the server's workflow tool (the CLI, an MCP client)
-// can ask for one, which only records a pending request and a one-time code. Confirming it takes a
-// person's own client session: the WebSocket RPC refuses MCP sessions, and the confirm call needs
-// the terminal scope, which an agent's credential never holds.
+// its exact content: the file and the local files it imports, hashed together and served from
+// memory. Asking for an approval only records a pending request; confirming it takes a client
+// session with the terminal scope, which an agent's credential never holds.
 import type {
   HoustonWorkflowApprovalDetail,
   HoustonWorkflowApprovalRequest,
@@ -79,7 +74,8 @@ const CODE_BYTE_LIMIT =
   Math.floor(256 / PAIRING_CODE_ALPHABET.length) * PAIRING_CODE_ALPHABET.length;
 
 /** A code as typed: letters and digits only, upper case, so `abcd efgh` and `ABCD-EFGH` agree. */
-export const normalizeCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+const NOT_CODE_CHARACTER = /[^A-Z0-9]/g;
+export const normalizeCode = (code: string) => code.toUpperCase().replace(NOT_CODE_CHARACTER, "");
 
 export interface Bundle {
   /** The workflow file first, then the files it imports, by path. */

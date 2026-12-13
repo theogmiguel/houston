@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { forBrief, forTitle, isUntrusted, Untrusted, withUntrusted } from "./untrusted.ts";
 import { untrustedView } from "./untrustedSchemas.ts";
 
+const encodeString = Schema.encodeSync(Schema.String);
 const Row = Schema.Struct({
   number: Schema.Number,
   url: Schema.String,
@@ -57,7 +58,7 @@ it("an untrusted value is not a string a file can compare or smuggle into a plai
   const view = withUntrusted("issue", row);
   assert.instanceOf(view.title, Untrusted);
   assert.notEqual(view.title as unknown, row.title);
-  assert.throws(() => Schema.encodeSync(Schema.String)(view.title as never));
+  assert.throws(() => encodeString(view.title as never));
 });
 
 it("names a stranger chooses are untrusted, and the tracker's own states stay plain", () => {
