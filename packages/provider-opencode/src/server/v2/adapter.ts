@@ -622,19 +622,54 @@ const claudeUsageLimit = (message: string | undefined) =>
     ? { resetAt: RESET_AT_PATTERN.exec(message)?.[1] ?? null }
     : undefined;
 
+// OpenCode's own limit types. `go-access` and `go-active` are Go's standing or a
+// model choice, not a spent allowance, so they stay provider errors.
+const OPENCODE_LIMIT_CODES: ReadonlySet<string> = new Set([
+  "provider.go-limit",
+  "provider.free-limit",
+  "provider.chatgpt-limit",
+  "provider.chatgpt-workspace-limit",
+  "provider.budget-limit",
+  "provider.model-budget-limit",
+]);
+
+// The pinned @opencode/schema does not declare retryAfterMs; the patch keeps it at
+// decode, and the protocol's expanded types still omit it.
+const retryAfterMsOf = (error: object): number | undefined => {
+  const value = (error as { readonly retryAfterMs?: unknown }).retryAfterMs;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+};
+
+// retryAfterMs counts from when the provider recorded the failure, not from when Houston reads it.
+const recordedAt = (created: number) =>
+  Number.isFinite(created) ? Effect.succeed(DateTime.makeUnsafe(created)) : DateTime.now;
+
 // OpenCode types an empty balance as provider.quota too, but it answers
 // that with HTTP 402 and it never resets. Usage windows and budgets are 429.
-const openCodeUsageLimit = (error: {
-  readonly type: string;
-  readonly message?: string | undefined;
-  readonly status?: number | undefined;
-}) => {
+const openCodeUsageLimit = (
+  error: {
+    readonly type: string;
+    readonly message?: string | undefined;
+    readonly status?: number | undefined;
+  },
+  now: DateTime.Utc,
+) => {
   const claudeLimit = claudeUsageLimit(error.message);
-  return (error.type === "provider.quota" && error.status !== 402) ||
-    error.type === "provider.rate-limit" ||
-    claudeLimit !== undefined
-    ? { resetAt: claudeLimit?.resetAt ?? null }
-    : undefined;
+  if (
+    !OPENCODE_LIMIT_CODES.has(error.type) &&
+    !(error.type === "provider.quota" && error.status !== 402) &&
+    error.type !== "provider.rate-limit" &&
+    claudeLimit === undefined
+  )
+    return undefined;
+  const retryAfterMs = retryAfterMsOf(error);
+  // The provider's own reset text wins over its retry hint.
+  const resetAt =
+    claudeLimit?.resetAt ??
+    (retryAfterMs === undefined
+      ? null
+      : DateTime.formatIso(DateTime.add(now, { milliseconds: retryAfterMs })));
+  return { resetAt };
 };
 
 const INTERRUPT_TIMEOUT = "10 seconds";
@@ -1194,8 +1229,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       turn: ActiveTurn,
       { attempt, error }: Pick<EventOf<"session.retry.scheduled">["data"], "attempt" | "error">,
       delayMs: number,
+      recordedAt?: DateTime.Utc,
     ) {
-      const usageLimit = openCodeUsageLimit(error);
+      const now = yield* DateTime.now;
+      const usageLimit = openCodeUsageLimit(error, recordedAt ?? now);
       turn.retry = {
         retry: {
           // OpenCode counts the first request as attempt 1, so its first retry is attempt 2.
@@ -1210,7 +1247,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           retryable: true,
           resetAt: usageLimit?.resetAt ?? null,
         }),
-        startedAt: turn.retry?.startedAt ?? (yield* DateTime.now),
+        startedAt: turn.retry?.startedAt ?? now,
       };
       yield* emitRetry(state, turn, "running");
     });
@@ -2246,7 +2283,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return;
         }
         case "session.retry.scheduled":
-          return yield* updateRetry(state, turn, event.data, event.data.at - event.created);
+          return yield* updateRetry(
+            state,
+            turn,
+            event.data,
+            event.data.at - event.created,
+            yield* recordedAt(event.created),
+          );
         case "session.execution.started":
           turn.heldEnd = undefined;
           return;
@@ -2258,7 +2301,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return yield* endExecution(state, turn, { status: "interrupted" });
         case "session.execution.failed": {
           const { type, message, status, response } = event.data.error;
-          const usageLimit = openCodeUsageLimit(event.data.error);
+          const usageLimit = openCodeUsageLimit(event.data.error, yield* recordedAt(event.created));
           return yield* endExecution(state, turn, {
             status: "failed",
             failure: makeProviderFailure({

@@ -2,6 +2,7 @@ import {
   CommandId,
   type EventId,
   type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Run,
   type ProviderThreadId,
   type ThreadId,
@@ -18,9 +19,9 @@ import {
   mergeRestartCancelledBackgroundWork,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 
-/** Records work an exited provider process took with it on the latest started run, and queues one
- * wake for that run if the agent awaited the work. Restart recovery moves the record to the run
- * before it when that run is a prompt recovery holds; with no earlier run it stays. */
+/** Records work a released provider process took with it on the latest started run, and queues
+ * one wake for that run if the agent awaited the work. Restart recovery moves the record to the
+ * run before it when that run is a prompt recovery holds; with no earlier run it stays. */
 export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWork")(function* (
   deps: {
     readonly readRuns: (
@@ -33,17 +34,42 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
     readonly threadId: ThreadId;
     readonly providerThreadId: ProviderThreadId;
     readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+    /** Why the work is lost: a process exit, or Houston releasing an idle session. */
+    readonly cause: NonNullable<OrchestrationV2RestartCancelledBackgroundWork["cause"]>;
+    /** The release time: a run requested later belongs to a message the user sent afterwards. */
+    readonly notAfter?: DateTime.Utc;
   },
 ) {
   if (input.tasks.length === 0) return;
-  const run = latestStartedRun(yield* deps.readRuns(input.threadId), input.providerThreadId);
+  const runs = yield* deps.readRuns(input.threadId);
+  const notAfter = input.notAfter;
+  const run = latestStartedRun(
+    notAfter === undefined
+      ? runs
+      : runs.filter((candidate) => DateTime.isLessThanOrEqualTo(candidate.requestedAt, notAfter)),
+    input.providerThreadId,
+  );
   if (run === undefined) return;
   const recorded = run.restartCancelledBackgroundWork ?? [];
   const recordedIds = new Set(recorded.map((work) => work.id));
   const lost = input.tasks
-    .map((task) => ({ ...cancelledRosterTaskWork(task), cause: "provider_exit" as const }))
+    .map((task) => ({ ...cancelledRosterTaskWork(task), cause: input.cause }))
     .filter((work) => !recordedIds.has(work.id));
   if (lost.length === 0) return;
+  // One wake per user message: a continuation of a run already released for idleness must not
+  // wake again, even though its own release is recorded.
+  const source =
+    run.restartContinuationOfRunId === undefined
+      ? undefined
+      : runs.find((candidate) => candidate.id === run.restartContinuationOfRunId);
+  const releasedBefore =
+    source?.restartCancelledBackgroundWork?.some((work) => work.cause === "idle_release") === true;
+  // On an idle release, a run that is still starting or running already has a live turn; a
+  // continuation for it would race the work it is doing. A process exit keeps the earlier
+  // behaviour: its run can still read running before finalization is projected.
+  const runActive =
+    input.cause === "idle_release" &&
+    (run.status === "preparing" || run.status === "starting" || run.status === "running");
   const now = yield* DateTime.now;
   yield* deps.eventSink.writeWithEffects({
     events: [
@@ -61,15 +87,16 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
       },
     ],
     // Unawaited work waits for the next user message; queueing nothing keeps the shared id free.
-    effects: lost.some(isAwaitedWork)
-      ? [
-          {
-            id: `effect:restart-continuation:${run.id}`,
-            commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
-            threadId: input.threadId,
-            request: { type: "provider-runtime.continue", sourceRunId: run.id },
-          },
-        ]
-      : [],
+    effects:
+      lost.some(isAwaitedWork) && !releasedBefore && !runActive
+        ? [
+            {
+              id: `effect:restart-continuation:${run.id}`,
+              commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
+              threadId: input.threadId,
+              request: { type: "provider-runtime.continue", sourceRunId: run.id },
+            },
+          ]
+        : [],
   });
 });

@@ -546,6 +546,30 @@ describe("refusal codes by family", () => {
     );
   });
 
+  it("an OpenCode limit on some models leaves the instance ready for the others", () => {
+    const opencode = ProviderDriverKind.make("opencode");
+    for (const code of ["provider.free-limit", "provider.model-budget-limit"]) {
+      assert.deepEqual(
+        classifyTurnFailure(
+          opencode,
+          failure({ class: "usage_limit", message: "Usage limit reached.", code }),
+        ),
+        { state: "none" },
+      );
+    }
+    assert.equal(
+      classifyTurnFailure(
+        opencode,
+        failure({
+          class: "usage_limit",
+          message: "Usage limit reached.",
+          code: "provider.go-limit",
+        }),
+      ).state,
+      "outOfUsage",
+    );
+  });
+
   it("never rejects an ACP-family instance", () => {
     for (const driver of ["antigravity", "acpRegistry"]) {
       for (const candidate of [

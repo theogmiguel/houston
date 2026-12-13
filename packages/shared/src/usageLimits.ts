@@ -79,6 +79,27 @@ function windowLimitsOtherModel(
   return models.some((entry) => modelWindowIsFor(window, entry));
 }
 
+/**
+ * The exhausted window one usage reading holds for a scope: the latest future reset,
+ * else an untimed window at 100%. A window whose reset has passed is spent, not exhausted.
+ */
+export function exhaustedWindowForScope(
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+  nowMs: number,
+): ServerProviderUsageWindow | undefined {
+  const limited = windows.filter((window) => window.usedPercent >= 100);
+  const timed = limited
+    .filter(
+      (window) =>
+        window.resetsAt !== undefined &&
+        window.resetsAt !== null &&
+        Date.parse(window.resetsAt) > nowMs,
+    )
+    .slice()
+    .sort((left, right) => Date.parse(right.resetsAt!) - Date.parse(left.resetsAt!));
+  return timed[0] ?? limited.find((window) => window.resetsAt === undefined);
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,

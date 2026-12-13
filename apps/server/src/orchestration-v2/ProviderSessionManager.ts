@@ -2,6 +2,7 @@ import { AgentScope } from "@houston-app/shared/AgentScope";
 import * as KeyedLock from "@houston-app/shared/KeyedLock";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import {
+  DEFAULT_AGENT_MEMORY_LIMIT,
   DEFAULT_RELEASE_IDLE_AGENT_SESSIONS_AFTER,
   isOrchestrationV2WorkActive,
   ModelSelection,
@@ -522,6 +523,23 @@ export const layerWithOptions = (
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const houstonReadOnlyThreads = yield* HoustonReadOnlyThreads;
       const agentScope = yield* AgentScope;
+      // The scope reads its ceiling at each launch: seed it before any session opens and
+      // follow later changes, so a setting change applies to the next launch.
+      const readAgentMemoryLimit = Option.isNone(serverSettings)
+        ? Effect.succeed(DEFAULT_AGENT_MEMORY_LIMIT)
+        : serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => settings.agentMemoryLimit),
+            Effect.orElseSucceed(() => DEFAULT_AGENT_MEMORY_LIMIT),
+          );
+      yield* readAgentMemoryLimit.pipe(Effect.flatMap((limit) => agentScope.setMemoryLimit(limit)));
+      if (Option.isSome(serverSettings)) {
+        const changes = yield* serverSettings.value.subscribeChanges;
+        const managerScope = yield* Effect.scope;
+        yield* changes.pipe(
+          Stream.runForEach((settings) => agentScope.setMemoryLimit(settings.agentMemoryLimit)),
+          Effect.forkIn(managerScope),
+        );
+      }
       // Labs flag, read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
       const promptSuggestionsEnabled = Option.isNone(serverSettings)
@@ -1210,7 +1228,7 @@ export const layerWithOptions = (
                 threadId,
                 providerSessionId,
                 providerThreadId: providerThread.id,
-                taskIds: new Set(tasks.map((task) => task.taskId)),
+                tasks,
               });
             }
           }
@@ -1230,14 +1248,63 @@ export const layerWithOptions = (
         ReturnType<typeof readReleasedBackgroundTasks>
       >[number];
 
+      /**
+       * Running work a process-bound release would kill with the process: a non-empty
+       * provider-thread roster for the session, or a running provider-native subagent turn
+       * item on one of its provider threads. Claude background subagents are projected as
+       * turn items and never reach the roster.
+       */
+      const readRunningBackgroundWork = Effect.fn(
+        "ProviderSessionManager.readRunningBackgroundWork",
+      )(function* (entry: LiveSessionEntry) {
+        const providerSessionId = entry.runtime.providerSessionId;
+        for (const threadId of entry.attachedThreadIds) {
+          // Only subagent items can exempt the cap; loading every turn item would grow with the thread.
+          const projection = yield* projectionStore.getThreadRecords(
+            threadId,
+            ["providerThreads", "turnItems"],
+            { turnItemTypes: ["subagent"] },
+          );
+          const providerThreadIds = new Set(
+            projection.providerThreads
+              .filter((providerThread) => providerThread.providerSessionId === providerSessionId)
+              .map((providerThread) => providerThread.id),
+          );
+          if (providerThreadIds.size === 0) continue;
+          if (
+            projection.providerThreads.some(
+              (providerThread) =>
+                providerThread.providerSessionId === providerSessionId &&
+                (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+            )
+          ) {
+            return true;
+          }
+          if (
+            projection.turnItems.some(
+              (item) =>
+                item.type === "subagent" &&
+                item.origin === "provider_native" &&
+                isOrchestrationV2WorkActive(item.status) &&
+                item.providerThreadId !== null &&
+                providerThreadIds.has(item.providerThreadId),
+            )
+          ) {
+            return true;
+          }
+        }
+        return false;
+      });
+
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedBackgroundTasks>,
       ) =>
         Effect.forEach(
           released,
-          ({ threadId, providerSessionId, providerThreadId, taskIds }) =>
+          ({ threadId, providerSessionId, providerThreadId, tasks: releasedTasks }) =>
             Effect.gen(function* () {
+              const taskIds = new Set(releasedTasks.map((task) => task.taskId));
               for (let attempt = 0; attempt < 3; attempt++) {
                 const projection = yield* projectionStore.getThreadRecords(threadId, [
                   "providerThreads",
@@ -1298,6 +1365,38 @@ export const layerWithOptions = (
                 input.entry.requestEventPermit.withPermits(1),
               ),
             ),
+            // Record first: a crash between the writes must not leave a cleared roster with no record.
+            input.reason === "idle_timeout"
+              ? Effect.exit(
+                  Effect.forEach(
+                    input.releasedBackgroundTasks,
+                    (released) =>
+                      writeLostBackgroundWork(
+                        {
+                          readRuns: (threadId) =>
+                            projectionStore
+                              .getThreadRecords(threadId, ["runs"])
+                              .pipe(Effect.map(({ runs }) => runs)),
+                          eventSink,
+                          allocateEventId: idAllocator.allocate.event({
+                            threadId: released.threadId,
+                            providerSessionId: released.providerSessionId,
+                          }),
+                        },
+                        {
+                          threadId: released.threadId,
+                          providerThreadId: released.providerThreadId,
+                          tasks: released.tasks,
+                          cause: "idle_release",
+                          // A run the user started while the release was being written is not the run
+                          // that lost this work.
+                          notAfter: input.releasedAt,
+                        },
+                      ),
+                    { discard: true },
+                  ),
+                )
+              : Effect.succeed(Exit.void),
             Effect.exit(writeReleasedBackgroundWorkEvents(input.releasedBackgroundTasks)),
           ],
           { concurrency: 1 },
@@ -1593,73 +1692,107 @@ export const layerWithOptions = (
           readonly providerSessionId: ProviderSessionId;
           readonly generation: number;
         }): Effect.fn.Return<void> {
-          const current = yield* Ref.get(sessions);
           const key = sessionKey(input.providerSessionId);
-          const entry = current.get(key);
-          if (
-            entry === undefined ||
-            entry.busyTurns.size > 0 ||
-            entry.idleGeneration !== input.generation
-          ) {
-            return;
-          }
-          // Capture runtime identity before yielding; replacements can reuse the session id.
-          const probedRuntime = entry.runtime;
-          const hasPendingWork =
-            probedRuntime.hasPendingBackgroundWork === undefined
-              ? false
-              : yield* probedRuntime.hasPendingBackgroundWork.pipe(
-                  Effect.catchCause(() => Effect.succeed(false)),
-                );
-          if (hasPendingWork) {
-            const now = yield* Clock.currentTimeMillis;
-            const pinnedSinceMs = entry.pinnedSinceMs ?? now;
-            if (now - pinnedSinceMs < maxIdlePinMs) {
-              const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
-                const latestEntry = latest.get(key);
-                if (
-                  latestEntry === undefined ||
-                  latestEntry.busyTurns.size > 0 ||
-                  latestEntry.idleGeneration !== input.generation ||
-                  latestEntry.runtime !== probedRuntime
-                ) {
-                  return [false, latest] as const;
-                }
-                const updated = new Map(latest);
-                updated.set(key, { ...latestEntry, pinnedSinceMs });
-                return [true, updated] as const;
-              });
-              if (!shouldContinuePin) {
+          // Loop instead of recursing: an exempt pin has no ceiling, so nesting a call and a span
+          // every idle window would grow without bound for as long as the work runs.
+          while (true) {
+            const current = yield* Ref.get(sessions);
+            const entry = current.get(key);
+            if (
+              entry === undefined ||
+              entry.busyTurns.size > 0 ||
+              entry.idleGeneration !== input.generation
+            ) {
+              return;
+            }
+            // Capture runtime identity before yielding; replacements can reuse the session id.
+            const probedRuntime = entry.runtime;
+            let hasPendingWork = false;
+            let probeFailed = false;
+            if (probedRuntime.hasPendingBackgroundWork !== undefined) {
+              const probed = yield* probedRuntime.hasPendingBackgroundWork.pipe(Effect.exit);
+              if (Exit.isSuccess(probed)) {
+                hasPendingWork = probed.value;
+              } else if (Cause.hasInterruptsOnly(probed.cause)) {
                 return;
+              } else {
+                // A broken probe pins for this window like pending work, but never exempts the cap.
+                probeFailed = true;
+                hasPendingWork = true;
+                yield* Effect.logWarning(
+                  "orchestration-v2.driver-session.idle-release-probe-failed",
+                  { providerSessionId: input.providerSessionId, cause: probed.cause },
+                );
               }
-              yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
+            }
+            // Only running work that dies with the process is exempt from the cap. A failed
+            // exemption read stays capped: a stale roster is cheaper to lose than a pinned process.
+            let exempt = false;
+            if (
+              hasPendingWork &&
+              !probeFailed &&
+              probedRuntime.backgroundTasksEndWithProcess === true
+            ) {
+              exempt = yield* readRunningBackgroundWork(entry).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    "orchestration-v2.driver-session.idle-release-roster-read-failed",
+                    { providerSessionId: input.providerSessionId, cause },
+                  ).pipe(Effect.as(false)),
+                ),
+              );
+            }
+            if (hasPendingWork) {
+              const now = yield* Clock.currentTimeMillis;
+              const pinnedSinceMs = entry.pinnedSinceMs ?? now;
+              if (exempt || now - pinnedSinceMs < maxIdlePinMs) {
+                const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
+                  const latestEntry = latest.get(key);
+                  if (
+                    latestEntry === undefined ||
+                    latestEntry.busyTurns.size > 0 ||
+                    latestEntry.idleGeneration !== input.generation ||
+                    latestEntry.runtime !== probedRuntime
+                  ) {
+                    return [false, latest] as const;
+                  }
+                  const updated = new Map(latest);
+                  updated.set(key, { ...latestEntry, pinnedSinceMs });
+                  return [true, updated] as const;
+                });
+                if (!shouldContinuePin) {
+                  return;
+                }
+                yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
+                  providerSessionId: input.providerSessionId,
+                  pinnedForMs: now - pinnedSinceMs,
+                });
+                // Recheck on this fiber; scheduleIdleReleaseInternal would interrupt it and self-deadlock.
+                const retryTimeoutMs = yield* idleTimeoutForSession(probedRuntime);
+                yield* Effect.sleep(Duration.millis(retryTimeoutMs));
+                continue;
+              }
+              yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
               });
-              // Recheck on this fiber; scheduleIdleReleaseInternal would interrupt it and self-deadlock.
-              const retryTimeoutMs = yield* idleTimeoutForSession(probedRuntime);
-              yield* Effect.sleep(Duration.millis(retryTimeoutMs));
-              return yield* releaseIfStillIdle(input);
             }
-            yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
+            // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
+            yield* releaseEntry({
               providerSessionId: input.providerSessionId,
-              pinnedForMs: now - pinnedSinceMs,
-            });
+              reason: "idle_timeout",
+              cancelIdleFiber: false,
+              onlyIfIdleGeneration: input.generation,
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("orchestration-v2.driver-session.idle-release-failed", {
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                }),
+              ),
+            );
+            return;
           }
-          // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
-          yield* releaseEntry({
-            providerSessionId: input.providerSessionId,
-            reason: "idle_timeout",
-            cancelIdleFiber: false,
-            onlyIfIdleGeneration: input.generation,
-          }).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("orchestration-v2.driver-session.idle-release-failed", {
-                providerSessionId: input.providerSessionId,
-                cause,
-              }),
-            ),
-          );
         },
       );
 
@@ -2711,7 +2844,12 @@ export const layerWithOptions = (
                     providerSessionId: entry.runtime.providerSessionId,
                   }),
                 },
-                event,
+                {
+                  threadId: event.threadId,
+                  providerThreadId: event.providerThreadId,
+                  tasks: event.tasks,
+                  cause: "provider_exit",
+                },
               ).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logWarning("orchestration-v2.lost-background-work-write-failed", {

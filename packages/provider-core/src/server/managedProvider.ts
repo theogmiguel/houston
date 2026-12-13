@@ -367,6 +367,20 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     Effect.forkScoped,
   );
 
+  // A usage-only reading, for callers that must not wait on a full provider probe.
+  const checkUsageLimits = input.checkUsageLimits;
+  const refreshUsageLimits =
+    checkUsageLimits === undefined
+      ? undefined
+      : Effect.gen(function* () {
+          const usageLimits = yield* checkUsageLimits;
+          if (usageLimits === undefined || usageLimits.windows.length === 0) return;
+          yield* applyUsageLimits({
+            windows: usageLimits.windows,
+            checkedAt: usageLimits.checkedAt,
+          });
+        });
+
   return {
     resolveMaintenance: input.resolveMaintenance,
     getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
@@ -375,6 +389,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
     refreshUsage: refreshUsage(),
+    ...(refreshUsageLimits === undefined ? {} : { refreshUsageLimits }),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },
