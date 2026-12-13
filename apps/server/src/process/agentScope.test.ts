@@ -624,8 +624,11 @@ describe("AgentScope service", () => {
     ),
   );
 
-  // The agent scope layer is Linux-only.
+  // The agent scope layer is Linux-only. withFakeSystemd fakes systemd, but it still
+  // resolves systemctl through a POSIX PATH split under a forced linux platform, and a
+  // Windows temp path splits at its drive colon; on win32 no fake call is ever recorded.
   const linuxTest = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+  const linuxLiveTest = it.live.skipIf(HostProcess.Platform.defaultValue() === "win32");
   linuxTest("lifts MemoryHigh and keeps MemoryMax on a host without swap", () => {
     memory.total = 16 * GiB;
     return withFakeSystemd(({ scope, calls, procRoot }) =>
@@ -1088,7 +1091,7 @@ describe("AgentScope service", () => {
     );
   });
 
-  it.live("keeps a local OOM captured while stopping after its cgroup is gone", () => {
+  linuxLiveTest("keeps a local OOM captured while stopping after its cgroup is gone", () => {
     memory.total = 16 * GiB;
     let unit = "";
     let cgroupRoot = "";
