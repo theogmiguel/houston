@@ -1029,11 +1029,11 @@ describe("ThreadCard move to workspace", () => {
     await userEvent.hover(page.getByRole("menuitem", { name: "Organise" }));
     const move = page.getByRole("menuitem", { name: /Move to workspace/ });
     await expect.element(move).toBeVisible();
-    // Near the viewport edge the Organise submenu opens under the pointer, which already opens
-    // the workspace list; hovering the item again would hit that list instead.
-    if (page.getByRole("menuitem", { name: "New workspace" }).elements().length === 0) {
-      await userEvent.hover(move);
-    }
+    // Near the viewport edge the Organise submenu can open under the pointer and already open
+    // the workspace list over this item, so a pointer hover would hit the list. The menu opens
+    // submenus on mouseenter: send it directly.
+    move.element().dispatchEvent(new MouseEvent("mouseenter"));
+    await expect.element(page.getByRole("menuitem", { name: "New workspace" })).toBeVisible();
     return screen;
   }
 
