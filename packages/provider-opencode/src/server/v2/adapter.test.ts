@@ -50,6 +50,27 @@ describe("OpenCode 2 session rules", () => {
     }
   });
 
+  it("a read-only sandbox still lets a run hand back the result it was asked for", () => {
+    const rules = sessionRules(
+      { runtimeMode: "full-access", interactionMode: "default", sandboxPolicy: READ_ONLY },
+      [],
+      [],
+      "houston-thread",
+      NO_USER_TOOLS,
+    );
+    expect(effectFor(rules, "houston-thread_houston_submit_output")).toBe("allow");
+    expect(effectFor(rules, "houston-thread_houston_thread_launch")).toBe("deny");
+    // Without a Houston server for the thread there is no tool to allow.
+    const without = sessionRules(
+      { runtimeMode: "full-access", interactionMode: "default", sandboxPolicy: READ_ONLY },
+      [],
+      [],
+      null,
+      NO_USER_TOOLS,
+    );
+    expect(effectFor(without, "houston-thread_houston_submit_output")).toBe("deny");
+  });
+
   it("a read-only sandbox denies shell and edit", () => {
     const grants = [{ action: "shell", resource: "git *", effect: "allow" as const }];
     const paths = [{ action: "edit", resource: "/plans/*", effect: "allow" as const }];

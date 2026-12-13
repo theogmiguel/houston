@@ -142,7 +142,7 @@ const OpenCode2ProviderCapabilities = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
-    supportsMcpTools: false,
+    supportsMcpTools: true,
     supportsDynamicToolCallbacks: false,
   },
   approvals: {
@@ -452,11 +452,21 @@ export const sessionRules = (
     ? [
         ...READ_ONLY_RULES,
         // Houston: a task planner or reviewer may call its own submit, and no other Houston tool.
-        ...(policy.houstonTaskSubmitTool === undefined || mcpServerName === null
+        // Any run may hand back the result it was asked for, which writes only its own run.
+        ...(mcpServerName === null
           ? []
           : [
+              ...(policy.houstonTaskSubmitTool === undefined
+                ? []
+                : [
+                    {
+                      action: `${mcpServerName}_${policy.houstonTaskSubmitTool}`,
+                      resource: "*",
+                      effect: "allow" as const,
+                    },
+                  ]),
               {
-                action: `${mcpServerName}_${policy.houstonTaskSubmitTool}`,
+                action: `${mcpServerName}_houston_submit_output`,
                 resource: "*",
                 effect: "allow" as const,
               },

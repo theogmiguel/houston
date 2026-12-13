@@ -537,6 +537,27 @@ in an existing workspace or a new one, and `houston_thread_read` and `houston_th
 each thread's `workspaceId`. The earlier `houston_grid_*` tools, the `grid` launch target and the
 `gridId` field remain as aliases of these and are removed in the next release.
 
+### Asking a run for a result
+
+`houston_thread_launch` and `houston_thread_send` take an `outputSchema`, a JSON Schema (draft
+2020-12) of at most 32,000 characters. The run is told to finish by calling `houston_submit_output`
+with a JSON value. Houston checks the value against the schema, and a value that does not match
+goes back to the agent with the reason so it can try again. A valid value is stored on the run as
+`output`; `houston_thread_read` and `houston_thread_wait` return it. `houston_thread_wait` with
+`untilOutput` returns once the run has an `output` or an `outputError`, not when the turn merely
+ends.
+
+A run accepts at most 5 rejected submissions. The fifth rejection stops the run from taking
+more: it records an `outputError` that names the limit, the number of rejections and the last
+reason, and the run keeps no `output`. A run that was asked for a result is never steered into:
+a message sent with `outputSchema` queues behind the active run, and a queued run that has a
+schema cannot be promoted to a steer.
+
+A provider whose agent cannot call tools refuses the request and names the provider and the
+missing capability (`tools.supportsMcpTools`); the thread is not started with a result it could
+not deliver. A read-only thread can still submit its result. Commands the provider handles itself,
+such as `/compact`, `/logout` and `/goal`, cannot be sent with an `outputSchema`.
+
 ## Closing
 
 Closing the window hides Houston in the tray when **Settings ▸ General ▸ Background ▸ Keep

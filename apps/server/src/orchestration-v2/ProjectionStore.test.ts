@@ -1313,6 +1313,54 @@ const restartCancelledWorkSurvivesStaleRunUpdate = Effect.gen(function* () {
   assert.deepEqual(updated?.restartCancelledBackgroundWork, work);
 });
 
+const runResultSurvivesStaleRunUpdate = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = yield* addRolledBackRecoveryCandidate("run-result-stale-update");
+  const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  const now = yield* DateTime.now;
+  const event = (name: string, type: string, payload: unknown) =>
+    store.apply({
+      id: EventId.make(`event:run-result-stale-update:${name}`),
+      type,
+      threadId,
+      runId: run.id,
+      providerInstanceId,
+      occurredAt: now,
+      payload,
+    } as never);
+  yield* event("asked", "run.updated", { ...run, outputSchema: { type: "object" } });
+  yield* event("rejected", "run.output-rejected", { runId: run.id, rejections: 1 });
+  const output = { value: { verdict: "merge" }, submittedAt: "2026-12-13T00:00:00.000Z" };
+  yield* event("submitted", "run.output-submitted", { runId: run.id, output });
+  const error = {
+    message: "The result was rejected 5 times",
+    rejections: 5,
+    limit: 5,
+    failedAt: "2026-12-13T00:00:00.000Z",
+  };
+  yield* event("exhausted", "run.output-rejected", { runId: run.id, rejections: 5, error });
+
+  // Lifecycle writers hold the run as it was when the turn started, before any of it.
+  yield* event("stale", "run.updated", {
+    ...run,
+    outputSchema: { type: "object" },
+    output: { value: { verdict: "older" }, submittedAt: "2026-12-12T00:00:00.000Z" },
+    outputRejections: 1,
+    status: "completed",
+    completedAt: now,
+  });
+
+  const stored = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  assert.equal(stored.status, "completed");
+  assert.deepEqual(stored.output, output);
+  assert.equal(stored.outputRejections, 5);
+  assert.deepEqual(stored.outputError, error);
+  const [read] = (yield* store.getThreadRecords(threadId, ["runs"], { runIds: [run.id] })).runs;
+  assert.deepEqual(read?.output, output);
+  assert.equal(read?.outputRejections, 5);
+  assert.deepEqual(read?.outputError, error);
+});
+
 const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const now = yield* DateTime.now;
@@ -4564,6 +4612,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   it.effect(
     "keeps restart-cancelled work through a stale run.updated",
     () => restartCancelledWorkSurvivesStaleRunUpdate,
+  );
+  it.effect(
+    "keeps a run's result, rejections and error through a stale run.updated",
+    () => runResultSurvivesStaleRunUpdate,
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>
     Effect.gen(function* () {

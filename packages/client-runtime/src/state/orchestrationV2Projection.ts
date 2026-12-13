@@ -300,9 +300,41 @@ export function applyOrchestrationV2ProjectionEvent(
       return { ...projection, thread: event.payload };
     case "run.created":
     case "run.updated": {
-      const next = { ...base, runs: upsertEntity(base.runs, event.payload) };
+      const current = base.runs.find((run) => run.id === event.payload.id);
+      // A lifecycle update holds a copy of the run from before its result arrived.
+      const next = {
+        ...base,
+        runs: upsertEntity(base.runs, {
+          ...event.payload,
+          ...(current?.output === undefined ? {} : { output: current.output }),
+          ...(current?.outputRejections === undefined
+            ? {}
+            : { outputRejections: current.outputRejections }),
+          ...(current?.outputError === undefined ? {} : { outputError: current.outputError }),
+        }),
+      };
       return { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
     }
+    case "run.output-submitted":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId ? { ...run, output: event.payload.output } : run,
+        ),
+      };
+    case "run.output-rejected":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId
+            ? {
+                ...run,
+                outputRejections: event.payload.rejections,
+                ...(event.payload.error === undefined ? {} : { outputError: event.payload.error }),
+              }
+            : run,
+        ),
+      };
     case "run.background-work-cancelled":
       return {
         ...base,
