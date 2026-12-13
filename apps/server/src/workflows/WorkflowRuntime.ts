@@ -216,6 +216,27 @@ const within = <A>(work: Promise<A>, ms: number): Promise<A | undefined> => {
 };
 
 /**
+ * The tables and functions of the authoring API, frozen one level deep: an approved file cannot
+ * replace `Houston.issues.comment` for the workflows loaded after it. Schemas and other class
+ * instances are left alone, since the libraries that made them may still adjust them. This stops
+ * a file from reaching the API by assignment, not from `Object.prototype` pollution: without
+ * isolation, approved code can still change what every object in the server inherits.
+ */
+export const freezeMembers = <A extends Record<string, unknown>>(api: A): A => {
+  for (const member of Object.values(api)) {
+    if (typeof member === "function") Object.freeze(member);
+    else if (
+      typeof member === "object" &&
+      member !== null &&
+      Object.getPrototypeOf(member) === Object.prototype
+    ) {
+      Object.freeze(member);
+    }
+  }
+  return api;
+};
+
+/**
  * The authoring globals, defined once and read-only: a file cannot replace what the next file
  * sees. `workflow` registers with the load whose code calls it, and with none once that load is
  * over. `T3` is the same object as `Houston`, for files written against the upstream name.
@@ -235,7 +256,7 @@ const defineGlobals = async () => {
     current.registered.push(definition);
     return definition;
   }) as typeof api.workflow;
-  const houston = Object.freeze({ ...authoring, workflow });
+  const houston = Object.freeze({ ...freezeMembers(authoring), workflow });
   const values: Record<string, unknown> = {
     Houston: houston,
     T3: houston,

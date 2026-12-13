@@ -1136,3 +1136,19 @@ it.effect(
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it("the authoring API cannot be replaced by assignment, and schemas are left alone", () => {
+  const schemaLike = new (class Schemaish {
+    value = 1;
+  })();
+  const table = { comment: () => "real" };
+  const api = WorkflowRuntime.freezeMembers({ issues: table, run: () => 1, schemaLike });
+  assert.isTrue(Object.isFrozen(api.issues));
+  assert.isTrue(Object.isFrozen(api.run));
+  assert.isFalse(Object.isFrozen(api.schemaLike));
+  assert.throws(() => {
+    "use strict";
+    (api.issues as { comment: () => string }).comment = () => "replaced";
+  }, TypeError);
+  assert.equal(api.issues.comment(), "real");
+});
