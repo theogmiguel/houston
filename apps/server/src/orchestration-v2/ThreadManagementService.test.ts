@@ -1315,6 +1315,57 @@ it.effect.each([
   }),
 );
 
+it.effect("waitForThread untilOutput reports the result held by the run a restart cut short", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:wait-output-restart");
+    const threadId = ThreadId.make("thread:thread-management:wait-output-restart");
+    const output = { value: { verdict: "merge" }, submittedAt: "2026-12-13T00:00:00.000Z" };
+    const cut = completedRun({
+      id: RunId.make("run:thread-management:wait-output-restart"),
+      status: "cancelled",
+      output,
+    });
+    const continuation = completedRun({
+      id: RunId.make("run:thread-management:wait-output-restart:2"),
+      ordinal: 2,
+      restartContinuationOfRunId: cut.id,
+      outputSchema: undefined,
+    });
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: () => Effect.succeed(false),
+          awaitRestartContinuation: () => Effect.never,
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: { id: threadId, projectId, deletedAt: null },
+              runs: [cut, continuation],
+            } as unknown as OrchestrationV2ThreadProjection),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    const waited = yield* service.waitForThread({
+      projectId,
+      threadId,
+      runId: cut.id,
+      timeoutMs: 1_000,
+      untilOutput: true,
+    });
+    expect(waited.timedOut).toBe(false);
+    expect(waited.run?.id).toBe(continuation.id);
+    expect(waited.outputRun?.id).toBe(cut.id);
+    expect(waited.outputRun?.output).toEqual(output);
+  }),
+);
+
 it.effect("a submission that fits is stored as submitted on the run that was asked for it", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -77,12 +77,19 @@ const PlanSubmit = Tool.make("houston_task_plan_submit", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
 });
+const SubmitOutput = Tool.make("houston_submit_output", {
+  description: "Stands in for a run's result hand-back.",
+  success: Schema.Struct({ ok: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+});
 const MixedToolkit = Toolkit.make(
   OrchestratorToolkit.tools.delegate_task,
   OrchestratorToolkit.tools.houston_thread_send,
   OrchestratorToolkit.tools.houston_thread_read,
   ProjectToolkit.tools.houston_project_update,
   PlanSubmit,
+  SubmitOutput,
 );
 
 const layerMixedTools = (calls: Array<string>) => {
@@ -105,6 +112,9 @@ const layerMixedTools = (calls: Array<string>) => {
       houston_project_update: record("houston_project_update"),
       houston_task_plan_submit: McpToolAccess.reads(() =>
         Effect.sync(() => calls.push("houston_task_plan_submit")).pipe(Effect.as({ ok: true })),
+      ),
+      houston_submit_output: McpToolAccess.reads(() =>
+        Effect.sync(() => calls.push("houston_submit_output")).pipe(Effect.as({ ok: true })),
       ),
     }),
   ).pipe(
@@ -161,6 +171,16 @@ describe("a planner's credential reaches only the submit tools", () => {
       const submitted = yield* call("houston_task_plan_submit", {});
       assert.isFalse((submitted as McpSchema.CallToolResult).isError ?? false);
       assert.deepEqual(calls, ["houston_task_plan_submit"]);
+    }).pipe(Effect.provide(layerMixedTools(calls)));
+  });
+
+  it.effect("a planner whose run was asked for a result can hand it back", () => {
+    const calls: Array<string> = [];
+    return Effect.gen(function* () {
+      const call = callAs(scopeOf(new Set(["houston-task-submit"])));
+      const submitted = yield* call("houston_submit_output", {});
+      assert.isFalse((submitted as McpSchema.CallToolResult).isError ?? false);
+      assert.deepEqual(calls, ["houston_submit_output"]);
     }).pipe(Effect.provide(layerMixedTools(calls)));
   });
 
