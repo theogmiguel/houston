@@ -126,4 +126,55 @@ describe("DesktopCustomFrontend", () => {
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("tells the user a restore that could not be saved comes back at next launch", () =>
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const dialogs = yield* Ref.make<ReadonlyArray<Electron.MessageBoxOptions>>([]);
+      const settingsPath = "/readonly/desktop-settings.json";
+      const layer = DesktopCustomFrontend.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(FileSystem.FileSystem, realFs),
+            Layer.mock(DesktopAppSettings.DesktopAppSettings, {
+              setCustomFrontend: () =>
+                Effect.fail(
+                  new DesktopAppSettings.DesktopSettingsWriteError({
+                    operation: "replace-settings-file",
+                    path: settingsPath,
+                    cause: "EACCES",
+                  }),
+                ),
+            }),
+            Layer.succeed(DesktopClientSettings.DesktopClientSettings, {
+              get: Effect.succeedNone,
+            } as unknown as DesktopClientSettings.DesktopClientSettings["Service"]),
+            Layer.succeed(ElectronDialog.ElectronDialog, {
+              pickFolder: () => unused,
+              pickFiles: () => unused,
+              showMessageBox: (options) =>
+                Ref.update(dialogs, (all) => [...all, options]).pipe(
+                  Effect.as({ response: 0, checkboxChecked: false }),
+                ),
+              showErrorBox: () => unused,
+            }),
+            Layer.succeed(DesktopWindow.DesktopWindow, {
+              runMainContentsCommand: () => Effect.void,
+            } as unknown as DesktopWindow.DesktopWindow["Service"]),
+          ),
+        ),
+        Layer.provide(NodeServices.layer),
+      );
+      yield* Effect.gen(function* () {
+        const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+        yield* frontend.restore;
+        const [shown] = yield* Ref.get(dialogs);
+        assert.strictEqual(
+          shown?.message,
+          "Restored for now. The change could not be saved, so the custom frontend returns at next launch.",
+        );
+        assert.include(shown?.detail, settingsPath);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

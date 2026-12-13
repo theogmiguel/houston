@@ -203,14 +203,23 @@ const make = Effect.gen(function* () {
       yield* FiberHandle.clear(watcher);
       yield* reload;
     }
-    const saved = yield* settings.setCustomFrontend(null).pipe(Effect.isSuccess);
+    const failure = yield* settings.setCustomFrontend(null).pipe(
+      Effect.as(undefined),
+      Effect.catch((error) => Effect.succeed(error)),
+    );
     yield* notify;
-    if (!saved) {
+    if (failure) {
       const { t } = yield* translate;
       yield* dialog
         .showMessageBox({
           type: "warning",
-          message: t("Could not save the frontend preference"),
+          message: t(
+            "Restored for now. The change could not be saved, so the custom frontend returns at next launch.",
+          ),
+          detail: t(
+            "Could not write {path}. Make that file and its folder writable, then restore again.",
+            { path: failure.path },
+          ),
           buttons: [t("OK")],
         })
         .pipe(Effect.ignore);

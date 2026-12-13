@@ -1089,6 +1089,8 @@
   "Could not use \"{value}\". Enter the root URL of a running Houston development server on this device, your LAN or your tailnet.": "Could not use \"{value}\". Enter the root URL of a running Houston development server on this device, your LAN or your tailnet.",
   "Could not use \"{value}\". Enter the full path to a build folder containing index.html.": "Could not use \"{value}\". Enter the full path to a build folder containing index.html.",
   "Could not save the frontend preference": "Could not save the frontend preference",
+  "Restored for now. The change could not be saved, so the custom frontend returns at next launch.": "Restored for now. The change could not be saved, so the custom frontend returns at next launch.",
+  "Could not write {path}. Make that file and its folder writable, then restore again.": "Could not write {path}. Make that file and its folder writable, then restore again.",
   "OK": "OK",
   "Plain HTTP can expose your code and hot reload traffic. Use HTTPS or Tailscale on shared networks.": "Plain HTTP can expose your code and hot reload traffic. Use HTTPS or Tailscale on shared networks.",
   "Compare this fingerprint with the one printed in the server terminal. Only continue if they match and you trust the network.": "Compare this fingerprint with the one printed in the server terminal. Only continue if they match and you trust the network.",

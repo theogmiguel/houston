@@ -1089,6 +1089,8 @@
   "Could not use \"{value}\". Enter the root URL of a running Houston development server on this device, your LAN or your tailnet.": "Não foi possível usar \"{value}\". Informe a URL raiz de um servidor de desenvolvimento do Houston em execução neste dispositivo, na sua rede local ou na sua tailnet.",
   "Could not use \"{value}\". Enter the full path to a build folder containing index.html.": "Não foi possível usar \"{value}\". Informe o caminho completo de uma pasta de build que contenha index.html.",
   "Could not save the frontend preference": "Não foi possível salvar a preferência de frontend",
+  "Restored for now. The change could not be saved, so the custom frontend returns at next launch.": "Restaurado por enquanto. Não foi possível salvar a alteração, então o frontend personalizado volta na próxima abertura.",
+  "Could not write {path}. Make that file and its folder writable, then restore again.": "Não foi possível gravar {path}. Torne esse arquivo e a pasta dele graváveis e restaure novamente.",
   "OK": "OK",
   "Plain HTTP can expose your code and hot reload traffic. Use HTTPS or Tailscale on shared networks.": "HTTP simples pode expor seu código e o tráfego de hot reload. Use HTTPS ou Tailscale em redes compartilhadas.",
   "Compare this fingerprint with the one printed in the server terminal. Only continue if they match and you trust the network.": "Compare esta impressão digital com a exibida no terminal do servidor. Só continue se forem iguais e você confiar na rede.",

@@ -2,7 +2,6 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -228,6 +227,16 @@ export interface PrimaryLaunchSteps<R = never> {
  * "starting" is published before the window exists, so its first read never says
  * that no server is running.
  */
+/**
+ * Starts the saved custom frontend in the background and opens the first window at once. The
+ * window loads the bundle; `start` reloads it once the saved frontend answers, so a server that
+ * never does costs the switch a probe timeout instead of delaying the window and the backend.
+ */
+export const openFirstWindowWhileFrontendStarts = <E, R, E2, R2>(
+  startFrontend: Effect.Effect<void, E, R>,
+  openWindow: Effect.Effect<void, E2, R2>,
+) => Effect.forkScoped(startFrontend, { startImmediately: true }).pipe(Effect.andThen(openWindow));
+
 export const runPrimaryLaunch = Effect.fn("desktop.app.runPrimaryLaunch")(function* <R>(
   steps: PrimaryLaunchSteps<R>,
 ): Effect.fn.Return<void, never, R> {
@@ -280,15 +289,13 @@ const bootstrap = Effect.gen(function* () {
 
   yield* snapShot.initialize;
 
-  // The saved frontend resolves while the backend port is chosen, so the first window loads it
-  // instead of the bundle. The window never opens before this settles.
-  const frontendStarted = yield* Effect.forkScoped(frontend.start, { startImmediately: true });
-
   if (!settings.localEnvironmentEnabled) {
     yield* logBootstrapInfo("bootstrap skipping local environment (disabled in settings)");
     if (!(yield* Ref.get(state.quitting))) {
-      yield* Fiber.join(frontendStarted);
-      yield* desktopWindow.createMainIfBackendReady;
+      yield* openFirstWindowWhileFrontendStarts(
+        frontend.start,
+        desktopWindow.createMainIfBackendReady,
+      );
     }
     return;
   }
@@ -348,8 +355,10 @@ const bootstrap = Effect.gen(function* () {
         baseDir: environment.baseDir,
         logPath: DesktopBackendPool.primaryServerLogFilePath(environment),
       }),
-      createMainWindow: Fiber.join(frontendStarted).pipe(
-        Effect.andThen(desktopWindow.createMainEarly),
+      createMainWindow: openFirstWindowWhileFrontendStarts(
+        frontend.start,
+        desktopWindow.createMainEarly,
+      ).pipe(
         Effect.catch((error) =>
           logStartupError("failed to open the main window before the server", { error }),
         ),
