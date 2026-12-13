@@ -126,7 +126,8 @@ const make = Effect.gen(function* () {
   const follow = Effect.fnUntraced(function* (opened: Opened) {
     let next = opened;
     for (;;) {
-      yield* next.watch;
+      // A source that is replaced, restored or stalled must release its handshake connection.
+      yield* next.watch.pipe(Effect.ensuring(next.cancel));
       let reopened: Opened | undefined;
       while (!(reopened = yield* open(next.selection))) yield* Effect.sleep("1 second");
       next = reopened;
@@ -160,6 +161,7 @@ const make = Effect.gen(function* () {
     )
       return;
     yield* activate(next);
+    yield* notify;
     // The window may already have loaded the bundle while the saved server answered.
     yield* reload;
   }).pipe(switches.withPermits(1));

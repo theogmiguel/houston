@@ -1,3 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off -- The test plays the development server's signing side with Node's own crypto.
+import * as NodeCrypto from "node:crypto";
+
+import {
+  DESKTOP_FRONTEND_HEADER,
+  DESKTOP_FRONTEND_KEY,
+  DESKTOP_FRONTEND_KEY_TYPE,
+  DESKTOP_FRONTEND_PROOF,
+  frontendProof,
+} from "@houston-app/shared/devProxy";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -10,7 +20,8 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
-vi.mock("electron", () => ({ net: { fetch: vi.fn() } }));
+const { netFetchMock } = vi.hoisted(() => ({ netFetchMock: vi.fn() }));
+vi.mock("electron", () => ({ net: { fetch: netFetchMock } }));
 
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
@@ -19,6 +30,51 @@ import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as DesktopCustomFrontend from "./DesktopCustomFrontend.ts";
 
 const unused = Effect.die("unused");
+
+/** A development server that signs its handshake and then holds the connection open. */
+function answerAsServer() {
+  const { privateKey, publicKey } = NodeCrypto.generateKeyPairSync(DESKTOP_FRONTEND_KEY_TYPE);
+  const encodedKey = publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+  const signals: AbortSignal[] = [];
+  netFetchMock.mockReset();
+  netFetchMock.mockImplementation((_url: string, init: RequestInit) => {
+    signals.push(init.signal as AbortSignal);
+    const challenge = new Headers(init.headers).get(DESKTOP_FRONTEND_HEADER)!;
+    const proof = NodeCrypto.sign(null, frontendProof(challenge, "instance-1"), privateKey);
+    return Promise.resolve(
+      new Response(new ReadableStream({ start: () => {} }), {
+        headers: {
+          [DESKTOP_FRONTEND_HEADER]: "instance-1",
+          [DESKTOP_FRONTEND_KEY]: encodedKey,
+          [DESKTOP_FRONTEND_PROOF]: proof.toString("base64url"),
+        },
+      }),
+    );
+  });
+  return { signals };
+}
+
+const quietLayer = (settings: Layer.Layer<DesktopAppSettings.DesktopAppSettings>) =>
+  DesktopCustomFrontend.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        settings,
+        Layer.succeed(DesktopClientSettings.DesktopClientSettings, {
+          get: Effect.succeedNone,
+        } as unknown as DesktopClientSettings.DesktopClientSettings["Service"]),
+        Layer.succeed(ElectronDialog.ElectronDialog, {
+          pickFolder: () => unused,
+          pickFiles: () => unused,
+          showMessageBox: () => unused,
+          showErrorBox: () => unused,
+        }),
+        Layer.succeed(DesktopWindow.DesktopWindow, {
+          runMainContentsCommand: () => Effect.void,
+        } as unknown as DesktopWindow.DesktopWindow["Service"]),
+      ),
+    ),
+    Layer.provide(NodeServices.layer),
+  );
 
 describe("DesktopCustomFrontend", () => {
   it.effect("reloads only when index.html changes, not on other files' change events", () =>
@@ -125,6 +181,53 @@ describe("DesktopCustomFrontend", () => {
         assert.include(error, '"/no such/build folder"');
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "tells listeners when start brings back the saved frontend, so the View menu matches",
+    () =>
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* realFs.makeTempDirectoryScoped({ prefix: "houston-custom-frontend-" });
+        const dist = yield* realFs
+          .realPath(root)
+          .pipe(Effect.map((real) => path.join(real, "dist")));
+        yield* realFs.makeDirectory(dist);
+        yield* realFs.writeFileString(path.join(dist, "index.html"), "<p>saved</p>");
+        const layer = quietLayer(
+          DesktopAppSettings.layerTest({
+            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+            customFrontend: { directory: dist },
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+          let changes = 0;
+          yield* frontend.onChange(() => changes++);
+          yield* frontend.start;
+          assert.isDefined(frontend.current());
+          assert.strictEqual(changes, 1);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "releases the development server's connection when the bundled frontend is restored",
+    () =>
+      Effect.gen(function* () {
+        const server = answerAsServer();
+        yield* Effect.gen(function* () {
+          const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
+          const error = yield* frontend.choose({ server: "http://127.0.0.1:5801" }, () =>
+            Effect.succeed(true),
+          );
+          assert.strictEqual(error, undefined);
+          assert.isFalse(server.signals[0]!.aborted, "the active source keeps its connection");
+          yield* frontend.restore;
+          assert.isTrue(server.signals[0]!.aborted, "restore releases the connection");
+        }).pipe(Effect.provide(quietLayer(DesktopAppSettings.layerTest())), Effect.scoped);
+      }),
   );
 
   it.effect("tells the user a restore that could not be saved comes back at next launch", () =>
