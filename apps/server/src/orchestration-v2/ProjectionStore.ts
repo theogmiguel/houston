@@ -2054,15 +2054,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       OR item.payload_json LIKE '%"viewedImagePath"%'
       OR item.payload_json LIKE '%"toolName":"%delegate_task"%')`;
 
-    // A todo list outlives its run: a long thread holds one per old run, and counting it as live
-    // work carries that run's nodes, subagents, turns and checkpoints into every window.
-    const todoListOfSettledRun = (row: Statement.Fragment) => sql`(
-      ${row}.kind = 'todo_list' AND ${row}.run_id IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs AS todo_run
-        WHERE todo_run.run_id = ${row}.run_id
-          AND todo_run.status IN ('queued','preparing','starting','running','waiting')
-      ))`;
-
     // Start from the few owned provider threads; a thread can have a large settled node history.
     const nodesOwningProviderThreads = (threadId: ThreadId) => sql`
       SELECT owner.node_id
@@ -3476,7 +3467,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               UNION
               SELECT node_id FROM orchestration_v2_projection_nodes AS live
               WHERE thread_id = ${threadId} AND status IN ('pending','starting','running','waiting')
-                AND NOT ${todoListOfSettledRun(sql`live`)}
               UNION
               SELECT root_node_id FROM orchestration_v2_projection_run_attempts
               WHERE thread_id = ${threadId} AND (
@@ -3960,7 +3950,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT payload_json FROM orchestration_v2_projection_plans AS plan
                 WHERE plan.thread_id = ${threadId}
                   AND (
-                    (plan.status = 'active' AND NOT ${todoListOfSettledRun(sql`plan`)})
+                    plan.status = 'active'
                     OR plan.plan_id = ${latestTodoList?.plan_id ?? null}
                     OR plan.plan_id IN (
                       SELECT value FROM json_each(${cohortPlanIds})

@@ -2343,8 +2343,9 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
 );
 
 // The window keeps a row only through one of its branches. This thread holds a kept row and a
-// dropped row at each branch boundary: a stale todo list reached by a window item, a pending
-// request, a live subagent and a live provider turn, and one reached by none.
+// dropped row at each branch boundary: a todo list of a settled run reached by a window item, a
+// pending request, a live subagent and a live provider turn, and one reached by none of those,
+// which the live-node seed still keeps.
 it.effect("keeps exactly the rows the window's branches reach", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -3365,15 +3366,20 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       "node:rich-window:02-request:root",
       "node:rich-window:03-subagent:root",
       "node:rich-window:04-provider-turn:root",
+      "node:rich-window:05-none:root",
+      "node:rich-window:06-newest-todo:root",
       "node:rich-window:07-live:root",
       "node:rich-window:12-live-turn:root",
       "node:rich-window:todo-1",
       "node:rich-window:todo-2",
       "node:rich-window:todo-3",
       "node:rich-window:todo-4",
+      "node:rich-window:todo-5",
+      "node:rich-window:todo-6",
     ]);
     assert.deepEqual(ids(window.subagents), [
       "subagent:rich-window:live",
+      "subagent:rich-window:old",
       "subagent:rich-window:window",
     ]);
     assert.deepEqual(ids(window.providerSessions), [
@@ -3383,16 +3389,19 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
     assert.deepEqual(ids(window.providerThreads), [
       "provider-thread:rich-window:active",
       "provider-thread:rich-window:cohort",
+      "provider-thread:rich-window:dropped",
       "provider-thread:rich-window:latest",
       "provider-thread:rich-window:owned",
     ]);
     assert.deepEqual(ids(window.providerTurns), [
       "provider-turn:rich-window:cohort",
       "provider-turn:rich-window:live",
+      "provider-turn:rich-window:old",
       "provider-turn:rich-window:on-node",
     ]);
     assert.deepEqual(ids(window.runtimeRequests), [
       "request:rich-window:cohort-turn",
+      "request:rich-window:old",
       "request:rich-window:on-node",
       "request:rich-window:pending",
     ]);
@@ -3407,13 +3416,20 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
     assert.deepEqual(ids(window.plans), [
       "plan:rich-window:1",
       "plan:rich-window:10",
+      "plan:rich-window:2",
+      "plan:rich-window:3",
+      "plan:rich-window:4",
+      "plan:rich-window:5",
       "plan:rich-window:6",
       "plan:rich-window:9",
     ]);
     assert.deepEqual(ids(window.checkpointScopes), [
       "scope:rich-window:01-baseline",
+      "scope:rich-window:02-newest-a",
+      "scope:rich-window:03-newest-b",
       "scope:rich-window:04-request-node",
       "scope:rich-window:05-cohort",
+      "scope:rich-window:06-dropped",
     ]);
     assert.deepEqual(ids(window.checkpoints), [
       "checkpoint:rich-window:baseline",
@@ -3422,6 +3438,9 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       "checkpoint:rich-window:cohort",
       "checkpoint:rich-window:window-node",
       "checkpoint:rich-window:newest-window",
+      "checkpoint:rich-window:low",
+      "checkpoint:rich-window:error",
+      "checkpoint:rich-window:null-ordinal",
     ]);
     assert.deepEqual(ids(window.contextHandoffs), [
       "handoff:rich-window:ready",
@@ -3433,7 +3452,7 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       "transfer:rich-window:handoff",
     ]);
 
-    // Only the window excludes the settled run's todo node: the command read keeps it.
+    // The command read keeps the settled run's todo node, as the window's live seed does.
     const commandNodes = (yield* store.getThreadRecords(threadId, ["nodes"], {
       omitSettledLeafNodes: true,
     })).nodes;
@@ -3452,8 +3471,8 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
     assert.include(ids(required.runs), "run:rich-window:08-required");
     assert.include(ids(required.nodes), "node:rich-window:08-required:root");
 
-    // Marking the stale todo node completed changes no row of the window: it was never kept
-    // for being live, only through the branches above.
+    // Marking the todo node completed takes it out of the live seed: the window no longer
+    // keeps it through that branch.
     yield* sql`
       UPDATE orchestration_v2_projection_nodes
       SET status = 'completed',
@@ -3465,7 +3484,7 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       userTurnLimit: 1,
       deferWork: true,
     })).projection;
-    assert.deepEqual(afterCompletion, window);
+    assert.notInclude(ids(afterCompletion.nodes), "node:rich-window:todo-5");
 
     // The same todo list under a running run is live work: the node and its active plan stay.
     yield* sql`
