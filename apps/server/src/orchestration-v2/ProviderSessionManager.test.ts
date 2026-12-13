@@ -379,12 +379,14 @@ const seedAttachedProviderThread = Effect.fnUntraced(function* (input: {
   readonly providerSessionId: ProviderSessionId;
   readonly now: DateTime.Utc;
   readonly pendingBackgroundTasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  readonly nativeThreadId?: string;
 }) {
   const providerThread = makeProviderThread({
     idAllocator: input.idAllocator,
     threadId: input.threadId,
     providerSessionId: input.providerSessionId,
     now: input.now,
+    ...(input.nativeThreadId === undefined ? {} : { nativeThreadId: input.nativeThreadId }),
   });
   yield* input.eventSink.write({
     events: [
@@ -3025,6 +3027,63 @@ it.effect(
 );
 
 it.effect(
+  "ProviderSessionManagerV2 rechecks an exempt pin without nesting a call and span per window",
+  () => {
+    const recording = RecordingTracer.make();
+    return Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const probe = yield* Ref.make(true);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-pin-recheck-span");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [{ taskId: "background-sleep", kind: "command" }],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // Five windows, each exempt: one loop keeps one call and one open span.
+        yield* TestClock.adjust(Duration.minutes(5));
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.equal(
+          recording.started.filter(
+            (span) => span.name === "ProviderSessionManager.releaseIfStillIdle",
+          ).length,
+          1,
+          "the recheck reuses the same call and span instead of nesting one per window",
+        );
+
+        yield* Ref.set(probe, false);
+        yield* TestClock.adjust(Duration.seconds(61));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            hasPendingBackgroundWork: Ref.get(probe),
+          }),
+        ),
+      );
+    }).pipe(Effect.withTracer(recording.tracer));
+  },
+);
+
+it.effect(
   "ProviderSessionManagerV2 keeps a process-bound session past the pin cap while a native subagent turn item runs",
   () =>
     Effect.gen(function* () {
@@ -3080,6 +3139,82 @@ it.effect(
     }),
 );
 
+it.effect.each([
+  "a completed subagent turn item",
+  "an app-owned subagent turn item",
+  "another session's roster",
+] as const)("ProviderSessionManagerV2 releases at the pin cap when the only work is %s", (only) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-idle-pin-not-exempt");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const anotherSession = only === "another session's roster";
+      const providerThread = yield* seedAttachedProviderThread({
+        idAllocator,
+        eventSink,
+        threadId,
+        providerSessionId,
+        now,
+      });
+      if (anotherSession) {
+        const otherThreadId = ThreadId.make("thread-idle-pin-not-exempt-other");
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId: yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId: otherThreadId,
+          }),
+          now,
+          nativeThreadId: "native-thread-other-session",
+          pendingBackgroundTasks: [{ taskId: "other-session-task", kind: "command" }],
+        });
+      } else {
+        yield* seedSubagentTurnItem({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+          ...(only === "a completed subagent turn item"
+            ? { status: "completed" as const }
+            : { origin: "app_owned" as const }),
+        });
+      }
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+      // The probe is true throughout, but none of these is running process-bound work.
+      yield* TestClock.adjust(Duration.minutes(4));
+      assert.isFalse(
+        yield* manager.isLive(providerSessionId),
+        "work that is not running for this session keeps the cap",
+      );
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          maxIdlePinMs: 120_000,
+          hasPendingBackgroundWork: Effect.succeed(true),
+        }),
+      ),
+    );
+  }),
+);
+
 it.effect(
   "ProviderSessionManagerV2 pins on a probe failure, logs it, and still releases at the cap",
   () =>
@@ -3105,6 +3240,8 @@ it.effect(
           threadId,
           providerSessionId,
           now,
+          // Running roster work must not exempt a window whose probe failed.
+          pendingBackgroundTasks: [{ taskId: "roster-during-probe-failure", kind: "command" }],
         });
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
 
@@ -3247,6 +3384,7 @@ it.effect(
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const eventStore = yield* EventStore.EventStoreV2;
         const now = yield* DateTime.now;
         const threadId = ThreadId.make("thread-idle-release-records");
         const providerSessionId = yield* idAllocator.allocate.providerSession({
@@ -3291,6 +3429,22 @@ it.effect(
           projection.providerThreads[0]?.pendingBackgroundTasks?.length ?? 0,
           0,
           "the roster is cleared after the record",
+        );
+        const stored = [...(yield* eventStore.read({ threadId }).pipe(Stream.runCollect))];
+        const cancelledSequence = stored.find(
+          ({ event }) => event.type === "run.background-work-cancelled",
+        )?.sequence;
+        const clearedSequence = stored.find(
+          ({ event }) =>
+            event.type === "provider-thread.updated" &&
+            (event.payload.pendingBackgroundTasks?.length ?? 0) === 0,
+        )?.sequence;
+        assert.isDefined(cancelledSequence);
+        assert.isDefined(clearedSequence);
+        assert.isBelow(
+          cancelledSequence!,
+          clearedSequence!,
+          "the record is committed before the roster clear, so a crash between them loses nothing",
         );
         const captured = yield* Ref.get(effects);
         assert.lengthOf(captured, 1, "exactly one continuation is queued");

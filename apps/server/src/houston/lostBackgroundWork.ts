@@ -36,11 +36,19 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
     readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
     /** Why the work is lost: a process exit, or Houston releasing an idle session. */
     readonly cause: NonNullable<OrchestrationV2RestartCancelledBackgroundWork["cause"]>;
+    /** The release time: a run requested later belongs to a message the user sent afterwards. */
+    readonly notAfter?: DateTime.Utc;
   },
 ) {
   if (input.tasks.length === 0) return;
   const runs = yield* deps.readRuns(input.threadId);
-  const run = latestStartedRun(runs, input.providerThreadId);
+  const notAfter = input.notAfter;
+  const run = latestStartedRun(
+    notAfter === undefined
+      ? runs
+      : runs.filter((candidate) => DateTime.isLessThanOrEqualTo(candidate.requestedAt, notAfter)),
+    input.providerThreadId,
+  );
   if (run === undefined) return;
   const recorded = run.restartCancelledBackgroundWork ?? [];
   const recordedIds = new Set(recorded.map((work) => work.id));
@@ -56,6 +64,10 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
       : runs.find((candidate) => candidate.id === run.restartContinuationOfRunId);
   const releasedBefore =
     source?.restartCancelledBackgroundWork?.some((work) => work.cause === "idle_release") === true;
+  // A run that is still starting or running already has a live turn; a continuation for it would
+  // race the work it is doing.
+  const runActive =
+    run.status === "preparing" || run.status === "starting" || run.status === "running";
   const now = yield* DateTime.now;
   yield* deps.eventSink.writeWithEffects({
     events: [
@@ -74,7 +86,7 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
     ],
     // Unawaited work waits for the next user message; queueing nothing keeps the shared id free.
     effects:
-      lost.some(isAwaitedWork) && !releasedBefore
+      lost.some(isAwaitedWork) && !releasedBefore && !runActive
         ? [
             {
               id: `effect:restart-continuation:${run.id}`,
