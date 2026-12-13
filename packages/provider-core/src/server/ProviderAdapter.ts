@@ -518,6 +518,19 @@ export class ProviderAdapterRuntimeRequestResponseError extends Schema.TaggedErr
   }
 }
 
+export class ProviderAdapterRuntimeRequestParkError extends Schema.TaggedError<ProviderAdapterRuntimeRequestParkError>()(
+  "ProviderAdapterRuntimeRequestParkError",
+  {
+    driver: ProviderDriverKind,
+    requestId: RuntimeRequestId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `Failed to park ${this.driver} runtime request ${this.requestId}.`;
+  }
+}
+
 export class ProviderAdapterEventStreamError extends Schema.TaggedError<ProviderAdapterEventStreamError>()(
   "ProviderAdapterEventStreamError",
   {
@@ -584,6 +597,7 @@ export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterInterruptError,
   ProviderAdapterInterruptTimeoutError,
   ProviderAdapterRuntimeRequestResponseError,
+  ProviderAdapterRuntimeRequestParkError,
   ProviderAdapterEventStreamError,
   ProviderAdapterProtocolError,
   ProviderAdapterSessionStoppedError,
@@ -685,6 +699,14 @@ export interface ProviderAdapterV2RuntimeRequestResponseInput {
   readonly feedback?: string;
   readonly answers?: ProviderUserInputAnswers;
 }
+
+/**
+ * What the agent is told when its question is parked. Fixed text, never the owner's words: the
+ * question stays with the owner, who answers later as a new message, so the agent must not
+ * answer it itself and ends its turn.
+ */
+export const PARKED_QUESTION_NOTICE =
+  "The question is parked for the user: the answer will arrive later as a new message. Do not answer it yourself. End your turn now with a short summary of where you stopped.";
 
 export interface ProviderAdapterV2ThreadSnapshot {
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -912,6 +934,16 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly respondToRuntimeRequest: (
     input: ProviderAdapterV2RuntimeRequestResponseInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /**
+   * Ends the native question call with `notice` instead of an answer, leaving the request
+   * pending so the owner can answer it later as a message. Implemented only where the
+   * provider's question tool can end this way.
+   */
+  readonly parkRuntimeRequest?: (input: {
+    readonly providerSessionId: ProviderSessionId;
+    readonly requestId: RuntimeRequestId;
+    readonly notice: string;
+  }) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly readThreadSnapshot: (
     input: ProviderAdapterV2ReadThreadSnapshotInput,
   ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;

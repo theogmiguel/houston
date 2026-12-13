@@ -324,6 +324,27 @@ describe("pending v2 questions", () => {
       ),
     };
     expect(derivePendingThreadRequests(live).userInputs[0]?.dismissible).toBe(false);
+    expect(derivePendingThreadRequests(live).userInputs[0]?.supportsPark).toBeUndefined();
+  });
+
+  it("carries supportsPark only from a live capability that sets it", () => {
+    const live = (supportsPark?: boolean) => ({
+      ...projection,
+      runtimeRequests: projection.runtimeRequests.map((request) => ({
+        ...request,
+        responseCapability: {
+          type: "live" as const,
+          providerSessionId: ProviderSessionId.make("live-session"),
+          ...(supportsPark === undefined ? {} : { supportsPark }),
+        },
+      })),
+      turnItems: projection.turnItems.map((item) =>
+        item.type === "user_input_request" ? { ...item, responseMode: undefined } : item,
+      ),
+    });
+    expect(derivePendingThreadRequests(live(true)).userInputs[0]?.supportsPark).toBe(true);
+    expect(derivePendingThreadRequests(live()).userInputs[0]?.supportsPark).toBeUndefined();
+    expect(derivePendingThreadRequests(projection).userInputs[0]?.supportsPark).toBeUndefined();
   });
 });
 

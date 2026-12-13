@@ -12,6 +12,7 @@ import { Kbd } from "../ui/kbd";
 import { cn } from "~/lib/utils";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
+import { Button } from "../ui/button";
 import { useT } from "~/i18n/useT";
 import ChatMarkdown from "../ChatMarkdown";
 
@@ -26,6 +27,10 @@ interface PendingUserInputPanelProps {
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
+  /** Ends the live question with a refusal and keeps it for a later answer. */
+  onPark?: ((requestId: RuntimeRequestId) => void) | undefined;
+  /** The environment serves park and the thread is not a delegated task. */
+  canPark?: boolean | undefined;
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
@@ -39,6 +44,8 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   onToggleOption,
   onAdvance,
   onDismiss,
+  onPark,
+  canPark = false,
 }: PendingUserInputPanelProps) {
   if (pendingUserInputs.length === 0) return null;
   const activePrompt = pendingUserInputs[0];
@@ -57,6 +64,8 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       onToggleOption={onToggleOption}
       onAdvance={onAdvance}
       onDismiss={onDismiss}
+      onPark={onPark}
+      canPark={canPark}
     />
   );
 });
@@ -72,6 +81,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption,
   onAdvance,
   onDismiss,
+  onPark,
+  canPark,
 }: {
   prompt: PendingUserInput;
   cwd: string | undefined;
@@ -83,6 +94,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onToggleOption: (questionId: string, optionValue: string) => void;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
+  onPark?: ((requestId: RuntimeRequestId) => void) | undefined;
+  canPark: boolean;
 }) {
   const t = useT();
   // Message-mode requests remain answerable after their provider turn ends.
@@ -237,6 +250,32 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             </ComposerBanner.Count>
           ) : null}
           <ComposerBanner.ToggleIcon expanded={!isCollapsed} />
+          {canPark &&
+          onPark !== undefined &&
+          prompt.responseCapability === "live" &&
+          prompt.supportsPark === true ? (
+            <Button
+              render={<span role="button" tabIndex={0} />}
+              size="xs"
+              variant="ghost"
+              className="text-muted-foreground"
+              disabled={isResponding}
+              data-pending-user-input-park
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onPark(prompt.requestId);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                event.stopPropagation();
+                onPark(prompt.requestId);
+              }}
+            >
+              {t("Park")}
+            </Button>
+          ) : null}
           {prompt.dismissible ? (
             <ComposerBanner.Dismiss
               render={<span role="button" tabIndex={0} />}

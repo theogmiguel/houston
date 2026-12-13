@@ -618,6 +618,45 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           }
+          case "thread.user-input.park": {
+            const requestId = effect.request.requestId;
+            return runtimeRequests
+              .park({
+                threadId: effect.threadId,
+                providerSessionId: effect.request.providerSessionId,
+                requestId,
+                notice: effect.request.notice,
+              })
+              .pipe(
+                Effect.tapCause((cause) =>
+                  willRetry || Cause.hasInterruptsOnly(cause)
+                    ? Effect.void
+                    : threads
+                        .dispatch({
+                          type: "runtime-request.delivery.fail",
+                          commandId: CommandId.make(`${effect.commandId}:delivery-failed`),
+                          threadId: effect.threadId,
+                          requestId,
+                        })
+                        .pipe(
+                          Effect.catchCause((recordCause) =>
+                            Effect.logWarning("Failed to record park delivery failure", {
+                              effectId: effect.id,
+                              cause: recordCause,
+                            }),
+                          ),
+                        ),
+                ),
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
+          }
           case "provider-thread.rollback":
             return checkpointRollback
               .execute({

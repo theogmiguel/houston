@@ -87,6 +87,7 @@ function layerExecutorFor(input: {
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
+  readonly park?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["park"];
 }) {
   const record = (event: string) => Ref.update(input.events, (events) => [...events, event]);
   const layerDependencies = Layer.mergeAll(
@@ -152,6 +153,7 @@ function layerExecutorFor(input: {
       RuntimeRequestService.RuntimeRequestServiceV2,
       RuntimeRequestService.RuntimeRequestServiceV2.of({
         respond: input.respond ?? (() => Effect.void),
+        park: input.park ?? (() => Effect.void),
       }),
     ),
     Layer.succeed(
@@ -325,6 +327,57 @@ it.effect("does not report an answer whose last delivery attempt is interrupted"
     }).pipe(Effect.provide(layer));
     assert.isTrue(Exit.hasInterrupts(exit));
     assert.equal(yield* Ref.get(reported), 0);
+  }),
+);
+
+it.effect("parks a question and reports a park whose last delivery attempt failed", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const requestId = RuntimeRequestId.make("runtime-request:effect-worker-park");
+    const parked = yield* Ref.make<ReadonlyArray<string>>([]);
+    const reported = yield* Ref.make(0);
+    const layer = layerExecutorFor({
+      events: yield* Ref.make<ReadonlyArray<string>>([]),
+      park: (input) =>
+        Ref.update(parked, (current) => [...current, `${input.requestId}:${input.notice}`]).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new RuntimeRequestService.RuntimeRequestResponseExecutionError({
+                reason: "unexpected-failure",
+                threadId: ThreadId.make("thread:effect-worker-park"),
+                providerSessionId: oldSessionId,
+                requestId: input.requestId,
+              }),
+            ),
+          ),
+        ),
+      threads: {
+        dispatch: (command) =>
+          Ref.update(reported, (count) =>
+            command.type === "runtime-request.delivery.fail" ? count + 1 : count,
+          ).pipe(Effect.as({ sequence: 1, storedEvents: [] })),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      const effect: EffectOutbox.OrchestrationEffectV2 = {
+        ...restartEffect(now, { type: "detach" }),
+        request: {
+          type: "thread.user-input.park",
+          providerSessionId: oldSessionId,
+          requestId,
+          notice: "The question is parked.",
+        },
+      };
+      yield* Effect.flip(executor.execute(effect, { willRetry: true }));
+      assert.equal(yield* Ref.get(reported), 0);
+      yield* Effect.flip(executor.execute(effect, { willRetry: false }));
+    }).pipe(Effect.provide(layer));
+    assert.deepEqual(yield* Ref.get(parked), [
+      `${requestId}:The question is parked.`,
+      `${requestId}:The question is parked.`,
+    ]);
+    assert.equal(yield* Ref.get(reported), 1);
   }),
 );
 

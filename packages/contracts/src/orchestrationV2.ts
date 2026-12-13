@@ -1340,6 +1340,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
       type: Schema.Literal("live"),
       providerSessionId: ProviderSessionId,
       supportsFeedback: Schema.optional(Schema.Boolean),
+      /** The question can end without an answer and stay pending in message mode (Claude). */
+      supportsPark: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({ type: Schema.Literal("message") }),
     Schema.Struct({ type: Schema.Literal("not_resumable"), reason: Schema.String }),
@@ -3497,6 +3499,13 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.user-input.dismiss"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  }),
+  /** Ends the native question call with a refusal and keeps the question pending for a later answer. */
+  Schema.Struct({
+    type: Schema.Literal("thread.user-input.park"),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,

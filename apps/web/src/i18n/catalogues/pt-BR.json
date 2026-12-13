@@ -330,6 +330,7 @@
   "Cost per day over the last {days} days": "Custo por dia nos últimos {days} dias",
   "Stopping…": "Parando…",
   "Stop generation": "Parar geração",
+  "Park": "Deixar para depois",
   "Esc to interrupt": "Esc para interromper",
   "Stop the running turn to switch branches.": "Pare o turno em execução para trocar de branch.",
   "Forwarded ports": "Portas encaminhadas",

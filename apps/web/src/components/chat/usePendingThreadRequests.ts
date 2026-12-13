@@ -1,6 +1,7 @@
 import type { ThreadStructure } from "@houston-app/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  isDelegatedAppThread,
   type EnvironmentId,
   type ProviderApprovalDecision,
   type RuntimeRequestId,
@@ -47,6 +48,7 @@ import {
   type PendingUserInput,
 } from "../../session-logic";
 import { readEnvironmentScope } from "../../state/session";
+import { useServerConfigs } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -141,6 +143,9 @@ export function usePendingThreadRequests(input: {
     reportFailure: false,
   });
   const dismissThreadUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
+    reportFailure: false,
+  });
+  const parkThreadUserInput = useAtomCommand(threadEnvironment.parkUserInput, {
     reportFailure: false,
   });
   const userInputResponsesInFlight = useRef(new Set<string>());
@@ -383,6 +388,37 @@ export function usePendingThreadRequests(input: {
   };
   const onDismissUserInputStable = useStableCallback(onDismissUserInput);
 
+  const onParkUserInput = async (requestId: RuntimeRequestId) => {
+    if (!activeThreadId) return;
+    setRespondingUserInputRequestIds((existing) =>
+      existing.includes(requestId) ? existing : [...existing, requestId],
+    );
+    const result = await parkThreadUserInput({
+      environmentId,
+      input: { threadId: activeThreadId, requestId },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      setThreadError(
+        activeThreadId,
+        error instanceof Error ? error.message : "Failed to park the question.",
+      );
+    }
+    setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
+    return result;
+  };
+  const onParkUserInputStable = useStableCallback(onParkUserInput);
+
+  // Park exists only where the environment serves it, the thread is not a delegated task,
+  // and this live request's provider can end the question without an answer.
+  const questionParkingSupported =
+    useServerConfigs().get(environmentId)?.environment.capabilities.questionParking === true;
+  const canParkActivePendingUserInput =
+    questionParkingSupported &&
+    activePendingUserInput?.supportsPark === true &&
+    activePendingUserInput.responseCapability === "live" &&
+    !(serverProjection !== null && isDelegatedAppThread(serverProjection.thread));
+
   const setActivePendingUserInputQuestionIndex = (nextQuestionIndex: number) => {
     if (!activePendingUserInput) {
       return;
@@ -509,6 +545,8 @@ export function usePendingThreadRequests(input: {
     respondingRequestIds,
     onRespondToApproval: onRespondToApprovalStable,
     onDismissUserInput: onDismissUserInputStable,
+    onParkUserInput: onParkUserInputStable,
+    canParkActivePendingUserInput,
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,

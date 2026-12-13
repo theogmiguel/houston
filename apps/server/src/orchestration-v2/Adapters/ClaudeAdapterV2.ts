@@ -801,6 +801,9 @@ const isClaudeMcpRegistrationTimeoutError = Schema.is(ClaudeMcpRegistrationTimeo
 const isProviderAdapterRuntimeRequestResponseError = Schema.is(
   ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
 );
+const isProviderAdapterRuntimeRequestParkError = Schema.is(
+  ProviderAdapter.ProviderAdapterRuntimeRequestParkError,
+);
 const isProviderAdapterRollbackThreadError = Schema.is(
   ProviderAdapter.ProviderAdapterRollbackThreadError,
 );
@@ -4169,11 +4172,11 @@ export function claudeMcpElicitationAcceptance(
 }
 
 const awaitClaudeUserInputAnswers = Effect.fn("awaitClaudeUserInputAnswers")(function* (
-  answers: Deferred.Deferred<ProviderUserInputAnswers>,
+  answers: Deferred.Deferred<ClaudeUserInputOutcome>,
   signal: AbortSignal,
 ) {
-  const cancellation = Effect.callback<ProviderUserInputAnswers>((resume) => {
-    const abort = () => resume(Effect.succeed({}));
+  const cancellation = Effect.callback<ClaudeUserInputOutcome>((resume) => {
+    const abort = () => resume(Effect.succeed({ type: "answered", answers: {} }));
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     return Effect.sync(() => signal.removeEventListener("abort", abort));
@@ -4952,8 +4955,15 @@ type PendingClaudeRuntimeRequest =
     }
   | {
       readonly type: "user_input";
-      readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
+      readonly answers: Deferred.Deferred<ClaudeUserInputOutcome, never>;
+      /** The request as reported, so a park can publish its message-mode rewrite. */
+      readonly request: OrchestrationV2RuntimeRequest;
     };
+
+/** What ends a pending user-input callback: the owner's answer, or a park with its fixed notice. */
+type ClaudeUserInputOutcome =
+  | { readonly type: "answered"; readonly answers: ProviderUserInputAnswers }
+  | { readonly type: "parked"; readonly notice: string };
 
 export function claudeUserInputQuestions(
   input: unknown,
@@ -8327,6 +8337,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(input.questions === undefined && input.requestKind !== "mcp-elicitation"
                 ? { supportsFeedback: true }
                 : {}),
+              // Claude's AskUserQuestion callback can end with a denial and no answer.
+              ...(input.questions === undefined ? {} : { supportsPark: true }),
             },
             createdAt,
             resolvedAt: null,
@@ -11240,12 +11252,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               requestKind: "user_input",
               questions,
             });
-            const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
+            const answers = yield* Deferred.make<ClaudeUserInputOutcome, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
                 answers,
+                request: artifacts.request,
               });
               return updated;
             });
@@ -11270,7 +11283,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ],
               { concurrency: 1 },
             );
-            const resolvedAnswers = yield* awaitClaudeUserInputAnswers(
+            const resolved = yield* awaitClaudeUserInputAnswers(
               answers,
               callbackOptions.signal,
             ).pipe(
@@ -11282,6 +11295,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }).pipe(Effect.andThen(noteRequestActivity)),
               ),
             );
+            // A parked request already published its message-mode rewrite; the denial is the end.
+            if (resolved.type === "parked") {
+              return {
+                behavior: "deny",
+                message: resolved.notice,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
             if (!(yield* Deferred.isDone(answers))) yield* cancelWithdrawnRequest(artifacts);
             return callbackOptions.signal.aborted
               ? ({
@@ -11292,7 +11313,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   behavior: "allow",
                   updatedInput: {
                     questions: toolInput.questions,
-                    answers: claudeSdkUserInputAnswers(resolvedAnswers),
+                    answers: claudeSdkUserInputAnswers(resolved.answers),
                   },
                   toolUseID: callbackOptions.toolUseID,
                 } satisfies PermissionResult);
@@ -13292,7 +13313,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 });
               }
               if (pending.type === "user_input") {
-                yield* Deferred.succeed(pending.answers, requestInput.answers ?? {});
+                yield* Deferred.succeed(pending.answers, {
+                  type: "answered",
+                  answers: requestInput.answers ?? {},
+                });
                 return;
               }
               if (requestInput.decision === undefined) {
@@ -13318,6 +13342,58 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
                         driver: CLAUDE_PROVIDER,
                         requestId: requestInput.requestId,
+                        cause,
+                      }),
+                ),
+              ),
+          ),
+          parkRuntimeRequest: Effect.fn("ClaudeAdapterV2.parkRuntimeRequest")(
+            function* (parkInput) {
+              if (parkInput.providerSessionId !== input.providerSessionId) {
+                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+                  driver: CLAUDE_PROVIDER,
+                  requestId: parkInput.requestId,
+                  cause: new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: `Runtime request ${parkInput.requestId} does not belong to provider session ${parkInput.providerSessionId}.`,
+                  }),
+                });
+              }
+              const pending = (yield* Ref.get(pendingRuntimeRequests)).get(
+                String(parkInput.requestId),
+              );
+              if (pending === undefined || pending.type !== "user_input") {
+                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+                  driver: CLAUDE_PROVIDER,
+                  requestId: parkInput.requestId,
+                  cause: new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: `No pending Claude question ${parkInput.requestId}.`,
+                  }),
+                });
+              }
+              // The question stays with its row; only its capability moves to message mode.
+              yield* emitProviderEvent({
+                type: "runtime_request.updated",
+                driver: CLAUDE_PROVIDER,
+                runtimeRequest: {
+                  ...pending.request,
+                  responseCapability: { type: "message" },
+                },
+              });
+              yield* Deferred.succeed(pending.answers, {
+                type: "parked",
+                notice: parkInput.notice,
+              });
+            },
+            (effect, parkInput) =>
+              effect.pipe(
+                Effect.mapError((cause) =>
+                  isProviderAdapterRuntimeRequestParkError(cause)
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+                        driver: CLAUDE_PROVIDER,
+                        requestId: parkInput.requestId,
                         cause,
                       }),
                 ),

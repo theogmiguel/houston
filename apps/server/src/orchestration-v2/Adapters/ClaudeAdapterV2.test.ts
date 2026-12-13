@@ -2583,6 +2583,157 @@ describe("ClaudeAdapterV2 resume compaction", () => {
   );
 });
 
+describe("ClaudeAdapterV2 question parking", () => {
+  it.effect(
+    "ends a parked question with the fixed refusal and keeps it pending in message mode",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "houston-claude-park-",
+          });
+          let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+          const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+            instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+            settings: DEFAULT_CLAUDE_SETTINGS,
+            environment: {},
+            attachmentsDir,
+            fileSystem,
+            path: yield* Path.Path,
+            random: yield* SecureRandom.SecureRandom,
+            idAllocator,
+            queryRunner: {
+              allocateSessionId: Effect.succeed("native-thread-claude-park"),
+              open: (input) =>
+                Effect.sync(() => {
+                  openedOptions = input.options;
+                  return {
+                    messages: Stream.never,
+                    offer: () => Effect.void,
+                    setModel: () => Effect.void,
+                    applyFlagSettings: () => Effect.void,
+                    setPermissionMode: () => Effect.void,
+                    backgroundTasks: () => Effect.succeed(false),
+                    mcpServerStatus: Effect.succeed([]),
+                    readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                    callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                    mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                    mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                    reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                    listPermissionRules: Effect.die("unexpected permission rules read"),
+                    stopTask: () => Effect.void,
+                    interrupt: Effect.void,
+                    close: Effect.void,
+                  };
+                }),
+              forkSession: () => Effect.die("unused"),
+              subagentLaunchToolUseId: () => Effect.succeed(null),
+              assertComplete: Effect.void,
+            },
+          });
+          const threadId = ThreadId.make("thread-claude-park");
+          const providerSessionId = ProviderSessionId.make("provider-session-claude-park");
+          const runtime = yield* adapter.openSession({
+            threadId,
+            providerSessionId,
+            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          });
+          const providerThread = yield* runtime.ensureThread({
+            threadId,
+            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          });
+          const now = yield* DateTime.now;
+          yield* runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId,
+              providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-claude-park"),
+              text: "Ask me which color to use.",
+              attachments: [],
+            }),
+          );
+          const canUseTool = openedOptions?.canUseTool;
+          assert.isFunction(canUseTool);
+          const reported =
+            yield* Queue.unbounded<
+              Extract<
+                ProviderAdapter.ProviderAdapterV2Event,
+                { readonly type: "runtime_request.updated" }
+              >
+            >();
+          yield* runtime.events.pipe(
+            Stream.filter((event) => event.type === "runtime_request.updated"),
+            Stream.runForEach((event) => {
+              if (event.type !== "runtime_request.updated") return Effect.void;
+              return Queue.offer(reported, event);
+            }),
+            Effect.forkScoped,
+          );
+          const question = "Which color should the button use?";
+          const result = yield* Effect.promise(() =>
+            canUseTool!(
+              "AskUserQuestion",
+              {
+                questions: [
+                  {
+                    header: "Color",
+                    question,
+                    options: [{ label: "Red", description: "Use red." }],
+                    multiSelect: false,
+                  },
+                ],
+              },
+              {
+                signal: new AbortController().signal,
+                toolUseID: "tool-question-park",
+                requestId: "request-question-park",
+              },
+            ),
+          ).pipe(Effect.forkScoped);
+          const live = yield* Queue.take(reported);
+          assert.equal(live.runtimeRequest.status, "pending");
+          assert.equal(live.runtimeRequest.responseCapability.type, "live");
+          assert.isTrue(
+            live.runtimeRequest.responseCapability.type === "live" &&
+              live.runtimeRequest.responseCapability.supportsPark === true,
+          );
+          assert.isFunction(runtime.parkRuntimeRequest);
+          yield* runtime.parkRuntimeRequest!({
+            providerSessionId,
+            requestId: live.runtimeRequest.id,
+            notice: ProviderAdapter.PARKED_QUESTION_NOTICE,
+          });
+          const parked = yield* Queue.take(reported);
+          assert.equal(parked.runtimeRequest.id, live.runtimeRequest.id);
+          assert.equal(parked.runtimeRequest.status, "pending");
+          assert.deepEqual(parked.runtimeRequest.responseCapability, { type: "message" });
+          const decision = yield* Fiber.join(result);
+          assert.deepEqual(decision, {
+            behavior: "deny",
+            message: ProviderAdapter.PARKED_QUESTION_NOTICE,
+            toolUseID: "tool-question-park",
+          });
+          // The refusal is fixed: it carries nothing the owner or the agent wrote.
+          assert.notInclude(ProviderAdapter.PARKED_QUESTION_NOTICE, question);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+  );
+});
+
 describe("ClaudeAdapterV2 attachments", () => {
   it.effect.each([
     ...[

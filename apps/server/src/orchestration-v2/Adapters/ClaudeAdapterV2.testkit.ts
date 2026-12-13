@@ -38,6 +38,7 @@ import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import { claudeTaskOutputRoot } from "./ClaudeTaskOutputTail.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import { ProviderAdapterDriverCreateError } from "@houston-app/provider-core/server/adapterDriver";
+import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import { randomUuidV4 } from "@houston-app/provider-core/server/randomUuid";
 import {
@@ -1542,6 +1543,8 @@ async function recordClaudeStreamingQuery(input: {
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly enablePermissionCallback?: boolean;
   readonly permissionDecision?: ProviderApprovalDecision;
+  /** Answers a question the way Houston's Park does: a denial with the fixed notice, no answer. */
+  readonly parkQuestion?: boolean;
   readonly backgroundWakeCounts?: ReadonlyArray<number>;
   readonly offerNextPromptImmediately?: boolean;
 }): Promise<void> {
@@ -1559,14 +1562,21 @@ async function recordClaudeStreamingQuery(input: {
             label: `permission.request:${toolName}`,
             frame: requestFrame,
           });
-          const result = permissionResultForRecording({
-            decision: input.permissionDecision ?? "accept",
-            toolInput,
-            toolUseID: callbackOptions.toolUseID,
-            ...(callbackOptions.suggestions === undefined
-              ? {}
-              : { suggestions: callbackOptions.suggestions }),
-          });
+          const result =
+            input.parkQuestion === true && toolName === "AskUserQuestion"
+              ? ({
+                  behavior: "deny",
+                  message: ProviderAdapter.PARKED_QUESTION_NOTICE,
+                  toolUseID: callbackOptions.toolUseID,
+                } satisfies PermissionResult)
+              : permissionResultForRecording({
+                  decision: input.permissionDecision ?? "accept",
+                  toolInput,
+                  toolUseID: callbackOptions.toolUseID,
+                  ...(callbackOptions.suggestions === undefined
+                    ? {}
+                    : { suggestions: callbackOptions.suggestions }),
+                });
           input.entries.push({
             type: "expect_outbound",
             label: `permission.response:${toolName}`,
@@ -2733,6 +2743,7 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly enablePermissionCallback?: boolean;
   readonly permissionDecision?: ProviderApprovalDecision;
+  readonly parkQuestion?: boolean;
   readonly backgroundWakeCounts?: ReadonlyArray<number>;
   readonly offerNextPromptImmediately?: boolean;
   readonly interruptAfter?: "prompt_offer" | "tool_use";
@@ -2776,6 +2787,7 @@ export async function recordClaudeAgentSdkReplayTranscript(input: {
       ...(input.permissionDecision === undefined
         ? {}
         : { permissionDecision: input.permissionDecision }),
+      ...(input.parkQuestion === undefined ? {} : { parkQuestion: input.parkQuestion }),
     });
   } else if (queryMode === "active_steering") {
     await recordClaudeActiveSteeringQuery({

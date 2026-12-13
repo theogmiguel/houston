@@ -261,6 +261,10 @@ export type OrchestratorFixtureInputStep =
       readonly answers: ProviderUserInputAnswers;
     }
   | {
+      readonly type: "park_next_runtime_request";
+      readonly shellSnapshotKeyWhilePending?: string;
+    }
+  | {
       readonly type: "rollback";
       readonly checkpointScopeSuffix: string;
       readonly checkpointSuffix: string;
@@ -552,7 +556,11 @@ export function materializeFixtureInput(input: {
     // Multiple requests keep runs busy between answers; wait for each request, not thread idle.
     const answersNext = (stepIndex: number) => {
       const next = input.fixtureInput.steps[stepIndex + 1]?.type;
-      return next === "approve_next_runtime_request" || next === "answer_next_user_input_request";
+      return (
+        next === "approve_next_runtime_request" ||
+        next === "answer_next_user_input_request" ||
+        next === "park_next_runtime_request"
+      );
     };
     for (const [stepIndex, step] of input.fixtureInput.steps.entries()) {
       switch (step.type) {
@@ -739,6 +747,33 @@ export function materializeFixtureInput(input: {
           if (!answersNext(stepIndex)) {
             steps.push({ type: "await_thread_idle", threadId: ids.threadId });
           }
+          break;
+        case "park_next_runtime_request":
+          pushDispatch(
+            {
+              type: "thread.user-input.park",
+              commandId: yield* idAllocator.allocate.command({
+                fixtureName: input.scenario,
+                commandName: `park-runtime-request-${messageIndex}`,
+              }),
+              threadId: ids.threadId,
+              requestId: yield* idAllocator.allocate.runtimeRequest({
+                driver: input.driver,
+                nativeRequestId: `fixture-placeholder-${messageIndex}`,
+              }),
+            },
+            { advanceClockAfter: false },
+          );
+          steps[steps.length - 1] = {
+            type: "park_next_runtime_request",
+            threadId: ids.threadId,
+            commandId: commands.at(-1)!.commandId,
+            ...(step.shellSnapshotKeyWhilePending === undefined
+              ? {}
+              : { shellSnapshotKeyWhilePending: step.shellSnapshotKeyWhilePending }),
+          };
+          steps.push({ type: "advance_clock", duration: "1 millis" });
+          steps.push({ type: "await_thread_idle", threadId: ids.threadId });
           break;
         case "steer":
           messageIndex += 1;
