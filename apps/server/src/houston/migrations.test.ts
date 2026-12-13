@@ -53,6 +53,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [36, "CommandReadIndexes"],
   [37, "MessageOrdinalIndex"],
   [38, "LayoutThreadRailPosition"],
+  [39, "ThreadOutputRetention"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -258,6 +259,34 @@ describe("the Houston track applies every id it has not recorded", () => {
           assert.deepEqual(yield* runHoustonMigrations(), []);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file })));
       }),
+    ),
+  );
+});
+
+describe("the output retention migration runs on the Houston track", () => {
+  it.effect("creates one state row, the examined-thread records and the settled index", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assert.deepEqual(yield* sql`SELECT id FROM houston_thread_output_retention_state`, [
+          { id: 1 },
+        ]);
+        const scanned = yield* sql<{ readonly name: string; readonly pk: number }>`
+          SELECT name, pk FROM pragma_table_info('houston_thread_output_retention_scanned')
+        `;
+        assert.deepEqual(
+          scanned
+            .filter((column) => column.pk > 0)
+            .toSorted((left, right) => left.pk - right.pk)
+            .map((column) => column.name),
+          ["thread_id"],
+        );
+        const indexes = yield* sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_schema
+          WHERE type = 'index' AND name = 'houston_thread_shell_retention_idx'
+        `;
+        assert.lengthOf(indexes, 1);
+      }).pipe(Effect.provide(openThroughSqlite(file))),
     ),
   );
 });
@@ -1266,7 +1295,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 38 and ends without the table",
+    "a file database at the main track's head applies 18 to 39 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1295,6 +1324,7 @@ describe("the grids removal migration", () => {
               [36, "CommandReadIndexes"],
               [37, "MessageOrdinalIndex"],
               [38, "LayoutThreadRailPosition"],
+              [39, "ThreadOutputRetention"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);

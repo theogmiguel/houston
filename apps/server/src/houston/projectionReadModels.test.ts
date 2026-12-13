@@ -307,9 +307,11 @@ describe("the shell read models", () => {
       yield* insertThread("late", { lineage: { rootThreadId: "late" } });
       yield* assertReadModelsMatch;
       const indexes = yield* sql<{ readonly name: string }>`
-        SELECT name FROM sqlite_schema WHERE name = 'houston_thread_shell_active_idx'
+        SELECT name FROM sqlite_schema WHERE name IN (
+          'houston_thread_shell_active_idx', 'houston_thread_shell_retention_idx'
+        )
       `;
-      assert.lengthOf(indexes, 1);
+      assert.lengthOf(indexes, 2);
       assert.isFalse(yield* ensureHoustonReadModels());
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
@@ -616,6 +618,16 @@ describe("shell reads use the read models instead of scanning", () => {
       );
       assert.include(family, "houston_thread_shell_root_idx");
       assert.notInclude(family, "SCAN t");
+      const retention = yield* plan(
+        `SELECT shell.thread_id FROM houston_thread_shell shell
+         WHERE shell.deleted = 0 AND shell.archived = 0 AND shell.settled_override = 'settled'
+           AND shell.settled_at IS NOT NULL AND shell.pinned_at IS NULL
+           AND shell.relationship_to_parent IS NOT 'subagent' AND shell.side_chat IS NOT 1
+           AND shell.settled_at < '2026-01-01T00:00:00.000Z'
+         ORDER BY shell.settled_at ASC, shell.thread_id ASC`,
+      );
+      assert.include(retention, "houston_thread_shell_retention_idx");
+      assert.notInclude(retention, "TEMP B-TREE");
       const blocked = yield* plan(
         `SELECT candidate.run_id FROM orchestration_v2_projection_runs candidate
            INDEXED BY houston_runs_latest_executed_idx

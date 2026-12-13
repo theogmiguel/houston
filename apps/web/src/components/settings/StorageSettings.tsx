@@ -139,11 +139,13 @@ function RetentionControl({
   value,
   onChange,
   minimum = 1,
+  enabledValue = 8,
 }: {
   label: string;
   value: number | null;
   onChange: (value: number | null) => void;
   minimum?: number;
+  enabledValue?: number;
 }) {
   const [draft, setDraft] = useState(value);
   const [savedValue, setSavedValue] = useState(value);
@@ -191,7 +193,7 @@ function RetentionControl({
       <Switch
         aria-label={label}
         checked={value !== null}
-        onCheckedChange={(enabled) => onChange(enabled ? 8 : null)}
+        onCheckedChange={(enabled) => onChange(enabled ? enabledValue : null)}
       />
     </div>
   );
@@ -892,6 +894,28 @@ export function StorageCleanupSections({ extraRows }: { readonly extraRows?: Rea
             }
           />
         </AnimatedHeight>
+        {connectedEnvironments.every(
+          (environment) =>
+            environment.serverConfig?.environment.capabilities.threadOutputRetention === true,
+        ) && (
+          <AnimatedHeight>
+            <SettingsRow
+              {...searchableSetting("storage-trim-output")}
+              title="Trim command and tool output of settled threads"
+              managedPaths={["storageCleanup.trimOutputAfterDays"]}
+              description="After this many days, old command and tool output in settled threads keeps its start and end, with a size note. Pinned threads keep theirs. Trimmed output cannot be restored and does not come back."
+              serverScoped
+              control={
+                <RetentionControl
+                  label="Trim command and tool output of settled threads"
+                  value={settings.trimOutputAfterDays}
+                  enabledValue={30}
+                  onChange={(trimOutputAfterDays) => update({ trimOutputAfterDays })}
+                />
+              }
+            />
+          </AnimatedHeight>
+        )}
         {extraRows}
       </SettingsSection>
       <CleanupSection />

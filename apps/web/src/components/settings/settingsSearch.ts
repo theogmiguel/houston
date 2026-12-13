@@ -355,6 +355,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["worktree location folder directory path drive external disk"],
   },
   {
+    id: "storage-trim-output",
+    title: "Trim command and tool output of settled threads",
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      "disk storage retention trim old command tool output settled threads days pinned cleanup",
+    ],
+  },
+  {
     id: "storage-artifacts",
     title: "Artifacts and logs",
     to: "/settings/maintenance",

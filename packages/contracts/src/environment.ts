@@ -92,6 +92,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadAutoSettlement: Schema.optionalKey(Schema.Boolean),
   storageCleanup: Schema.optionalKey(Schema.Boolean),
   storageCleanupRun: Schema.optionalKey(Schema.Boolean),
+  /** Honors `storageCleanup.trimOutputAfterDays`; absent servers drop the key and ignore it. */
+  threadOutputRetention: Schema.optionalKey(Schema.Boolean),
   databaseStorage: Schema.optionalKey(Schema.Boolean),
   /** Server answers houston.database.reclaim: a one-click return of the database's free pages. */
   databaseReclaim: Schema.optionalKey(Schema.Boolean),

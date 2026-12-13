@@ -30,6 +30,7 @@ import {
   projectDomainEventForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
+import { trimCommandOutput } from "../houston/threadOutputRetention.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@houston-app/shared/toolOutput";
 
 const decodeTurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
@@ -280,6 +281,51 @@ describe("orchestration V2 wire projection", () => {
     });
     expect(projected).not.toHaveProperty("outputIndicatesFailure");
     expect(projected).toMatchObject({ exitCode: 0, outputOmitted: true });
+  });
+
+  it("carries the trim marker beside the omitted output and through the detail read", () => {
+    const trimmedAt = DateTime.makeUnsafe("2026-09-01T00:00:00.000Z");
+    const output = `${"a".repeat(2_048)}[output trimmed: was 90000 bytes, removed 85904 bytes]${"b".repeat(2_048)}`;
+    const item = {
+      ...base,
+      id: TurnItemId.make("command-trimmed"),
+      type: "command_execution" as const,
+      input: "pnpm test",
+      output,
+      outputTrimmed: { originalBytes: 90_000, trimmedAt },
+      outputIndicatesFailure: true,
+    };
+    const wire = projectTurnItemForWire(item);
+    expect(wire).not.toHaveProperty("output");
+    expect(wire).toMatchObject({
+      outputOmitted: true,
+      outputIndicatesFailure: true,
+      outputTrimmed: { originalBytes: 90_000 },
+    });
+    const detail = projectTurnItemForDetail(item);
+    expect(detail).toMatchObject({ output, outputTrimmed: { originalBytes: 90_000 } });
+    expect(detail).not.toHaveProperty("outputOmitted");
+    // The stored JSON contract round-trips the marker.
+    expect(decodeTurnItemJson(encodeTurnItemJson(decodeTurnItem(detail)))).toMatchObject({
+      outputTrimmed: { originalBytes: 90_000 },
+    });
+  });
+
+  it("keeps a failure the trimmed head no longer shows", () => {
+    const item = {
+      ...base,
+      type: "command_execution" as const,
+      input: "cat missing-file",
+      output: `${"progress ".repeat(400)}ENOENT: no such file or directory${" tail".repeat(3_000)}`,
+    };
+    const trimmedOutput = trimCommandOutput(item.output)!.output;
+    // The failure text sat past the kept head, so only the stored flag can mark it now.
+    expect(projectTurnItemForWire({ ...item, output: trimmedOutput })).not.toHaveProperty(
+      "outputIndicatesFailure",
+    );
+    expect(
+      projectTurnItemForWire({ ...item, output: trimmedOutput, outputIndicatesFailure: true }),
+    ).toMatchObject({ outputIndicatesFailure: true });
   });
 
   it("omits inline file bodies but preserves file identity and change counts", () => {

@@ -412,6 +412,17 @@ const MESSAGE_ORDINAL_INDEXES: ReadonlyArray<ReadIndex> = [
   ],
 ];
 
+// Migration 39: the retention pass walks settled, unpinned, unarchived listed threads oldest
+// first. Partial, so it holds only the rows a pass can trim; the pass repeats these terms.
+export const RETENTION_READ_INDEXES: ReadonlyArray<ReadIndex> = [
+  [
+    "houston_thread_shell_retention_idx",
+    "houston_thread_shell(settled_at, thread_id)",
+    `deleted = 0 AND archived = 0 AND settled_override = 'settled' AND settled_at IS NOT NULL
+      AND pinned_at IS NULL AND relationship_to_parent IS NOT 'subagent' AND side_chat IS NOT 1`,
+  ],
+];
+
 const createReadIndexes = Effect.fn("createHoustonReadIndexes")(function* (
   indexes: ReadonlyArray<ReadIndex>,
 ) {
@@ -433,6 +444,9 @@ export const createCommandReadIndexes = createReadIndexes(COMMAND_READ_INDEXES);
 
 /** Houston migration 37: the message-ordinal read's index. */
 export const createMessageOrdinalIndexes = createReadIndexes(MESSAGE_ORDINAL_INDEXES);
+
+/** Houston migration 39: the retention pass's settled-thread index. */
+export const createRetentionReadIndexes = createReadIndexes(RETENTION_READ_INDEXES);
 
 // The read models' own tables and indexes, created if missing by the migration and at every open.
 const READ_MODEL_TABLES: ReadonlyArray<readonly [name: string, ddl: ReadonlyArray<string>]> = [
@@ -502,6 +516,7 @@ export const ensureHoustonReadModels = Effect.fn("ensureHoustonReadModels")(func
         ...TURN_START_READ_INDEXES,
         ...COMMAND_READ_INDEXES,
         ...MESSAGE_ORDINAL_INDEXES,
+        ...RETENTION_READ_INDEXES,
       ]);
       if (complete) return false;
       yield* createTriggers();

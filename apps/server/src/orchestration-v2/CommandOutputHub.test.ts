@@ -108,7 +108,7 @@ const writeCommandItem = (
   threadId: ThreadId,
   fields: Pick<
     Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
-    "status" | "output" | "exitCode"
+    "status" | "output" | "exitCode" | "outputTrimmed"
   >,
 ) =>
   Effect.gen(function* () {
@@ -260,6 +260,33 @@ layer("CommandOutputHub", (it) => {
         assert.equal(next.kind, "replace");
         client = applyFrame(client, next);
         assert.equal(client.text, "X");
+      }),
+    ),
+  );
+
+  it.effect("a stored trimmed command shows its head, note and tail", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = yield* seedThread;
+        const output = `${"h".repeat(2_048)}[output trimmed: was 20000 bytes, removed 15904 bytes]${"t".repeat(2_048)}`;
+        yield* writeCommandItem(threadId, {
+          status: "completed",
+          exitCode: 0,
+          output,
+          outputTrimmed: {
+            originalBytes: 20_000,
+            trimmedAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
+          },
+        });
+        const frames = yield* subscribeFrames(threadId);
+        const final = yield* takeFrame(frames);
+        assert.equal(final.kind, "replace");
+        assert.isFalse(final.running);
+        assert.isFalse(final.truncated);
+        assert.include(final.text, "[output trimmed: was 20000 bytes");
+        assert.isTrue(final.text.startsWith("h".repeat(2_048)));
+        assert.isTrue(final.text.endsWith("t".repeat(2_048)));
+        assert.equal(yield* Queue.take(frames), "ended");
       }),
     ),
   );

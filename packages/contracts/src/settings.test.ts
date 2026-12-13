@@ -86,7 +86,15 @@ describe("storage cleanup settings", () => {
       worktreeKeepWhen: "uncommitted-changes",
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
+      trimOutputAfterDays: null,
     });
+    // Output retention ships off: a missing key stays off, and a chosen day count is kept.
+    expect(
+      decodeServerSettings({ storageCleanup: { trimOutputAfterDays: 30 } }).storageCleanup
+        .trimOutputAfterDays,
+    ).toBe(30);
+    expect(() => decodeServerSettings({ storageCleanup: { trimOutputAfterDays: 0 } })).toThrow();
+    expect(() => decodeServerSettings({ storageCleanup: { trimOutputAfterDays: 3651 } })).toThrow();
   });
 
   it("accepts partial custom patches but requires complete stored project rules", () => {
