@@ -23,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  canParkPendingUserInput,
   deriveCanInterruptRunningThread,
   deriveTimelineEntriesFromVisibleTurnItems,
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
@@ -40,6 +41,60 @@ import {
 } from "./session-logic";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "./test-fixtures";
 import type { ChatMessage } from "./types";
+
+describe("Park availability", () => {
+  const liveParkable = { responseCapability: "live" as const, supportsPark: true };
+
+  it("offers Park on a live parkable question of a non-delegated thread", () => {
+    expect(
+      canParkPendingUserInput({
+        questionParkingSupported: true,
+        pending: liveParkable,
+        delegated: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("hides Park when the environment does not advertise question parking", () => {
+    expect(
+      canParkPendingUserInput({
+        questionParkingSupported: false,
+        pending: liveParkable,
+        delegated: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("hides Park when the provider cannot end the question without an answer", () => {
+    expect(
+      canParkPendingUserInput({
+        questionParkingSupported: true,
+        pending: { responseCapability: "live" },
+        delegated: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("hides Park once the question is message-mode", () => {
+    expect(
+      canParkPendingUserInput({
+        questionParkingSupported: true,
+        pending: { responseCapability: "message" },
+        delegated: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("hides Park on a delegated child's question", () => {
+    expect(
+      canParkPendingUserInput({
+        questionParkingSupported: true,
+        pending: liveParkable,
+        delegated: true,
+      }),
+    ).toBe(false);
+  });
+});
 
 describe("V2 session presentation", () => {
   it("uses run status as the settlement boundary", () => {

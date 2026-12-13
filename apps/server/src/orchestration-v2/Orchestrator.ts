@@ -769,6 +769,8 @@ function delegatedTasksStopEffect(command: {
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 const RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE =
   "Houston could not confirm that your answer reached the agent. If the run stays stuck, stop it and try again.";
+const RUNTIME_REQUEST_PARK_DELIVERY_FAILED_MESSAGE =
+  "Houston could not confirm that the park reached the agent. Try again, or answer the question.";
 
 function withoutPreparationResult(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>,
@@ -11554,10 +11556,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getThread(command.threadId)
       .pipe(mapDispatchError(command));
     if (thread.deletedAt !== null) return;
-    const node = (yield* projectionStore
+    const { node, request } = yield* projectionStore
       .getRuntimeResponseContext(command.threadId, command.requestId)
-      .pipe(mapDispatchError(command))).node;
+      .pipe(mapDispatchError(command));
     if (node === undefined) return;
+    // An answer resolves its request before delivery; a park leaves it pending.
+    const parked = request?.status === "pending";
     const now = yield* DateTime.now;
     yield* emit(
       events,
@@ -11580,14 +11584,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal({ thread }),
         status: "failed",
-        title: "Answer delivery not confirmed",
+        title: parked ? "Park delivery not confirmed" : "Answer delivery not confirmed",
         startedAt: now,
         completedAt: now,
         updatedAt: now,
         type: "error",
         failure: {
           class: "transport_error",
-          message: RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE,
+          message: parked
+            ? RUNTIME_REQUEST_PARK_DELIVERY_FAILED_MESSAGE
+            : RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE,
           code: null,
           retryable: null,
         },

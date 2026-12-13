@@ -65,7 +65,7 @@ it("offers Park on a live parkable question and calls it", async () => {
   expect(parked).toEqual(["question-park"]);
 });
 
-it("hides Park when the environment does not advertise question parking", async () => {
+it("hides Park when the caller does not allow it", async () => {
   await using screen = await renderPanel(
     { responseCapability: "live", supportsPark: true },
     { canPark: false, onPark: () => {} },
@@ -77,14 +77,6 @@ it("hides Park on a non-Claude question the provider cannot end without an answe
   await using screen = await renderPanel(
     { responseCapability: "live" },
     { canPark: true, onPark: () => {} },
-  );
-  expect(screen.container.querySelector("[data-pending-user-input-park]")).toBeNull();
-});
-
-it("hides Park on a delegated child's question", async () => {
-  await using screen = await renderPanel(
-    { responseCapability: "live", supportsPark: true },
-    { canPark: false, onPark: () => {} },
   );
   expect(screen.container.querySelector("[data-pending-user-input-park]")).toBeNull();
 });

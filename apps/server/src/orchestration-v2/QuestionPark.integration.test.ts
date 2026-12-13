@@ -473,7 +473,11 @@ it.layer(layerTest)("QuestionPark", (it) => {
         assert.equal(reported[0]?.status, "failed");
         assert.equal(
           reported[0]?.type === "error" ? reported[0].title : undefined,
-          "Answer delivery not confirmed",
+          "Park delivery not confirmed",
+        );
+        assert.notInclude(
+          reported[0]?.type === "error" ? reported[0].failure.message : "",
+          "your answer",
         );
       }),
   );
