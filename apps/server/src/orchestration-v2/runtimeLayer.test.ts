@@ -304,6 +304,9 @@ const layerTest = Layer.mergeAll(
   ProjectionStore.layer,
   EffectOutbox.layer,
   ThreadCommandExecutor.layer,
+  // The same layer reference RuntimeLayer builds for the orchestrator, so memoization yields
+  // its registry: admission tests read and clear the windows the orchestrator really uses.
+  LimitWindowRegistry.layer,
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(layerNoReadOnlyThreads),
@@ -9235,13 +9238,18 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
   const withLimitSettings = (patch: {
     readonly autoResumeLimitedThreads?: boolean;
     readonly snoozeLimitedThreads?: boolean;
+    readonly holdUnlimitedThreads?: boolean;
   }) =>
     Effect.gen(function* () {
       const settings = yield* ServerSettings.ServerSettingsService;
       yield* settings.updateSettings(patch);
       yield* Effect.addFinalizer(() =>
         settings
-          .updateSettings({ autoResumeLimitedThreads: false, snoozeLimitedThreads: false })
+          .updateSettings({
+            autoResumeLimitedThreads: false,
+            snoozeLimitedThreads: false,
+            holdUnlimitedThreads: false,
+          })
           .pipe(Effect.ignore),
       );
     });
@@ -9927,55 +9935,26 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
   it.effect("keeps a Go limit arm after a below-limit reading and resumes once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      yield* withLimitSettings({ autoResumeLimitedThreads: true });
+      yield* withLimitSettings({ autoResumeLimitedThreads: true, holdUnlimitedThreads: true });
       const { threadId, resetAt } = yield* seedLimitedThread({
         name: "go-arm",
         delegated: true,
         code: "provider.go-limit",
       });
       yield* orchestrator.autoArmLimitRecovery(yield* armOf(threadId));
-      yield* Effect.gen(function* () {
-        const registry = yield* LimitWindowRegistry.LimitWindowRegistry;
-        const now = yield* DateTime.now;
-        yield* registry.recordFailure({
-          providerInstanceId: modelSelection.instanceId,
-          model: null,
-          resetAt,
-          now,
-        });
-        assert.isNotEmpty(yield* registry.read(modelSelection.instanceId));
-        // The provider's next reading says the account is no longer at its limit.
-        yield* recordReportedWindows({
-          registry,
-          providers: [
-            {
-              instanceId: modelSelection.instanceId,
-              models: [],
-              usageLimits: {
-                checkedAt: DateTime.formatIso(now),
-                windows: [
-                  {
-                    id: "go_rolling",
-                    kind: "session",
-                    label: "Go · Session",
-                    usedPercent: 12,
-                    resetsAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
-                  },
-                ],
-              },
-            },
-          ] as never,
-          now,
-        });
-        assert.deepEqual(yield* registry.read(modelSelection.instanceId), []);
-      }).pipe(
-        Effect.provide(
-          LimitWindowRegistry.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-        ),
-      );
-      // The arm copied the reset when it was made, so the cleared reading cannot delete it.
-      assert.equal((yield* shellOf(threadId)).limitRecovery?.resetAt, resetAt);
+      // The same registry the orchestrator's admission reads.
+      const registry = yield* LimitWindowRegistry.LimitWindowRegistry;
+      const now = yield* DateTime.now;
+      const accountReset = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+      yield* registry.recordFailure({
+        providerInstanceId: modelSelection.instanceId,
+        model: null,
+        resetAt: accountReset,
+        now,
+      });
+      assert.isNotEmpty(yield* registry.read(modelSelection.instanceId));
       yield* TestClock.adjust("1 minute");
+      // The arm's reset has passed, but the account window still holds an automatic resume.
       const resume = limitRecoveryCommand(
         yield* shellOf(threadId),
         true,
@@ -9983,6 +9962,46 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       );
       if (resume?.type !== "message.dispatch") throw new Error("Expected a resume");
       yield* orchestrator.dispatch(resume);
+      const held = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1);
+      assert.equal(held?.status, "queued");
+      assert.equal(
+        held?.queueHeldReason?.kind === "usage_limit" ? held.queueHeldReason.releaseAt : undefined,
+        accountReset,
+      );
+      // The provider's next reading says the account is no longer at its limit.
+      yield* recordReportedWindows({
+        registry,
+        providers: [
+          {
+            instanceId: modelSelection.instanceId,
+            models: [],
+            usageLimits: {
+              checkedAt: DateTime.formatIso(yield* DateTime.now),
+              windows: [
+                {
+                  id: "go_rolling",
+                  kind: "session",
+                  label: "Go · Session",
+                  usedPercent: 12,
+                  resetsAt: DateTime.formatIso(DateTime.add(now, { minutes: 5 })),
+                },
+              ],
+            },
+          },
+        ] as never,
+        now: yield* DateTime.now,
+      });
+      assert.isUndefined(
+        (yield* registry.read(modelSelection.instanceId)).find((row) => row.scope === "*"),
+      );
+      // The arm copied the reset when it was made, so the cleared reading cannot delete it.
+      assert.equal((yield* shellOf(threadId)).limitRecovery?.resetAt, resetAt);
+      yield* orchestrator.dispatch({
+        type: "queued-run.release",
+        commandId: CommandId.make("settle-limit:release-go-arm"),
+        threadId,
+        runId: held!.id,
+      });
       yield* orchestrator.dispatch(resume);
       assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
     }),
