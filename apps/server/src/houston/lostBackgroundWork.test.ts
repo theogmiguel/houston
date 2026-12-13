@@ -51,6 +51,7 @@ const awaitedTask = { taskId: "awaited-sleep", kind: "command" as const, awaited
 const writeLoss = (input: {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly notAfter?: DateTime.Utc;
+  readonly cause?: "idle_release" | "provider_exit";
 }) => {
   const writes: Array<Parameters<EventSink.EventSinkV2Shape["writeWithEffects"]>[0]> = [];
   return Effect.gen(function* () {
@@ -65,7 +66,7 @@ const writeLoss = (input: {
         threadId,
         providerThreadId,
         tasks: [awaitedTask],
-        cause: "idle_release",
+        cause: input.cause ?? "idle_release",
         ...(input.notAfter === undefined ? {} : { notAfter: input.notAfter }),
       },
     );
@@ -116,6 +117,21 @@ it.effect("queues no continuation for a run that is still active", () =>
       writes[0]?.effects,
       [],
       "a live turn continues itself; a queued continuation would race it",
+    );
+  }),
+);
+
+it.effect("queues the provider-exit continuation even for a run that still reads active", () =>
+  Effect.gen(function* () {
+    // A process exit lands after the turn result but before run finalization is projected, so
+    // the run can still read running; the exit path keeps its earlier wake behaviour.
+    const active = run({ id: "active", ordinal: 1, status: "running", requestedAt: at(0) });
+    const writes = yield* writeLoss({ runs: [active], cause: "provider_exit" });
+
+    assert.lengthOf(writes, 1);
+    assert.deepEqual(
+      writes[0]?.effects.map((effect) => effect.commandId),
+      [`command:provider-exit-continuation:${active.id}`],
     );
   }),
 );

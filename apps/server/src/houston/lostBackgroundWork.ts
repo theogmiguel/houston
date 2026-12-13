@@ -64,10 +64,12 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
       : runs.find((candidate) => candidate.id === run.restartContinuationOfRunId);
   const releasedBefore =
     source?.restartCancelledBackgroundWork?.some((work) => work.cause === "idle_release") === true;
-  // A run that is still starting or running already has a live turn; a continuation for it would
-  // race the work it is doing.
+  // On an idle release, a run that is still starting or running already has a live turn; a
+  // continuation for it would race the work it is doing. A process exit keeps the earlier
+  // behaviour: its run can still read running before finalization is projected.
   const runActive =
-    run.status === "preparing" || run.status === "starting" || run.status === "running";
+    input.cause === "idle_release" &&
+    (run.status === "preparing" || run.status === "starting" || run.status === "running");
   const now = yield* DateTime.now;
   yield* deps.eventSink.writeWithEffects({
     events: [

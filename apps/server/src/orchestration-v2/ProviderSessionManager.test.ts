@@ -130,6 +130,10 @@ interface FlakyReleaseWrites {
     readonly paused: Deferred.Deferred<void>;
     readonly resume: Deferred.Deferred<void>;
   };
+  readonly pauseSessionWrites?: {
+    readonly paused: Deferred.Deferred<void>;
+    readonly resume: Deferred.Deferred<void>;
+  };
 }
 
 const layerFlakyReleaseEventSink = (flaky: FlakyReleaseWrites) =>
@@ -156,6 +160,18 @@ const layerFlakyReleaseEventSink = (flaky: FlakyReleaseWrites) =>
             ) {
               yield* Deferred.succeed(pause.paused, undefined);
               yield* Deferred.await(pause.resume);
+            }
+            const pauseSession = flaky.pauseSessionWrites;
+            if (
+              pauseSession !== undefined &&
+              input.events.some(
+                (event) =>
+                  event.type === "provider-session.updated" &&
+                  (event.payload.status === "stopped" || event.payload.status === "error"),
+              )
+            ) {
+              yield* Deferred.succeed(pauseSession.paused, undefined);
+              yield* Deferred.await(pauseSession.resume);
             }
             if (!fails) return yield* delegate.write(input);
             yield* Queue.offer(flaky.failures, undefined);
@@ -3143,6 +3159,7 @@ it.effect.each([
   "a completed subagent turn item",
   "an app-owned subagent turn item",
   "another session's roster",
+  "a running native subagent on another session's provider thread",
 ] as const)("ProviderSessionManagerV2 releases at the pin cap when the only work is %s", (only) =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -3160,6 +3177,8 @@ it.effect.each([
         events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
       });
       const anotherSession = only === "another session's roster";
+      const otherSessionSubagent =
+        only === "a running native subagent on another session's provider thread";
       const providerThread = yield* seedAttachedProviderThread({
         idAllocator,
         eventSink,
@@ -3167,9 +3186,9 @@ it.effect.each([
         providerSessionId,
         now,
       });
-      if (anotherSession) {
+      if (anotherSession || otherSessionSubagent) {
         const otherThreadId = ThreadId.make("thread-idle-pin-not-exempt-other");
-        yield* seedAttachedProviderThread({
+        const otherProviderThread = yield* seedAttachedProviderThread({
           idAllocator,
           eventSink,
           threadId,
@@ -3179,8 +3198,23 @@ it.effect.each([
           }),
           now,
           nativeThreadId: "native-thread-other-session",
-          pendingBackgroundTasks: [{ taskId: "other-session-task", kind: "command" }],
+          ...(anotherSession
+            ? {
+                pendingBackgroundTasks: [
+                  { taskId: "other-session-task", kind: "command" as const },
+                ],
+              }
+            : {}),
         });
+        if (otherSessionSubagent) {
+          yield* seedSubagentTurnItem({
+            idAllocator,
+            eventSink,
+            threadId,
+            providerThreadId: otherProviderThread.id,
+            now,
+          });
+        }
       } else {
         yield* seedSubagentTurnItem({
           idAllocator,
@@ -3461,6 +3495,95 @@ it.effect(
             maxIdlePinMs: 120_000,
             hasPendingBackgroundWork: Effect.die("probe failed"),
             capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 records idle-released work on the run current at the release, not a later one",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const flaky: FlakyReleaseWrites = {
+        failing: yield* Ref.make<"none" | "session" | "session-and-requests">("none"),
+        failures: yield* Queue.unbounded<void>(),
+        pauseSessionWrites: {
+          paused: yield* Deferred.make<void>(),
+          resume: yield* Deferred.make<void>(),
+        },
+      };
+      const pause = flaky.pauseSessionWrites!;
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-not-after");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [
+            { taskId: "awaited-sleep", kind: "command", description: "sleep 300", awaited: true },
+          ],
+        });
+        const releasedRun = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // Hold the release at its first record write, after the release time is taken.
+        const releasing = yield* manager
+          .release({ providerSessionId, reason: "idle_timeout" })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Deferred.await(pause.paused);
+        yield* TestClock.adjust(Duration.seconds(1));
+        const laterRun = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now: yield* DateTime.now,
+          ordinal: 2,
+        });
+        yield* Deferred.succeed(pause.resume, undefined);
+        yield* Fiber.join(releasing);
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs
+            .find((candidate) => candidate.id === releasedRun.id)
+            ?.restartCancelledBackgroundWork?.map((work) => [work.id, work.cause]),
+          [["awaited-sleep", "idle_release"]],
+          "the run current at the release records the work",
+        );
+        assert.isUndefined(
+          projection.runs.find((candidate) => candidate.id === laterRun.id)
+            ?.restartCancelledBackgroundWork,
+          "a run requested while the release was being written does not record it",
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            flakyReleaseWrites: flaky,
           }),
         ),
       );
