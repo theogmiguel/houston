@@ -40,9 +40,14 @@ printf '[keyring]\ndisplay-name=Login\nctime=0\nmtime=0\nlock-on-idle=false\nloc
   > "$kr/data/keyrings/login.keyring"
 printf 'login' > "$kr/data/keyrings/default"
 
-# No DISPLAY/WAYLAND_DISPLAY: a stray prompt fails instead of popping a dialog.
-# The daemon exits with the private bus when dbus-run-session ends.
-env -u DISPLAY -u WAYLAND_DISPLAY \
+# No DISPLAY/WAYLAND_DISPLAY: a stray prompt fails instead of popping a dialog. A GUI
+# command restores one from the HOUSTON_TEST_KEYRING_* copies; that marker also names the
+# private bus and keyring. The daemon exits with the private bus when dbus-run-session ends.
+env -u DISPLAY -u WAYLAND_DISPLAY -u GNOME_KEYRING_CONTROL -u GNOME_KEYRING_PID \
+  HOUSTON_TEST_KEYRING=1 \
+  HOUSTON_TEST_KEYRING_DISPLAY="${DISPLAY:-}" \
+  HOUSTON_TEST_KEYRING_WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+  HOUSTON_TEST_KEYRING_SESSION_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
   XDG_DATA_HOME="$kr/data" XDG_RUNTIME_DIR="$kr/run" \
   dbus-run-session -- bash -c '
     gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1

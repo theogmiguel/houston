@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
+  EnvironmentId,
   EventId,
   ProviderInstanceId,
   RunId,
@@ -181,6 +182,65 @@ describe("isAutoSettlementCandidate", () => {
         NOW_MS,
       ),
     ).toBe(true);
+  });
+
+  it("holds an armed child for its latest run, but not a stale arm from an earlier run", () => {
+    const armed = {
+      runId: RunId.make("run:limited"),
+      resetAt: DateTime.formatIso(at(2 * 60 * 60 * 1_000)),
+      autoResume: true,
+      snooze: false,
+    };
+    const childLineage = {
+      rootThreadId: ThreadId.make("parent"),
+      parentThreadId: ThreadId.make("parent"),
+      relationshipToParent: "subagent" as const,
+    };
+    // The arm is for the latest run and its reset is still ahead: held.
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        shell({
+          lineage: childLineage,
+          latestRunId: RunId.make("run:limited"),
+          limitRecovery: armed,
+        }),
+        NOW_MS,
+      ),
+    ).toBe(false);
+    // Continued by hand before the reset: a newer run is latest, so the stale
+    // arm from the limited run must not delay settlement.
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        shell({
+          lineage: childLineage,
+          latestRunId: RunId.make("run:continued"),
+          limitRecovery: armed,
+        }),
+        NOW_MS,
+      ),
+    ).toBe(true);
+  });
+
+  it("holds a delegatedFrom child whose latest run is armed for a future reset", () => {
+    expect(
+      ThreadSettlementService.isAutoSettlementCandidate(
+        shell({
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("environment:parent"),
+            threadId: ThreadId.make("parent"),
+            title: "Parent",
+          },
+          latestRunId: RunId.make("run:limited"),
+          limitRecovery: {
+            runId: RunId.make("run:limited"),
+            resetAt: DateTime.formatIso(at(2 * 60 * 60 * 1_000)),
+            autoResume: true,
+            snooze: false,
+          },
+        }),
+        NOW_MS,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -896,6 +956,103 @@ describe("ThreadSettlementServiceV2 worker", () => {
           yield* startHarness(service, fixture.activation, fixture.snapshotReads);
           const settled = (yield* Ref.get(fixture.commands)).map((command) => command.threadId);
           expect(settled).not.toContain(threads[8]!.id);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("skips an armed child until its reset, then settles it once the arm is cleared", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const resetAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(NOW), { hours: 2 }));
+        const inactiveAt = DateTime.makeUnsafe(Date.parse(NOW) - 3 * DAY_MS - 60 * 1_000);
+        const armedChild = makeThread("armed-child", {
+          status: "failed",
+          lineage: {
+            parentThreadId: ThreadId.make("parent"),
+            rootThreadId: ThreadId.make("parent"),
+            relationshipToParent: "subagent",
+          },
+          limitRecovery: {
+            runId: RunId.make("run:armed"),
+            resetAt,
+            autoResume: true,
+            snooze: false,
+          },
+          latestRunId: RunId.make("run:armed"),
+          latestUserMessageAt: inactiveAt,
+          updatedAt: inactiveAt,
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([armedChild]),
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          for (let sweep = 0; sweep < 10; sweep++) {
+            yield* TestClock.adjust("1 minute");
+            yield* service.drain;
+          }
+          assert.deepEqual(yield* Ref.get(fixture.commands), []);
+          yield* Ref.update(fixture.snapshots, (snapshot) => ({
+            ...snapshot,
+            threads: snapshot.threads.map((thread) => ({ ...thread, limitRecovery: null })),
+          }));
+          yield* TestClock.adjust("1 minute");
+          yield* service.drain;
+          assert.deepEqual(
+            (yield* Ref.get(fixture.commands)).map((command) => command.threadId),
+            [armedChild.id],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("settles a child continued by hand before its reset despite the stale arm", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const resetAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(NOW), { hours: 2 }));
+        const inactiveAt = DateTime.makeUnsafe(Date.parse(NOW) - 3 * DAY_MS - 60 * 1_000);
+        // The arm still names the limited run, but a newer run is latest: the
+        // child was continued by hand before the reset and has gone idle.
+        const continuedChild = makeThread("continued-child", {
+          status: "idle",
+          lineage: {
+            parentThreadId: ThreadId.make("parent"),
+            rootThreadId: ThreadId.make("parent"),
+            relationshipToParent: "subagent",
+          },
+          limitRecovery: {
+            runId: RunId.make("run:limited"),
+            resetAt,
+            autoResume: true,
+            snooze: false,
+          },
+          latestRunId: RunId.make("run:continued"),
+          latestUserMessageAt: inactiveAt,
+          updatedAt: inactiveAt,
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([continuedChild]),
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: 3 },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          for (let sweep = 0; sweep < 10; sweep++) {
+            yield* TestClock.adjust("1 minute");
+            yield* service.drain;
+          }
+          // The fixture keeps the thread in its snapshot, so each sweep re-emits
+          // the settle command; what matters is that it settles at all.
+          assert.deepEqual(
+            [...new Set((yield* Ref.get(fixture.commands)).map((command) => command.threadId))],
+            [continuedChild.id],
+          );
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

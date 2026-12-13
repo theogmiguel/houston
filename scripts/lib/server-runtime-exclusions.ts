@@ -21,7 +21,8 @@ const NODE_PLATFORMS = ["linux", "darwin", "win32"] as const;
 
 // Per-surface on purpose: not shared with the desktop's UNLOADED_FILE_GLOBS
 // (scripts/build-desktop-artifact.ts); both now keep @cursor/sdk-<target> because the SDK's
-// sandbox locator needs it. The desktop drops it only on Windows, where the sandbox is unsupported.
+// sandbox locator needs it. The desktop's Windows server archive keeps the Linux
+// package for its WSL server instead of the target's own.
 
 // Files no runtime path loads on any platform: source maps and debug symbols serve
 // debugging, type declarations serve the compiler, and a package's test/example trees
