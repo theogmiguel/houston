@@ -613,7 +613,9 @@ it.effect("cancellation stops linked launches and corrections acknowledged late"
               ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(reply)))
               : Effect.void
             ).pipe(Effect.as({ threadId: "thread", environment: "env-b", turnId: input.key })),
-          result: () => Effect.succeed({ ending: "completed", detail: "", reply: "" }),
+          // A result the step's own schema refuses is the only thing the step asks again for.
+          result: () =>
+            Effect.succeed({ ending: "completed", detail: "", reply: "", output: { head: 1 } }),
           interrupt: (turn) =>
             Effect.sync(() => {
               if (!turn.turnId?.endsWith(`/${late}`)) return "ended" as const;

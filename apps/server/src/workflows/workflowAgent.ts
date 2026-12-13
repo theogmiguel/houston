@@ -39,6 +39,11 @@ export interface AgentThread {
   readonly environment?: string | undefined;
 }
 
+/**
+ * How often a result the server accepted but the step's own `returns` refuses is asked for again.
+ * The server owns every other correction: it checks a submission against the JSON Schema, and it
+ * re-prompts a turn that ended without one, so the step never prompts for a missing result.
+ */
 const CORRECTIONS = 2;
 
 export interface AgentOptions<A, I> extends AgentLaunch {
@@ -60,16 +65,24 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly timeout?: Duration.Input;
   /**
    * Let the agent end a turn without its `returns` and answer from a later one, as an agent does
-   * that waits to be woken: by a pull request it watches, by work it left running. Only when
-   * its thread has done nothing for this long is it asked for the result. Without it, a turn
-   * that ends without the result is asked at once.
+   * that waits to be woken: by a pull request it watches, by work it left running. The server
+   * asks an agent for a result it owes after its turn ends, except while its delegated work or a
+   * later turn is still going; this waits past those until the thread has done nothing for this
+   * long. Without it, the step takes the server's answer as soon as the server gives it: the
+   * result, or the error that says why there is none.
    */
   readonly quiet?: Duration.Input;
 }
 
 type Attempt<A> =
   | { readonly outcome: "done"; readonly value: A; readonly thread: AgentThread }
-  | { readonly outcome: "failed"; readonly reason: string; readonly thread?: AgentThread };
+  | {
+      readonly outcome: "failed";
+      readonly reason: string;
+      readonly thread?: AgentThread;
+      /** Why the server says the agent returned no result, when that is why the step failed. */
+      readonly outputError?: string;
+    };
 
 const AGENT_OPTIONS = [
   "brief",
@@ -128,7 +141,10 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
   const threadOf = { threadId: turn.threadId, environment: turn.environment };
   const resultOf = (quiet: number | undefined) =>
     agents
-      .result(turn, { quiet: quiet === undefined ? undefined : Duration.millis(quiet) })
+      .result(turn, {
+        quiet: quiet === undefined ? undefined : Duration.millis(quiet),
+        owesOutput: watch.owesOutput,
+      })
       .pipe(
         watch.onFailure === "pause"
           ? identity
@@ -400,6 +416,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
     let stopped = false;
     let died = false;
+    let outputError: string | undefined;
     for (let correction = 0; turn.failed === undefined; correction++) {
       const result = yield* ended(turn, startedAt, round, correction);
       if (result.ending !== "completed") {
@@ -422,10 +439,16 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         }
         misfit = text(decoded.failure);
       }
-      problem =
-        misfit === undefined
-          ? "the agent did not return a result: its turn ended with none accepted"
-          : `the agent's result did not fit: ${misfit}`;
+      if (misfit === undefined) {
+        // The server already asked again, as often as it allows. What it recorded is the reason.
+        outputError = result.outputError;
+        problem =
+          result.outputError === undefined
+            ? `the agent did not return a result: ${quiet === undefined ? "its turn ended with none accepted" : `its thread was quiet for ${Duration.format(quiet)} without one`}`
+            : `the agent did not return a result: ${result.outputError}`;
+        break;
+      }
+      problem = `the agent's result did not fit: ${misfit}`;
       if (correction >= CORRECTIONS) break;
       // Back to the same thread: it has the context and only owes the result.
       const corrected = yield* journaled(
@@ -435,9 +458,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         AgentTurn,
         start(
           `${round}/correct/${correction}`,
-          misfit === undefined
-            ? "Your turn ended without an accepted result. Do not redo the work: call `houston_submit_output` now with the result of what you did."
-            : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`houston_submit_output\` again with a corrected result.`,
+          `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`houston_submit_output\` again with a corrected result.`,
           threadOf(turn),
         ),
       );
@@ -486,6 +507,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       return {
         outcome: "failed",
         reason: problem,
+        ...(outputError === undefined ? {} : { outputError }),
         ...(turn.failed === undefined ? { thread: threadOf(turn) } : {}),
       };
     }

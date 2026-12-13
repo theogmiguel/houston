@@ -512,7 +512,9 @@ const control = [
         });
         if (second.outcome === "failed") return yield* stop(second.reason);
         const where = payload.thread === true ? ` in ${first.thread?.threadId ?? "no thread"}` : "";
-        return `${second.value.head} after: ${first.reason}${where}`;
+        const server =
+          first.outputError === undefined ? "" : ` [outputError: ${first.outputError}]`;
+        return `${second.value.head} after: ${first.reason}${where}${server}`;
       }),
   ),
 ];
@@ -754,6 +756,13 @@ const fakeAgents = () => {
     },
     /** The turn of `runId` with this key, once it has been started. */
     started: (runId: string, key: string) => Deferred.await(turn(`${runId}/${key}`).started),
+    /** The turn of `runId` with this key if it has been started by now, else nothing. */
+    startedNow: (runId: string, key: string) => {
+      const known = turns.get(`${runId}/${key}`);
+      return known === undefined || !Deferred.isDoneUnsafe(known.started)
+        ? Effect.void
+        : Deferred.await(known.started);
+    },
     end: (runId: string, key: string, result: Partial<AgentResult>) =>
       Deferred.succeed(turn(`${runId}/${key}`).ended, {
         ending: "completed" as const,
@@ -1651,16 +1660,13 @@ it.effect(
             (write.outputSchema?.properties as Record<string, unknown> | undefined)?.commits,
             { anyOf: [{ type: "number", exclusiveMinimum: 0 }, { type: "null" }] },
           );
-          // It ended its turn without a result: the same thread is asked for it, not for the work.
-          yield* agents.end(runId, "write/0", { reply: "done" });
-          const correction = yield* agents.started(runId, "write/0/correct/0");
-          assert.equal(correction.thread, "thread-1");
-          assert.include(correction.prompt, "without an accepted result");
-          // What it then submitted does not fit, and it is told so, not that nothing came.
-          yield* agents.end(runId, "write/0/correct/0", { output: { branch: 1 } });
-          const misfit = yield* agents.started(runId, "write/0/correct/1");
+          // The server took what it submitted, but the step's own schema refuses it: the same
+          // thread is told why and asked again for the result, not for the work.
+          yield* agents.end(runId, "write/0", { output: { branch: 1 } });
+          const misfit = yield* agents.started(runId, "write/0/correct/0");
+          assert.equal(misfit.thread, "thread-1");
           assert.include(misfit.prompt, "The result you submitted does not fit: Expected string");
-          yield* agents.end(runId, "write/0/correct/1", {
+          yield* agents.end(runId, "write/0/correct/0", {
             output: { branch: "fix/1" },
             reply: "Pushed fix/1.",
           });
@@ -1673,7 +1679,7 @@ it.effect(
             [written?.result, written?.said],
             [{ branch: "fix/1" }, "Pushed fix/1."],
           );
-          // Asked three times on its issue's thread, the step touched the issue once.
+          // Asked twice on its issue's thread, the step touched the issue once.
           assert.deepStrictEqual(
             detail.references.map(({ key, steps, origin }) => ({ key, steps, origin })),
             [{ key: "https://github.com/me/app/issues/9", steps: ["write"], origin: "step" }],
@@ -1779,6 +1785,33 @@ it.effect(
           yield* workflows.signal({ runId, wait: "merge" }, { choice: "Leave" }, { id: "a2" });
           const stopped = yield* workflows.waitFor(runId, status("stopped"));
           assert.equal(stopped.detail, "left");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a step whose agent owes a result the server gave up on pauses with the server's reason and asks for nothing itself",
+  () =>
+    Effect.gen(function* () {
+      const { boot, agents } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "fix",
+            { project: "p1" },
+            { idempotencyKey: "oe" },
+          );
+          yield* agents.started(runId, "write/0");
+          const message =
+            "The result was rejected 5 times, which reaches the limit of 5 rejected submissions per run, so the run takes no more.";
+          yield* agents.end(runId, "write/0", { outputError: message });
+          const paused = yield* workflows.waitFor(runId, status("paused"));
+          assert.include(paused.detail ?? "", "the agent did not return a result");
+          assert.include(paused.detail ?? "", message);
+          // The server already asked as often as it allows: no second prompt from the step.
+          assert.isUndefined(yield* agents.startedNow(runId, "write/0/correct/0"));
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -3623,23 +3656,42 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
         assert.include(owed.result as string, "may still be at work");
 
         // One that did the work and never gave its result is not given the job again: it may
-        // have acted on it already.
+        // have acted on it already. The step does not ask for it either: the server did.
         const silent = yield* workflows.start(
           "fallback",
           { project: "p1", thread: true },
           { idempotencyKey: "q" },
         );
-        for (const key of ["first/0", "first/0/correct/0", "first/0/correct/1"]) {
-          yield* agents.started(silent.runId, key);
-          yield* agents.end(silent.runId, key, {});
-        }
+        yield* agents.started(silent.runId, "first/0");
+        yield* agents.end(silent.runId, "first/0", {});
         yield* agents.end(silent.runId, "first/1", { output: { head: "twice" } });
         yield* agents.end(silent.runId, "second/0", { output: { head: "vwx" } });
         const once = yield* workflows.waitFor(silent.runId, status("completed", "paused"));
         assert.match(
           once.result as string,
-          /^vwx after: the agent did not return a result: .* in thread-\d+$/,
+          /^vwx after: the agent did not return a result: its turn ended with none accepted in thread-\d+$/,
         );
+        assert.isUndefined(yield* agents.startedNow(silent.runId, "first/0/correct/0"));
+
+        // The server says why there is no result, and the step passes that on as data.
+        const refused = yield* workflows.start(
+          "fallback",
+          { project: "p1", thread: true },
+          { idempotencyKey: "e" },
+        );
+        yield* agents.started(refused.runId, "first/0");
+        yield* agents.end(refused.runId, "first/0", {
+          outputError:
+            "The run ended 2 times without calling houston_submit_output, which reaches the limit of 2 turns without a submission, so it records no result.",
+        });
+        yield* agents.end(refused.runId, "second/0", { output: { head: "err" } });
+        const said = yield* workflows.waitFor(refused.runId, status("completed", "paused"));
+        assert.include(
+          said.result as string,
+          "the agent did not return a result: The run ended 2 times",
+        );
+        assert.include(said.result as string, "[outputError: The run ended 2 times");
+        assert.isUndefined(yield* agents.startedNow(refused.runId, "first/0/correct/0"));
 
         // A correction that cannot be sent leaves the failure with the thread the work is in.
         const unasked = yield* workflows.start(
@@ -3649,7 +3701,7 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
         );
         agents.unstartable(unasked.runId, "first/0/correct/0");
         yield* agents.started(unasked.runId, "first/0");
-        yield* agents.end(unasked.runId, "first/0", {});
+        yield* agents.end(unasked.runId, "first/0", { output: { head: 1 } });
         yield* agents.end(unasked.runId, "second/0", { output: { head: "yz" } });
         const kept = yield* workflows.waitFor(unasked.runId, status("completed", "paused"));
         assert.match(kept.result as string, /could not be asked again: .* in thread-\d+$/);

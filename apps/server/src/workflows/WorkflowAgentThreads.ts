@@ -235,6 +235,13 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
+        // A thread whose provider is gone cannot take the message: say which provider, and why.
+        const problem = providerProblem(
+          shell.modelSelection.instanceId,
+          shell.modelSelection.model,
+          yield* providers.getProviders,
+        );
+        if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -268,14 +275,6 @@ const make = Effect.gen(function* () {
       });
       if (tooMuch !== undefined)
         return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
-      if (input.model !== undefined) {
-        const problem = providerProblem(
-          input.model.instanceId,
-          input.model.model,
-          yield* providers.getProviders,
-        );
-        if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
-      }
       const modelSelection: ModelSelection | undefined =
         input.model === undefined
           ? (resolveNewThreadModelSelection({
@@ -296,6 +295,13 @@ const make = Effect.gen(function* () {
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
         });
       }
+      // The step's own `model` and a project's default are both a provider that may be gone.
+      const problem = providerProblem(
+        modelSelection.instanceId,
+        modelSelection.model,
+        yield* providers.getProviders,
+      );
+      if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
       const launched = yield* launches
         .launch({
           commandId,
@@ -330,7 +336,7 @@ const make = Effect.gen(function* () {
       const shell = yield* threads
         .getThreadShell(threadId)
         .pipe(Effect.mapError(failed("Could not read the thread")));
-      if (shell === null) {
+      if (shell === null || shell.deletedAt !== null) {
         return yield* new WorkflowAgentError({
           reason: `Thread ${turn.threadId} no longer exists.`,
         });
@@ -348,27 +354,29 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(failed("Could not wait for the turn")));
         let run = waited.run;
         if (waited.timedOut || run === null) continue;
-        // The agent may have ended its turn to wait for something that will wake it.
+        // The run that holds the result. The newest turn of a chain does not, once the server
+        // re-prompted an agent whose turn ended without it.
+        let holder = run.outputSchema === undefined ? undefined : run;
         const quiet = options?.quiet;
-        const owes = (candidate: NonNullable<typeof waited.run>) =>
-          candidate.status === "completed" &&
-          candidate.outputSchema !== undefined &&
-          candidate.output === undefined;
-        while (owes(run)) {
-          if (quiet === undefined) break;
+        // The server settles a result a turn owes: the agent's `output`, or an `outputError` after
+        // it re-prompted an agent that ended without one. A wait for either is bounded only by the
+        // step's own time limit, and ends the moment either exists, so it cannot spin.
+        while (run.status === "completed" && holder !== undefined) {
           const owed: ThreadManagement.ThreadManagementWaitResult = yield* threads
             .waitForThread({
               projectId: shell.projectId,
               threadId,
               runId: run.id,
               untilOutput: true,
-              timeoutMs: Duration.toMillis(quiet),
+              timeoutMs: Duration.toMillis(quiet ?? WAIT_SLICE),
             })
             .pipe(Effect.mapError(failed("Could not wait for the turn's result")));
           if (owed.run === null) break;
           run = owed.run;
-          if (!owed.timedOut) continue;
+          holder = owed.outputRun ?? holder;
+          if (!owed.timedOut) break;
           // Quiet is counted from the thread's last turn, so one under way is waited out first.
+          if (quiet === undefined) continue;
           const latest = yield* threads
             .waitForThread({
               projectId: shell.projectId,
@@ -399,7 +407,8 @@ const make = Effect.gen(function* () {
           ending: "completed" as const,
           detail: "",
           reply: subagentResultForRun(records, run).text,
-          ...(run.output === undefined ? {} : { output: run.output.value }),
+          ...(holder?.output === undefined ? {} : { output: holder.output.value }),
+          ...(holder?.outputError === undefined ? {} : { outputError: holder.outputError.message }),
         };
       }
     }),
