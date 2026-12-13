@@ -38,6 +38,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import { toolOutputImages } from "@houston-app/shared/toolOutput";
+import { AgentScope } from "@houston-app/shared/AgentScope";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -83,8 +84,21 @@ const layerEmptyInstances = Layer.mock(ProviderInstanceRegistry.ProviderInstance
 const makeLayerTest = <E>(
   ingestorEventSink: Layer.Layer<EventSink.EventSinkV2, E>,
   instances = layerEmptyInstances,
-) =>
-  Layer.mergeAll(
+  // An extra dependency forces a fresh ingestor: a memoized one keeps the context of its first build.
+  extra?: Layer.Layer<never>,
+) => {
+  const dependencies = Layer.mergeAll(
+    instances,
+    layerTestStores,
+    ingestorEventSink,
+    IdAllocator.layer,
+    ThreadCommandExecutor.layer,
+    layerGit,
+    ...(extra === undefined ? [] : [extra]),
+  );
+  const ingestorLayer =
+    extra === undefined ? ProviderEventIngestor.layer : Layer.fresh(ProviderEventIngestor.layer);
+  return Layer.mergeAll(
     instances,
     layerTestDatabase,
     layerTestStores,
@@ -92,19 +106,9 @@ const makeLayerTest = <E>(
     IdAllocator.layer,
     ThreadCommandExecutor.layer,
     layerGit,
-    ProviderEventIngestor.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          instances,
-          layerTestStores,
-          ingestorEventSink,
-          IdAllocator.layer,
-          ThreadCommandExecutor.layer,
-          layerGit,
-        ),
-      ),
-    ),
+    ingestorLayer.pipe(Layer.provide(dependencies)),
   );
+};
 const layerTest = makeLayerTest(layerTestEventSink);
 const layerLimitRegistry = LimitWindowRegistry.layer.pipe(
   Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
@@ -1640,6 +1644,83 @@ layer("ProviderEventIngestorV2", (it) => {
       assert.equal(errorItem.providerThreadId, providerThreadId);
       assert.equal(errorItem.providerTurnId, providerTurnId);
     }),
+  );
+
+  it.effect.each([
+    [
+      { kind: "agent-limit", limitBytes: 8 * 1024 ** 3 },
+      "Killed: out of memory while running this turn. The agent memory limit is 8 GiB.",
+    ],
+    [
+      { kind: "shared-limit", limitBytes: 26.5 * 1024 ** 3 },
+      "Killed: out of memory while running this turn. The shared agents memory limit is 26.5 GiB.",
+    ],
+    [
+      { kind: "machine" },
+      "Killed: out of memory while running this turn. The machine ran out of memory.",
+    ],
+    [{ kind: "unbounded" }, "Killed: out of memory."],
+  ] as const)("names the memory bound in a failed turn's message (%o)", ([kill, message]) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId: threadEvent.threadId,
+      });
+
+      yield* eventSink.write({ events: [threadEvent] });
+      yield* ingestor.ingestNormalized({
+        providerSessionId,
+        providerInstanceId: modelSelection.instanceId,
+        threadId: threadEvent.threadId,
+        event: {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: idAllocator.derive.providerThread({
+            driver: CODEX_DRIVER,
+            nativeThreadId: "native-thread-oom",
+          }),
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-turn-oom",
+          }),
+          runOrdinal: 1,
+          failureItemOrdinal: 1,
+          status: "failed",
+          failure: makeProviderFailure({
+            message: "Provider exited.",
+            code: "provider_error",
+            class: "provider_error",
+          }),
+          threadDisposition: "reusable",
+        },
+      });
+
+      const projection = yield* projectionStore.getThreadProjection(threadEvent.threadId);
+      const errorItem = projection.visibleTurnItems.find(
+        (candidate) => candidate.item.type === "error",
+      )?.item;
+      assert.equal(errorItem?.type, "error");
+      if (errorItem?.type !== "error") return;
+      assert.equal(errorItem.failure.message, message);
+      assert.equal(errorItem.failure.code, "oom_kill");
+    }).pipe(
+      Effect.provide(
+        makeLayerTest(
+          layerTestEventSink,
+          layerEmptyInstances,
+          Layer.succeed(AgentScope, {
+            ...AgentScope.defaultValue(),
+            oomKilled: () => Effect.succeed(kill),
+          }),
+        ),
+      ),
+    ),
   );
 
   it.effect("stores tool image bytes only where a tool-output-image asset serves them", () =>

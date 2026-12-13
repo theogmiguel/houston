@@ -5,15 +5,22 @@ import * as NodeOS from "node:os";
 import {
   AgentScope,
   agentScopeCommand,
+  type AgentMemoryKill,
   type AgentScopeShape,
   type AgentSystemdScope,
 } from "@houston-app/shared/AgentScope";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import { resolveCommandPath } from "@houston-app/shared/shell";
+import {
+  agentMemoryLimitBytes,
+  type AgentMemoryLimit,
+  type AgentMemoryStatus,
+} from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
@@ -33,6 +40,16 @@ export function ownedAgentSlice(stateDir: string): string {
 }
 
 const GiB = 1024 ** 3;
+const MiB = 1024 ** 2;
+const CGROUP_ROOT = "/sys/fs/cgroup";
+const USER_MANAGER_COMPONENT = /^user@\d+\.service$/;
+const WHITESPACE_FIELDS = /\s+/;
+/**
+ * MemoryPeak includes page cache, and it never meaningfully exceeds the cap, so a peak near
+ * the launch limit is not proof by itself: the server slice's hierarchical OOM counter must
+ * also have risen since launch. A scope that once filled its cap can later die in a global OOM.
+ */
+const PEAK_LIMIT_TOLERANCE = 64 * MiB;
 
 /**
  * Agents leave about 6 GB free before throttling and 4 GB before an OOM kill (at
@@ -54,12 +71,31 @@ function meminfoHasSwap(meminfo: string): boolean {
   return match === null || Number(match[1]) > 0;
 }
 
+const PAGE_SIZE = 4096;
+
+/**
+ * cgroup byte limits are page-granular, so the kernel's read-back may differ from the
+ * target by a page. Comparing the strings would re-apply the same value on every launch.
+ */
+function sameMemoryHigh(target: string, live: string | undefined): boolean {
+  if (live === undefined) return false;
+  if (target === live) return true;
+  const targetBytes = Number(target);
+  const liveBytes = Number(live);
+  if (!Number.isSafeInteger(targetBytes) || !Number.isSafeInteger(liveBytes)) return false;
+  return Math.abs(targetBytes - liveBytes) <= PAGE_SIZE;
+}
+
 export interface ScopeState {
   readonly loadState: string;
   readonly activeState: string;
   readonly result: string;
   readonly oomKills: number | undefined;
   readonly populated: boolean | undefined;
+  /** The scope's own `memory.events.local` OOM count, captured while its cgroup exists. */
+  readonly localOomKills: number | undefined;
+  /** systemd 256+ reports the scope's high-water memory here; older versions leave it absent. */
+  readonly memoryPeak: number | undefined;
 }
 
 /** Pipes can close before systemd records oom-kill; stopping, empty or OOM-counted scopes remain pending. */
@@ -94,6 +130,64 @@ function parseKeyValues(text: string): Map<string, string> {
 function parseCgroupCounter(text: string, key: string): number | undefined {
   const match = new RegExp(`^${key} (\\d+)$`, "m").exec(text);
   return match === null ? undefined : Number(match[1]);
+}
+
+/** A cgroup byte value: a number, or undefined for `max`, empty or unreadable text. */
+export function parseCgroupBytes(text: string): number | undefined {
+  const value = text.trim();
+  if (value.length === 0 || value === "max") return undefined;
+  const bytes = Number(value);
+  return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined;
+}
+
+/**
+ * Whether a cumulative counter rose past its launch baseline. A value below its baseline
+ * was reset and counts from zero; an unreadable value (or baseline) counts as unchanged.
+ */
+export function counterRose(now: number | undefined, baseline: number | undefined): boolean {
+  if (now === undefined || baseline === undefined) return false;
+  return now < baseline ? now > 0 : now > baseline;
+}
+
+export interface MemoryKillEvidence {
+  /** `limited` has a per-agent ceiling; `unlimited` is a scope without one (shared server, terminal); `unbounded` is the setting off. */
+  readonly launch: "limited" | "unlimited" | "unbounded";
+  /** systemd recorded an OOM result for the unit; a peak alone is not evidence (every finished scope has one). */
+  readonly unitOomKilled?: boolean | undefined;
+  readonly limitBytes?: number | undefined;
+  readonly localOomKills?: number | undefined;
+  readonly memoryPeak?: number | undefined;
+  readonly serverSliceOomBaseline?: number | undefined;
+  readonly serverSliceOomNow?: number | undefined;
+  readonly sharedSliceLocalOomBaseline?: number | undefined;
+  readonly sharedSliceLocalOomNow?: number | undefined;
+  readonly sharedSliceMemoryMax?: number | undefined;
+}
+
+/**
+ * Names the bound an OOM kill reached. A global OOM is charged to the scope too, so the
+ * scope's own local counter is the agent's limit; a full peak needs the server slice's
+ * hierarchical counter to agree. Undefined keeps the provider's own failure text.
+ */
+export function classifyMemoryKill(evidence: MemoryKillEvidence): AgentMemoryKill | undefined {
+  const oomEvidence = evidence.unitOomKilled === true || (evidence.localOomKills ?? 0) > 0;
+  if (!oomEvidence) return undefined;
+  if (evidence.launch === "unbounded") return { kind: "unbounded" };
+  if (evidence.launch === "limited") {
+    const limitBytes = evidence.limitBytes ?? 0;
+    if ((evidence.localOomKills ?? 0) > 0) return { kind: "agent-limit", limitBytes };
+    if (
+      limitBytes > 0 &&
+      (evidence.memoryPeak ?? 0) >= limitBytes - PEAK_LIMIT_TOLERANCE &&
+      counterRose(evidence.serverSliceOomNow, evidence.serverSliceOomBaseline)
+    ) {
+      return { kind: "agent-limit", limitBytes };
+    }
+  }
+  if (counterRose(evidence.sharedSliceLocalOomNow, evidence.sharedSliceLocalOomBaseline)) {
+    return { kind: "shared-limit", limitBytes: evidence.sharedSliceMemoryMax };
+  }
+  return { kind: "machine" };
 }
 
 export interface ProcessStat {
@@ -187,7 +281,17 @@ const LEFTOVER_SIGNAL_TIMEOUT = "5 seconds";
 
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
-  if (platform !== "linux") return AgentScope.defaultValue();
+  if (platform !== "linux") {
+    return {
+      ...AgentScope.defaultValue(),
+      memoryStatus: Effect.succeed({
+        limit: {
+          state: "not-enforced",
+          reason: platform === "win32" ? "windows" : "no-user-manager",
+        },
+      } satisfies AgentMemoryStatus),
+    };
+  }
 
   const runner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -211,6 +315,119 @@ export const make = Effect.gen(function* () {
     fileSystem
       .readFileString(path.join("/sys/fs/cgroup", controlGroup, file))
       .pipe(Effect.orElseSucceed(() => ""));
+
+  /** The setting the next launch reads; ProviderSessionManager seeds it from settings. */
+  const memoryLimitRef = yield* Ref.make<AgentMemoryLimit>("auto");
+
+  /**
+   * Whether the memory controller is delegated to the user manager. systemd accepts a
+   * scope's MemoryMax and silently ignores it when it is not, so the launch and the reported
+   * status read this once. Unreadable files count as available: the property is then merely
+   * ignored where it cannot apply, while a false refusal would disable a working limit.
+   */
+  const memoryController: "available" | "unavailable" = yield* Effect.gen(function* () {
+    const self = yield* fileSystem
+      .readFileString("/proc/self/cgroup")
+      .pipe(Effect.orElseSucceed(() => ""));
+    if (self.length === 0) return "available" as const;
+    const unified = self.split("\n").find((line) => line.startsWith("0::"));
+    // No unified line: cgroup v1, whose user manager carries no memory controller.
+    if (unified === undefined) return "unavailable" as const;
+    const parts = unified
+      .slice("0::".length)
+      .split("/")
+      .filter((part) => part.length > 0);
+    const managerIndex = parts.findIndex((part) => USER_MANAGER_COMPONENT.test(part));
+    if (managerIndex < 0) return "available" as const;
+    const controllers = yield* fileSystem
+      .readFileString(
+        path.join(CGROUP_ROOT, ...parts.slice(0, managerIndex + 1), "cgroup.controllers"),
+      )
+      .pipe(Effect.orElseSucceed(() => ""));
+    if (controllers.length === 0) return "available" as const;
+    return controllers.split(WHITESPACE_FIELDS).includes("memory")
+      ? ("available" as const)
+      : ("unavailable" as const);
+  });
+
+  const sliceControlGroups = new Map<string, string>();
+  /** A slice's cgroup path from systemd, cached once found: a slice is not recreated. */
+  const readSliceControlGroup = Effect.fn("agentScope.readSliceControlGroup")(function* (
+    systemctl: string,
+    slice: string,
+  ) {
+    const cached = sliceControlGroups.get(slice);
+    if (cached !== undefined) return cached;
+    const shown = yield* run(systemctl, ["--user", "show", slice, "--property=ControlGroup"]);
+    if (shown._tag === "None" || shown.value.code !== 0) return undefined;
+    const controlGroup = parseKeyValues(shown.value.stdout).get("ControlGroup") ?? "";
+    if (controlGroup.length === 0) return undefined;
+    sliceControlGroups.set(slice, controlGroup);
+    return controlGroup;
+  });
+
+  /** A slice's launch baseline: an absent cgroup reads as zero, an unreadable counter stays unknown. */
+  const readSliceCounterBaseline = Effect.fn("agentScope.readSliceCounterBaseline")(function* (
+    systemctl: string,
+    slice: string,
+    file: string,
+    key: string,
+  ) {
+    const controlGroup = yield* readSliceControlGroup(systemctl, slice);
+    if (controlGroup === undefined) return undefined;
+    const exists = yield* fileSystem
+      .exists(path.join(CGROUP_ROOT, controlGroup))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!exists) return 0;
+    return parseCgroupCounter(yield* readCgroupFile(controlGroup, file), key);
+  });
+
+  /** A slice's counter now; undefined when its cgroup or file cannot be read (counts as unchanged). */
+  const readSliceCounterNow = Effect.fn("agentScope.readSliceCounterNow")(function* (
+    systemctl: string,
+    slice: string,
+    file: string,
+    key: string,
+  ) {
+    const controlGroup = yield* readSliceControlGroup(systemctl, slice);
+    if (controlGroup === undefined) return undefined;
+    return parseCgroupCounter(yield* readCgroupFile(controlGroup, file), key);
+  });
+
+  /** Whether any scope under the agents slice gives up swap, directly or in a child slice. */
+  const hasSwapFreeScope = Effect.fn("agentScope.hasSwapFreeScope")(function* (systemctl: string) {
+    const slice = yield* readSliceControlGroup(systemctl, AGENT_SLICE);
+    if (slice === undefined) return false;
+    const pending: Array<string> = [slice];
+    while (pending.length > 0) {
+      const group = pending.pop();
+      if (group === undefined) continue;
+      const entries = yield* fileSystem
+        .readDirectory(path.join(CGROUP_ROOT, group))
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+      for (const entry of entries) {
+        const child = path.join(group, entry);
+        if (entry.endsWith(".slice")) {
+          pending.push(child);
+        } else if (entry.endsWith(".scope")) {
+          const swapMax = yield* readCgroupFile(child, "memory.swap.max");
+          if (swapMax.trim() === "0") return true;
+        }
+      }
+    }
+    return false;
+  });
+
+  /** The slice's live soft limit, normalized: the kernel prints `max` for infinity. */
+  const readLiveSliceMemoryHigh = Effect.fn("agentScope.readLiveSliceMemoryHigh")(function* (
+    systemctl: string,
+  ) {
+    const slice = yield* readSliceControlGroup(systemctl, AGENT_SLICE);
+    if (slice === undefined) return undefined;
+    const text = (yield* readCgroupFile(slice, "memory.high")).trim();
+    if (text.length === 0) return undefined;
+    return text === "max" ? "infinity" : text;
+  });
 
   const readProcessStat = (pid: number) =>
     fileSystem.readFileString(path.join("/proc", String(pid), "stat")).pipe(
@@ -414,34 +631,52 @@ export const make = Effect.gen(function* () {
       let appliedLimits: string | undefined;
       let failedLimits: string | undefined;
       const memoryLimitsLock = yield* Semaphore.make(1);
-      const applyMemoryLimits = memoryLimitsLock.withPermits(1)(
-        Effect.gen(function* () {
-          const total = NodeOS.totalmem();
-          const hasSwap = yield* readHasSwap;
-          const limits = agentSliceMemoryLimits(total, hasSwap);
-          const properties = [`MemoryHigh=${limits.high}`, `MemoryMax=${limits.max}`];
-          const target = properties.join(" ");
-          if (target === appliedLimits) return limits;
-          const applied = yield* setProperties(AGENT_SLICE, properties, target !== failedLimits);
-          if (!applied) {
-            failedLimits = target;
+      /**
+       * Keeps the slice's outer bound and, while a swap-free scope exists or this launch
+       * gives up swap, lifts the soft throttle: a swap-free scope at a finite MemoryHigh
+       * stalls everything instead of being killed. The slice is shared with every Houston
+       * server on this user manager, so the live tree decides, never this process's cache.
+       */
+      const applyMemoryLimits = Effect.fn("agentScope.applyMemoryLimits")(function* (
+        launchSwapFree: boolean,
+      ) {
+        return yield* memoryLimitsLock.withPermits(1)(
+          Effect.gen(function* () {
+            const total = NodeOS.totalmem();
+            const hasSwap = yield* readHasSwap;
+            const limits = agentSliceMemoryLimits(total, hasSwap);
+            const setting = yield* Ref.get(memoryLimitRef);
+            const limitOn = setting !== "off" && memoryController === "available";
+            const swapFreeScope =
+              limitOn || launchSwapFree ? false : yield* hasSwapFreeScope(systemctl);
+            const high =
+              limitOn || launchSwapFree || swapFreeScope ? "infinity" : String(limits.high);
+            const properties = [`MemoryHigh=${high}`, `MemoryMax=${limits.max}`];
+            const target = properties.join(" ");
+            const liveHigh = yield* readLiveSliceMemoryHigh(systemctl);
+            if (target === appliedLimits && liveHigh === undefined) return limits;
+            if (target === appliedLimits && sameMemoryHigh(high, liveHigh)) return limits;
+            const applied = yield* setProperties(AGENT_SLICE, properties, target !== failedLimits);
+            if (!applied) {
+              failedLimits = target;
+              return limits;
+            }
+            if (appliedLimits !== undefined) {
+              yield* Effect.logInfo("Agent memory limits follow a memory change", {
+                slice: AGENT_SLICE,
+                previous: appliedLimits,
+                total,
+                hasSwap,
+                ...limits,
+              });
+            }
+            appliedLimits = target;
+            failedLimits = undefined;
             return limits;
-          }
-          if (appliedLimits !== undefined) {
-            yield* Effect.logInfo("Agent memory limits follow a memory change", {
-              slice: AGENT_SLICE,
-              previous: appliedLimits,
-              total,
-              hasSwap,
-              ...limits,
-            });
-          }
-          appliedLimits = target;
-          failedLimits = undefined;
-          return limits;
-        }),
-      );
-      const limits = yield* applyMemoryLimits;
+          }),
+        );
+      });
+      const limits = yield* applyMemoryLimits(false);
       yield* setProperties(AGENTS_PARENT_SLICE, AGENTS_PARENT_PROPERTIES);
       yield* Effect.logInfo("Agent scopes are on", {
         slice: AGENT_SLICE,
@@ -458,20 +693,38 @@ export const make = Effect.gen(function* () {
     }),
   );
 
+  /** What a launch records for OOM attribution: its bound and the slice counters at launch. */
+  interface TrackedLaunch {
+    readonly kind: "limited" | "unlimited" | "unbounded";
+    readonly limitBytes?: number | undefined;
+    readonly serverSliceOomBaseline?: number | undefined;
+    readonly sharedSliceLocalOomBaseline?: number | undefined;
+  }
+
+  interface TrackedScope {
+    readonly unit: string;
+    readonly shared: boolean;
+    readonly launch: TrackedLaunch;
+    memoryKill?: AgentMemoryKill | undefined;
+  }
+
   // `shared` scopes serve other threads too: tracked only for OOM diagnosis on old systemd.
-  const scopeByThread = new Map<string, { unit: string; oomKilled: boolean; shared: boolean }>();
+  const scopeByThread = new Map<string, TrackedScope>();
 
   const readScope = Effect.fn("agentScope.readScope")(function* (systemctl: string, unit: string) {
     const shown = yield* run(systemctl, [
       "--user",
       "show",
       unit,
-      "--property=LoadState,ActiveState,Result,ControlGroup",
+      "--property=LoadState,ActiveState,Result,ControlGroup,MemoryPeak",
     ]);
     if (shown._tag === "None" || shown.value.code !== 0) return undefined;
     const values = parseKeyValues(shown.value.stdout);
     const controlGroup = values.get("ControlGroup") ?? "";
     const memoryEvents = controlGroup ? yield* readCgroupFile(controlGroup, "memory.events") : "";
+    const memoryEventsLocal = controlGroup
+      ? yield* readCgroupFile(controlGroup, "memory.events.local")
+      : "";
     const cgroupEvents = controlGroup ? yield* readCgroupFile(controlGroup, "cgroup.events") : "";
     const populated = parseCgroupCounter(cgroupEvents, "populated");
     return {
@@ -480,6 +733,8 @@ export const make = Effect.gen(function* () {
       result: values.get("Result") ?? "",
       oomKills: parseCgroupCounter(memoryEvents, "oom_kill"),
       populated: populated === undefined ? undefined : populated === 1,
+      localOomKills: parseCgroupCounter(memoryEventsLocal, "oom"),
+      memoryPeak: parseCgroupBytes(values.get("MemoryPeak") ?? ""),
     } satisfies ScopeState;
   });
 
@@ -521,41 +776,96 @@ export const make = Effect.gen(function* () {
     systemctl: string,
     threadId: string,
     unit: string | undefined,
-    shared = false,
+    shared: boolean,
+    launch: TrackedLaunch,
   ) {
     const previous = scopeByThread.get(threadId);
     scopeByThread.delete(threadId);
-    if (unit !== undefined) scopeByThread.set(threadId, { unit, oomKilled: false, shared });
+    if (unit !== undefined) scopeByThread.set(threadId, { unit, shared, launch });
     if (previous !== undefined) yield* forget(systemctl, previous.unit);
     if (scopeByThread.size > MAX_TRACKED_THREADS) yield* evictOldest(systemctl);
+  });
+
+  /** Reads the bound evidence left on a scope and names the limit it reached. */
+  const classifyTrackedKill = Effect.fn("agentScope.classifyTrackedKill")(function* (
+    systemctl: string,
+    tracked: TrackedScope,
+    observed: {
+      readonly unitOomKilled: boolean;
+      readonly localOomKills?: number | undefined;
+      readonly memoryPeak?: number | undefined;
+    },
+  ) {
+    if (tracked.launch.kind === "unbounded") {
+      return classifyMemoryKill({ launch: "unbounded", ...observed });
+    }
+    const sharedSlice = yield* readSliceControlGroup(systemctl, AGENT_SLICE);
+    const sharedSliceLocalOomNow =
+      sharedSlice === undefined
+        ? undefined
+        : parseCgroupCounter(yield* readCgroupFile(sharedSlice, "memory.events.local"), "oom");
+    const sharedSliceMemoryMax =
+      sharedSlice === undefined
+        ? undefined
+        : parseCgroupBytes(yield* readCgroupFile(sharedSlice, "memory.max"));
+    return classifyMemoryKill({
+      launch: tracked.launch.kind,
+      ...observed,
+      limitBytes: tracked.launch.limitBytes,
+      serverSliceOomBaseline: tracked.launch.serverSliceOomBaseline,
+      serverSliceOomNow: yield* readSliceCounterNow(systemctl, ownedSlice, "memory.events", "oom"),
+      sharedSliceLocalOomBaseline: tracked.launch.sharedSliceLocalOomBaseline,
+      sharedSliceLocalOomNow,
+      sharedSliceMemoryMax,
+    });
   });
 
   const oomKilled: AgentScopeShape["oomKilled"] = Effect.fn("agentScope.oomKilled")(
     function* (threadId) {
       const tracked = scopeByThread.get(threadId);
-      if (tracked === undefined) return false;
-      if (tracked.oomKilled) return true;
+      if (tracked === undefined) return undefined;
+      if (tracked.memoryKill !== undefined) return tracked.memoryKill;
       const scope = yield* systemd;
-      if (scope === undefined) return false;
+      if (scope === undefined) return undefined;
+      let localOomKills: number | undefined;
+      let memoryPeak: number | undefined;
+      const attribute = Effect.fnUntraced(function* (
+        unitOomKilled: boolean,
+      ): Effect.fn.Return<AgentMemoryKill | undefined> {
+        yield* forget(scope.systemctl, tracked.unit);
+        const kill = yield* classifyTrackedKill(scope.systemctl, tracked, {
+          unitOomKilled,
+          localOomKills,
+          memoryPeak,
+        });
+        if (kill === undefined) return undefined;
+        if (kill.kind !== "unbounded") {
+          yield* Effect.logWarning("Agent scope was killed: out of memory", {
+            threadId,
+            unit: tracked.unit,
+            bound: kill.kind,
+          });
+        }
+        tracked.memoryKill = kill;
+        return kill;
+      });
       for (let attempt = 0; attempt < STOPPING_POLL_ATTEMPTS; attempt++) {
         const state = yield* readScope(scope.systemctl, tracked.unit);
-        if (state === undefined) return false;
+        if (state === undefined) return undefined;
+        // The cgroup can vanish between polls, so the last readable counters are kept.
+        if (state.localOomKills !== undefined) localOomKills = state.localOomKills;
+        if (state.memoryPeak !== undefined) memoryPeak = state.memoryPeak;
         const status = classifyScope(state);
-        if (status === "running") return false;
+        if (status === "running") return undefined;
         if (status === "stopping") {
           yield* Effect.sleep(STOPPING_POLL_INTERVAL);
           continue;
         }
-        yield* forget(scope.systemctl, tracked.unit);
-        if (status === "gone") return false;
-        yield* Effect.logWarning("Agent scope was killed: out of memory", {
-          threadId,
-          unit: tracked.unit,
-        });
-        tracked.oomKilled = true;
-        return true;
+        return yield* attribute(status === "oom-killed");
       }
-      return false;
+      // Still stopping: a captured local OOM already proves the scope's own limit.
+      if ((localOomKills ?? 0) > 0) return yield* attribute(false);
+      return undefined;
     },
   );
 
@@ -622,7 +932,9 @@ export const make = Effect.gen(function* () {
   const clear: AgentScopeShape["clear"] = Effect.fn("agentScope.clear")(function* (threadId) {
     if (!scopeByThread.has(threadId)) return;
     const scope = yield* systemd;
-    if (scope !== undefined) yield* track(scope.systemctl, threadId, undefined);
+    if (scope !== undefined) {
+      yield* track(scope.systemctl, threadId, undefined, false, { kind: "unbounded" });
+    }
   });
 
   return {
@@ -634,19 +946,54 @@ export const make = Effect.gen(function* () {
       env,
       survivesRestart,
       shared,
+      memoryLimit: memoryLimitOption,
     }) {
       const resolved = yield* resolve(command, env ?? hostEnvironment);
       if (resolved === null) return { command, args };
       const scope = yield* systemd;
       if (scope === undefined) return agentScopeCommand({ command: resolved, args });
-      yield* scope.applyMemoryLimits;
+      const setting = yield* Ref.get(memoryLimitRef);
+      const limitBytes = memoryLimitOption === "none" ? undefined : agentMemoryLimitBytes(setting);
+      // A scope only gives up swap when it actually carries a limit.
+      const swapFreeLaunch = limitBytes !== undefined && memoryController === "available";
+      yield* scope.applyMemoryLimits(swapFreeLaunch);
       const unit = `houston-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;
       const owned = threadId !== undefined && !continuing;
-      if (threadId !== undefined)
-        yield* track(scope.systemctl, threadId, owned ? unit : undefined, shared === true);
+      if (threadId !== undefined) {
+        const launch: TrackedLaunch =
+          setting === "off"
+            ? { kind: "unbounded" }
+            : swapFreeLaunch
+              ? {
+                  kind: "limited",
+                  limitBytes,
+                  serverSliceOomBaseline: yield* readSliceCounterBaseline(
+                    scope.systemctl,
+                    ownedSlice,
+                    "memory.events",
+                    "oom",
+                  ),
+                  sharedSliceLocalOomBaseline: yield* readSliceCounterBaseline(
+                    scope.systemctl,
+                    AGENT_SLICE,
+                    "memory.events.local",
+                    "oom",
+                  ),
+                }
+              : {
+                  kind: "unlimited",
+                  sharedSliceLocalOomBaseline: yield* readSliceCounterBaseline(
+                    scope.systemctl,
+                    AGENT_SLICE,
+                    "memory.events.local",
+                    "oom",
+                  ),
+                };
+        yield* track(scope.systemctl, threadId, owned ? unit : undefined, shared === true, launch);
+      }
       const systemdScope: AgentSystemdScope = {
         systemdRun: scope.systemdRun,
         runtimeDir: scope.runtimeDir,
@@ -659,12 +1006,35 @@ export const make = Effect.gen(function* () {
           ...(scope.supportsOomPolicy
             ? [`--property=OOMPolicy=${continuing ? "continue" : "stop"}`]
             : []),
+          ...(swapFreeLaunch
+            ? [`--property=MemoryMax=${limitBytes}`, "--property=MemorySwapMax=0"]
+            : []),
           ...(owned ? [] : ["--collect"]),
         ],
       };
       return { ...agentScopeCommand({ command: resolved, args, scope: systemdScope }), unit };
     }),
     oomKilled,
+    setMemoryLimit: (limit) => Ref.set(memoryLimitRef, limit),
+    memoryStatus: Effect.gen(function* () {
+      const scope = yield* systemd;
+      if (scope === undefined) {
+        return {
+          limit: { state: "not-enforced", reason: "no-user-manager" },
+        } satisfies AgentMemoryStatus;
+      }
+      if (memoryController === "unavailable") {
+        return {
+          limit: { state: "not-enforced", reason: "no-memory-controller" },
+        } satisfies AgentMemoryStatus;
+      }
+      if (!scope.supportsOomPolicy) {
+        return {
+          limit: { state: "degraded", reason: "no-oom-policy" },
+        } satisfies AgentMemoryStatus;
+      }
+      return { limit: { state: "enforced" } } satisfies AgentMemoryStatus;
+    }),
     stop,
     kill,
     clear,

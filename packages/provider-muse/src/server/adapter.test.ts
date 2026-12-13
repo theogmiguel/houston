@@ -23,7 +23,7 @@ import {
   type OrchestrationV2ProviderThread,
 } from "@houston-app/contracts";
 import * as HostProcess from "@houston-app/shared/HostProcess";
-import { AgentScope } from "@houston-app/shared/AgentScope";
+import { AgentScope, type AgentScopeShape } from "@houston-app/shared/AgentScope";
 import { MuseSettings } from "../settings.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -815,12 +815,19 @@ describe("MuseAdapterV2", () => {
           hostExited = true;
         });
         const stopped: Array<{ unit: string; hostExited: boolean }> = [];
+        const wrapped: Array<Parameters<AgentScopeShape["wrap"]>[0]> = [];
         const release = makeHarness(fake).pipe(
           Effect.scoped,
           Effect.provideService(AgentScope, {
             ...AgentScope.defaultValue(),
-            wrap: ({ command, args }) =>
-              Effect.succeed({ command, args, unit: "houston-muse-test.scope" }),
+            wrap: (input) => {
+              wrapped.push(input);
+              return Effect.succeed({
+                command: input.command,
+                args: input.args,
+                unit: "houston-muse-test.scope",
+              });
+            },
             stop: (unit) =>
               Effect.sync(() => {
                 stopped.push({ unit, hostExited });
@@ -849,6 +856,11 @@ describe("MuseAdapterV2", () => {
         assert.deepStrictEqual(stopped, [
           { unit: "houston-muse-test.scope", hostExited: shutdown === "normal" },
         ]);
+        // The real Muse launcher takes the agent limit through wrap's default.
+        assert.deepStrictEqual(
+          wrapped.map((input) => ({ name: input.name, memoryLimit: input.memoryLimit })),
+          [{ name: "muse", memoryLimit: undefined }],
+        );
         yield* Effect.promise(() => fake.host.exited);
         assert.isTrue(hostExited);
       }).pipe(Effect.provide(testLayer)),

@@ -1445,6 +1445,7 @@ export interface CodexAppServerClientFactoryShape {
     readonly settings: CodexSettings;
     readonly environment: NodeJS.ProcessEnv;
     readonly gateway?: CodexGatewayLaunch | undefined;
+    readonly servesMultipleThreads: boolean;
   }) => Effect.Effect<
     CodexClient.CodexAppServerClient["Service"],
     ProviderAdapter.ProviderAdapterOpenSessionError,
@@ -1620,6 +1621,8 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly extendEnv?: boolean | undefined;
   readonly threadId?: string | undefined;
+  /** One app-server serves every thread of an instance unless it is linked to an inference server. */
+  readonly servesMultipleThreads: boolean;
 }) {
   const launch = yield* (yield* AgentScope).wrap({
     command: input.command,
@@ -1628,6 +1631,7 @@ export const makeCodexAppServerSpawnCommand = Effect.fn(
     threadId: input.threadId,
     env: input.env,
     shared: true,
+    ...(input.servesMultipleThreads === true ? { memoryLimit: "none" as const } : {}),
   });
   const spawnCommand = yield* resolveSpawnCommand(launch.command, launch.args, {
     ...(input.env === undefined ? {} : { env: input.env }),
@@ -1761,6 +1765,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           ],
           env: environment,
           threadId: input.threadId,
+          servesMultipleThreads: input.servesMultipleThreads,
         }).pipe(Effect.provideService(AgentScope, agentScope));
         const handle = yield* spawner.spawn(command).pipe(
           Effect.provideService(Scope.Scope, scope),
@@ -1955,6 +1960,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
           gateway,
+          servesMultipleThreads: capabilities.sessions.supportsMultipleProviderThreadsPerSession,
         });
         const additionalContextByThread = yield* Ref.make(
           new Map<

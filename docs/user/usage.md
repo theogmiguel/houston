@@ -155,6 +155,34 @@ pressure signal there and the thread's own share is not shown. The WSL backend i
 machine: its figures describe only its own virtual machine, not Windows or another Houston
 server on the same computer. Nothing about processes, paths or prompts leaves the machine.
 
+## Agent memory limits
+
+Each agent on a Linux host runs in its own systemd scope inside the agents slice. The slice
+bounds every agent together; **Agent memory limit**, in **Settings ▸ Threads ▸ Load**, also
+bounds one agent's scope. Auto is 8 GiB, a number sets 1 to 1024 GiB, and Off removes the
+per-agent bound. A scope at its limit gives up swap, so the ceiling is real memory rather
+than memory plus swap: agent memory is never swapped, and under host memory pressure other
+programs swap sooner. While the limit is on, the slice's soft throttle is lifted so a scope
+at its ceiling is stopped instead of stalling every agent.
+
+The terminal, the preview browser and an agent server shared by several threads are exempt.
+Every OpenCode server is shared, and so is a Codex app-server unless its instance is linked
+to an inference server; the slice still bounds them, and a shared server is never stopped for
+one thread.
+
+When a turn fails after an out-of-memory kill, the message names which bound was reached:
+the agent's own limit, the shared agents limit, or the machine. The machine message also
+covers a host OOM the kernel does not attribute to a limit. On systemd older than 256 the
+server cannot read a scope's peak memory, so without a captured local OOM event it reads the
+kill as the machine. A per-thread Codex app-server keeps running after a killed command, so
+that command reports its own failure and the turn carries no limit message.
+
+On Windows no per-agent limit is enforced: there is no cgroup, and a job object would fail
+allocations instead of choosing a victim; the row says so. WSL follows its distro: enforced
+when that distro runs systemd with the memory controller delegated to the user manager,
+otherwise the row names the refusal. A Linux host on cgroup v1, or whose systemd user manager
+lacks the memory controller, is likewise named instead of pretending to bound.
+
 ## Breakdowns
 
 The breakdown groups usage by model or by time, with tokens, cost and share. The year view
