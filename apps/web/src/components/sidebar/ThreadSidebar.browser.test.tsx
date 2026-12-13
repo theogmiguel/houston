@@ -416,27 +416,16 @@ describe("ThreadCard", () => {
     expect(onRename).not.toHaveBeenCalled();
   });
 
-  it("labels the auto-close toggle without a glued On suffix and toggles it", async () => {
-    const onSetAutoClose = vi.fn();
-    await using screen = await render(card(thread(), { onSetAutoClose }));
+  it("leaves Auto-close behavior to the thread header's menu", async () => {
+    await using screen = await render(card(thread()));
 
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
     const trigger = screen.getByRole("button", { name: /Thread actions for/ });
     await expect.element(trigger).toBeVisible();
     await userEvent.click(trigger);
 
-    // Auto-close lives under the "More" submenu.
-    const more = page.getByRole("menuitem", { name: "More" });
-    await expect.element(more).toBeVisible();
-    await userEvent.hover(more);
-    const behavior = page.getByRole("menuitem", { name: "Auto-close behavior" });
-    await expect.element(behavior).toBeVisible();
-    await userEvent.hover(behavior);
-    const toggle = page.getByRole("menuitemradio", { name: "Disabled" });
-    await expect.element(toggle).toBeVisible();
-    await userEvent.click(toggle);
-
-    expect(onSetAutoClose).toHaveBeenCalledWith(false);
+    await expect.element(page.getByRole("menuitem", { name: "Organise" })).toBeVisible();
+    expect(page.getByRole("menuitem", { name: "Auto-close behavior" }).query()).toBeNull();
   });
 });
 

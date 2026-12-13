@@ -184,15 +184,13 @@ describe("ThreadCard thread menu", () => {
     expect(menu.show.mock.calls[0]?.[1]).toEqual({ x: 120, y: 240 });
     expect(labels(menuItems())).toEqual(
       expect.arrayContaining([
-        "New thread on houston/split-drawer-state",
-        "Move to workspace",
+        "Hand off",
+        "Organise",
         "Close thread",
         "Hold",
         "Rename thread",
         "Mark unread",
-        "More",
         "Copy",
-        "Project settings",
         "Archive thread",
         "Delete",
       ]),
@@ -227,7 +225,7 @@ describe("ThreadCard thread menu", () => {
     const rect = row.getBoundingClientRect();
     expect(menu.show.mock.calls[0]?.[1]).toEqual({ x: rect.left, y: rect.bottom + 4 });
     expect(labels(menuItems())).toEqual(
-      expect.arrayContaining(["Move to workspace", "Close thread", "Rename thread"]),
+      expect.arrayContaining(["Organise", "Close thread", "Rename thread"]),
     );
   });
 

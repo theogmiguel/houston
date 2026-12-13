@@ -363,16 +363,20 @@ moves to it, and the sort places it.
 
 ## Thread actions
 
-A thread's menu offers:
+A thread's menu offers, from the most used actions to the least:
 
-- **New thread on `<branch>`**, **Find in thread**
-- **Close thread** (`Ctrl+Shift+S`) or **Reopen thread**
-- **Hold** with a preset, or **Bring thread back**
-- **Rename thread** (`F2`), **Regenerate title**, **Mark unread**
-- **Move to workspace**, **Tags**
+- **Hold** with a preset, or **Bring thread back**; **Close thread** (`Ctrl+Shift+S`) or
+  **Reopen thread**; **Mark unread**
+- **Rename thread** (`F2`), **Regenerate title**, **Find in thread**
+- **Hand off** holds **New thread on `<branch>`** and **Fork thread**. A fork opens a new thread
+  with the conversation up to the latest run; it is unavailable while the thread runs and for a
+  thread with no run yet. The submenu is left out when neither applies.
+- **Organise** holds **Move to workspace**, **Tags**, **Filter by project**, **Project settings**
+  and **Turn into project**
 - **Copy** path, branch, thread or thread ID
-- **Project settings**, **Auto-close behavior**
 - **Archive thread**, **Delete**
+
+**Auto-close behavior** is in the menu of the thread's own header, not in the rail's menu.
 
 Closing a thread leaves its history intact, moves it to **Closed** and closes its chat tab,
 whether you closed it or its pull request merged. A thread opened from **Closed** keeps its tab
