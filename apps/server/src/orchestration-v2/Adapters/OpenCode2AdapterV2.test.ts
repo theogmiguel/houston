@@ -2650,13 +2650,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
   it.effect.each([
     [false, true],
     [true, false],
-  ] as const)(
-    "reports Houston's MCP tools for [external, offered] = %s",
-    ([external, offered]) =>
-      Effect.gen(function* () {
-        const { runtime } = yield* resumed([], { external });
-        assert.equal(runtime.providerSession.capabilities.tools.supportsMcpTools, offered);
-      }).pipe(Effect.scoped),
+  ] as const)("reports Houston's MCP tools for [external, offered] = %s", ([external, offered]) =>
+    Effect.gen(function* () {
+      const { runtime } = yield* resumed([], { external });
+      assert.equal(runtime.providerSession.capabilities.tools.supportsMcpTools, offered);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("fails a turn that must hand back a result when Houston's MCP cannot be attached", () =>
