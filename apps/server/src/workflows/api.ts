@@ -13,6 +13,7 @@ export { issues, pullRequests } from "./forgeApi.ts";
 export { isUntrusted, quoteUntrusted as untrusted } from "../houston/workflows/untrusted.ts";
 export { cancel, runs, signal, signalAll, start, store, withdraw } from "./stepServices.ts";
 export { PullRequestStanding } from "./WorkflowForge.ts";
+export { IssueStanding } from "../houston/workflows/issueWatch.ts";
 export {
   Issue,
   IssueDetailView as IssueDetail,

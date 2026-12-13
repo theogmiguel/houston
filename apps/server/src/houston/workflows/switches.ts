@@ -55,6 +55,7 @@ export const guardForge = (
       listPage: guarded(forge.pullRequests.listPage),
       read: guarded(forge.pullRequests.read),
       comment: guarded(forge.pullRequests.comment),
+      commentTimes: guarded(forge.pullRequests.commentTimes),
       act: guarded(forge.pullRequests.act),
     },
   };

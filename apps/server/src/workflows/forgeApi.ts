@@ -4,6 +4,12 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 
+import {
+  ISSUE_UNTIL,
+  IssueStanding,
+  type IssueUntil,
+  type IssueWatch,
+} from "../houston/workflows/issueWatch.ts";
 import { withUntrusted } from "../houston/workflows/untrusted.ts";
 import { checkOptions } from "./options.ts";
 import { issuesOpened, pullRequestsOpened } from "./triggers.ts";
@@ -17,6 +23,15 @@ import {
   type PullRequestWatch,
   WorkflowForge,
 } from "./WorkflowForge.ts";
+
+const PULL_REQUEST_UNTIL: ReadonlyArray<PullRequestUntil> = [
+  "checks",
+  "merged",
+  "closed",
+  "approved",
+  "changes-requested",
+  "commented",
+];
 
 // What comes back carries words strangers wrote, so each prose field is `Untrusted`: a brief,
 // a question or a title built from it names whose words they are.
@@ -54,6 +69,59 @@ export const issues = {
     checkOptions("issues.create", input, ["project", "title", "body", "labels", "assignees"]);
     return forge("issue", (all) => all.issues.create(input));
   },
+  /**
+   * Wait in the body until the issue gets somewhere: `closed` until it is closed (at once if it
+   * already is), `labeled` until it carries `label`, `reopened` until it is reopened after the
+   * wait began. Gives where it stands, or nothing after `timeout`. The tracker is asked about
+   * once a minute.
+   */
+  wait: (
+    name: string,
+    issue: IssueAddress,
+    options: {
+      readonly until: IssueUntil;
+      readonly label?: string;
+      readonly timeout?: Duration.Input;
+    },
+  ): Effect.Effect<Option.Option<IssueStanding>, never, InRun> => {
+    checkOptions(`issues.wait("${name}")`, options, ["until", "label", "timeout"]);
+    if (!ISSUE_UNTIL.includes(options.until)) {
+      throw new Error(
+        `issues.wait("${name}") cannot wait until ${String(options.until)}: until is one of ${ISSUE_UNTIL.join(", ")}.`,
+      );
+    }
+    if (options.until === "labeled" && (options.label ?? "") === "") {
+      throw new Error(
+        `issues.wait("${name}") waits until labeled, so it needs the label to wait for, as in { until: "labeled", label: "ready" }.`,
+      );
+    }
+    if (options.until !== "labeled" && options.label !== undefined) {
+      throw new Error(
+        `issues.wait("${name}") was given label ${String(options.label)} but waits until ${options.until}: label goes with until "labeled".`,
+      );
+    }
+    return Effect.orDie(
+      waitAs("wait", name, {
+        returns: IssueStanding,
+        timeout: options.timeout,
+        watch: {
+          kind: "issue",
+          until: options.until,
+          ...(options.label === undefined ? {} : { label: options.label }),
+          issue:
+            "url" in issue && "project" in issue
+              ? { project: issue.project, url: issue.url }
+              : {
+                  projectId: issue.projectId,
+                  tracker: issue.tracker,
+                  host: issue.host,
+                  scope: issue.scope,
+                  key: issue.key,
+                },
+        } satisfies IssueWatch,
+      }),
+    );
+  },
 };
 
 /**
@@ -83,8 +151,10 @@ export const pullRequests = {
   /**
    * Wait in the body until the pull request gets somewhere: `checks` until none is still running
    * (a required check not yet reported is not listed, so `passing` can come early), `merged` or
-   * `closed` until it is no longer open. Any ends once it is merged or closed. Gives where it
-   * stands, or nothing after `timeout`. The host is asked about once a minute.
+   * `closed` until it is no longer open, `approved` or `changes-requested` until the reviews add
+   * up to that, `commented` until someone comments after the wait began. Any ends once it is
+   * merged or closed. Gives where it stands, or nothing after `timeout`. The host is asked about
+   * once a minute.
    */
   wait: (
     name: string,
@@ -92,6 +162,11 @@ export const pullRequests = {
     options: { readonly until: PullRequestUntil; readonly timeout?: Duration.Input },
   ): Effect.Effect<Option.Option<PullRequestStanding>, never, InRun> => {
     checkOptions(`pullRequests.wait("${name}")`, options, ["until", "timeout"]);
+    if (!PULL_REQUEST_UNTIL.includes(options.until)) {
+      throw new Error(
+        `pullRequests.wait("${name}") cannot wait until ${String(options.until)}: until is one of ${PULL_REQUEST_UNTIL.join(", ")}.`,
+      );
+    }
     return Effect.orDie(
       waitAs("wait", name, {
         returns: PullRequestStanding,

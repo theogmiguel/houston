@@ -84,6 +84,7 @@ import {
 } from "./Workflows.ts";
 import { withUntrusted } from "../houston/workflows/untrusted.ts";
 import { WorkflowHookTokens } from "../houston/workflows/hookTokens.ts";
+import { issueReached, issueStandingOf, type IssueWatch } from "../houston/workflows/issueWatch.ts";
 import { WorkflowHouston } from "../houston/workflows/houstonServices.ts";
 import { isEventWatch, watchByEvents } from "../houston/workflows/watches.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -162,6 +163,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       listPage: plain(trackers.pullRequests.listPage),
       read: plain(trackers.pullRequests.read),
       comment: plain(trackers.pullRequests.comment),
+      commentTimes: plain(trackers.pullRequests.commentTimes),
       act: plain(trackers.pullRequests.act),
     },
   });
@@ -705,6 +707,31 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const last = lookedAt.get(id);
       if (last !== undefined && now - last < Duration.toMillis(LOOK_EVERY)) continue;
       lookedAt.set(id, now);
+      const opened = Date.parse(wait.opened_at);
+      if (
+        typeof watched === "object" &&
+        watched !== null &&
+        "kind" in watched &&
+        watched.kind === "issue"
+      ) {
+        const issueWatch = watched as unknown as IssueWatch;
+        yield* forge.issues.read(issueWatch.issue).pipe(
+          Effect.provideContext(stepReferences(store, wait.run_id, wait.name)),
+          Effect.flatMap(
+            Effect.fnUntraced(function* (detail) {
+              if (!issueReached(issueWatch, detail, opened)) return;
+              const woke = { expired: false, value: issueStandingOf(detail) };
+              if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
+              lookedAt.delete(id);
+              yield* wake(wait, woke);
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("A workflow could not look at an issue", { wait: id, error }),
+          ),
+        );
+        continue;
+      }
       const watch = watched as unknown as PullRequestWatch;
       yield* forge.pullRequests.read(watch.pullRequest as PullRequestAddress).pipe(
         // Each look keeps where the pull request stands on the wait's own step.
@@ -717,7 +744,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             if (standing.checks !== "none") noChecksSince.delete(id);
             else if (!noChecksSince.has(id)) noChecksSince.set(id, now);
             const without = now - (noChecksSince.get(id) ?? now);
-            if (!isSettled(watch.until, standing, without)) return;
+            const commented =
+              watch.until === "commented" && standing.state === "open"
+                ? (yield* forge.pullRequests.commentTimes(
+                    watch.pullRequest as PullRequestAddress,
+                  )).some((at) => Date.parse(at) >= opened)
+                : false;
+            if (!isSettled(watch.until, standing, without, commented)) return;
             const woke = { expired: false, value: standing };
             if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
             lookedAt.delete(id);
