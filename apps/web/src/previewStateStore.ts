@@ -86,6 +86,46 @@ const activePreviewSessionsAtom = Atom.make((get) => {
   return byThreadKey;
 }).pipe(Atom.withLabel("preview:active-sessions"));
 
+/** What each open browser tab shows, by thread key then tab id. */
+export type PreviewTabNavigation = Readonly<
+  Record<string, Readonly<Record<string, PreviewSessionSnapshot["navStatus"]>>>
+>;
+
+let lastTabNavigation: PreviewTabNavigation = {};
+
+// Tab labels read only the page a tab shows; keeping the last value while that is unchanged spares
+// them a render on every other preview update.
+const previewTabNavigationAtom = Atom.make((get): PreviewTabNavigation => {
+  const next: Record<string, Record<string, PreviewSessionSnapshot["navStatus"]>> = {};
+  let changed = false;
+  for (const threadKey of get(activePreviewThreadKeysAtom).keys) {
+    const sessions = get(previewStateAtom(threadKey)).sessions;
+    const known = lastTabNavigation[threadKey];
+    const tabs: Record<string, PreviewSessionSnapshot["navStatus"]> = {};
+    for (const [tabId, snapshot] of Object.entries(sessions)) {
+      const now = snapshot.navStatus;
+      const was = known?.[tabId];
+      const same =
+        was !== undefined &&
+        was._tag === now._tag &&
+        (was._tag === "Idle" ||
+          now._tag === "Idle" ||
+          (was.url === now.url && was.title === now.title));
+      tabs[tabId] = same ? was : now;
+      changed ||= !same;
+    }
+    changed ||= Object.keys(tabs).length !== Object.keys(known ?? {}).length;
+    next[threadKey] = tabs;
+  }
+  changed ||= Object.keys(next).length !== Object.keys(lastTabNavigation).length;
+  if (changed) lastTabNavigation = next;
+  return lastTabNavigation;
+}).pipe(Atom.withLabel("preview:tab-navigation"));
+
+export function usePreviewTabNavigation(): PreviewTabNavigation {
+  return useAtomValue(previewTabNavigationAtom);
+}
+
 /**
  * Every thread whose preview state has been written. Panel tabs and the mini
  * player follow those threads' states from a store this one cannot import

@@ -28,6 +28,7 @@ import {
   type SidebarProviderEntry,
 } from "../components/sidebar/SidebarProviderStack";
 import { type DraftThreadState, useComposerDraftStore } from "../composerDraftStore";
+import { usePreviewTabNavigation } from "../previewStateStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useProjects, useQuietThreadShells } from "../state/entities";
 import { chatTargetThreadRef } from "./layoutThreadRef";
@@ -125,6 +126,7 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
   const panels = useRightPanelStore((state) => state.byThreadKey);
   const draftSessions = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
   const projects = useProjects();
+  const tabNavigation = usePreviewTabNavigation();
   const shellByKey = new Map(
     shells.map(
       (shell) => [scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id)), shell] as const,
@@ -171,7 +173,11 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
         if (surface === undefined) {
           return { icon: iconOf(SquareDashedIcon), title: "Closed", tooltip: owner };
         }
-        const title = surfaceTabTitle(surface, null);
+        const navStatus =
+          surface.kind === "preview" && surface.resourceId !== null
+            ? tabNavigation[scopedThreadKey(content.threadRef)]?.[surface.resourceId]
+            : undefined;
+        const title = surfaceTabTitle(surface, navStatus ? { navStatus } : null);
         return {
           icon: iconOf(surfaceIcon(surface.kind)),
           title,
