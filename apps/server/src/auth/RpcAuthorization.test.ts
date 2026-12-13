@@ -7,6 +7,7 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSessionId,
+  AuthStandardClientScopes,
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -20,6 +21,8 @@ import {
   AuthSourceControlWriteScope,
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
+  type AuthEnvironmentScope,
+  mcpClientScopes,
   WS_METHODS,
   WsRpcGroup,
 } from "@houston-app/contracts";
@@ -361,6 +364,40 @@ describe("settings mutation authorization", () => {
         }).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
       expect(handled).toBe(false);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps workflow switches from a session an agent's MCP or CLI credential gets", () =>
+    Effect.gen(function* () {
+      let handled = 0;
+      const makeClient = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              group.toLayerHandler(WS_METHODS.serverUpdateSettings, () =>
+                Effect.sync(() => {
+                  handled += 1;
+                  return DEFAULT_SERVER_SETTINGS;
+                }),
+              ),
+              RpcAuthorization.layer(scopes),
+            ),
+          ),
+        );
+      const agent = yield* makeClient(mcpClientScopes("full-access"));
+      for (const patch of [
+        { workflowsEnabled: true },
+        { workflowWebhooksEnabled: true },
+        { workflowForgePollingEnabled: true },
+      ] as const) {
+        expect(
+          yield* agent[WS_METHODS.serverUpdateSettings]({ patch }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
+      }
+      expect(handled).toBe(0);
+      const owner = yield* makeClient(AuthStandardClientScopes);
+      yield* owner[WS_METHODS.serverUpdateSettings]({ patch: { workflowsEnabled: true } });
+      expect(handled).toBe(1);
     }).pipe(Effect.scoped),
   );
 });

@@ -101,3 +101,27 @@ it.effect("no webhook is answered or listed while the webhook switch is off", ()
     assert.equal(delivered, 1);
   }),
 );
+
+it.effect("a switch that was never set is off", () =>
+  Effect.gen(function* () {
+    const service = {
+      deliver: () => Effect.succeedSome({ runId: "r" }),
+      hooks: Effect.succeed([{ workflow: "w", name: "n", path: "/api/hooks/wf-w.n/tok" }]),
+    } as unknown as Workflows.Workflows["Service"];
+    const unset = guardWebhooks(service, settingsWith({}) as never);
+    assert.isTrue(
+      Option.isNone(
+        yield* unset.deliver({ hookId: "wf-w.n", token: "tok", request: {} as never }),
+      ),
+    );
+    assert.deepStrictEqual(yield* unset.hooks, []);
+    const forge = guardForge(
+      { issues: { list: () => Effect.succeed([]) }, pullRequests: {} } as never,
+      settingsWith({}) as never,
+    );
+    assert.equal(
+      (yield* Effect.flip(forge.issues.list({ project: "p" } as never)))._tag,
+      "WorkflowForgeError",
+    );
+  }),
+);

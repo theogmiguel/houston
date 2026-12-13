@@ -16,7 +16,8 @@ const enabled = (
   read: (current: { readonly [key: string]: unknown }) => unknown,
 ) =>
   settings.getSettings.pipe(
-    Effect.map((current) => read(current) !== false),
+    // Only an explicit `true` turns a switch on: a missing value is off, as the defaults are.
+    Effect.map((current) => read(current) === true),
     // A setting that cannot be read leaves the feature off: it is the safe side of the switch.
     Effect.orElseSucceed(() => false),
   );

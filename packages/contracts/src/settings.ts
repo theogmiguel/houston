@@ -6,6 +6,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
+  AuthTerminalOperateScope,
   type AuthEnvironmentScope,
 } from "./auth.ts";
 import * as Effect from "effect/Effect";
@@ -1612,10 +1613,10 @@ export const ServerSettings = Schema.Struct({
   /** Durable workflows from the workflows folder. Off runs none of them and reads no file. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** While workflows are on, serve their webhook URLs. Off serves none and starts nothing from outside. */
-  workflowWebhooksEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  workflowWebhooksEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** While workflows are on, look at GitHub for the issue and pull request triggers and waits of workflows. Off sends nothing. */
   workflowForgePollingEnabled: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(true)),
+    Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
@@ -2196,13 +2197,22 @@ export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
   Struct.omit(["defaultTheme", "defaultThemeSetAt", "defaultAppearance", "defaultAppearanceSetAt"]),
 );
 
+/**
+ * Every `workflow*` setting decides what code the server runs or what it sends off the machine, so
+ * changing one takes the scope a person's own client holds and an agent's MCP or CLI session
+ * never does (`mcpClientScopes`), beside the settings scope.
+ */
+export const isWorkflowSettingKey = (key: string): boolean => key.startsWith("workflow");
+
 export function requiredScopesForServerSettingsPatch(
   patch: ServerSettingsPatch,
 ): ReadonlyArray<AuthEnvironmentScope> {
   let changesProviders = false;
   let changesSettings = false;
+  let changesWorkflows = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
+    if (isWorkflowSettingKey(key)) changesWorkflows = true;
     if (
       key === "providers" ||
       key === "providerInstances" ||
@@ -2227,6 +2237,7 @@ export function requiredScopesForServerSettingsPatch(
   return [
     ...(changesSettings || !changesProviders ? [AuthSettingsWriteScope] : []),
     ...(changesProviders ? [AuthProvidersManageScope] : []),
+    ...(changesWorkflows ? [AuthTerminalOperateScope] : []),
   ];
 }
 
