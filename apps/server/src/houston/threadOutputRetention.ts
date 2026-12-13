@@ -182,7 +182,8 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
 
   // Children are selected on their own, then their owner is found by walking parent_thread_id up
   // to the nearest listed thread. Selecting them under unexamined owners only would miss a child
-  // that settles after its owner was recorded.
+  // that settles after its owner was recorded. The walk stops at an archived or deleted
+  // intermediate subagent: such a thread is excluded, so its descendants are not reached through it.
   const readEligibleChildren = (cutoff: string) =>
     sql<ChildRow>`
       WITH RECURSIVE
@@ -212,7 +213,8 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
           FROM ancestors AS walk
           JOIN houston_thread_shell AS current ON current.thread_id = walk.ancestor_id
           JOIN houston_thread_shell AS parent ON parent.thread_id = current.parent_thread_id
-          WHERE walk.is_owner = 0
+          WHERE walk.is_owner = 0 AND current.deleted = 0 AND current.archived = 0
+            AND parent.deleted = 0 AND parent.archived = 0
         )
       SELECT walk.child_id AS thread_id, child.settled_at AS settled_at,
         walk.ancestor_id AS owner_id
@@ -503,24 +505,43 @@ const make = Effect.fn("ThreadOutputRetention.make")(function* (options: {
       ),
     );
 
+  // A scheduled pass must not start inside the minute after the setting changed: switching off
+  // in that minute then prevents every trim, whichever pass would have run first (AD-E16-5). The
+  // change-triggered pass sleeps the same minute, so the guard never skips it; the six-hourly
+  // pass is skipped and that pass covers it once the minute has passed.
+  let lastSettingChangeAtMs: number | null = null;
+  const runScheduledPass = Effect.gen(function* () {
+    if (lastSettingChangeAtMs !== null) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (nowMs - lastSettingChangeAtMs < Duration.toMillis(SETTING_CHANGE_DELAY)) {
+        return EMPTY_PASS;
+      }
+    }
+    return yield* runPass();
+  });
+
   const start = Effect.fn("ThreadOutputRetention.start")(function* () {
     const changes = yield* settingsService.subscribeChanges;
     let lastDays = yield* readSetting.pipe(Effect.orDie);
     yield* forkParked(
       Effect.sleep(FIRST_PASS_DELAY).pipe(
-        Effect.andThen(runPass()),
+        Effect.andThen(runScheduledPass),
         Effect.repeat(Schedule.spaced(PASS_INTERVAL)),
         Effect.asVoid,
       ),
     );
     yield* forkParked(
-      Stream.runForEach(changes, (settings) => {
-        const days = settings.storageCleanup.trimOutputAfterDays;
-        if (days === lastDays) return Effect.void;
-        lastDays = days;
-        if (days === null) return Effect.void;
-        return Effect.sleep(SETTING_CHANGE_DELAY).pipe(Effect.andThen(runPass()), Effect.asVoid);
-      }).pipe(
+      Stream.runForEach(changes, (settings) =>
+        Effect.gen(function* () {
+          const days = settings.storageCleanup.trimOutputAfterDays;
+          if (days === lastDays) return;
+          lastDays = days;
+          lastSettingChangeAtMs = yield* Clock.currentTimeMillis;
+          if (days === null) return;
+          yield* Effect.sleep(SETTING_CHANGE_DELAY);
+          yield* runScheduledPass;
+        }),
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Output retention settings stream failed", { cause }),
         ),

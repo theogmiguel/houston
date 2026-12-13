@@ -1,8 +1,13 @@
 // The retention pass's rules, one criterion at a time, against an in-memory database.
+import type { ServerSettings } from "@houston-app/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -10,6 +15,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Settings from "../serverSettings.ts";
 import {
   headCodePoints,
+  layer,
   layerTest,
   tailCodePoints,
   ThreadOutputRetention,
@@ -152,6 +158,13 @@ const SAVED_20K = 20_000 - 4_096 - Buffer.byteLength(trimNote(20_000, 4_096));
 const withClock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   TestClock.setTime(NOW_MS).pipe(Effect.andThen(effect));
 
+// Lets forked fibers run until they block (on a clock sleep, a stream or the database).
+const flushFibers = Effect.gen(function* () {
+  for (let index = 0; index < 20; index += 1) {
+    yield* Effect.yieldNow;
+  }
+});
+
 describe("trimCommandOutput", () => {
   it("trims only output over 8192 bytes", () => {
     assert.isNull(trimCommandOutput("a".repeat(8_192)));
@@ -194,6 +207,9 @@ describe("trimCommandOutput", () => {
       assert.isAbove(Buffer.byteLength(output), 8_192);
       assert.isNull(trimCommandOutput(output));
     }
+    // One code point over head + tail: the cut removes only 4 bytes, less than the note adds,
+    // so the saved-bytes refusal is the only thing leaving it whole.
+    assert.isNull(trimCommandOutput("😀".repeat(4_097)));
   });
 
   it("trims an envelope per field and changes nothing when no field is over 4096 characters", () => {
@@ -524,6 +540,88 @@ describe("the retention pass", () => {
     ),
   );
 
+  it.effect("does not trim through an archived or deleted subagent to its child", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* insertThread({
+          id: "owner",
+          settledAt: daysAgo(60),
+          settledOverride: "settled",
+        });
+        // An archived intermediate subagent stops the walk: its settled child stays whole.
+        yield* insertThread({
+          id: "archived-mid",
+          parentId: "owner",
+          relationship: "subagent",
+          settledAt: daysAgo(50),
+          archivedAt: AT,
+        });
+        yield* insertThread({
+          id: "archived-mid-child",
+          parentId: "archived-mid",
+          relationship: "subagent",
+          settledAt: daysAgo(40),
+        });
+        // Same for a deleted intermediate, one level deeper.
+        yield* insertThread({
+          id: "deleted-mid",
+          parentId: "owner",
+          relationship: "subagent",
+          settledAt: daysAgo(50),
+        });
+        yield* insertThread({
+          id: "deleted-deep",
+          parentId: "deleted-mid",
+          relationship: "subagent",
+          settledAt: daysAgo(45),
+          deletedAt: AT,
+        });
+        yield* insertThread({
+          id: "deleted-deep-child",
+          parentId: "deleted-deep",
+          relationship: "subagent",
+          settledAt: daysAgo(40),
+        });
+        // A child of a live intermediate still trims through it.
+        yield* insertThread({
+          id: "live-mid",
+          parentId: "owner",
+          relationship: "subagent",
+          settledAt: daysAgo(50),
+        });
+        yield* insertThread({
+          id: "live-mid-child",
+          parentId: "live-mid",
+          relationship: "subagent",
+          settledAt: daysAgo(40),
+        });
+        for (const id of [
+          "owner",
+          "archived-mid",
+          "archived-mid-child",
+          "deleted-mid",
+          "deleted-deep",
+          "deleted-deep-child",
+          "live-mid",
+          "live-mid-child",
+        ]) {
+          yield* insertItem({
+            id,
+            threadId: id,
+            payload: commandPayload({ id, threadId: id, output: "x".repeat(20_000) }),
+          });
+        }
+        yield* runPass;
+        for (const id of ["owner", "deleted-mid", "live-mid", "live-mid-child"]) {
+          assert.include(yield* readPayload(id), "outputTrimmed", id);
+        }
+        for (const id of ["archived-mid", "archived-mid-child", "deleted-deep-child"]) {
+          assert.notInclude(yield* readPayload(id), "outputTrimmed", id);
+        }
+      }).pipe(Effect.provide(serviceLayer(30))),
+    ),
+  );
+
   it.effect("stops trimming when the setting is turned off during a pass", () =>
     withClock(
       Effect.gen(function* () {
@@ -727,6 +825,72 @@ describe("the retention pass", () => {
         assert.deepEqual(yield* runPass, { itemsTrimmed: 1, bytesSaved: SAVED_20K });
       }).pipe(Effect.provide(serviceLayer(30))),
     ),
+  );
+
+  it.effect(
+    "the scheduled loop waits a minute after the setting is switched on, even when the six-hourly pass falls inside it",
+    () =>
+      TestClock.setTime(NOW_MS).pipe(
+        Effect.andThen(
+          Effect.gen(function* () {
+            const changes = yield* PubSub.unbounded<ServerSettings>();
+            const daysRef = yield* Ref.make<number | null>(null);
+            const snapshot = (days: number | null) =>
+              ({
+                storageCleanup: { trimOutputAfterDays: days },
+              }) as unknown as ServerSettings;
+            const settingsService = {
+              getSettings: Ref.get(daysRef).pipe(Effect.map(snapshot)),
+              subscribeChanges: PubSub.subscribe(changes).pipe(
+                Effect.map((subscription) => Stream.fromSubscription(subscription)),
+              ),
+            } as unknown as Settings.ServerSettingsService["Service"];
+            const switchDays = (days: number | null) =>
+              Ref.set(daysRef, days).pipe(Effect.andThen(PubSub.publish(changes, snapshot(days))));
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* insertThread({
+                  id: "root",
+                  settledAt: daysAgo(60),
+                  settledOverride: "settled",
+                });
+                yield* insertItem({
+                  id: "item",
+                  threadId: "root",
+                  payload: commandPayload({
+                    id: "item",
+                    threadId: "root",
+                    output: "x".repeat(20_000),
+                  }),
+                });
+                yield* flushFibers;
+                // The first scheduled pass runs one minute in, while the setting is still off.
+                yield* TestClock.adjust(Duration.minutes(1));
+                assert.notInclude(yield* readPayload("item"), "outputTrimmed");
+                // Land 30 seconds before the six-hourly pass: the spaced interval runs from
+                // the first pass's completion, then the repeated effect sleeps its minute again.
+                yield* TestClock.adjust(Duration.hours(6));
+                yield* TestClock.adjust(Duration.seconds(30));
+                yield* switchDays(30);
+                yield* flushFibers;
+                // The change-triggered pass waits its minute: nothing trims yet.
+                yield* TestClock.adjust(Duration.seconds(29));
+                assert.notInclude(yield* readPayload("item"), "outputTrimmed");
+                // The six-hourly pass falls here, 30 seconds after the switch-on: it must
+                // skip too, so switching off inside the minute still prevents every trim.
+                yield* TestClock.adjust(Duration.seconds(1));
+                assert.notInclude(yield* readPayload("item"), "outputTrimmed");
+                // One minute after the switch-on the change-triggered pass trims.
+                yield* TestClock.adjust(Duration.seconds(31));
+                assert.include(yield* readPayload("item"), "outputTrimmed");
+              }).pipe(
+                Effect.provide(layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+                Effect.provideService(Settings.ServerSettingsService, settingsService),
+              ),
+            );
+          }),
+        ),
+      ),
   );
 
   it.effect("keeps the failure state when the failure text is in the removed middle", () =>
