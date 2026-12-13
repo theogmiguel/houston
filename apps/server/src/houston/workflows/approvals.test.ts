@@ -75,26 +75,36 @@ const setup = Effect.fn("setup")(function* () {
   };
 });
 
-const hashOf = (approvals: Approvals.WorkflowApprovals["Service"], directory: string, name: string) =>
-  Effect.map(approvals.inspect(directory, name), (found) => found.hash!);
+const hashOf = (
+  approvals: Approvals.WorkflowApprovals["Service"],
+  directory: string,
+  name: string,
+) => Effect.map(approvals.inspect(directory, name), (found) => found.hash!);
 
-it.effect("asking for an approval approves nothing, and a person's confirmation with its code does", () =>
-  Effect.gen(function* () {
-    const { approvals, directory } = yield* setup();
-    const hash = yield* hashOf(approvals, directory, "flow.ts");
-    const { request } = yield* approvals.request(directory, "flow.ts", hash);
-    assert.match(request.code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-    assert.equal(request.hash, hash);
-    const asked = yield* approvals.inspect(directory, "flow.ts");
-    assert.equal(asked.state, "pending");
-    assert.isNull(asked.entry);
-    assert.equal(asked.pendingRequest?.code, request.code);
+it.effect(
+  "asking for an approval approves nothing, and a person's confirmation with its code does",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory } = yield* setup();
+      const hash = yield* hashOf(approvals, directory, "flow.ts");
+      const { request } = yield* approvals.request(directory, "flow.ts", hash);
+      assert.match(request.code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+      assert.equal(request.hash, hash);
+      const asked = yield* approvals.inspect(directory, "flow.ts");
+      assert.equal(asked.state, "pending");
+      assert.isNull(asked.entry);
+      assert.equal(asked.pendingRequest?.code, request.code);
 
-    yield* approvals.approve(directory, "flow.ts", hash, request.code.toLowerCase().replace("-", " "));
-    const approved = yield* approvals.inspect(directory, "flow.ts");
-    assert.equal(approved.state, "approved");
-    assert.isNull(approved.pendingRequest);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+      yield* approvals.approve(
+        directory,
+        "flow.ts",
+        hash,
+        request.code.toLowerCase().replace("-", " "),
+      );
+      const approved = yield* approvals.inspect(directory, "flow.ts");
+      assert.equal(approved.state, "approved");
+      assert.isNull(approved.pendingRequest);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("approving without a pending request, with the wrong code or twice is refused", () =>
@@ -125,12 +135,16 @@ it.effect("a request is withdrawn after too many wrong codes, and expires on its
     for (let attempt = 0; attempt < Approvals.MAX_CONFIRM_ATTEMPTS; attempt++) {
       yield* Effect.flip(approvals.approve(directory, "flow.ts", hash, "ZZZZ-ZZZZ"));
     }
-    const withdrawn = yield* Effect.flip(approvals.approve(directory, "flow.ts", hash, request.code));
+    const withdrawn = yield* Effect.flip(
+      approvals.approve(directory, "flow.ts", hash, request.code),
+    );
     assert.include(withdrawn.message, `${Approvals.MAX_CONFIRM_ATTEMPTS} wrong codes`);
 
     const second = yield* approvals.request(directory, "flow.ts", hash);
     yield* TestClock.adjust(`${Approvals.APPROVAL_REQUEST_TTL_MINUTES + 1} minutes`);
-    const late = yield* Effect.flip(approvals.approve(directory, "flow.ts", hash, second.request.code));
+    const late = yield* Effect.flip(
+      approvals.approve(directory, "flow.ts", hash, second.request.code),
+    );
     assert.include(late.message, `expired after ${Approvals.APPROVAL_REQUEST_TTL_MINUTES} minutes`);
     assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -189,8 +203,10 @@ it.effect("a row whose nonce or signature was changed is not an approval", () =>
     yield* approvals.approve(directory, "flow.ts", hash, request.code);
     assert.equal((yield* approvals.inspect(directory, "flow.ts")).state, "approved");
     const original = (yield* sql(
-      Effect.flatMap(SqlClient.SqlClient, (client) =>
-        client<{ bundle_mac: string }>`SELECT bundle_mac FROM houston_workflow_approvals`,
+      Effect.flatMap(
+        SqlClient.SqlClient,
+        (client) =>
+          client<{ bundle_mac: string }>`SELECT bundle_mac FROM houston_workflow_approvals`,
       ),
     ))[0]!.bundle_mac;
     const [nonce, signature] = original.split(".") as [string, string];
@@ -208,29 +224,34 @@ it.effect("a row whose nonce or signature was changed is not an approval", () =>
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-it.effect("a symbolic link in the bundle is refused, whether the file or its folder is the link", () =>
-  Effect.gen(function* () {
-    const { approvals, directory, home, write, fileSystem, path } = yield* setup();
-    const outside = path.join(home, "outside");
-    yield* fileSystem.makeDirectory(outside);
-    yield* fileSystem.writeFileString(path.join(outside, "secret.ts"), "export const secret = 1;\n");
-    yield* fileSystem.symlink(path.join(outside, "secret.ts"), path.join(directory, "linked.ts"));
-    yield* fileSystem.symlink(outside, path.join(directory, "linkdir"));
-    yield* write("viafile.ts", 'import "./linked.ts";\nexport default [];\n');
-    yield* write("viadir.ts", 'import "./linkdir/secret.ts";\nexport default [];\n');
+it.effect(
+  "a symbolic link in the bundle is refused, whether the file or its folder is the link",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory, home, write, fileSystem, path } = yield* setup();
+      const outside = path.join(home, "outside");
+      yield* fileSystem.makeDirectory(outside);
+      yield* fileSystem.writeFileString(
+        path.join(outside, "secret.ts"),
+        "export const secret = 1;\n",
+      );
+      yield* fileSystem.symlink(path.join(outside, "secret.ts"), path.join(directory, "linked.ts"));
+      yield* fileSystem.symlink(outside, path.join(directory, "linkdir"));
+      yield* write("viafile.ts", 'import "./linked.ts";\nexport default [];\n');
+      yield* write("viadir.ts", 'import "./linkdir/secret.ts";\nexport default [];\n');
 
-    const asEntry = yield* approvals.inspect(directory, "linked.ts");
-    assert.isNull(asEntry.hash);
-    assert.include(asEntry.problem ?? "", "symbolic link");
-    assert.include(asEntry.problem ?? "", "linked.ts");
-    for (const name of ["viafile.ts", "viadir.ts"]) {
-      const found = yield* approvals.inspect(directory, name);
-      assert.isNull(found.hash, name);
-      assert.include(found.problem ?? "", "symbolic link", name);
-      const refused = yield* Effect.flip(approvals.request(directory, name, "0".repeat(64)));
-      assert.include(refused.message, "symbolic link", name);
-    }
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+      const asEntry = yield* approvals.inspect(directory, "linked.ts");
+      assert.isNull(asEntry.hash);
+      assert.include(asEntry.problem ?? "", "symbolic link");
+      assert.include(asEntry.problem ?? "", "linked.ts");
+      for (const name of ["viafile.ts", "viadir.ts"]) {
+        const found = yield* approvals.inspect(directory, name);
+        assert.isNull(found.hash, name);
+        assert.include(found.problem ?? "", "symbolic link", name);
+        const refused = yield* Effect.flip(approvals.request(directory, name, "0".repeat(64)));
+        assert.include(refused.message, "symbolic link", name);
+      }
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a workflows folder that is itself a link to a folder is read as the folder it is", () =>

@@ -111,7 +111,12 @@ describe("webhook route", () => {
     expect(tasks).toBe(0);
     expect(workflowDeliveries[0]).toMatchObject({
       hookId: "wf-inbound.push",
-      request: { method: "POST", query: "a=1", body: "hello", headers: { "x-github-delivery": "d1" } },
+      request: {
+        method: "POST",
+        query: "a=1",
+        body: "hello",
+        headers: { "x-github-delivery": "d1" },
+      },
     });
     await dispose();
   });

@@ -406,9 +406,11 @@ const loaderModule = JSON.stringify(
   new URL("../houston/workflows/bundleLoader.ts", import.meta.url).href,
 );
 
-it.live("an approved bundle loads from memory, the entry and its helpers, with nothing on disk", () =>
-  Effect.gen(function* () {
-    const { stdout, stderr } = yield* loadInNode(`
+it.live(
+  "an approved bundle loads from memory, the entry and its helpers, with nothing on disk",
+  () =>
+    Effect.gen(function* () {
+      const { stdout, stderr } = yield* loadInNode(`
       import * as NodeServices from "@effect/platform-node/NodeServices";
       import * as Effect from "effect/Effect";
       import { loadDefinitions } from ${runtimeModule};
@@ -427,8 +429,8 @@ it.live("an approved bundle loads from memory, the entry and its helpers, with n
         (await Effect.runPromise(Effect.provide(loadDefinitions(file, load), NodeServices.layer))).map((d) => d.version);
       console.log(JSON.stringify([await versions(first, 1), await versions(second, 2)]));
     `);
-    assert.equal(stdout, "[[1],[2]]", stderr);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+      assert.equal(stdout, "[[1],[2]]", stderr);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a change held back by a run goes in once that run ends, with no further edit", () =>
@@ -921,7 +923,8 @@ it.effect(
           );
           // What reaches outside the folder cannot be approved at all.
           const refused = yield* Effect.flip(
-            confirm(definitions, 
+            confirm(
+              definitions,
               "sneaky.ts",
               (yield* definitions.approvalDetail("sneaky.ts")).approval.hash,
             ),
@@ -948,7 +951,8 @@ it.effect("an approval whose stored copy was altered runs nothing", () =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
-        yield* confirm(definitions, 
+        yield* confirm(
+          definitions,
           "flow.ts",
           (yield* definitions.approvalDetail("flow.ts")).approval.hash,
         );
@@ -1027,8 +1031,14 @@ it.live("an approved file imports only the files signed with it, never what the 
     const outside = path.join(home, "outside.ts");
     yield* fileSystem.writeFileString(outside, "export const reached = true;\n");
     // A file beside the entry on disk, which the bundle does not carry, and a decoy of the entry.
-    yield* fileSystem.writeFileString(path.join(copy, "unsigned.ts"), "export const unsigned = 1;\n");
-    yield* fileSystem.writeFileString(path.join(copy, "entry.ts"), "throw new Error('read from disk');\n");
+    yield* fileSystem.writeFileString(
+      path.join(copy, "unsigned.ts"),
+      "export const unsigned = 1;\n",
+    );
+    yield* fileSystem.writeFileString(
+      path.join(copy, "entry.ts"),
+      "throw new Error('read from disk');\n",
+    );
     const { stdout, stderr } = yield* loadInNode(`
       import * as NodeServices from "@effect/platform-node/NodeServices";
       import * as Effect from "effect/Effect";

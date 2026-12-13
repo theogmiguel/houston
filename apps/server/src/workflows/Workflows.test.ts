@@ -457,19 +457,16 @@ const control = [
       ),
   ),
   /** Asks something only a person's own client may answer. */
-  workflow(
-    "human-gate",
-    { version: 1, payload: Schema.Struct({}), returns: Schema.String },
-    () =>
-      Effect.gen(function* () {
-        yield* sleep("settle", "1 minute");
-        const answer = yield* ask("ship", {
-          title: "Ship it?",
-          choices: ["Ship", "Hold"],
-          humanOnly: true,
-        });
-        return Option.isSome(answer) ? answer.value.choice : "none";
-      }),
+  workflow("human-gate", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+    Effect.gen(function* () {
+      yield* sleep("settle", "1 minute");
+      const answer = yield* ask("ship", {
+        title: "Ship it?",
+        choices: ["Ship", "Hold"],
+        humanOnly: true,
+      });
+      return Option.isSome(answer) ? answer.value.choice : "none";
+    }),
   ),
   /** Tries to speak into a thread that no step of the run started. */
   workflow(

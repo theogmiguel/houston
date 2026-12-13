@@ -110,9 +110,7 @@ it.effect("a switch that was never set is off", () =>
     } as unknown as Workflows.Workflows["Service"];
     const unset = guardWebhooks(service, settingsWith({}) as never);
     assert.isTrue(
-      Option.isNone(
-        yield* unset.deliver({ hookId: "wf-w.n", token: "tok", request: {} as never }),
-      ),
+      Option.isNone(yield* unset.deliver({ hookId: "wf-w.n", token: "tok", request: {} as never })),
     );
     assert.deepStrictEqual(yield* unset.hooks, []);
     const forge = guardForge(

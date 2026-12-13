@@ -1,10 +1,5 @@
 // The steps that involve someone else: an agent that returns data, and a person who answers.
-import {
-  forBrief,
-  forTitle,
-  isUntrusted,
-  type Untrusted,
-} from "../houston/workflows/untrusted.ts";
+import { forBrief, forTitle, isUntrusted, type Untrusted } from "../houston/workflows/untrusted.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -548,7 +543,10 @@ export type AskChoice<Value extends string = string> = {
 };
 
 /** A choice as a file writes it: its description may be untrusted words, quoted on the way in. */
-export type AskChoiceInput<Value extends string = string> = Omit<AskChoice<Value>, "description"> & {
+export type AskChoiceInput<Value extends string = string> = Omit<
+  AskChoice<Value>,
+  "description"
+> & {
   readonly description?: string | Untrusted;
 };
 

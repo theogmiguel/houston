@@ -732,8 +732,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const deliver: Workflows["Service"]["deliver"] = Effect.fn("Workflows.deliver")(
     function* (delivery) {
       const hook = hooks.find((candidate) => candidate.hookId === delivery.hookId);
-      const known =
-        hook !== undefined && (yield* verifyHook(delivery.hookId, delivery.token));
+      const known = hook !== undefined && (yield* verifyHook(delivery.hookId, delivery.token));
       if (!known) return Option.none();
       const authored = yield* Effect.try({
         try: () => hook.trigger.key?.(withUntrusted("webhook request", delivery.request)),

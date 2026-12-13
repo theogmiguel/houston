@@ -105,7 +105,10 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
   }
   for (const match of code.matchAll(LOADER_NAMES)) {
     // `{ require: 1 }` names a property; it loads nothing.
-    if (PROPERTY_KEY_BEFORE.test(code.slice(0, match.index)) && PROPERTY_KEY_AFTER.test(code.slice(match.index + match[0].length))) {
+    if (
+      PROPERTY_KEY_BEFORE.test(code.slice(0, match.index)) &&
+      PROPERTY_KEY_AFTER.test(code.slice(match.index + match[0].length))
+    ) {
       continue;
     }
     problems.push(

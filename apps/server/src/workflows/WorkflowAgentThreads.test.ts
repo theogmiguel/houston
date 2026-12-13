@@ -39,7 +39,9 @@ it("a step gets the project's mode, and may ask for more only up to the setting"
   const ask = (
     requested: Parameters<typeof runtimeModeProblem>[0]["requested"],
     ceiling: Parameters<typeof runtimeModeProblem>[0]["ceiling"],
-    options: { readonly projectDefault: Parameters<typeof runtimeModeProblem>[0]["projectDefault"] } = {
+    options: {
+      readonly projectDefault: Parameters<typeof runtimeModeProblem>[0]["projectDefault"];
+    } = {
       projectDefault: "auto-accept-edits",
     },
   ) => runtimeModeProblem({ requested, ...options, ceiling, where: "project p1" });

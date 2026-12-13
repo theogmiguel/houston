@@ -1378,19 +1378,17 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
-    runOwnsThread: Effect.fn("WorkflowStore.runOwnsThread")(function* (
-      runId,
-      threadId,
-      environment,
-    ) {
-      const rows = yield* sql<{ found: number }>`
+    runOwnsThread: Effect.fn("WorkflowStore.runOwnsThread")(
+      function* (runId, threadId, environment) {
+        const rows = yield* sql<{ found: number }>`
         SELECT 1 AS found FROM workflow_steps
         WHERE run_id = ${runId} AND thread_id = ${threadId}
           AND COALESCE(environment_id, '') = ${environment ?? ""}
         LIMIT 1
       `.pipe(Effect.orDie);
-      return rows.length > 0;
-    }),
+        return rows.length > 0;
+      },
+    ),
     runningThreads: Effect.fn("WorkflowStore.runningThreads")(function* (runId) {
       const rows = yield* sql<{
         name: string;

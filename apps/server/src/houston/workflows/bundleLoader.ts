@@ -69,9 +69,7 @@ export const bundleOf = (file: string): string | undefined => {
 
 /** The path a module address names, without a `?n`, or undefined for an address that is not a file. */
 export const pathOfUrl = (url: string): string | undefined =>
-  url.startsWith("file:")
-    ? NodeURL.fileURLToPath(url.replace(RELOAD_SUFFIX, ""))
-    : undefined;
+  url.startsWith("file:") ? NodeURL.fileURLToPath(url.replace(RELOAD_SUFFIX, "")) : undefined;
 
 const candidatesFor = (base: string): ReadonlyArray<string> => {
   const compiled = SOURCE_FOR_COMPILED[NodePath.extname(base)];

@@ -45,7 +45,8 @@ export const issues = {
     return forge("issue", (all) => all.issues.list(query));
   },
   read: (issue: IssueAddress) => forge("issue", (all) => all.issues.read(issue)),
-  comment: (issue: IssueAddress, body: string) => forge("issue", (all) => all.issues.comment(issue, body)),
+  comment: (issue: IssueAddress, body: string) =>
+    forge("issue", (all) => all.issues.comment(issue, body)),
   /** Move the issue to one of its `states`, as `read` lists them. */
   setState: (issue: IssueAddress, state: string) =>
     forge("issue", (all) => all.issues.setState(issue, state)),
@@ -66,7 +67,8 @@ export const pullRequests = {
     checkOptions("pullRequests.list", query, ["project", "state", "query", "limit"]);
     return forge("pull request", (all) => all.pullRequests.list(query));
   },
-  read: (pullRequest: PullRequestAddress) => forge("pull request", (all) => all.pullRequests.read(pullRequest)),
+  read: (pullRequest: PullRequestAddress) =>
+    forge("pull request", (all) => all.pullRequests.read(pullRequest)),
   comment: (pullRequest: PullRequestAddress, body: string) =>
     forge("pull request", (all) => all.pullRequests.comment(pullRequest, body)),
   /** `merge`, `close`, `ready`, `update-branch` and the host's other actions on a pull request. */

@@ -63,7 +63,10 @@ const approvalsCommand = Command.make("approvals", {
         );
         if (flags.json) return yield* printJson(approvals.files);
         for (const file of approvals.files) {
-          const waiting = file.pendingRequest === null ? "" : `  confirm in Houston: ${printable(file.pendingRequest.code)}`;
+          const waiting =
+            file.pendingRequest === null
+              ? ""
+              : `  confirm in Houston: ${printable(file.pendingRequest.code)}`;
           yield* Console.log(
             `${file.state.padEnd(8)}  ${printable(file.name)}  ${file.hash === "" ? "unreadable" : file.hash}${waiting}`,
           );
@@ -91,7 +94,9 @@ const inspectCommand = Command.make("inspect", {
         );
         yield* Console.log(`${detail.approval.state}  hash ${detail.approval.hash}`);
         if (detail.approval.runtimeModes.length > 0) {
-          yield* Console.log(`Agent steps ask for runtime mode: ${detail.approval.runtimeModes.map(printable).join(", ")}`);
+          yield* Console.log(
+            `Agent steps ask for runtime mode: ${detail.approval.runtimeModes.map(printable).join(", ")}`,
+          );
         }
         for (const warning of detail.warnings) yield* Console.log(`WARNING: ${printable(warning)}`);
         for (const file of detail.current) {
@@ -144,7 +149,9 @@ const approveCommand = Command.make("approve", {
             `Confirm in Houston with code ${printable(request.code)} before ${printable(request.expiresAt)}.`,
           );
           if (approvalRequest.runtimeModes.length > 0) {
-            yield* Console.log(`Its agent steps ask for runtime mode: ${approvalRequest.runtimeModes.map(printable).join(", ")}`);
+            yield* Console.log(
+              `Its agent steps ask for runtime mode: ${approvalRequest.runtimeModes.map(printable).join(", ")}`,
+            );
           }
           for (const warning of approvalRequest.warnings) {
             yield* Console.log(`WARNING: ${printable(warning)}`);

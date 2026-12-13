@@ -75,7 +75,8 @@ export const MAX_CONFIRM_ATTEMPTS = 5;
 const CODE_GROUP = 4;
 const CODE_LENGTH = 8;
 // The largest multiple of the alphabet size in a byte: bytes past it would favour some letters.
-const CODE_BYTE_LIMIT = Math.floor(256 / PAIRING_CODE_ALPHABET.length) * PAIRING_CODE_ALPHABET.length;
+const CODE_BYTE_LIMIT =
+  Math.floor(256 / PAIRING_CODE_ALPHABET.length) * PAIRING_CODE_ALPHABET.length;
 
 /** A code as typed: letters and digits only, upper case, so `abcd efgh` and `ABCD-EFGH` agree. */
 export const normalizeCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -158,12 +159,13 @@ interface PendingRequest extends HoustonWorkflowApprovalRequest {
 const fail = (message: string) => new HoustonWorkflowApprovalError({ message });
 
 /** Every `computed` or literal runtime mode the files ask for, once each, in a stable order. */
-const modesOf = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) => [
-  ...new Set([
-    ...syntaxes.flatMap((syntax) => syntax.runtimeModes),
-    ...(syntaxes.some((syntax) => syntax.runtimeModeComputed) ? ["computed"] : []),
-  ]),
-].toSorted();
+const modesOf = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) =>
+  [
+    ...new Set([
+      ...syntaxes.flatMap((syntax) => syntax.runtimeModes),
+      ...(syntaxes.some((syntax) => syntax.runtimeModeComputed) ? ["computed"] : []),
+    ]),
+  ].toSorted();
 
 export const layer = Layer.effect(
   WorkflowApprovals,
@@ -338,7 +340,10 @@ export const layer = Layer.effect(
       const found = requests.get(name);
       if (found === undefined) return null;
       if (DateTime.toEpochMillis(DateTime.makeUnsafe(found.expiresAt)) <= now) {
-        yield* Ref.update(pending, (current) => new Map([...current].filter(([key]) => key !== name)));
+        yield* Ref.update(
+          pending,
+          (current) => new Map([...current].filter(([key]) => key !== name)),
+        );
         return null;
       }
       return found;
@@ -488,7 +493,9 @@ export const layer = Layer.effect(
           hash,
           code: yield* issueCode,
           requestedAt: DateTime.formatIso(now),
-          expiresAt: DateTime.formatIso(DateTime.add(now, { minutes: APPROVAL_REQUEST_TTL_MINUTES })),
+          expiresAt: DateTime.formatIso(
+            DateTime.add(now, { minutes: APPROVAL_REQUEST_TTL_MINUTES }),
+          ),
         } satisfies HoustonWorkflowApprovalRequest;
         // A new request replaces the last one for the file, so only the newest code is good.
         yield* Ref.update(pending, (map) => new Map(map).set(name, { ...request, attempts: 0 }));

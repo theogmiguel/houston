@@ -123,15 +123,23 @@ it.effect("an agent's tool can ask for an approval and never give one", () =>
         {
           requestApproval: (name, hash) =>
             Effect.sync(() => (reached.push(`request ${name} ${hash}`), requested)),
-          approve: () => Effect.sync(() => (reached.push("approve"), { changed: true, problems: [] })),
+          approve: () =>
+            Effect.sync(() => (reached.push("approve"), { changed: true, problems: [] })),
         },
       ),
     );
-    expect(yield* call({ action: "request_approval", file: "release.ts", hash: "abc" }).pipe(provided)).toEqual({
+    expect(
+      yield* call({ action: "request_approval", file: "release.ts", hash: "abc" }).pipe(provided),
+    ).toEqual({
       approvalRequest: requested,
     });
     // There is no action that approves, so a call that names one never reaches the service.
-    const refused = yield* call({ action: "approve", file: "release.ts", hash: "abc", code: "ABCD-EFGH" }).pipe(
+    const refused = yield* call({
+      action: "approve",
+      file: "release.ts",
+      hash: "abc",
+      code: "ABCD-EFGH",
+    }).pipe(
       provided,
       Effect.flip,
       Effect.map(String),

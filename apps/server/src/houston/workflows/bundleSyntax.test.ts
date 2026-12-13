@@ -22,12 +22,24 @@ describe("readSyntax", () => {
     assert.deepStrictEqual(syntax.problems, []);
     assert.deepStrictEqual(
       [...syntax.specifiers].toSorted(),
-      ["../shared/b.ts", "./a.ts", "./lazy.ts", "./reexport.ts", "./side-effect.ts", "node:fs"].toSorted(),
+      [
+        "../shared/b.ts",
+        "./a.ts",
+        "./lazy.ts",
+        "./reexport.ts",
+        "./side-effect.ts",
+        "node:fs",
+      ].toSorted(),
     );
   });
 
   it("refuses an import() whose specifier is computed or a template literal", () => {
-    for (const call of ['import(name)', 'import("./a" + ".ts")', "import(`./a.ts`)", "import(`./${name}.ts`)"]) {
+    for (const call of [
+      "import(name)",
+      'import("./a" + ".ts")',
+      "import(`./a.ts`)",
+      "import(`./${name}.ts`)",
+    ]) {
       const syntax = readSyntax("flow.ts", `const m = await ${call};`);
       assert.lengthOf(syntax.problems, 1, call);
       assert.include(syntax.problems[0]!, "flow.ts line 1");
@@ -38,7 +50,7 @@ describe("readSyntax", () => {
   it("refuses require, createRequire, registerHooks and Module.register, naming the line", () => {
     for (const code of [
       'const fs = require("node:fs");',
-      'const r = createRequire(import.meta.url);',
+      "const r = createRequire(import.meta.url);",
       "registerHooks({ load() {} });",
       'NodeModule.register("./hook.mjs", import.meta.url);',
     ]) {
@@ -54,7 +66,10 @@ describe("readSyntax", () => {
   });
 
   it("does not take a property named require or a longer name for the loader", () => {
-    const syntax = readSyntax("flow.ts", "const a = { require: 1 }; a.require; const requirement = 2;");
+    const syntax = readSyntax(
+      "flow.ts",
+      "const a = { require: 1 }; a.require; const requirement = 2;",
+    );
     assert.deepStrictEqual(syntax.problems, []);
   });
 

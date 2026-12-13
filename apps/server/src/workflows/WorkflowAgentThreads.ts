@@ -266,7 +266,8 @@ const make = Effect.gen(function* () {
         ceiling,
         where: `project ${input.project}`,
       });
-      if (tooMuch !== undefined) return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
+      if (tooMuch !== undefined)
+        return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
       if (input.model !== undefined) {
         const problem = providerProblem(
           input.model.instanceId,

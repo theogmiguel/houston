@@ -192,7 +192,8 @@ const installHooks = () => {
     },
     load(url, context, next) {
       const file = BundleLoader.pathOfUrl(url);
-      const served = file === undefined ? undefined : BundleLoader.sourceOf(file, BundleLoader.stripTypes);
+      const served =
+        file === undefined ? undefined : BundleLoader.sourceOf(file, BundleLoader.stripTypes);
       if (served === undefined) return next(url, context);
       return { format: served.format, source: served.source, shortCircuit: true };
     },
