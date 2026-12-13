@@ -793,4 +793,69 @@ describe("PullRequestWatchReactor rate-limit pause", () => {
       }),
     ),
   );
+
+  it.effect("re-arms the fallback wake on a quiet successful read after a short pause", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        let phase: "open" | "paused" = "open";
+        const fixture = yield* makeHarness({
+          link: makeLink({}, makeWatch({ passed: true, passedChecks: ["build"] })),
+          fingerprint: (_input, options) =>
+            Effect.gen(function* () {
+              if (options?.allowPaused !== true && phase === "open") {
+                return { status: "open passed", remarks: "none" };
+              }
+              const now = yield* Clock.currentTimeMillis;
+              return yield* rateLimited("watchFingerprint", now + 120_000);
+            }),
+          detail: () => Effect.succeed(passedDetail()),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestWatchReactor.PullRequestWatchReactor;
+          const run = () => reactor.sweep.pipe(Effect.andThen(fixture.applyCommands));
+
+          // t+0: a successful read settles the watch, with nothing in flight.
+          yield* run();
+          assert.deepStrictEqual(yield* wakesOf(fixture), []);
+          assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), [undefined]);
+
+          // t+2m: a short pause.
+          yield* TestClock.adjust("2 minutes");
+          phase = "paused";
+          yield* run();
+          assert.deepStrictEqual(yield* wakesOf(fixture), []);
+
+          // t+4m to t+18m: the pause has ended but nothing changed, so the fingerprint
+          // reads succeed and the detail read is skipped.
+          phase = "open";
+          for (let index = 0; index < 8; index += 1) {
+            yield* TestClock.adjust("2 minutes");
+            yield* run();
+          }
+          assert.deepStrictEqual(yield* Ref.get(fixture.detailCalls), [undefined]);
+          assert.deepStrictEqual(yield* wakesOf(fixture), []);
+
+          // t+20m: a new pause. The quiet successful reads re-armed the fallback, so it
+          // waits the full window instead of reusing the first pause's start.
+          yield* TestClock.adjust("2 minutes");
+          phase = "paused";
+          yield* run();
+          assert.deepStrictEqual(yield* wakesOf(fixture), []);
+          for (let index = 0; index < 7; index += 1) {
+            yield* TestClock.adjust("2 minutes");
+            yield* run();
+            assert.deepStrictEqual(yield* wakesOf(fixture), []);
+          }
+          yield* TestClock.adjust("2 minutes");
+          yield* run();
+          const wakes = yield* wakesOf(fixture);
+          assert.strictEqual(wakes.length, 1);
+          assert.include(wakes[0]?.text ?? "", "for 16 minutes");
+          assert.include(wakes[0]?.text ?? "", "rate-limiting");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
 });

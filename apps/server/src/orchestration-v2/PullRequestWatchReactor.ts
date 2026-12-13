@@ -806,6 +806,7 @@ export const make = Effect.gen(function* () {
       // request, so only a read the host actually refused earns the one bounded allowance
       // sweep, and only that sweep spends the group's bypass slot.
       const outcome = yield* runRead(group, fingerprint);
+      if (outcome === "skipped" && fingerprint !== null) yield* clearPauseFor(group);
       if (outcome === "rate-limited") {
         if (bypassDue(group.key, now)) {
           lastBypassAt.set(group.key, now);
