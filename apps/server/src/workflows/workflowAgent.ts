@@ -64,12 +64,10 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   /** How long the agent has. Past it the thread is stopped and the step has failed. */
   readonly timeout?: Duration.Input;
   /**
-   * Let the agent end a turn without its `returns` and answer from a later one, as an agent does
-   * that waits to be woken: by a pull request it watches, by work it left running. The server
-   * asks an agent for a result it owes after its turn ends, except while its delegated work or a
-   * later turn is still going; this waits past those until the thread has done nothing for this
-   * long. Without it, the step takes the server's answer as soon as the server gives it: the
-   * result, or the error that says why there is none.
+   * Let the agent answer from a later turn, as one does that waits to be woken. The server
+   * re-prompts an agent that owes a result unless delegated work or a later turn is going; this
+   * waits past those until the thread has done nothing for this long. Without it the step takes
+   * the server's answer: the result, or the error that says why there is none.
    */
   readonly quiet?: Duration.Input;
 }

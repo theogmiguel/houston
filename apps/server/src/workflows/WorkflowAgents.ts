@@ -124,13 +124,10 @@ export class WorkflowAgents extends Context.Service<
       readonly launch?: AgentLaunch | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /**
-     * Wait for the turn to end and return what it produced. A turn that was asked for a result
-     * (`owesOutput`) is waited for until the server settles that result, which is either the
-     * agent's `output` or an `outputError`: the server re-prompts an agent whose turn ended
-     * without one, so this never does. With `quiet`, a turn that ended without either is waited
-     * past where the server holds back, such as while delegated work runs: its agent submits from
-     * a later turn. Only once the thread has done nothing for `quiet` is the turn returned with
-     * neither.
+     * Wait for the turn to end and return what it produced. A turn asked for a result (`owesOutput`)
+     * is waited for until the server settles it as the `output` or an `outputError`; the server
+     * re-prompts, so this never does. With `quiet`, a turn that ended with neither is waited on past
+     * where the server holds back, until the thread has done nothing for `quiet`.
      */
     readonly result: (
       turn: AgentTurn,
