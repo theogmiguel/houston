@@ -30,6 +30,8 @@ import {
   resolveStageDependencies,
   resolveStageDependencyRoots,
   resolveWindowsServerExclusions,
+  SERVER_COMPILE_CACHE_DIR,
+  SERVER_COMPILE_CACHE_HOOK,
 } from "./build-desktop-artifact.ts";
 import { isDesktopRuntimeExternalDependency } from "./lib/desktop-external-packages.ts";
 import { splitArchivePackages } from "./lib/staged-package-closure.ts";
@@ -228,6 +230,15 @@ NodeTest.test("the Linux config builds the AppImage and deb", () => {
   });
   NodeAssert.deepEqual(config.deb.depends, [...LINUX_DEB_DEPENDS]);
   NodeAssert.equal(config.asar, false);
+});
+
+NodeTest.test("only the Linux config runs the server compile cache hook", () => {
+  NodeAssert.equal(
+    buildConfig("linux", "AppImage").afterPack,
+    NodePath.join(REPO_ROOT, SERVER_COMPILE_CACHE_HOOK),
+  );
+  NodeAssert.equal(buildConfig("mac", "dmg").afterPack, undefined);
+  NodeAssert.equal(buildConfig("win", "nsis").afterPack, undefined);
 });
 
 NodeTest.test("only the Linux AppImage drops its version so updates replace it in place", () => {
@@ -481,6 +492,20 @@ async function writePackagedOutput(root, platform, bundles) {
         platform === "win" && entry.executable ? `${entry.source}.exe` : entry.source,
       );
   writeFiles(resources, [...sources("resources"), "app-update.yml"]);
+  if (platform === "linux") {
+    // The afterPack hook writes this; verifyPackagedOutput refuses a package without it.
+    const cache = NodePath.join(resources, SERVER_COMPILE_CACHE_DIR);
+    NodeFS.mkdirSync(cache, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(cache, "abcdef12"), "cache");
+    NodeFS.writeFileSync(
+      NodePath.join(cache, "manifest.json"),
+      JSON.stringify({
+        format: 1,
+        runtime: "test-runtime",
+        entries: [{ module: "app/apps/server/dist/binCli-test.mjs", file: "abcdef12" }],
+      }),
+    );
+  }
 
   const app = platform === "win" ? NodePath.join(root, "app") : NodePath.join(resources, "app");
   writeFiles(app, [
@@ -529,6 +554,42 @@ NodeTest.test("a package that drops a split main-process chunk fails verificatio
     }
   }
 });
+
+NodeTest.test(
+  "a Linux package without a usable server compile cache fails verification",
+  async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-compile-cache-"));
+    try {
+      const buildDir = NodePath.join(root, "dist-electron");
+      writeFiles(buildDir, BUILT_BUNDLES);
+      await writePackagedOutput(root, "linux", BUILT_BUNDLES);
+      const options = {
+        platform: "linux",
+        arch: "x64",
+        target: "AppImage",
+        outputDir: NodePath.join(root, "out"),
+      };
+      verifyPackagedOutput(options, buildDir);
+
+      const cache = NodePath.join(root, "out/linux-unpacked/resources", SERVER_COMPILE_CACHE_DIR);
+      NodeFS.chmodSync(NodePath.join(cache, "abcdef12"), 0o600);
+      NodeAssert.throws(() => verifyPackagedOutput(options, buildDir), /abcdef12 has mode 0600/);
+      NodeFS.chmodSync(NodePath.join(cache, "abcdef12"), 0o644);
+
+      const manifest = NodePath.join(cache, "manifest.json");
+      NodeFS.writeFileSync(manifest, JSON.stringify({ format: 1, runtime: "r", entries: [] }));
+      NodeAssert.throws(() => verifyPackagedOutput(options, buildDir), /has no entries/);
+
+      NodeFS.rmSync(NodePath.dirname(manifest), { recursive: true, force: true });
+      NodeAssert.throws(
+        () => verifyPackagedOutput(options, buildDir),
+        /missing the prepared server compile cache/,
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 NodeTest.test("a macOS build drops node-pty's Windows and Linux binaries", () => {
   const globs = resolveMacFileExclusions("arm64").map((glob) => glob.slice(1));
