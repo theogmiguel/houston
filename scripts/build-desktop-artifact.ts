@@ -73,6 +73,9 @@ export const BROWSER_SECRET_DIR = "browser-secret";
 export const BROWSER_SECRET_EXECUTABLE = "houston-browser-secret";
 export const RESOURCE_MONITOR_DIR = "resource-monitor";
 export const WINDOWS_SERVER_ASAR = "server.asar";
+// Generated after packing, under the packaged binary, so its runtime identity is the shipped one.
+export const SERVER_COMPILE_CACHE_DIR = "server-compile-cache";
+export const SERVER_COMPILE_CACHE_HOOK = "scripts/prepare-server-compile-cache.cjs";
 
 export type BuildPlatform = "mac" | "linux" | "win";
 export type BuildArch = "arm64" | "x64";
@@ -432,6 +435,9 @@ export function createBuildConfig(input: {
     // The bundled server is a Node script that resolves its dependencies from
     // the app directory; a plain app directory keeps that tree inspectable.
     buildConfig.asar = false;
+    // Fills resources/server-compile-cache from the packed layout before the
+    // AppImage and deb are written; the runtime seeds its cache from it.
+    buildConfig.afterPack = NodePath.join(input.repoRoot, SERVER_COMPILE_CACHE_HOOK);
     buildConfig.linux = {
       target: resolveDesktopTargets(input.platform, input.target),
       executableName: DESKTOP_EXECUTABLE_NAME,
@@ -1087,6 +1093,39 @@ export function verifyPackagedOutput(
     const serverAsar = NodePath.join(resourcesDir, WINDOWS_SERVER_ASAR);
     if (!NodeFS.existsSync(serverAsar)) {
       throw new Error(`The Windows package is missing ${serverAsar}.`);
+    }
+  }
+
+  if (options.platform === "linux") {
+    // The afterPack hook writes this; a package without it would ship a release
+    // note for a speed-up it does not have.
+    const manifestPath = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR, "manifest.json");
+    if (!NodeFS.existsSync(manifestPath)) {
+      throw new Error(
+        `The Linux package is missing the prepared server compile cache: ${manifestPath}.`,
+      );
+    }
+    const manifest = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as {
+      entries?: unknown;
+    };
+    if (!Array.isArray(manifest.entries) || manifest.entries.length === 0) {
+      throw new Error(`The Linux package's server compile cache has no entries: ${manifestPath}.`);
+    }
+    // The deb installs these root-owned: a non-world-readable entry is unusable to the user.
+    for (const entry of manifest.entries as Array<{ file?: unknown }>) {
+      if (typeof entry.file !== "string") continue;
+      const entryPath = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR, entry.file);
+      let mode: number;
+      try {
+        mode = NodeFS.statSync(entryPath).mode & 0o777;
+      } catch {
+        throw new Error(`The Linux package's server compile cache entry is missing: ${entryPath}.`);
+      }
+      if ((mode & 0o004) === 0) {
+        throw new Error(
+          `The Linux package's server compile cache entry ${entryPath} has mode 0${mode.toString(8).padStart(3, "0")}, expected world-readable (0644).`,
+        );
+      }
     }
   }
 }
