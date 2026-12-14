@@ -503,6 +503,8 @@ export class WorkflowStore extends Context.Service<
       readonly workflow?: string | undefined;
       readonly status?: WorkflowRunStatus | undefined;
       readonly keyPrefix?: string | undefined;
+      /** Only runs that have not ended, however many ended ones are newer. */
+      readonly unfinished?: boolean | undefined;
       /** Runs with an open question of this kind. */
       readonly kind?: string | undefined;
       /** Runs tagged with this. */
@@ -1703,6 +1705,7 @@ export const make = Effect.gen(function* () {
         // A range, not LIKE, which would read `%` and `_` in a key as patterns.
         ...(prefix === null ? [] : [sql`idempotency_key >= ${prefix}`]),
         ...(prefixEnd === null ? [] : [sql`idempotency_key < ${prefixEnd}`]),
+        ...(filter.unfinished === true ? [sql`ended_at IS NULL`] : []),
         ...(filter.skippedTopLevel === undefined
           ? []
           : filter.skippedTopLevel

@@ -582,7 +582,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   /** The run this schedule started that has not ended, if any; the run under `exceptKey` is not one. */
   const unfinishedRun = (definition: WorkflowDefinition, id: string, exceptKey: string) =>
     Effect.map(
-      store.runsWhere({ workflow: definition.name, keyPrefix: `trigger:${id}:`, limit: 25 }),
+      store.runsWhere({ workflow: definition.name, keyPrefix: `trigger:${id}:`, unfinished: true }),
       (rows) => rows.find((row) => row.ended_at === null && row.idempotency_key !== exceptKey),
     );
   const startSlot = (definition: WorkflowDefinition, id: string, scheduledAt: string) =>
