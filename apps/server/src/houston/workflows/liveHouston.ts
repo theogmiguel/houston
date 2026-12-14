@@ -46,19 +46,31 @@ const STATE_EVENTS = [
   "thread.settled",
   "thread.unsettled",
   "thread.deleted",
+  "thread.archived",
+  "thread.unarchived",
 ] as const;
 
 type ShellFields = Pick<
   OrchestrationV2ThreadShell,
-  "status" | "settledOverride" | "settledAt" | "updatedAt" | "deletedAt"
+  | "status"
+  | "settledOverride"
+  | "settledAt"
+  | "updatedAt"
+  | "createdAt"
+  | "latestRunCompletedAt"
+  | "archivedAt"
+  | "deletedAt"
 >;
 
 const iso = (at: DateTime.Utc) => DateTime.formatIso(at);
 
 /**
- * A thread's state from its shell. `idle` is no turn running, which a failed thread is too;
- * `failed` is its last turn having failed; a thread without a shell, or marked deleted, is
- * `deleted` and nothing else.
+ * A thread's state from its shell. `idle` is no turn running, which a failed thread is too, since
+ * the latest turn ended (a thread that never ran, since it was made); `failed` is its last turn
+ * having failed, since that turn ended; `settled` is Houston's settled flag. A thread without a
+ * shell, or marked deleted, is `deleted` and nothing else, and an archived one `archived` and
+ * nothing else. A snoozed thread is judged like any other: snoozing hides it and changes none of
+ * these.
  */
 export const threadStateOf = (threadId: string, shell: ShellFields | null): ThreadState => {
   if (shell === null || shell.deletedAt !== null) {
@@ -68,17 +80,58 @@ export const threadStateOf = (threadId: string, shell: ShellFields | null): Thre
       since: shell?.deletedAt == null ? {} : { deleted: iso(shell.deletedAt) },
     };
   }
+  if (shell.archivedAt !== null) {
+    return { threadId, holds: ["archived"], since: { archived: iso(shell.archivedAt) } };
+  }
   const holds: Array<ThreadUntil> = [];
   const since: Partial<Record<ThreadUntil, string>> = {};
   const hold = (what: ThreadUntil, at: DateTime.Utc) => {
     holds.push(what);
     since[what] = iso(at);
   };
+  const turnEnded = shell.latestRunCompletedAt ?? shell.createdAt;
   if (shell.settledOverride === "settled") hold("settled", shell.settledAt ?? shell.updatedAt);
-  if (!LIVE_STATUSES.has(shell.status)) hold("idle", shell.updatedAt);
-  if (shell.status === "failed") hold("failed", shell.updatedAt);
+  if (!LIVE_STATUSES.has(shell.status)) hold("idle", turnEnded);
+  if (shell.status === "failed") hold("failed", turnEnded);
   return { threadId, holds, since };
 };
+
+/** Whether the event store dropped a subscriber that fell behind, as its bounded streams do under load. */
+export const isLiveStreamDrop = (error: unknown): boolean => {
+  for (let cause: unknown = error, depth = 0; depth < 5; depth++) {
+    if (typeof cause !== "object" || cause === null) return false;
+    if ((cause as { readonly _tag?: unknown })._tag === "LiveStreamBufferError") return true;
+    cause = (cause as { readonly cause?: unknown }).cause;
+  }
+  return false;
+};
+
+/**
+ * Re-subscribes to `source` at once when the event store drops the subscriber, instead of leaving
+ * the wait to the next sweep: subscribing again reads the thread from the store, so nothing is
+ * missed. A stream dropped `limit` times without delivering anything in between fails with its
+ * last error, which is load that is not a burst.
+ */
+export const resubscribingOnDrop = <A, E, R>(
+  source: Stream.Stream<A, E, R>,
+  limit: number,
+): Stream.Stream<A, E, R> =>
+  Stream.suspend(() => {
+    let drops = 0;
+    const run = (): Stream.Stream<A, E, R> =>
+      source.pipe(
+        Stream.tap(() =>
+          Effect.sync(() => {
+            drops = 0;
+          }),
+        ),
+        Stream.catch((error) => (isLiveStreamDrop(error) && ++drops <= limit ? run() : Stream.fail(error))),
+      );
+    return run();
+  });
+
+/** Drops in a row that are put right by subscribing again; past it the load is not a burst the wait should outlast. */
+const RESUBSCRIBES = 3;
 
 /**
  * Whether `target` is inside a worktree Houston made for a registered project. Only a folder in
@@ -170,28 +223,31 @@ const make = Effect.gen(function* () {
       read,
       // oxlint-disable-next-line houston/require-traced-definition -- it returns a stream of reads whose own services open the spans
       states: (threadId) =>
-        Stream.unwrap(
-          Effect.gen(function* () {
-            // The sequence is taken before the first read, so a change in between replays.
-            const afterSequence = yield* orchestrator
-              .getThreadEventSequence(ThreadId.make(threadId))
-              .pipe(Effect.mapError(failure(`Could not follow thread ${threadId}`)));
-            const events = Stream.mergeAll(
-              STATE_EVENTS.map((eventType) =>
-                orchestrator.streamStoredEventsFrom({
-                  threadId: ThreadId.make(threadId),
-                  afterSequence,
-                  eventType,
-                }),
-              ),
-              { concurrency: "unbounded" },
-            ).pipe(Stream.mapError(failure(`Could not follow thread ${threadId}`)));
-            return Stream.concat(
-              Stream.fromEffect(read(threadId)),
-              Stream.mapEffect(events, () => read(threadId)),
-            );
-          }),
-        ),
+        resubscribingOnDrop(
+          Stream.unwrap(
+            Effect.gen(function* () {
+              // The sequence is taken before the first read, so a change in between replays.
+              const afterSequence = yield* orchestrator.getThreadEventSequence(
+                ThreadId.make(threadId),
+              );
+              const events = Stream.mergeAll(
+                STATE_EVENTS.map((eventType) =>
+                  orchestrator.streamStoredEventsFrom({
+                    threadId: ThreadId.make(threadId),
+                    afterSequence,
+                    eventType,
+                  }),
+                ),
+                { concurrency: "unbounded" },
+              );
+              return Stream.concat(
+                Stream.fromEffect(read(threadId)),
+                Stream.mapEffect(events, () => read(threadId)),
+              );
+            }),
+          ),
+          RESUBSCRIBES,
+        ).pipe(Stream.mapError(failure(`Could not follow thread ${threadId}`))),
       send: Effect.fn("WorkflowHouston.send")(function* (input) {
         const shell = yield* shellOf(input.threadId);
         const id = yield* idOf(input.key);

@@ -19,7 +19,11 @@ import { ThreadReached, type ThreadWatch } from "./threadWatch.ts";
 export type ThreadAddress = string | { readonly threadId: string };
 
 export interface ThreadWaitOptions {
-  /** What to wait for; a list ends on whichever comes first. Deleted always ends it. */
+  /**
+   * What to wait for; a list ends on whichever comes first. `idle` (no turn running) is the one
+   * for "when it is done"; `settled` is Houston's settled flag. A deleted or archived thread always
+   * ends the wait, as `deleted` or `archived`.
+   */
   readonly until: ThreadUntil | ReadonlyArray<ThreadUntil>;
   /** The state must have held this long, as for a thread that has stalled. */
   readonly for?: Duration.Input;
@@ -121,8 +125,10 @@ const Interrupted = Schema.Struct({ status: Schema.Literals(["stopped", "ended"]
 export const threads = {
   /**
    * Wait until a thread gets where `until` says, on the thread's own events and no model tokens.
-   * A thread already there ends it at once; a deleted one ends it as `deleted`. `idle` is no turn
-   * running (also after a failure). Gives the state reached, or nothing after `timeout`.
+   * A thread already there ends it at once; a deleted one ends it as `deleted` and an archived one
+   * as `archived`. `idle` is no turn running (also after a failure) and is what "when it is done"
+   * means; `settled` is Houston's settled flag, which a person or the auto-settle rule sets. A
+   * snoozed thread is judged like any other. Gives the state reached, or nothing after `timeout`.
    */
   wait: (name: string, thread: ThreadAddress, options: ThreadWaitOptions) =>
     waiting(

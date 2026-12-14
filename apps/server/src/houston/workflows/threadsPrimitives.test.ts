@@ -169,6 +169,30 @@ it.effect("a deleted thread ends the wait as deleted, whatever it waited for", (
   ),
 );
 
+it.effect("an archived thread ends the wait as archived, whatever it waited for", () =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const houston = yield* fakeHouston;
+      const { boot } = yield* primitivesHarness({ definitions: [probing], houston });
+      yield* houston.set("shelved", []);
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "probing",
+            { thread: "shelved" },
+            { idempotencyKey: "archived" },
+          );
+          yield* workflows.waitFor(runId, waiting("probe"));
+          yield* houston.set("shelved", ["archived"]);
+          const done = yield* workflows.waitFor(runId, ended);
+          assert.deepStrictEqual(done.result, { status: "archived", timedOut: false });
+        }),
+      );
+    }),
+  ),
+);
+
 it.effect("a wait that nothing ends gives up at its timeout", () =>
   inEnvironment(
     Effect.gen(function* () {

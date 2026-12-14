@@ -200,30 +200,35 @@ server, it ends when what it waits on happens, is deleted or gone, and `timeout`
 const { workflow, threads } = Houston;
 
 export default workflow(
-  "snooze-until-settled",
+  "wake-when-idle",
   {
     version: 1,
     payload: Schema.Struct({ a: Schema.String, b: Schema.String }),
     permissions: { threads: "send" },
   },
   Effect.fn(function* (payload) {
-    yield* threads.wait("b-settled", payload.b, {
-      until: "settled",
+    yield* threads.wait("b-idle", payload.b, {
+      until: "idle",
       for: "5 minutes",
       timeout: "7 days",
     });
-    yield* threads.send("wake-a", payload.a, "Thread B is settled. Carry on.");
+    yield* threads.send("wake-a", payload.a, "Thread B is done. Carry on.");
   }),
 );
 ```
 
-This is the whole job of "wake thread A once thread B is settled": no agent runs while it waits,
-and the wait reacts to B's own events, so it reads nothing in between.
+This is the whole job of "wake thread A once thread B is done": no agent runs while it waits,
+and the wait reacts to B's own events, so it reads nothing in between. "Done" is `idle`: no turn
+running. `settled` is something else, Houston's own settled flag, which a person or the auto-settle
+rule sets; a thread whose turn just ended is idle but not necessarily settled, so a wait for
+`settled` may last as long as nobody settles the thread.
 
 - **Threads.** `threads.wait(name, thread, { until, for?, timeout? })` waits for a thread to be
-  `settled`, `idle` (no turn running, which a failed thread also is) or `failed`; a list of states
-  ends on the first. A thread that is deleted ends every wait on it as `deleted`, whatever `until`
-  said. `for` asks that the state has held that long. `threads.any(name, threads, options)` ends on
+  `idle` (no turn running, which a failed thread also is; held since its latest turn ended),
+  `settled` (Houston's settled flag) or `failed`; a list of states ends on the first. A thread
+  that is deleted ends every wait on it as `deleted`, and one that is archived as `archived`,
+  whatever `until` said, because nothing more happens to either. A snoozed thread is judged like
+  any other: snoozing changes none of the states. `for` asks that the state has held that long. `threads.any(name, threads, options)` ends on
   the first of several threads and `threads.all` when every one is there at once. A thread is its
   id or what an agent step returned; a thread in a linked environment is refused.
 - **Messages and interrupts.** `threads.send(name, thread, text, { mode? })` and

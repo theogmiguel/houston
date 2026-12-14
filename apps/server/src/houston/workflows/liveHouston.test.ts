@@ -2,8 +2,9 @@ import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 
-import { inCheckoutOf, threadStateOf } from "./liveHouston.ts";
+import { inCheckoutOf, isLiveStreamDrop, resubscribingOnDrop, threadStateOf } from "./liveHouston.ts";
 
 const at = (millis: number) => DateTime.makeUnsafe(millis);
 const shell = (
@@ -13,14 +14,77 @@ const shell = (
   settledOverride: null,
   settledAt: null,
   updatedAt: at(1_000),
+  createdAt: at(500),
+  latestRunCompletedAt: null,
+  archivedAt: null,
   deletedAt: null,
   ...fields,
 });
 
-it("a thread with no turn running is idle since it last changed", () => {
-  const state = threadStateOf("t", shell());
+it("a thread with no turn running is idle since its latest turn ended, not since it last changed", () => {
+  // Renamed or tagged later than its last turn: updatedAt moved, the turn did not.
+  const state = threadStateOf(
+    "t",
+    shell({ latestRunCompletedAt: at(2_000), updatedAt: at(9_000) }),
+  );
   assert.deepStrictEqual(state.holds, ["idle"]);
-  assert.equal(state.since.idle, "1970-01-01T00:00:01.000Z");
+  assert.equal(state.since.idle, "1970-01-01T00:00:02.000Z");
+  // A thread that never ran has been idle since it was made.
+  assert.equal(threadStateOf("t", shell()).since.idle, "1970-01-01T00:00:00.500Z");
+  const failed = threadStateOf(
+    "t",
+    shell({ status: "failed", latestRunCompletedAt: at(3_000), updatedAt: at(9_000) }),
+  );
+  assert.equal(failed.since.failed, "1970-01-01T00:00:03.000Z");
+});
+
+it("an archived thread is archived and nothing else, and a snooze changes nothing", () => {
+  const archived = threadStateOf(
+    "t",
+    shell({ archivedAt: at(7_000), settledOverride: "settled", settledAt: at(5_000) }),
+  );
+  assert.deepStrictEqual(archived.holds, ["archived"]);
+  assert.equal(archived.since.archived, "1970-01-01T00:00:07.000Z");
+  // Snoozing is not among the fields a thread's state is read from.
+  const snoozed = threadStateOf("t", { ...shell(), snoozedUntil: at(99_000) } as never);
+  assert.deepStrictEqual(snoozed.holds, ["idle"]);
+});
+
+it("a subscriber the event store dropped is subscribed again at once, a few times", () => {
+  const drop = { _tag: "OrchestratorDomainEventStreamError", cause: { _tag: "LiveStreamBufferError" } };
+  assert.isTrue(isLiveStreamDrop(drop));
+  assert.isFalse(isLiveStreamDrop({ _tag: "OrchestratorDomainEventStreamError", cause: "x" }));
+  const subscribe = (script: ReadonlyArray<"drop" | "ok" | "boom">) => {
+    const state = { subscriptions: 0 };
+    const source = Stream.suspend(() => {
+      const step = script[state.subscriptions++] ?? "ok";
+      return step === "drop"
+        ? Stream.concat(Stream.make(state.subscriptions), Stream.fail(drop))
+        : step === "boom"
+          ? Stream.fail({ _tag: "Other" })
+          : Stream.make(state.subscriptions);
+    });
+    return { state, stream: resubscribingOnDrop(source, 3) };
+  };
+  const once = subscribe(["drop", "ok"]);
+  assert.deepStrictEqual(Effect.runSync(Stream.runCollect(once.stream)), [1, 2]);
+  assert.equal(once.state.subscriptions, 2);
+  // Anything but a drop is the caller's to handle.
+  const other = subscribe(["boom"]);
+  assert.deepStrictEqual(Effect.runSync(Effect.flip(Stream.runCollect(other.stream))), { _tag: "Other" });
+  assert.equal(other.state.subscriptions, 1);
+});
+
+it("a stream dropped again and again, with nothing delivered between, fails with the drop", () => {
+  const drop = { _tag: "LiveStreamBufferError" };
+  let subscriptions = 0;
+  const source = Stream.suspend(() => {
+    subscriptions++;
+    return Stream.fail(drop);
+  });
+  const failed = Effect.runSync(Effect.flip(Stream.runCollect(resubscribingOnDrop(source, 3))));
+  assert.strictEqual(failed, drop);
+  assert.equal(subscriptions, 4, "the first subscription and three more");
 });
 
 it("a thread with a turn running is none of them", () => {

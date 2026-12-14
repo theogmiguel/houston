@@ -18,8 +18,13 @@ export class WorkflowHoustonError extends Schema.TaggedError<WorkflowHoustonErro
   }
 }
 
-/** The conditions a wait on a thread can end on. */
-export const ThreadUntil = Schema.Literals(["settled", "idle", "failed", "deleted"]);
+/**
+ * The conditions a wait on a thread can end on. `idle` is no turn running: the one for "wake A
+ * when B is done". `settled` is Houston's settled flag, which a person or the auto-settle rule
+ * sets, and a thread whose turn just ended is not necessarily settled. `deleted` and `archived`
+ * end every wait on the thread, whatever it asked for, because nothing more will happen to it.
+ */
+export const ThreadUntil = Schema.Literals(["settled", "idle", "failed", "deleted", "archived"]);
 export type ThreadUntil = typeof ThreadUntil.Type;
 
 /**

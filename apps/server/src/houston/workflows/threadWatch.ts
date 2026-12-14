@@ -38,18 +38,15 @@ const atOf = (state: ThreadState, status: typeof ThreadUntil.Type | undefined, n
 };
 
 /**
- * How far one thread is: a deleted thread is always there, whatever the wait asked, because
- * nothing else will ever happen to it and a wait on it would never end. Otherwise the first of
+ * How far one thread is: a deleted or archived thread is always there, whatever the wait asked,
+ * because nothing else will happen to it and a wait on it would never end. Otherwise the first of
  * `until` that holds, and how much longer it must hold.
  */
 const reached = (watch: ThreadWatch, state: ThreadState, now: number) => {
-  if (state.holds.includes("deleted")) {
+  for (const gone of ["deleted", "archived"] as const) {
+    if (!state.holds.includes(gone)) continue;
     return {
-      reached: {
-        threadId: state.threadId,
-        status: "deleted" as const,
-        at: atOf(state, "deleted", now),
-      },
+      reached: { threadId: state.threadId, status: gone, at: atOf(state, gone, now) },
       waitMs: 0,
     };
   }
