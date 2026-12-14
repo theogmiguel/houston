@@ -18,9 +18,11 @@ export interface WorkflowCalls {
   /** The name of every `workflow("name", …)` call whose name is a string literal. */
   readonly declared: ReadonlyArray<string>;
   /**
-   * What the code does that reaches off this machine, as the approval view lists it: `webhook`
-   * for a trigger anything can post to, `github:write` for a comment, a new item or a state
-   * change on an issue or pull request, and `computed` when a spelling cannot be followed.
+   * What the code spells out that reaches off this machine, as the approval view lists it:
+   * `webhook` for a trigger anything can post to, `github:write` for a comment, a new item or a
+   * state change on an issue or pull request, `network` for `fetch`, `WebSocket` and the like, and
+   * `computed` when a spelling cannot be followed. It reads the text only: code can reach the
+   * network by ways the text does not name, so the list is what the file says, not all it can do.
    */
   readonly offMachine: ReadonlyArray<string>;
 }
@@ -36,6 +38,11 @@ const COMPUTED: WorkflowCalls = {
 /** The forge APIs whose calls with these names change something on the host. */
 const FORGE_OBJECTS = new Set(["issues", "pullRequests"]);
 const FORGE_WRITES = new Set(["comment", "setState", "create", "act"]);
+
+/** Globals that open a network connection, by the name the code spells. */
+const NETWORK_GLOBALS = new Set(["fetch", "WebSocket", "EventSource", "XMLHttpRequest"]);
+/** Reaches a Node built-in without an import statement, so which one cannot be read. */
+const BUILTIN_LOADERS = new Set(["getBuiltinModule", "binding", "dlopen"]);
 
 /** The names of the functions that make or start workflows; no other use of them is followed. */
 const WORKFLOW_FUNCTIONS = new Set(["workflow", "invoke", "start"]);
@@ -294,6 +301,20 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
     } else if (node.type === "Identifier" && !followed.has(node)) {
       const objectKey =
         parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand;
+      // `fetch(…)`, `new WebSocket(…)`, or `globalThis.fetch`; another object's `.fetch` is its own.
+      const memberOf =
+        parent?.type === "MemberExpression" && parent.property === node && !parent.computed
+          ? (parent.object as Node)
+          : undefined;
+      if (
+        NETWORK_GLOBALS.has(node.name) &&
+        !objectKey &&
+        (memberOf === undefined ||
+          (memberOf.type === "Identifier" && WHOLE_NAMESPACES.has(memberOf.name)))
+      ) {
+        offMachine.add("network");
+      }
+      if (BUILTIN_LOADERS.has(node.name) && memberOf !== undefined) offMachine.add("computed");
       // `eval` or `Function` however it is reached: the code it builds is not in the text.
       if (CODE_FROM_TEXT.has(node.name) && !objectKey) unreadable();
       // The API handed on whole (`{ ...Houston }`, `Object.entries(Houston)`), or reached into by

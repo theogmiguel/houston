@@ -153,6 +153,7 @@ import * as SlackWebApi from "./houston/slack/WebApi.ts";
 import { layerMergeQueue } from "./houston/mergeQueue/layer.ts";
 import { HoustonMergeQueueService } from "./houston/mergeQueue/Service.ts";
 import { MergeQueueLink } from "./houston/workflows/liveMergeQueue.ts";
+import { followEndedRequests } from "./houston/workflows/requestNotices.ts";
 import * as InferenceDiscovery from "./houston/inference/InferenceDiscovery.ts";
 import * as InferenceServerRegistry from "./houston/inference/InferenceServerRegistry.ts";
 import * as InferenceAdmission from "./houston/inference/InferenceAdmission.ts";
@@ -732,6 +733,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* link.set(yield* HoustonMergeQueueService);
     }),
   ),
+  // An agent's approval request ends in the app; the thread that asked is told how.
+  Layer.effectDiscard(followEndedRequests()),
   Layer.effectDiscard(HoustonProjectRepositoriesSweep.sweep),
   Layer.effectDiscard(HoustonNativeSessionHistory.startNativeSessionBackfill),
   HoustonLayoutWorkspaces.layer,

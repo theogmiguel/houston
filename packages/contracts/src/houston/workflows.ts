@@ -41,6 +41,11 @@ export const HoustonWorkflowApprovalRequest = Schema.Struct({
       input: Schema.NullOr(Schema.Json).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
     }),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /**
+   * The file is no longer the bundle the request covers. It cannot be confirmed; the requester
+   * asks again, and a person may drop it.
+   */
+  stale: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type HoustonWorkflowApprovalRequest = typeof HoustonWorkflowApprovalRequest.Type;
 

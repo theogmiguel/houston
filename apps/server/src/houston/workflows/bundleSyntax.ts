@@ -32,6 +32,22 @@ export const specifierKind = (specifier: string): SpecifierKind => {
   return "package";
 };
 
+/** Node built-ins that open network connections. */
+const NETWORK_MODULES = new Set(["net", "http", "https", "http2", "dgram", "tls", "dns"]);
+/** Node built-ins that start other processes or threads, which can do anything a script can. */
+const PROCESS_MODULES = new Set(["child_process", "cluster", "worker_threads"]);
+
+/** What importing `specifiers` lets a file do off this machine: `network` and `processes`. */
+export const offMachineOfImports = (specifiers: Iterable<string>): ReadonlyArray<string> => {
+  const found = new Set<string>();
+  for (const specifier of specifiers) {
+    const module = specifier.replace(/^node:/, "").split("/")[0]!;
+    if (NETWORK_MODULES.has(module)) found.add("network");
+    if (PROCESS_MODULES.has(module)) found.add("processes");
+  }
+  return [...found];
+};
+
 export interface FileSyntax {
   /** Every specifier the file names with a string literal, each once. */
   readonly specifiers: ReadonlyArray<string>;
@@ -159,7 +175,7 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     runtimeModes: [...runtimeModes].toSorted(),
     runtimeModeComputed,
     permissions: calls.permissions,
-    offMachine: calls.offMachine,
+    offMachine: [...new Set([...calls.offMachine, ...offMachineOfImports(specifiers)])].toSorted(),
     startsWorkflows: calls.starts,
     workflowNames: calls.defines,
     declaredWorkflows: calls.declared,

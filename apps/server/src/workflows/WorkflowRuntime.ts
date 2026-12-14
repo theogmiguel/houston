@@ -141,6 +141,8 @@ export class WorkflowDefinitions extends Context.Service<
     readonly revoke: (name: string) => Effect.Effect<HoustonWorkflowApprovalResult>;
     /** Where each file stands, now and again whenever a file, an approval or a request changes. */
     readonly approvalsWatch: Stream.Stream<HoustonWorkflowApprovals>;
+    /** Requests that ended without their code being confirmed: expired, denied, withdrawn or dropped. */
+    readonly requestsEnded: Stream.Stream<Approvals.EndedRequest>;
   }
 >()("@houston-app/cli/workflows/WorkflowRuntime/WorkflowDefinitions") {}
 
@@ -1108,6 +1110,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           Stream.debounce(Duration.millis(100)),
           Stream.mapEffect(() => listApprovals),
         ),
+        requestsEnded: approvals.ended,
         approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* (name) {
           const no = refused(name);
           if (no !== undefined)
@@ -1208,6 +1211,7 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
       return yield* Effect.succeed({ changed: false, problems: [off] });
     }),
     approvalsWatch: Stream.make({ directory: single ? path.dirname(target) : target, files: [] }),
+    requestsEnded: Stream.empty,
   });
   const offContext = Context.make(Workflows.Workflows, Workflows.off).pipe(
     Context.add(WorkflowDefinitions, offDefinitions),
@@ -1362,6 +1366,11 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
           approvalsWatch: SubscriptionRef.changes(turns).pipe(
             Stream.switchMap(() =>
               Stream.unwrap(Effect.map(definitions, (files) => files.approvalsWatch)),
+            ),
+          ),
+          requestsEnded: SubscriptionRef.changes(turns).pipe(
+            Stream.switchMap(() =>
+              Stream.unwrap(Effect.map(definitions, (files) => files.requestsEnded)),
             ),
           ),
         }),
