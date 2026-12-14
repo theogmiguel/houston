@@ -219,6 +219,30 @@ const compileNative = Effect.fn("test.compileNative")(function* (
   expect(yield* compiler.exitCode).toBe(0);
 }, Effect.scoped);
 
+it.effect("recognizes an installed Codex after a temporary local probe failure clears", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const h = yield* makeHarness({ local: { version: "0.156.1" } });
+    const unavailable = `${h.baseDir}/unavailable`;
+    yield* fs.writeFileString(unavailable, "");
+    yield* fs.writeFileString(
+      h.localBinaryPath,
+      `#!/bin/sh\n[ -f '${unavailable}' ] && exit 1\ncase "$1" in --version) printf 'codex-cli 0.156.1\\n';; esac\n`,
+      { mode: 0o755 },
+    );
+    expect(Option.isNone(yield* h.installation.resolve().pipe(Effect.option))).toBe(true);
+
+    yield* fs.remove(unavailable);
+    yield* TestClock.adjust("10 minutes");
+    const recovered = yield* h.installation.resolve().pipe(Effect.option);
+    expect(Option.getOrNull(recovered)).toMatchObject({
+      source: "local",
+      executablePath: h.localBinaryPath,
+      version: "0.156.1",
+    });
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("rechecks compatibility after the local executable is replaced", () =>
   Effect.gen(function* () {
     const h = yield* makeHarness({ local: { version: "0.156.1" } });

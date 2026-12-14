@@ -45,7 +45,11 @@ import { deepMerge } from "@houston-app/shared/Struct";
 import { createModelCapabilities } from "@houston-app/shared/model";
 import { applyServerSettingsPatch } from "@houston-app/shared/serverSettings";
 
-import { checkCodexProviderStatus, type CodexAppServerProviderSnapshot } from "./CodexProvider.ts";
+import {
+  checkCodexProviderStatus,
+  makePendingCodexProvider,
+  type CodexAppServerProviderSnapshot,
+} from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
 import { checkClaudeProviderStatus } from "./ClaudeProvider.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -445,6 +449,35 @@ it.layer(
             yield* checkCodexProviderStatus(settings, counted.probe);
           }
           assert.strictEqual(counted.calls(), 3);
+        }),
+      );
+
+      it.effect("keeps Codex's built-in slash commands when the app-server probe fails", () =>
+        Effect.gen(function* () {
+          if ((yield* HostProcess.Platform) === "win32") return;
+          const { binaryPath } = yield* writeFakeCodexCli(
+            [`if [ "$1" = "--version" ]; then echo 0.174.0; exit 0; fi`, `exit 1`].join("\n"),
+          );
+          const settings = decodeCodexSettings({ binaryPath });
+
+          const status = yield* checkCodexProviderStatus(settings);
+
+          assert.strictEqual(status.status, "error");
+          assert.deepStrictEqual(
+            status.slashCommands.map((command) => command.name),
+            ["compact", "goal", "feedback"],
+          );
+        }),
+      );
+
+      it.effect("keeps Codex's built-in slash commands before the first probe finishes", () =>
+        Effect.gen(function* () {
+          const status = yield* makePendingCodexProvider(defaultCodexSettings);
+
+          assert.deepStrictEqual(
+            status.slashCommands.map((command) => command.name),
+            ["compact", "goal", "feedback"],
+          );
         }),
       );
     });
