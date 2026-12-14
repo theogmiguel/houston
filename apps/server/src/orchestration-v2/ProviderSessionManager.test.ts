@@ -3472,6 +3472,254 @@ it.effect(
 );
 
 it.effect(
+  "ProviderSessionManagerV2 keeps the pin and roster when a turn fails while background work runs",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-failed-turn-keeps-pin");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const task: OrchestrationV2PendingBackgroundTask = {
+          taskId: "failed-turn-sleep",
+          kind: "command",
+          description: "sleep 300",
+          awaited: true,
+        };
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [task],
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const subscription = yield* runtime.subscribeEvents!;
+        const observed = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* subscription.events.pipe(
+          Stream.runForEach((event) => Queue.offer(observed, event)),
+          Effect.ignore,
+          Effect.forkScoped,
+        );
+        const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "failed-turn-keeps-pin-turn",
+        });
+        // Waits until the pump has handled the event, so clock moves start after it.
+        const offer = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          Queue.offer(adapterQueue, event).pipe(Effect.andThen(Queue.take(observed)));
+
+        // The idle window ends with the probe still reporting the running task:
+        // the session pins, and the 2-minute cap runs from here.
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isTrue(yield* manager.isLive(providerSessionId), "the session pins on pending work");
+
+        // The turn fails on its still-live process and settles: provider turn,
+        // provider thread (roster kept) and the terminal event, in adapter order.
+        const failedAt = yield* DateTime.now;
+        yield* offer({
+          type: "provider_turn.updated",
+          driver: CODEX_DRIVER,
+          threadId,
+          providerTurn: {
+            id: providerTurnId,
+            providerThreadId: providerThread.id,
+            nodeId: idAllocator.derive.rootNode({ runId: run.id }),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "failed",
+            startedAt: now,
+            completedAt: failedAt,
+          },
+        });
+        yield* offer({
+          type: "provider_thread.updated",
+          driver: CODEX_DRIVER,
+          providerThread: {
+            ...providerThread,
+            status: "idle",
+            pendingBackgroundTasks: [task],
+          },
+        });
+        yield* offer({
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId,
+          runOrdinal: 1,
+          failureItemOrdinal: 0,
+          status: "failed",
+          failure: makeProviderFailure({
+            message: "Provider failed",
+            code: "provider_failed",
+            class: "transport_error",
+            retryable: false,
+          }),
+          threadDisposition: "reusable",
+        });
+
+        const rosterAndRecord = projectionStore.getThreadProjection(threadId).pipe(
+          Effect.map((projection) => ({
+            tasks: projection.providerThreads[0]?.pendingBackgroundTasks ?? [],
+            recorded: projection.runs.find((candidate) => candidate.id === run.id)
+              ?.restartCancelledBackgroundWork,
+          })),
+        );
+        const settled = yield* rosterAndRecord;
+        assert.deepEqual(settled.tasks, [task], "the failed turn keeps the roster it still runs");
+        assert.equal(settled.recorded, undefined, "a failed turn records no lost work");
+        assert.lengthOf(yield* Ref.get(effects), 0, "a failed turn queues no continuation");
+
+        // One more idle window: still pinned on the same budget, roster intact.
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.deepEqual((yield* rosterAndRecord).tasks, [task]);
+
+        // The cap runs from the original pin, so the failed turn does not extend it.
+        yield* TestClock.adjust(Duration.seconds(61));
+        assert.isFalse(
+          yield* manager.isLive(providerSessionId),
+          "the pin cap releases at its original deadline after a failed turn",
+        );
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.equal((yield* rosterAndRecord).recorded, undefined);
+        assert.lengthOf(yield* Ref.get(effects), 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            backgroundTasksEndWithProcess: false,
+            hasPendingBackgroundWork: Effect.succeed(true),
+            capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 restarts the pin budget when a running turn reports activity",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-running-turn-restarts-pin");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [{ taskId: "running-turn-sleep", kind: "command" }],
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const subscription = yield* runtime.subscribeEvents!;
+        const observed = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* subscription.events.pipe(
+          Stream.runForEach((event) => Queue.offer(observed, event)),
+          Effect.ignore,
+          Effect.forkScoped,
+        );
+        const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isTrue(yield* manager.isLive(providerSessionId), "the session pins on pending work");
+
+        // A running turn's progress restarts the pin budget, as it always has.
+        yield* Queue.offer(adapterQueue, {
+          type: "provider_turn.updated",
+          driver: CODEX_DRIVER,
+          threadId,
+          providerTurn: {
+            id: idAllocator.derive.providerTurn({
+              driver: CODEX_DRIVER,
+              nativeTurnId: "running-turn-restarts-pin-turn",
+            }),
+            providerThreadId: providerThread.id,
+            nodeId: idAllocator.derive.rootNode({ runId: run.id }),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        }).pipe(Effect.andThen(Queue.take(observed)));
+
+        yield* TestClock.adjust(Duration.seconds(121));
+        assert.isTrue(
+          yield* manager.isLive(providerSessionId),
+          "running activity restarts the pin budget past the original cap",
+        );
+        yield* TestClock.adjust(Duration.seconds(61));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            backgroundTasksEndWithProcess: false,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
   "ProviderSessionManagerV2 releases at the pin cap when a process-bound pin has no running roster work",
   () =>
     Effect.gen(function* () {
