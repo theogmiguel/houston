@@ -1020,6 +1020,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         } | null>(null);
         const warnedUnsupportedSandbox = yield* Ref.make(false);
         const activeTurn = yield* Ref.make<ActiveCursorTurn | null>(null);
+        // Set by the scope finalizer: a closed session runs no subagent, even
+        // if its last turn was interrupted mid-finalize.
+        const sessionClosed = yield* Ref.make(false);
         const planIds = yield* Ref.make(new Map<string, OrchestrationV2PlanArtifact["id"]>());
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
@@ -2598,6 +2601,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         );
 
         const closeSession = Effect.fnUntraced(function* () {
+          yield* Ref.set(sessionClosed, true);
           const existing = yield* Ref.get(liveAgent);
           if (existing !== null) {
             yield* existing.session.close.pipe(Effect.ignore);
@@ -2621,6 +2625,25 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           providerSession: session,
           // Agent resume restores the conversation after the process exits.
           canResumeAfterRestart: true,
+          // A Cursor subagent runs inside the active turn; the turn's subagent
+          // rows keep their settled status after completion, so only a row
+          // still active counts. A finalized turn has settled them already,
+          // and a closed session runs nothing.
+          hasPendingBackgroundWork: Effect.gen(function* () {
+            if (yield* Ref.get(sessionClosed)) {
+              return false;
+            }
+            const context = yield* Ref.get(activeTurn);
+            if (context === null || context.finalized) {
+              return false;
+            }
+            for (const subagent of context.subagents.values()) {
+              if (isOrchestrationV2WorkActive(subagent.task.status)) {
+                return true;
+              }
+            }
+            return false;
+          }),
           getModelContextWindow: (selection) =>
             selection.instanceId === adapterOptions.instanceId
               ? cursorContextWindowTokens(selection, adapterOptions.getModels?.() ?? [])

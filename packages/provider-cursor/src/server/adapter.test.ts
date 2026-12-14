@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import type { InteractionUpdate } from "@cursor/sdk";
+import type { InteractionUpdate, RunResult } from "@cursor/sdk";
 import {
   EnvironmentId,
   MessageId,
@@ -13,11 +13,14 @@ import {
   ThreadId,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as TestProviderHost from "@houston-app/provider-testing/TestProviderHost";
@@ -275,6 +278,228 @@ describe("CursorAdapterV2", () => {
           Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
         ),
       ),
+  );
+
+  // The idle release asks the runtime whether a Cursor subagent still
+  // runs. The fake runner starts a task during send and holds the run open
+  // on a gate the test releases, so the probe can be sampled mid-turn.
+  const openBackgroundProbeSession = (prefix: string) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: `cursor-v2-${prefix}-`,
+      });
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make(`cursor-${prefix}-thread`);
+      const modelSelection = { instanceId, model: "composer-2.5" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      // The fake run's wait emits the task's later updates itself, gated by
+      // these Deferreds, and signals each one after the adapter processed it.
+      const completeTaskGate = yield* Deferred.make<void, never>();
+      const taskCompleted = yield* Deferred.make<void, never>();
+      const secondTaskGate = yield* Deferred.make<void, never>();
+      const secondTaskStarted = yield* Deferred.make<void, never>();
+      const finishGate = yield* Deferred.make<
+        RunResult,
+        CursorAgentSdk.CursorAgentSdkRunnerError
+      >();
+      const taskUpdate = (
+        type: "tool-call-started" | "tool-call-completed",
+        callId: string,
+      ): InteractionUpdate => ({
+        type,
+        modelCallId: "model-call",
+        callId,
+        toolCall: {
+          type: "task",
+          args: {
+            description: "Review",
+            prompt: "Review the code.",
+            subagentType: { kind: "unspecified" },
+            agentId: "cursor-task-agent",
+            mode: "unspecified" as const,
+          },
+          ...(type === "tool-call-completed"
+            ? {
+                result: {
+                  status: "success" as const,
+                  value: {
+                    isBackground: false,
+                    backgroundReason: "unspecified" as const,
+                    resultSuffix: "Review done.",
+                  },
+                },
+              }
+            : {}),
+        },
+      });
+      const finishedRun = {
+        id: "native-cursor-probe-run",
+        requestId: "native-request",
+        status: "finished",
+        model: { id: "composer-2.5" },
+        durationMs: 1,
+      } satisfies RunResult;
+      const adapter = yield* makeCursorAdapterV2({
+        instanceId,
+        environment: { HOME: workspace },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: () =>
+            Effect.succeed({
+              agentId: `native-cursor-${prefix}`,
+              listMessages: Effect.succeed([]),
+              close: Effect.void,
+              send: (input) =>
+                Effect.gen(function* () {
+                  yield* input.onDelta!(taskUpdate("tool-call-started", "task-call")).pipe(
+                    Effect.orDie,
+                  );
+                  return {
+                    agentId: `native-cursor-${prefix}`,
+                    runId: "native-cursor-probe-run",
+                    wait: Effect.gen(function* () {
+                      yield* Deferred.await(completeTaskGate);
+                      yield* input.onDelta!(taskUpdate("tool-call-completed", "task-call")).pipe(
+                        Effect.orDie,
+                      );
+                      yield* Deferred.succeed(taskCompleted, undefined);
+                      yield* Deferred.await(secondTaskGate);
+                      yield* input.onDelta!(
+                        taskUpdate("tool-call-started", "second-task-call"),
+                      ).pipe(Effect.orDie);
+                      yield* Deferred.succeed(secondTaskStarted, undefined);
+                      yield* Deferred.await(finishGate);
+                      return finishedRun;
+                    }),
+                    cancel: Effect.void,
+                  };
+                }),
+            }),
+        }),
+        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+      );
+      const scope = yield* Scope.make();
+      const runtime = yield* adapter
+        .openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(`cursor-${prefix}-session`),
+          modelSelection,
+          runtimePolicy,
+        })
+        .pipe(Effect.provideService(Scope.Scope, scope));
+      if (runtime.hasPendingBackgroundWork === undefined) {
+        return yield* Effect.die("Cursor runtime must expose hasPendingBackgroundWork (#1018).");
+      }
+      const hasPendingBackgroundWork = runtime.hasPendingBackgroundWork;
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const startTurn = Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn({
+          threadId,
+          providerThread,
+          modelSelection,
+          runtimePolicy,
+          runId: RunId.make(`cursor-${prefix}-run`),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make(`cursor-${prefix}-attempt`),
+          rootNodeId: NodeId.make(`cursor-${prefix}-root`),
+          appThread: {
+            id: threadId,
+            projectId: ProjectId.make(`cursor-${prefix}-project`),
+            createdBy: "user",
+            creationSource: "web",
+            title: "Cursor background probe",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          message: {
+            messageId: MessageId.make(`cursor-${prefix}-message`),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Review the code.",
+            attachments: [],
+          },
+        });
+      });
+      return {
+        runtime,
+        scope,
+        hasPendingBackgroundWork,
+        startTurn,
+        completeTask: Deferred.succeed(completeTaskGate, undefined),
+        taskCompleted: Deferred.await(taskCompleted),
+        startSecondTask: Deferred.succeed(secondTaskGate, undefined),
+        secondTaskStarted: Deferred.await(secondTaskStarted),
+        finishRun: Deferred.succeed(finishGate, finishedRun),
+      };
+    });
+
+  it.effect("reports a running Cursor subagent as pending background work (#1018)", () =>
+    Effect.gen(function* () {
+      const session = yield* openBackgroundProbeSession("probe");
+      assert.isFalse(yield* session.hasPendingBackgroundWork);
+      yield* session.startTurn;
+      assert.isTrue(yield* session.hasPendingBackgroundWork);
+      yield* session.completeTask;
+      yield* session.taskCompleted;
+      assert.isFalse(yield* session.hasPendingBackgroundWork);
+      yield* session.startSecondTask;
+      yield* session.secondTaskStarted;
+      assert.isTrue(yield* session.hasPendingBackgroundWork);
+      yield* session.finishRun;
+      yield* session.runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+      );
+      assert.isFalse(yield* session.hasPendingBackgroundWork);
+      yield* Scope.close(session.scope, Exit.void);
+      assert.isFalse(yield* session.hasPendingBackgroundWork);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+      ),
+    ),
+  );
+
+  it.effect("reports no pending background work after the Cursor session closes (#1018)", () =>
+    Effect.gen(function* () {
+      const session = yield* openBackgroundProbeSession("probe-closed");
+      yield* session.startTurn;
+      assert.isTrue(yield* session.hasPendingBackgroundWork);
+      yield* Scope.close(session.scope, Exit.void);
+      assert.isFalse(yield* session.hasPendingBackgroundWork);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+      ),
+    ),
   );
 
   it.effect.each([
