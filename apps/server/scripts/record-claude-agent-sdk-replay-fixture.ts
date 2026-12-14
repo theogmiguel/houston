@@ -77,6 +77,10 @@ import {
   TOOL_CALL_DENIED_WRITE_TARGET,
 } from "../src/orchestration-v2/testkit/fixtures/tool_call_denied_write/input.ts";
 import {
+  CLAUDE_QUESTION_PARK_POLICY,
+  CLAUDE_QUESTION_PARK_PROMPT,
+} from "../src/orchestration-v2/testkit/fixtures/claude_question_park/input.ts";
+import {
   validateClaudeReplayRecordingSelection,
   type ClaudeRecordingQueryMode,
 } from "./claudeReplayRecordingConfig.ts";
@@ -173,6 +177,14 @@ const CLAUDE_RECORDINGS = {
     runtimePolicyOverride: DENIED_WRITE_POLICY,
     permissionDecision: "decline",
     expectedAbsentWorkspacePaths: [TOOL_CALL_DENIED_WRITE_TARGET],
+  },
+  claude_question_park: {
+    prompts: [CLAUDE_QUESTION_PARK_PROMPT],
+    defaultTranscriptFile: "fixtures/claude_question_park/claude_transcript.ndjson",
+    queryMode: "streaming",
+    enableTools: true,
+    runtimePolicyOverride: CLAUDE_QUESTION_PARK_POLICY,
+    parkQuestion: true,
   },
   tool_call_restricted_granular: {
     prompts: [TOOL_CALL_WRITE_PROMPT],
@@ -533,6 +545,7 @@ try {
     ...("permissionDecision" in recording
       ? { permissionDecision: recording.permissionDecision }
       : {}),
+    ...("parkQuestion" in recording ? { parkQuestion: recording.parkQuestion } : {}),
     ...("interruptAfter" in recording ? { interruptAfter: recording.interruptAfter } : {}),
     ...("interruptAfterToolUses" in recording
       ? { interruptAfterToolUses: recording.interruptAfterToolUses }

@@ -244,6 +244,7 @@ export const make = Effect.gen(function* () {
       projectSettingsOverrides: true,
       projectProviderInstanceOverrides: true,
       threadSnooze: true,
+      questionParking: true,
       threadForceStop: true,
       environmentThemes: true,
       usageLimitSources: true,

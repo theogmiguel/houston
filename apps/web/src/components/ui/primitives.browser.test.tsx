@@ -52,6 +52,22 @@ describe("Houston primitives", () => {
     expect(getComputedStyle(badge).borderRadius).toBe("6px");
   });
 
+  it("draws the muted ghost action in the muted label ink", async () => {
+    await using screen = await render(
+      <div>
+        <Button variant="ghost-muted" size="xs">
+          Park
+        </Button>
+        <span data-testid="muted-token" style={{ color: "var(--color-muted-foreground)" }} />
+      </div>,
+      { router: false },
+    );
+
+    const action = screen.getByRole("button", { name: "Park" }).element();
+    const token = screen.container.querySelector('[data-testid="muted-token"]')!;
+    expect(getComputedStyle(action).color).toBe(getComputedStyle(token).color);
+  });
+
   it("maps the hover utility to the neutral hover token in both themes", async () => {
     await using screen = await render(
       <div>

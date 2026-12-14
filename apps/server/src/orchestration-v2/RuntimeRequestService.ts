@@ -21,6 +21,7 @@ export class RuntimeRequestResponseExecutionError extends Schema.TaggedError<Run
       "request-missing",
       "request-not-ready",
       "request-not-resumable",
+      "request-not-parkable",
       "provider-session-not-active",
       "unexpected-failure",
     ]),
@@ -38,6 +39,8 @@ export class RuntimeRequestResponseExecutionError extends Schema.TaggedError<Run
         return `Runtime request ${this.requestId} on thread ${this.threadId} is not ready for response execution.`;
       case "request-not-resumable":
         return `Runtime request ${this.requestId} on thread ${this.threadId} is not resumable on provider session ${this.providerSessionId}.`;
+      case "request-not-parkable":
+        return `Runtime request ${this.requestId} on thread ${this.threadId} cannot be parked on provider session ${this.providerSessionId}.`;
       case "provider-session-not-active":
         return `Provider session ${this.providerSessionId} is not active for runtime request ${this.requestId} on thread ${this.threadId}.`;
       case "unexpected-failure":
@@ -56,6 +59,13 @@ export interface RuntimeRequestServiceV2Shape {
     readonly decision?: ProviderApprovalDecision;
     readonly feedback?: string;
     readonly answers?: ProviderUserInputAnswers;
+  }) => Effect.Effect<void, RuntimeRequestResponseExecutionError>;
+  /** Ends the native question with `notice`, keeping the request pending for a later answer. */
+  readonly park: (input: {
+    readonly threadId: ThreadId;
+    readonly providerSessionId: ProviderSessionId;
+    readonly requestId: RuntimeRequestId;
+    readonly notice: string;
   }) => Effect.Effect<void, RuntimeRequestResponseExecutionError>;
 }
 
@@ -120,6 +130,69 @@ export const layer: Layer.Layer<
             ...(input.decision === undefined ? {} : { decision: input.decision }),
             ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
             ...(input.answers === undefined ? {} : { answers: input.answers }),
+          });
+        },
+        (effect, input) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isRuntimeRequestResponseExecutionError(cause)
+                ? cause
+                : new RuntimeRequestResponseExecutionError({
+                    reason: "unexpected-failure",
+                    threadId: input.threadId,
+                    providerSessionId: input.providerSessionId,
+                    requestId: input.requestId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      park: Effect.fn("RuntimeRequestService.park")(
+        function* (input) {
+          const request = yield* projections.getRuntimeRequest(input.threadId, input.requestId);
+          if (request === undefined) {
+            return yield* new RuntimeRequestResponseExecutionError({
+              reason: "request-missing",
+              threadId: input.threadId,
+              providerSessionId: input.providerSessionId,
+              requestId: input.requestId,
+            });
+          }
+          // A park keeps the request pending; only a live question can be parked.
+          if (request.status !== "pending") {
+            return yield* new RuntimeRequestResponseExecutionError({
+              reason: "request-not-ready",
+              threadId: input.threadId,
+              providerSessionId: input.providerSessionId,
+              requestId: input.requestId,
+            });
+          }
+          if (
+            request.kind !== "user_input" ||
+            request.responseCapability.type !== "live" ||
+            request.responseCapability.providerSessionId !== input.providerSessionId ||
+            request.responseCapability.supportsPark !== true
+          ) {
+            return yield* new RuntimeRequestResponseExecutionError({
+              reason: "request-not-parkable",
+              threadId: input.threadId,
+              providerSessionId: input.providerSessionId,
+              requestId: input.requestId,
+            });
+          }
+          const session = yield* sessions.get(input.providerSessionId);
+          if (Option.isNone(session) || session.value.parkRuntimeRequest === undefined) {
+            return yield* new RuntimeRequestResponseExecutionError({
+              reason: "provider-session-not-active",
+              threadId: input.threadId,
+              providerSessionId: input.providerSessionId,
+              requestId: input.requestId,
+            });
+          }
+          yield* session.value.parkRuntimeRequest({
+            providerSessionId: input.providerSessionId,
+            requestId: input.requestId,
+            notice: input.notice,
           });
         },
         (effect, input) =>

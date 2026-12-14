@@ -220,6 +220,10 @@ export interface DismissThreadUserInputInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
 }
 
+export interface ParkThreadUserInputInput extends ThreadCommandInput {
+  readonly requestId: RuntimeRequestId;
+}
+
 export interface RevertThreadCheckpointInput extends ThreadCommandInput {
   readonly restoreFiles?: boolean;
   readonly checkpointId?: string;
@@ -939,6 +943,17 @@ export const dismissThreadUserInput = Effect.fn("EnvironmentCommands.dismissThre
     });
   },
 );
+
+export const parkThreadUserInput = Effect.fn("EnvironmentCommands.parkThreadUserInput")(function* (
+  input: ParkThreadUserInputInput,
+) {
+  return yield* dispatch({
+    type: "thread.user-input.park",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    requestId: input.requestId,
+  });
+});
 
 export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThreadCheckpoint")(
   function* (input: RevertThreadCheckpointInput) {

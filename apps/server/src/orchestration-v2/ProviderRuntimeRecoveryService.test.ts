@@ -847,6 +847,7 @@ it.effect(
         "provider-turn.steer",
         "provider-turn.restart",
         "runtime-request.respond",
+        "thread.user-input.park",
       ]);
       const events = committedInput?.events ?? [];
       assert.deepEqual(

@@ -15,6 +15,7 @@ import {
   OrchestrationV2RuntimeRequest,
   ProviderInstanceId,
   ProviderSessionId,
+  type RuntimeRequestId,
   type ServerSettings as ServerSettingsType,
   ThreadId,
   type ProviderThreadId,
@@ -2547,6 +2548,20 @@ export const layerWithOptions = (
                   .pipe(turnMetrics("runtime-request-response")),
               ),
             ),
+          ...(runtime.parkRuntimeRequest === undefined
+            ? {}
+            : {
+                parkRuntimeRequest: (input: {
+                  readonly providerSessionId: ProviderSessionId;
+                  readonly requestId: RuntimeRequestId;
+                  readonly notice: string;
+                }) =>
+                  observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
+                    Effect.andThen(
+                      runtime.parkRuntimeRequest!(input).pipe(turnMetrics("runtime-request-park")),
+                    ),
+                  ),
+              }),
         };
       };
 

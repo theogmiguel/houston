@@ -212,6 +212,7 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import { limitRecoveryCandidate, limitRecoveryWait } from "./usageLimitRecovery.ts";
+import { PARKED_QUESTION_NOTICE } from "@houston-app/provider-core/server/ProviderAdapter";
 import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import { repositoriesOf } from "../project/threadRepositories.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -686,6 +687,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
     case "thread.user-input.dismiss":
+    case "thread.user-input.park":
     case "checkpoint.rollback":
     case "checkpoint.rollback.fail":
     case "thread.background-work.settle":
@@ -767,6 +769,8 @@ function delegatedTasksStopEffect(command: {
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 const RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE =
   "Houston could not confirm that your answer reached the agent. If the run stays stuck, stop it and try again.";
+const RUNTIME_REQUEST_PARK_DELIVERY_FAILED_MESSAGE =
+  "Houston could not confirm that the park reached the agent. Try again, or answer the question.";
 
 function withoutPreparationResult(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>,
@@ -11552,10 +11556,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getThread(command.threadId)
       .pipe(mapDispatchError(command));
     if (thread.deletedAt !== null) return;
-    const node = (yield* projectionStore
+    const { node, request } = yield* projectionStore
       .getRuntimeResponseContext(command.threadId, command.requestId)
-      .pipe(mapDispatchError(command))).node;
+      .pipe(mapDispatchError(command));
     if (node === undefined) return;
+    // An answer resolves its request before delivery; a park leaves it pending.
+    const parked = request?.status === "pending";
     const now = yield* DateTime.now;
     yield* emit(
       events,
@@ -11578,14 +11584,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal({ thread }),
         status: "failed",
-        title: "Answer delivery not confirmed",
+        title: parked ? "Park delivery not confirmed" : "Answer delivery not confirmed",
         startedAt: now,
         completedAt: now,
         updatedAt: now,
         type: "error",
         failure: {
           class: "transport_error",
-          message: RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE,
+          message: parked
+            ? RUNTIME_REQUEST_PARK_DELIVERY_FAILED_MESSAGE
+            : RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE,
           code: null,
           retryable: null,
         },
@@ -11631,6 +11639,83 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         effects,
       );
+    },
+  );
+
+  /**
+   * Park ends the native question with a refusal and keeps the request pending: the owner
+   * answers it later as a message. It writes no answer, so nothing reaches the provider as one.
+   */
+  const dispatchThreadUserInputPark = Effect.fn("Orchestrator.dispatchThreadUserInputPark")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "thread.user-input.park" }>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const context = yield* projectionStore
+        .getRuntimeResponseContext(command.threadId, command.requestId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const request = context.request;
+      if (request === undefined || request.status !== "pending") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This question has already been answered.",
+        });
+      }
+      if (request.kind !== "user_input") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Only a question can be parked.",
+        });
+      }
+      if (request.responseCapability.type !== "live") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This question already ended its turn. Answer it or dismiss it.",
+        });
+      }
+      const providerSessionId = request.responseCapability.providerSessionId;
+      const driver = context.session?.driver;
+      if (request.responseCapability.supportsPark !== true) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Parking is not available for ${
+            driver === undefined ? "this provider's" : (PROVIDER_DISPLAY_NAMES[driver] ?? driver)
+          } questions yet. Answer it or stop the turn.`,
+        });
+      }
+      const thread = yield* projectionStore
+        .getThread(command.threadId)
+        .pipe(mapDispatchError(command));
+      if (isDelegatedAppThread(thread)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "Parking a delegated task's question is not available yet. Answer it or stop the task.",
+        });
+      }
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:thread.user-input.park:${command.requestId}`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: {
+            type: "thread.user-input.park",
+            providerSessionId,
+            requestId: command.requestId,
+            notice: PARKED_QUESTION_NOTICE,
+          },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
     },
   );
 
@@ -15696,6 +15781,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.user-input.dismiss":
         yield* dispatchThreadUserInputDismiss(command, events, effects);
         break;
+      case "thread.user-input.park":
+        yield* dispatchThreadUserInputPark(command, effects);
+        break;
       case "subagent.stop":
         yield* dispatchSubagentStop(command, events, effects);
         break;
@@ -16085,6 +16173,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
           command.type === "subagent.stop" ||
+          // Park writes no answer: its effect is the whole result.
+          command.type === "thread.user-input.park" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

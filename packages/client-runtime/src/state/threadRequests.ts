@@ -86,6 +86,8 @@ export interface ThreadPendingUserInput {
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
   readonly dismissible: boolean;
+  /** The live provider question can be parked; absent on message-mode or non-Claude questions. */
+  readonly supportsPark?: boolean;
 }
 
 export interface PendingThreadRequests {
@@ -250,6 +252,9 @@ export function derivePendingThreadRequests(
         })),
         responseCapability,
         dismissible: item.responseMode === "message" || responseCapability === "message",
+        ...(responseCapability === "live" && request.responseCapability.supportsPark === true
+          ? { supportsPark: true }
+          : {}),
         ...(item.responseMode === "message" || responseCapability === "message"
           ? { responseMode: "message" as const }
           : {}),

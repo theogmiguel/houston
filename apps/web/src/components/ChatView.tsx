@@ -1518,6 +1518,8 @@ export default function ChatView(props: ChatViewProps) {
     respondingRequestIds,
     onRespondToApproval: onRespondToApprovalStable,
     onDismissUserInput: onDismissUserInputStable,
+    onParkUserInput: onParkUserInputStable,
+    canParkActivePendingUserInput,
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,
@@ -4363,6 +4365,8 @@ export default function ChatView(props: ChatViewProps) {
                                 onAdvanceActivePendingUserInputStable
                               }
                               onDismissActivePendingUserInput={onDismissUserInputStable}
+                              onParkActivePendingUserInput={onParkUserInputStable}
+                              canParkActivePendingUserInput={canParkActivePendingUserInput}
                               onPreviousActivePendingUserInputQuestion={
                                 onPreviousActivePendingUserInputQuestionStable
                               }

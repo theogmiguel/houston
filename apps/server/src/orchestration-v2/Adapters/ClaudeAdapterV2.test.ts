@@ -53,6 +53,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@houston-app/contracts";
 import { mcpAppFromToolItem } from "@houston-app/shared/toolOutput";
@@ -2580,6 +2581,227 @@ describe("ClaudeAdapterV2 resume compaction", () => {
         ),
       ),
     ),
+  );
+});
+
+describe("ClaudeAdapterV2 question parking", () => {
+  it.effect(
+    "ends a parked question with the fixed refusal and keeps it pending in message mode",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "houston-claude-park-",
+          });
+          let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+          const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+            instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+            settings: DEFAULT_CLAUDE_SETTINGS,
+            environment: {},
+            attachmentsDir,
+            fileSystem,
+            path: yield* Path.Path,
+            random: yield* SecureRandom.SecureRandom,
+            idAllocator,
+            queryRunner: {
+              allocateSessionId: Effect.succeed("native-thread-claude-park"),
+              open: (input) =>
+                Effect.sync(() => {
+                  openedOptions = input.options;
+                  return {
+                    messages: Stream.never,
+                    offer: () => Effect.void,
+                    setModel: () => Effect.void,
+                    applyFlagSettings: () => Effect.void,
+                    setPermissionMode: () => Effect.void,
+                    backgroundTasks: () => Effect.succeed(false),
+                    mcpServerStatus: Effect.succeed([]),
+                    readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                    callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                    mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                    mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                    reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                    listPermissionRules: Effect.die("unexpected permission rules read"),
+                    stopTask: () => Effect.void,
+                    interrupt: Effect.void,
+                    close: Effect.void,
+                  };
+                }),
+              forkSession: () => Effect.die("unused"),
+              subagentLaunchToolUseId: () => Effect.succeed(null),
+              assertComplete: Effect.void,
+            },
+          });
+          const threadId = ThreadId.make("thread-claude-park");
+          const providerSessionId = ProviderSessionId.make("provider-session-claude-park");
+          const runtime = yield* adapter.openSession({
+            threadId,
+            providerSessionId,
+            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          });
+          const providerThread = yield* runtime.ensureThread({
+            threadId,
+            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          });
+          const now = yield* DateTime.now;
+          yield* runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId,
+              providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-claude-park"),
+              text: "Ask me which color to use.",
+              attachments: [],
+            }),
+          );
+          const canUseTool = openedOptions?.canUseTool;
+          assert.isFunction(canUseTool);
+          const reported =
+            yield* Queue.unbounded<
+              Extract<
+                ProviderAdapter.ProviderAdapterV2Event,
+                { readonly type: "runtime_request.updated" }
+              >
+            >();
+          yield* runtime.events.pipe(
+            Stream.filter((event) => event.type === "runtime_request.updated"),
+            Stream.runForEach((event) => {
+              if (event.type !== "runtime_request.updated") return Effect.void;
+              return Queue.offer(reported, event);
+            }),
+            Effect.forkScoped,
+          );
+          const question = "Which color should the button use?";
+          const result = yield* Effect.promise(() =>
+            canUseTool!(
+              "AskUserQuestion",
+              {
+                questions: [
+                  {
+                    header: "Color",
+                    question,
+                    options: [{ label: "Red", description: "Use red." }],
+                    multiSelect: false,
+                  },
+                ],
+              },
+              {
+                signal: new AbortController().signal,
+                toolUseID: "tool-question-park",
+                requestId: "request-question-park",
+              },
+            ),
+          ).pipe(Effect.forkScoped);
+          const live = yield* Queue.take(reported);
+          assert.equal(live.runtimeRequest.status, "pending");
+          assert.equal(live.runtimeRequest.responseCapability.type, "live");
+          assert.isTrue(
+            live.runtimeRequest.responseCapability.type === "live" &&
+              live.runtimeRequest.responseCapability.supportsPark === true,
+          );
+          assert.isFunction(runtime.parkRuntimeRequest);
+          yield* runtime.parkRuntimeRequest!({
+            providerSessionId,
+            requestId: live.runtimeRequest.id,
+            notice: ProviderAdapter.PARKED_QUESTION_NOTICE,
+          });
+          const parked = yield* Queue.take(reported);
+          assert.equal(parked.runtimeRequest.id, live.runtimeRequest.id);
+          assert.equal(parked.runtimeRequest.status, "pending");
+          assert.deepEqual(parked.runtimeRequest.responseCapability, { type: "message" });
+          const decision = yield* Fiber.join(result);
+          assert.deepEqual(decision, {
+            behavior: "deny",
+            message: ProviderAdapter.PARKED_QUESTION_NOTICE,
+            toolUseID: "tool-question-park",
+          });
+          // The refusal is fixed: it carries nothing the owner or the agent wrote.
+          assert.notInclude(ProviderAdapter.PARKED_QUESTION_NOTICE, question);
+
+          // A question answered before its park lands must not be republished as parked.
+          const raceQuestion = "Which size should the button use?";
+          const raceResult = yield* Effect.promise(() =>
+            canUseTool!(
+              "AskUserQuestion",
+              {
+                questions: [
+                  {
+                    header: "Size",
+                    question: raceQuestion,
+                    options: [{ label: "Large", description: "Use large." }],
+                    multiSelect: false,
+                  },
+                ],
+              },
+              {
+                signal: new AbortController().signal,
+                toolUseID: "tool-question-race",
+                requestId: "request-question-race",
+              },
+            ),
+          ).pipe(Effect.forkScoped);
+          const raceLive = yield* Queue.take(reported);
+          assert.equal(raceLive.runtimeRequest.responseCapability.type, "live");
+          yield* runtime.respondToRuntimeRequest({
+            requestId: raceLive.runtimeRequest.id,
+            answers: { [raceQuestion]: "Large" },
+          });
+          assert.equal((yield* Fiber.join(raceResult))?.behavior, "allow");
+          const refused = yield* runtime.parkRuntimeRequest!({
+            providerSessionId,
+            requestId: raceLive.runtimeRequest.id,
+            notice: ProviderAdapter.PARKED_QUESTION_NOTICE,
+          }).pipe(Effect.result);
+          // Either the answered callback is still mapped (the guard refuses it) or its
+          // cleanup already ran (no pending question); both end the park without an update.
+          assert.equal(refused._tag, "Failure");
+          assert.equal(
+            refused._tag === "Failure" ? refused.failure._tag : undefined,
+            "ProviderAdapterRuntimeRequestParkError",
+          );
+          assert.equal(yield* Queue.size(reported), 0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect("refuses to publish a park over an answer that already landed", () =>
+    Effect.gen(function* () {
+      const answers = yield* Deferred.make<
+        { readonly type: "answered" } | { readonly type: "parked" },
+        never
+      >();
+      yield* Deferred.succeed(answers, { type: "answered" } as const);
+      let published = false;
+      const refused = yield* ClaudeAdapterV2.publishQuestionPark<
+        { readonly type: "answered" } | { readonly type: "parked" }
+      >({
+        requestId: RuntimeRequestId.make("request-question-answered"),
+        answers,
+        parked: { type: "parked" },
+        publish: Effect.sync(() => {
+          published = true;
+        }),
+      }).pipe(Effect.result);
+      assert.equal(refused._tag, "Failure");
+      assert.equal(
+        refused._tag === "Failure" ? refused.failure._tag : undefined,
+        "ProviderAdapterRuntimeRequestParkError",
+      );
+      assert.isFalse(published);
+    }),
   );
 });
 
@@ -8102,6 +8324,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ).pipe(Effect.forkScoped);
         const request = yield* Queue.take(harness.runtimeRequestReceipts);
+        // A control dialog is not an AskUserQuestion tool call, so there is nothing to park.
+        assert.equal(request.runtimeRequest.responseCapability.type, "live");
+        assert.isUndefined(
+          request.runtimeRequest.responseCapability.type === "live"
+            ? request.runtimeRequest.responseCapability.supportsPark
+            : undefined,
+        );
         assert.deepEqual(
           harness.events.flatMap((event) =>
             event.type === "node.updated" && event.node.id === request.runtimeRequest.nodeId

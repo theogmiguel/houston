@@ -101,6 +101,12 @@ export type OrchestratorV2ScenarioStep =
       readonly decision?: ProviderApprovalDecision;
       readonly answers?: ProviderUserInputAnswers;
       readonly shellSnapshotKeyWhilePending?: string;
+    }
+  | {
+      readonly type: "park_next_runtime_request";
+      readonly threadId: ThreadId;
+      readonly commandId: CommandId;
+      readonly shellSnapshotKeyWhilePending?: string;
     };
 
 export interface OrchestratorV2Scenario {
@@ -181,6 +187,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "queued-run.edit":
     case "runtime-request.respond":
     case "thread.user-input.dismiss":
+    case "thread.user-input.park":
     case "checkpoint.rollback":
     case "provider.switch":
       return [command.threadId];
@@ -712,6 +719,23 @@ export function runOrchestratorV2Scenario(
               requestId: request.id,
               ...(step.decision === undefined ? {} : { decision: step.decision }),
               ...(step.answers === undefined ? {} : { answers: step.answers }),
+            });
+            storedEventGroups.push(result.storedEvents);
+            break;
+          }
+          case "park_next_runtime_request": {
+            const request = yield* waitForPendingRuntimeRequest(step.threadId);
+            if (step.shellSnapshotKeyWhilePending !== undefined) {
+              capturedShellSnapshots.set(
+                step.shellSnapshotKeyWhilePending,
+                yield* orchestrator.getShellSnapshot(),
+              );
+            }
+            const result = yield* orchestrator.dispatch({
+              type: "thread.user-input.park",
+              commandId: step.commandId,
+              threadId: step.threadId,
+              requestId: request.id,
             });
             storedEventGroups.push(result.storedEvents);
             break;

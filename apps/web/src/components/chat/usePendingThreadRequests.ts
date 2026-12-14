@@ -1,6 +1,7 @@
 import type { ThreadStructure } from "@houston-app/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  isDelegatedAppThread,
   type EnvironmentId,
   type ProviderApprovalDecision,
   type RuntimeRequestId,
@@ -20,6 +21,7 @@ import {
   squashAtomCommandFailure,
 } from "@houston-app/client-runtime/state/runtime";
 import { create } from "zustand";
+import * as DateTime from "effect/DateTime";
 import { useRef, useState, type RefObject, type SetStateAction } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
@@ -34,6 +36,8 @@ import {
 import {
   carryDisplacedCustomAnswerIntoPrompt,
   derivePendingUserInputProgress,
+  parkAttemptIsInFlight,
+  parkedUserInputIsResponding,
   projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
 } from "../../pendingUserInput";
@@ -42,11 +46,13 @@ import {
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import {
+  canParkPendingUserInput,
   derivePendingApprovals,
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../../session-logic";
 import { readEnvironmentScope } from "../../state/session";
+import { useServerConfigs } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -143,10 +149,19 @@ export function usePendingThreadRequests(input: {
   const dismissThreadUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
+  const parkThreadUserInput = useAtomCommand(threadEnvironment.parkUserInput, {
+    reportFailure: false,
+  });
   const userInputResponsesInFlight = useRef(new Set<string>());
   const [respondingRequestIds, setRespondingRequestIds] = useState<RuntimeRequestId[]>([]);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
     RuntimeRequestId[]
+  >([]);
+  // A park runs as an effect after its command returns, so its request stays locked
+  // while the question is live; a delivery failure newer than the one listed when it
+  // started releases it for a retry.
+  const [parkingUserInputRequests, setParkingUserInputRequests] = useState<
+    ReadonlyArray<{ requestId: RuntimeRequestId; seenDeliveryFailureAt: string | null }>
   >([]);
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
@@ -253,9 +268,32 @@ export function usePendingThreadRequests(input: {
   const activePendingResolvedAnswers = activePendingUserInput
     ? buildPendingUserInputAnswers(activePendingUserInput.questions, activePendingDraftAnswers)
     : null;
+  // The delivery-failure item is upserted under one id per request, so its timestamp is
+  // what tells a failure recorded after a park from the one already listed before it.
+  const userInputDeliveryFailureAt = (requestId: RuntimeRequestId): string | null => {
+    const items = serverProjection?.turnItems ?? [];
+    const nodeId = items.findLast(
+      (item) => item.type === "user_input_request" && item.requestId === requestId,
+    )?.nodeId;
+    if (nodeId === undefined) return null;
+    const failure = items.findLast((item) => item.type === "error" && item.nodeId === nodeId);
+    return failure?.type === "error" ? DateTime.formatIso(failure.updatedAt) : null;
+  };
+  const activeParkingRequest = activePendingUserInput
+    ? parkingUserInputRequests.find(
+        (attempt) => attempt.requestId === activePendingUserInput.requestId,
+      )
+    : undefined;
   const activePendingIsResponding = activePendingUserInput
     ? activePendingUserInput.responseCapability === "not_resumable" ||
-      respondingUserInputRequestIds.includes(activePendingUserInput.requestId)
+      respondingUserInputRequestIds.includes(activePendingUserInput.requestId) ||
+      parkedUserInputIsResponding({
+        requestId: activePendingUserInput.requestId,
+        responseCapability: activePendingUserInput.responseCapability,
+        parkingRequestIds: parkingUserInputRequests.map((attempt) => attempt.requestId),
+        deliveryFailureAt: userInputDeliveryFailureAt(activePendingUserInput.requestId),
+        seenDeliveryFailureAt: activeParkingRequest?.seenDeliveryFailureAt ?? null,
+      })
     : false;
   const activePendingApproval = pendingApprovals[0] ?? null;
 
@@ -383,6 +421,52 @@ export function usePendingThreadRequests(input: {
   };
   const onDismissUserInputStable = useStableCallback(onDismissUserInput);
 
+  const onParkUserInput = async (requestId: RuntimeRequestId) => {
+    if (!activeThreadId) return;
+    const seenDeliveryFailureAt = userInputDeliveryFailureAt(requestId);
+    // A second Park while this one is in flight is ignored; a new delivery failure opens
+    // the retry, which then starts from that failure as its baseline.
+    if (parkAttemptIsInFlight(parkingUserInputRequests, requestId, seenDeliveryFailureAt)) {
+      return;
+    }
+    setParkingUserInputRequests((existing) => [
+      ...existing
+        .filter((attempt) =>
+          pendingUserInputs.some(
+            (input) => input.requestId === attempt.requestId && input.responseCapability === "live",
+          ),
+        )
+        .filter((attempt) => attempt.requestId !== requestId),
+      { requestId, seenDeliveryFailureAt },
+    ]);
+    const result = await parkThreadUserInput({
+      environmentId,
+      input: { threadId: activeThreadId, requestId },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      setThreadError(
+        activeThreadId,
+        error instanceof Error ? error.message : "Failed to park the question.",
+      );
+      setParkingUserInputRequests((existing) =>
+        existing.filter((attempt) => attempt.requestId !== requestId),
+      );
+    }
+    return result;
+  };
+  const onParkUserInputStable = useStableCallback(onParkUserInput);
+
+  // Park exists only where the environment serves it, the thread is not a delegated task,
+  // and this live request's provider can end the question without an answer.
+  const questionParkingSupported =
+    useServerConfigs().get(environmentId)?.environment.capabilities.questionParking === true;
+  const canParkActivePendingUserInput = canParkPendingUserInput({
+    questionParkingSupported,
+    pending: activePendingUserInput,
+    delegated: serverProjection !== null && isDelegatedAppThread(serverProjection.thread),
+  });
+
   const setActivePendingUserInputQuestionIndex = (nextQuestionIndex: number) => {
     if (!activePendingUserInput) {
       return;
@@ -509,6 +593,8 @@ export function usePendingThreadRequests(input: {
     respondingRequestIds,
     onRespondToApproval: onRespondToApprovalStable,
     onDismissUserInput: onDismissUserInputStable,
+    onParkUserInput: onParkUserInputStable,
+    canParkActivePendingUserInput,
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,

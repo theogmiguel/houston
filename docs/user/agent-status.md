@@ -75,6 +75,18 @@ session also serves other threads.
 limits reset** parks a limited thread, and **Resume after usage limits** continues it when
 the limit clears.
 
+## Parking a question
+
+An agent's question can be parked instead of answered: **Park** on the question ends the
+agent's turn with a note that the question waits for you, and the question stays listed in the
+composer. Your answer is sent later as a new message on the same thread, with the question
+quoted above it, and the question then closes. Only Claude's questions can be parked today;
+another provider's question must be answered or its turn stopped. A delegated task's question
+cannot be parked.
+
+Once a question has been parked (or its turn ended without an answer), **Dismiss** cancels it
+without sending anything. Settling a thread with a parked question also cancels it.
+
 ## Provider readiness
 
 A provider can be installed and still unable to run. Settings, the model picker, first run

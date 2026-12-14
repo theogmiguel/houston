@@ -652,6 +652,11 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void>;
     readonly interruptTurn?: Effect.Effect<void>;
+    readonly parkRuntimeRequest?: (input: {
+      readonly providerSessionId: ProviderSessionId;
+      readonly requestId: RuntimeRequestId;
+      readonly notice: string;
+    }) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly spawnBeforeOpen?: boolean;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
@@ -794,6 +799,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ),
             ),
           respondToRuntimeRequest: () => Effect.void,
+          ...(options.parkRuntimeRequest === undefined
+            ? {}
+            : { parkRuntimeRequest: options.parkRuntimeRequest }),
           readThreadSnapshot: () => unimplemented("readThreadSnapshot unused in test"),
           rollbackThread: () => unimplemented("rollbackThread unused in test"),
           forkThread: () => unimplemented("forkThread unused in test"),
@@ -832,6 +840,11 @@ function layerTest(input: {
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void>;
   readonly interruptTurn?: Effect.Effect<void>;
+  readonly parkRuntimeRequest?: (input: {
+    readonly providerSessionId: ProviderSessionId;
+    readonly requestId: RuntimeRequestId;
+    readonly notice: string;
+  }) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly spawnBeforeOpen?: boolean;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
@@ -880,6 +893,9 @@ function layerTest(input: {
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
+      ...(input.parkRuntimeRequest === undefined
+        ? {}
+        : { parkRuntimeRequest: input.parkRuntimeRequest }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
       ...(input.scopeCloseReached === undefined
@@ -1301,6 +1317,52 @@ it.effect("ProviderSessionManagerV2 opens independent sessions concurrently", ()
           state,
           idleTimeoutMs: 60_000,
           beforeOpen,
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 forwards a park to the session's adapter", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const parked = yield* Ref.make<ReadonlyArray<string>>([]);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-park");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.isFunction(runtime.parkRuntimeRequest);
+      yield* runtime.parkRuntimeRequest!({
+        providerSessionId,
+        requestId: RuntimeRequestId.make("park-request"),
+        notice: "parked",
+      });
+      assert.deepEqual(yield* Ref.get(parked), [`${providerSessionId}:park-request:parked`]);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          parkRuntimeRequest: (input) =>
+            Ref.update(parked, (rows) => [
+              ...rows,
+              `${input.providerSessionId}:${input.requestId}:${input.notice}`,
+            ]),
         }),
       ),
     );

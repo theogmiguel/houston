@@ -108,3 +108,44 @@ export function derivePendingUserInputProgress(
     canAdvance: resolvedAnswer !== null,
   };
 }
+
+/**
+ * A park runs as an effect after its command returns, so the question's controls stay
+ * locked while it is live. The parked capability or a delivery failure recorded after
+ * this park started ends it: the failure item persists, so only a newer one is this
+ * park's, and an old one must not unlock a retry.
+ */
+export function parkedUserInputIsResponding(input: {
+  readonly requestId: string;
+  readonly responseCapability: "live" | "message" | "not_resumable";
+  readonly parkingRequestIds: ReadonlyArray<string>;
+  readonly deliveryFailureAt: string | null;
+  readonly seenDeliveryFailureAt: string | null;
+}): boolean {
+  const deliveryFailed =
+    input.deliveryFailureAt !== null && input.deliveryFailureAt !== input.seenDeliveryFailureAt;
+  return (
+    input.responseCapability === "live" &&
+    input.parkingRequestIds.includes(input.requestId) &&
+    !deliveryFailed
+  );
+}
+
+/**
+ * A second Park for a request already in flight is ignored, unless a delivery failure
+ * recorded after that attempt started has opened the retry.
+ */
+export function parkAttemptIsInFlight(
+  attempts: ReadonlyArray<{
+    readonly requestId: string;
+    readonly seenDeliveryFailureAt: string | null;
+  }>,
+  requestId: string,
+  seenDeliveryFailureAt: string | null,
+): boolean {
+  return attempts.some(
+    (attempt) =>
+      attempt.requestId === requestId &&
+      (seenDeliveryFailureAt === null || seenDeliveryFailureAt === attempt.seenDeliveryFailureAt),
+  );
+}

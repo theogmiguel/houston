@@ -128,6 +128,7 @@ import {
   type ProviderThreadId,
   type ResolvedMcpServer,
   type RunId,
+  type RuntimeRequestId,
   type ThreadId,
   mcpServerVariableRecord,
   compactCommandInstructions,
@@ -800,6 +801,9 @@ const isClaudeAgentSdkQueryRunnerError = Schema.is(ClaudeAgentSdkQueryRunnerErro
 const isClaudeMcpRegistrationTimeoutError = Schema.is(ClaudeMcpRegistrationTimeoutError);
 const isProviderAdapterRuntimeRequestResponseError = Schema.is(
   ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
+);
+const isProviderAdapterRuntimeRequestParkError = Schema.is(
+  ProviderAdapter.ProviderAdapterRuntimeRequestParkError,
 );
 const isProviderAdapterRollbackThreadError = Schema.is(
   ProviderAdapter.ProviderAdapterRollbackThreadError,
@@ -4169,16 +4173,43 @@ export function claudeMcpElicitationAcceptance(
 }
 
 const awaitClaudeUserInputAnswers = Effect.fn("awaitClaudeUserInputAnswers")(function* (
-  answers: Deferred.Deferred<ProviderUserInputAnswers>,
+  answers: Deferred.Deferred<ClaudeUserInputOutcome>,
   signal: AbortSignal,
 ) {
-  const cancellation = Effect.callback<ProviderUserInputAnswers>((resume) => {
-    const abort = () => resume(Effect.succeed({}));
+  const cancellation = Effect.callback<ClaudeUserInputOutcome>((resume) => {
+    const abort = () => resume(Effect.succeed({ type: "answered", answers: {} }));
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     return Effect.sync(() => signal.removeEventListener("abort", abort));
   });
   return yield* Effect.raceFirst(Deferred.await(answers), cancellation);
+});
+
+/**
+ * Publishes a parked question only when its answer has not landed first: an answered
+ * question must never be republished as parkable. The answer and the publish share this
+ * claim, so a park that lost the race fails without an update.
+ */
+export const publishQuestionPark = Effect.fn("ClaudeAdapterV2.publishQuestionPark")(function* <
+  A,
+>(input: {
+  readonly requestId: RuntimeRequestId;
+  readonly answers: Deferred.Deferred<A, never>;
+  readonly parked: A;
+  readonly publish: Effect.Effect<void>;
+}) {
+  if (yield* Deferred.isDone(input.answers)) {
+    return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+      driver: CLAUDE_PROVIDER,
+      requestId: input.requestId,
+      cause: new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: CLAUDE_PROVIDER,
+        detail: `Claude question ${input.requestId} was already answered.`,
+      }),
+    });
+  }
+  yield* input.publish;
+  yield* Deferred.succeed(input.answers, input.parked);
 });
 
 function formatClaudeRequestSilence(millis: number): string {
@@ -4952,8 +4983,15 @@ type PendingClaudeRuntimeRequest =
     }
   | {
       readonly type: "user_input";
-      readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
+      readonly answers: Deferred.Deferred<ClaudeUserInputOutcome, never>;
+      /** The request as reported, so a park can publish its message-mode rewrite. */
+      readonly request: OrchestrationV2RuntimeRequest;
     };
+
+/** What ends a pending user-input callback: the owner's answer, or a park with its fixed notice. */
+type ClaudeUserInputOutcome =
+  | { readonly type: "answered"; readonly answers: ProviderUserInputAnswers }
+  | { readonly type: "parked"; readonly notice: string };
 
 export function claudeUserInputQuestions(
   input: unknown,
@@ -8264,6 +8302,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
 
           readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+          /** A real AskUserQuestion tool call, whose callback can be parked; a control
+           * dialog routed through the same path cannot. */
+          readonly parkable?: boolean;
         }) {
           const createdAt = yield* DateTime.now;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
@@ -8327,6 +8368,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(input.questions === undefined && input.requestKind !== "mcp-elicitation"
                 ? { supportsFeedback: true }
                 : {}),
+              // Claude's AskUserQuestion callback can end with a denial and no answer.
+              ...(input.questions === undefined || input.parkable !== true
+                ? {}
+                : { supportsPark: true }),
             },
             createdAt,
             resolvedAt: null,
@@ -11239,13 +11284,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : {}),
               requestKind: "user_input",
               questions,
+              parkable: options?.startToolCall !== false,
             });
-            const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
+            const answers = yield* Deferred.make<ClaudeUserInputOutcome, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
                 answers,
+                request: artifacts.request,
               });
               return updated;
             });
@@ -11270,7 +11317,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ],
               { concurrency: 1 },
             );
-            const resolvedAnswers = yield* awaitClaudeUserInputAnswers(
+            const resolved = yield* awaitClaudeUserInputAnswers(
               answers,
               callbackOptions.signal,
             ).pipe(
@@ -11282,6 +11329,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }).pipe(Effect.andThen(noteRequestActivity)),
               ),
             );
+            // A parked request already published its message-mode rewrite; the denial is the end.
+            if (resolved.type === "parked") {
+              return {
+                behavior: "deny",
+                message: resolved.notice,
+                toolUseID: callbackOptions.toolUseID,
+              } satisfies PermissionResult;
+            }
             if (!(yield* Deferred.isDone(answers))) yield* cancelWithdrawnRequest(artifacts);
             return callbackOptions.signal.aborted
               ? ({
@@ -11292,7 +11347,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   behavior: "allow",
                   updatedInput: {
                     questions: toolInput.questions,
-                    answers: claudeSdkUserInputAnswers(resolvedAnswers),
+                    answers: claudeSdkUserInputAnswers(resolved.answers),
                   },
                   toolUseID: callbackOptions.toolUseID,
                 } satisfies PermissionResult);
@@ -13292,7 +13347,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 });
               }
               if (pending.type === "user_input") {
-                yield* Deferred.succeed(pending.answers, requestInput.answers ?? {});
+                yield* Deferred.succeed(pending.answers, {
+                  type: "answered",
+                  answers: requestInput.answers ?? {},
+                });
                 return;
               }
               if (requestInput.decision === undefined) {
@@ -13318,6 +13376,59 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
                         driver: CLAUDE_PROVIDER,
                         requestId: requestInput.requestId,
+                        cause,
+                      }),
+                ),
+              ),
+          ),
+          parkRuntimeRequest: Effect.fn("ClaudeAdapterV2.parkRuntimeRequest")(
+            function* (parkInput) {
+              if (parkInput.providerSessionId !== input.providerSessionId) {
+                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+                  driver: CLAUDE_PROVIDER,
+                  requestId: parkInput.requestId,
+                  cause: new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: `Runtime request ${parkInput.requestId} does not belong to provider session ${parkInput.providerSessionId}.`,
+                  }),
+                });
+              }
+              const pending = (yield* Ref.get(pendingRuntimeRequests)).get(
+                String(parkInput.requestId),
+              );
+              if (pending === undefined || pending.type !== "user_input") {
+                return yield* new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+                  driver: CLAUDE_PROVIDER,
+                  requestId: parkInput.requestId,
+                  cause: new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: `No pending Claude question ${parkInput.requestId}.`,
+                  }),
+                });
+              }
+              yield* publishQuestionPark({
+                requestId: parkInput.requestId,
+                answers: pending.answers,
+                parked: { type: "parked", notice: parkInput.notice },
+                // The question stays with its row; only its capability moves to message mode.
+                publish: emitProviderEvent({
+                  type: "runtime_request.updated",
+                  driver: CLAUDE_PROVIDER,
+                  runtimeRequest: {
+                    ...pending.request,
+                    responseCapability: { type: "message" },
+                  },
+                }),
+              });
+            },
+            (effect, parkInput) =>
+              effect.pipe(
+                Effect.mapError((cause) =>
+                  isProviderAdapterRuntimeRequestParkError(cause)
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterRuntimeRequestParkError({
+                        driver: CLAUDE_PROVIDER,
+                        requestId: parkInput.requestId,
                         cause,
                       }),
                 ),

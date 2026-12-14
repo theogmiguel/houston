@@ -250,6 +250,23 @@ export function derivePendingUserInputs(
   return [...inputs].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
+/**
+ * Park is offered only where the environment serves it, the thread is not a delegated
+ * task, and the live request's provider can end the question without an answer.
+ */
+export function canParkPendingUserInput(input: {
+  readonly questionParkingSupported: boolean;
+  readonly pending: Pick<ThreadPendingUserInput, "responseCapability" | "supportsPark"> | null;
+  readonly delegated: boolean;
+}): boolean {
+  return (
+    input.questionParkingSupported &&
+    input.pending?.supportsPark === true &&
+    input.pending.responseCapability === "live" &&
+    !input.delegated
+  );
+}
+
 function planItemTime(
   projection: ThreadStructure,
   plan: Pick<OrchestrationV2PlanArtifact, "id" | "runId">,

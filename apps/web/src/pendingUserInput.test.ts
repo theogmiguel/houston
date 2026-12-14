@@ -7,6 +7,8 @@ import { threadContextRecord } from "@houston-app/shared/composerContextReferenc
 import {
   carryDisplacedCustomAnswerIntoPrompt,
   derivePendingUserInputProgress,
+  parkAttemptIsInFlight,
+  parkedUserInputIsResponding,
   projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
 } from "./pendingUserInput";
@@ -114,6 +116,98 @@ describe("pending user input question progress", () => {
       isComplete: false,
       canAdvance: true,
     });
+  });
+});
+
+describe("parkedUserInputIsResponding", () => {
+  const requestId = "question-park";
+
+  it("locks a live question while its park is in flight", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailureAt: null,
+        seenDeliveryFailureAt: null,
+      }),
+    ).toBe(true);
+  });
+
+  it("releases the question once the parked capability arrives", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "message",
+        parkingRequestIds: [requestId],
+        deliveryFailureAt: null,
+        seenDeliveryFailureAt: null,
+      }),
+    ).toBe(false);
+  });
+
+  it("releases the question for a retry after a new delivery failure", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailureAt: "2026-10-23T00:00:01.000Z",
+        seenDeliveryFailureAt: null,
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps a retry locked while only the earlier delivery failure is listed", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailureAt: "2026-10-23T00:00:01.000Z",
+        seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z",
+      }),
+    ).toBe(true);
+  });
+
+  it("releases a retry when a newer delivery failure lands", () => {
+    expect(
+      parkedUserInputIsResponding({
+        requestId,
+        responseCapability: "live",
+        parkingRequestIds: [requestId],
+        deliveryFailureAt: "2026-10-23T00:00:02.000Z",
+        seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("parkAttemptIsInFlight", () => {
+  const requestId = "question-park";
+  const attempt = { requestId, seenDeliveryFailureAt: null };
+
+  it("ignores a second Park while the first is in flight", () => {
+    expect(parkAttemptIsInFlight([attempt], requestId, null)).toBe(true);
+    expect(
+      parkAttemptIsInFlight(
+        [{ requestId, seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z" }],
+        requestId,
+        "2026-10-23T00:00:01.000Z",
+      ),
+    ).toBe(true);
+  });
+
+  it("allows a retry once a newer delivery failure has landed", () => {
+    expect(
+      parkAttemptIsInFlight(
+        [{ requestId, seenDeliveryFailureAt: "2026-10-23T00:00:01.000Z" }],
+        requestId,
+        "2026-10-23T00:00:02.000Z",
+      ),
+    ).toBe(false);
+    expect(parkAttemptIsInFlight([attempt], "another-question", null)).toBe(false);
+    expect(parkAttemptIsInFlight([], requestId, null)).toBe(false);
   });
 });
 
