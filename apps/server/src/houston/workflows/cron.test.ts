@@ -47,7 +47,10 @@ describe("cron expressions", () => {
     // Day 15 or Monday: Monday 1 January 2024 comes first.
     assert.equal(next("0 0 15 * 1", "UTC", "2023-12-26T00:00:00Z"), "2024-01-01T00:00:00.000Z");
     // A list and a range written without a star are still either.
-    assert.equal(next("0 0 10,20 * 1-2", "UTC", "2024-01-02T12:00:00Z"), "2024-01-08T00:00:00.000Z");
+    assert.equal(
+      next("0 0 10,20 * 1-2", "UTC", "2024-01-02T12:00:00Z"),
+      "2024-01-08T00:00:00.000Z",
+    );
     // A star in the other field leaves one field to decide.
     assert.equal(next("0 0 5 * *", "UTC", "2024-01-01T00:00:00Z"), "2024-01-05T00:00:00.000Z");
     assert.equal(next("0 0 * * 5", "UTC", "2024-01-05T00:00:00Z"), "2024-01-12T00:00:00.000Z");

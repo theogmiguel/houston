@@ -118,7 +118,11 @@ const inspectCommand = Command.make("inspect", {
             `Agent steps ask for runtime mode: ${detail.approval.runtimeModes.map(printable).join(", ")}`,
           );
         }
-        for (const line of permissionLines("Declares permissions", "May start workflows", detail.approval.permissions)) {
+        for (const line of permissionLines(
+          "Declares permissions",
+          "May start workflows",
+          detail.approval.permissions,
+        )) {
           yield* Console.log(line);
         }
         for (const warning of detail.warnings) yield* Console.log(`WARNING: ${printable(warning)}`);

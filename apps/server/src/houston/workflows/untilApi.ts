@@ -81,12 +81,10 @@ const bounds = (what: string, options: UntilOptions<unknown, unknown>) => {
 };
 
 /**
- * Probe until `probe`, the code of a step, gives `Some(value)`; `None` asks again after `every`,
- * or after what is left of `timeout` when that is less. Gives `Some(value)`, or `None` when
- * `timeout` passes. Reaching `maxProbes` fails naming the limit and the count. A probe that fails
- * (its effect fails or throws) is a failed step: the run pauses with the error, and resuming it
- * makes that probe again. It costs no model tokens, but an event wait (`threads.wait`, `fs.wait`)
- * is cheaper.
+ * Probe until `probe` gives `Some(value)`; `None` asks again after `every`, or what is left of
+ * `timeout` if less. Gives `None` after `timeout`; reaching `maxProbes` fails naming the limit and
+ * the count. A failing probe fails the step, and resuming it probes again. No model tokens, but an
+ * event wait (`threads.wait`, `fs.wait`) is cheaper.
  */
 // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
 export const until = <A, I, E>(

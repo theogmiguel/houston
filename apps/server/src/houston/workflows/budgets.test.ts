@@ -171,7 +171,11 @@ it.effect("resuming a run does not fail an earlier step for what a later step sp
             const second = yield* workflows.waitFor(runId, (one) => paused(one) && one !== first);
             const { steps } = yield* workflows.get(runId);
             const byName = new Map(steps.map((step) => [step.name, step.status]));
-            assert.equal(byName.get("work-0"), "completed", `steps: ${JSON.stringify([...byName])}`);
+            assert.equal(
+              byName.get("work-0"),
+              "completed",
+              `steps: ${JSON.stringify([...byName])}`,
+            );
             // The step that spent the tokens is the one that stops, and it says so again.
             assert.include(second.detail ?? "", "work-1");
             assert.notInclude(second.detail ?? "", "work-0");
@@ -324,8 +328,14 @@ it.effect("an attempt's usage adds up all its provider turns, and only its own",
       totalTokens: 15,
     });
     // Helpers a turn started have turns of their own that these figures leave out.
-    assert.equal(usageOfAttempt([turn("a1", 10, 5, true), turn("a1", 1, 1)], "a1").status, "partial");
-    assert.deepStrictEqual(usageOfAttempt([silent], "a1"), { status: "unavailable", totalTokens: 0 });
+    assert.equal(
+      usageOfAttempt([turn("a1", 10, 5, true), turn("a1", 1, 1)], "a1").status,
+      "partial",
+    );
+    assert.deepStrictEqual(usageOfAttempt([silent], "a1"), {
+      status: "unavailable",
+      totalTokens: 0,
+    });
     assert.deepStrictEqual(usageOfAttempt(turns, "missing"), {
       status: "unavailable",
       totalTokens: 0,

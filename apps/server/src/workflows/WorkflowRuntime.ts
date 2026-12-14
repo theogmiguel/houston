@@ -675,8 +675,13 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         continue;
       }
       const unlisted = loaded.definitions.flatMap((definition) => {
-        const extra = unlistedPermissions(definition.permissions, inspected.approvedPermissions ?? []);
-        return extra.length === 0 ? [] : [`workflow "${definition.name}" declares ${extra.join(", ")}`];
+        const extra = unlistedPermissions(
+          definition.permissions,
+          inspected.approvedPermissions ?? [],
+        );
+        return extra.length === 0
+          ? []
+          : [`workflow "${definition.name}" declares ${extra.join(", ")}`];
       });
       if (unlisted.length > 0) {
         const listed = inspected.approvedPermissions ?? [];

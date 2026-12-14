@@ -67,12 +67,9 @@ type ShellFields = Pick<
 const iso = (at: DateTime.Utc) => DateTime.formatIso(at);
 
 /**
- * A thread's state from its shell. `idle` is no turn running, which a failed thread is too, since
- * the latest turn ended (a thread that never ran, since it was made); `failed` is its last turn
- * having failed, since that turn ended; `settled` is Houston's settled flag. A thread without a
- * shell, or marked deleted, is `deleted` and nothing else, and an archived one `archived` and
- * nothing else. A snoozed thread is judged like any other: snoozing hides it and changes none of
- * these.
+ * A thread's state from its shell: `idle` is no turn running (a failed thread too), `failed` its
+ * last turn having failed, `settled` Houston's settled flag. No shell or a deleted one is only
+ * `deleted`, an archived one only `archived`; a snoozed thread is judged like any other.
  */
 export const threadStateOf = (threadId: string, shell: ShellFields | null): ThreadState => {
   if (shell === null || shell.deletedAt !== null) {
@@ -109,11 +106,11 @@ export const isLiveStreamDrop = (error: unknown): boolean => {
 };
 
 /**
- * Re-subscribes to `source` at once when the event store drops the subscriber, instead of leaving
- * the wait to the next sweep: subscribing again reads the thread from the store, so nothing is
- * missed. A stream dropped `limit` times without delivering anything in between fails with its
- * last error, which is load that is not a burst.
+ * Re-subscribes to `source` at once when the event store drops the subscriber (it reads the thread
+ * again, so nothing is missed). Dropped `limit` times with nothing delivered between, it fails with
+ * its last error.
  */
+// oxlint-disable-next-line houston/require-traced-definition -- it returns a stream that re-opens its source; there is no single operation to span
 export const resubscribingOnDrop = <A, E, R>(
   source: Stream.Stream<A, E, R>,
   limit: number,
@@ -127,7 +124,9 @@ export const resubscribingOnDrop = <A, E, R>(
             drops = 0;
           }),
         ),
-        Stream.catch((error) => (isLiveStreamDrop(error) && ++drops <= limit ? run() : Stream.fail(error))),
+        Stream.catch((error) =>
+          isLiveStreamDrop(error) && ++drops <= limit ? run() : Stream.fail(error),
+        ),
       );
     return run();
   });
@@ -136,11 +135,9 @@ export const resubscribingOnDrop = <A, E, R>(
 const RESUBSCRIBES = 3;
 
 /**
- * Whether `target` is inside a worktree Houston made for a registered project. Only a folder in
- * the shape Houston gives its worktrees (`<worktrees folder>/<repository>/<name>`) counts, whatever
- * a thread records as its worktree: a thread whose recorded folder is a home directory or a
- * filesystem root must not open that folder to watching. The worktree folders are not listed: each
- * folder above the target is asked for, an indexed look-up that never reads every project's threads.
+ * Whether `target` is inside a worktree Houston made for a registered project. Only the shape
+ * `<worktrees folder>/<repository>/<name>` counts, whatever a thread records as its worktree, so a
+ * home directory or filesystem root is never opened. Each folder above the target is asked for.
  */
 export const inCheckoutOf = Effect.fn("WorkflowHouston.inCheckoutOf")(function* <E>(
   target: string,
@@ -283,7 +280,9 @@ const make = Effect.gen(function* () {
               runId: input.runId as RunId,
               timeoutMs: TURN_WAIT_SLICE_MS,
             })
-            .pipe(Effect.mapError(failure(`Could not wait for the turn of thread ${input.threadId}`)));
+            .pipe(
+              Effect.mapError(failure(`Could not wait for the turn of thread ${input.threadId}`)),
+            );
           const run = waited.run;
           if (waited.timedOut || run === null) continue;
           if (run.status !== "completed") {

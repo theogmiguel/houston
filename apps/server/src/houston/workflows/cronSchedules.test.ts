@@ -337,10 +337,9 @@ it.effect(
           Effect.gen(function* () {
             yield* it_.sweep;
             assert.lengthOf(yield* it_.runs, 1);
-            assert.deepStrictEqual(
-              yield* it_.saved,
-              { [`morning/${DAILY_ID}`]: new Date(2026, 0, 13, 9).toISOString() },
-            );
+            assert.deepStrictEqual(yield* it_.saved, {
+              [`morning/${DAILY_ID}`]: new Date(2026, 0, 13, 9).toISOString(),
+            });
           }),
         );
         // Forward three days and a minute: the day it is on time for runs, the two it slept through do not.
@@ -394,7 +393,9 @@ it.effect(
           Effect.gen(function* () {
             yield* it_.sweep;
             assert.lengthOf(yield* it_.runs, 2);
-            assert.deepStrictEqual(yield* it_.saved, { [`hourly/${EVERY_ID}`]: "1970-01-02T02:00:00.000Z" });
+            assert.deepStrictEqual(yield* it_.saved, {
+              [`hourly/${EVERY_ID}`]: "1970-01-02T02:00:00.000Z",
+            });
           }),
         );
         // A day back: the saved time is a day ahead, and the schedule must not wait for it.

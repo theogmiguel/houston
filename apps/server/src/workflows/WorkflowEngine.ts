@@ -251,14 +251,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         });
   /** Stops the watcher of one wait, or of every wait of a run. */
   const stopEvents = Effect.fnUntraced(function* (runId: string, name?: string) {
-    for (const [id, fiber] of [...eventFibers]) {
+    for (const [id, fiber] of eventFibers) {
       const mine = name === undefined ? id.startsWith(`${runId}/`) : id === `${runId}/${name}`;
       if (!mine) continue;
       eventFibers.delete(id);
       yield* Fiber.interrupt(fiber);
     }
     if (name !== undefined) eventFailures.delete(`${runId}/${name}`);
-    else for (const id of [...eventFailures.keys()]) if (id.startsWith(`${runId}/`)) eventFailures.delete(id);
+    else
+      for (const id of eventFailures.keys())
+        if (id.startsWith(`${runId}/`)) eventFailures.delete(id);
   });
   const send = (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) =>
     withEngine(
@@ -271,7 +273,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const resuming = new Set<string>();
   // The engine would replay a paused run for the wake and run its failed step again unasked. The
   // claim keeps the value, and the resume sends it.
-  const wakeRun = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
+  const wakeRun = Effect.fnUntraced(function* (
+    wait: WorkflowStore.WaitRow,
+    value: typeof Woke.Type,
+  ) {
     if (resuming.has(wait.run_id) || (yield* store.run(wait.run_id))?.status === "paused") return;
     // Resumed, but held back until it has its places again: the resume sends the wake.
     if (yield* store.placesReturning(wait.run_id)) return;

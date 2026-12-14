@@ -213,21 +213,26 @@ const unpermitted = workflow(
   }),
 );
 
-it.effect("an enqueue from a workflow that did not declare the permission is refused, saying what to declare", () =>
-  inEnvironment(
-    Effect.gen(function* () {
-      const houston = yield* fakeHouston;
-      const { boot } = yield* primitivesHarness({ definitions: [unpermitted], houston });
-      yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start(unpermitted.name, {}, { idempotencyKey: "u" });
-          const paused = yield* workflows.waitFor(runId, (run) => run.status === "paused");
-          assert.include(paused.detail ?? "", 'workflow "land-without-permission" does not declare');
-          assert.include(paused.detail ?? "", 'permissions: { mergeQueue: "enqueue" }');
-          assert.lengthOf(houston.enqueued, 0, "nothing reached the queue");
-        }),
-      );
-    }),
-  ),
+it.effect(
+  "an enqueue from a workflow that did not declare the permission is refused, saying what to declare",
+  () =>
+    inEnvironment(
+      Effect.gen(function* () {
+        const houston = yield* fakeHouston;
+        const { boot } = yield* primitivesHarness({ definitions: [unpermitted], houston });
+        yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const { runId } = yield* workflows.start(unpermitted.name, {}, { idempotencyKey: "u" });
+            const paused = yield* workflows.waitFor(runId, (run) => run.status === "paused");
+            assert.include(
+              paused.detail ?? "",
+              'workflow "land-without-permission" does not declare',
+            );
+            assert.include(paused.detail ?? "", 'permissions: { mergeQueue: "enqueue" }');
+            assert.lengthOf(houston.enqueued, 0, "nothing reached the queue");
+          }),
+        );
+      }),
+    ),
 );

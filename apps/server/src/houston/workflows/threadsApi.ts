@@ -124,11 +124,10 @@ const Interrupted = Schema.Struct({ status: Schema.Literals(["stopped", "ended"]
 
 export const threads = {
   /**
-   * Wait until a thread gets where `until` says, on the thread's own events and no model tokens.
-   * A thread already there ends it at once; a deleted one ends it as `deleted` and an archived one
-   * as `archived`. `idle` is no turn running (also after a failure) and is what "when it is done"
-   * means; `settled` is Houston's settled flag, which a person or the auto-settle rule sets. A
-   * snoozed thread is judged like any other. Gives the state reached, or nothing after `timeout`.
+   * Wait until a thread gets where `until` says, on its own events and no model tokens. A deleted
+   * thread ends the wait as `deleted`, an archived one as `archived`. `idle` is no turn running
+   * (also after a failure); `settled` is Houston's settled flag. Gives the state, or nothing
+   * after `timeout`.
    */
   wait: (name: string, thread: ThreadAddress, options: ThreadWaitOptions) =>
     waiting(

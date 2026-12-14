@@ -165,13 +165,13 @@ describe("permissions read from the call, not from the word", () => {
       'const ratio = a / b / c; const q = `${x / y}`; workflow("a", { [`perm${"issions"}`]: { threads: "send" } }, body);',
       // Code built from text, and a file the parser cannot read.
       'workflow("a", JSON.parse(text), body);',
-      'eval("workflow(\'a\', { permissions: { threads: \'send\' } }, body)");',
+      "eval(\"workflow('a', { permissions: { threads: 'send' } }, body)\");",
       'new Function("return 1")();',
       'const run = eval; run("1");',
       '(() => {})["constructor"]("return 1")();',
       'const { constructor: make } = () => {}; make("return 1")();',
       'Reflect.get(Houston, "workflow")("a", { permissions: { threads: "send" } }, body);',
-      'Object.entries(Houston);',
+      "Object.entries(Houston);",
       '({ ...Houston }).workflow("a", { permissions: { threads: "send" } }, body);',
       '(() => {}).constructor("return 1")();',
       // A prototype that declares them, and a key picked at run time out of the module.

@@ -12,12 +12,10 @@ import { HoustonStep } from "./houstonStep.ts";
 
 export const fs = {
   /**
-   * Wait until a file gets where `until` says: `exists` once it does (at once if it already
-   * does), `removed` once it does not, `changed` once its modification time differs from the one
-   * it had when the wait began (read from the file system, so the server's clock does not enter
-   * into it), or it is created. The path is absolute and inside a project registered in Houston
-   * or a worktree Houston made for one; any other is refused.
-   * Gives the file's state, or nothing after `timeout`.
+   * Wait until a file gets where `until` says: `exists`, `removed`, or `changed` (its modification
+   * time differs from the one it had when the wait began, read from the file system, not the
+   * server's clock). The path is absolute and inside a registered project or a worktree Houston
+   * made for one. Gives the file's state, or nothing after `timeout`.
    */
   // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
   wait: (

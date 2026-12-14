@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - the tests build real folders and stand in for the native watcher.
-import { EventEmitter } from "node:events";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -197,38 +197,40 @@ it.effect("waits of many runs on one thread open one subscription", () =>
 
 const paused = (run: WorkflowRun) => run.status === "paused";
 
-it.effect("a thread that cannot be read fails the wait after five tries, and resuming watches again", () =>
-  inEnvironment(
-    Effect.gen(function* () {
-      const houston = yield* fakeHouston;
-      const { boot } = yield* primitivesHarness({ definitions: [probing], houston });
-      yield* houston.set("broken", []);
-      houston.failures.thread = "the event store of thread broken cannot be read";
-      yield* boot(
-        Effect.gen(function* () {
-          const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start(
-            "lifecycle-probe",
-            { thread: "broken" },
-            { idempotencyKey: "unreadable" },
-          );
-          const stopped = yield* workflows.waitFor(runId, paused);
-          assert.include(stopped.detail ?? "", "failed 5 times in a row (limit 5)");
-          assert.include(stopped.detail ?? "", "the event store of thread broken cannot be read");
-          const { steps } = yield* workflows.get(runId);
-          const failed = steps.find((one) => one.name === "probe");
-          assert.equal(failed?.status, "failed");
-          assert.include(failed?.detail ?? "", "cannot be read");
-          // The source is back: resuming opens the wait again and it is ended by the thread.
-          delete houston.failures.thread;
-          yield* workflows.resume(runId);
-          yield* workflows.waitFor(runId, waiting);
-          yield* houston.set("broken", ["settled"]);
-          assert.equal((yield* workflows.waitFor(runId, ended)).result, "settled");
-        }),
-      );
-    }),
-  ),
+it.effect(
+  "a thread that cannot be read fails the wait after five tries, and resuming watches again",
+  () =>
+    inEnvironment(
+      Effect.gen(function* () {
+        const houston = yield* fakeHouston;
+        const { boot } = yield* primitivesHarness({ definitions: [probing], houston });
+        yield* houston.set("broken", []);
+        houston.failures.thread = "the event store of thread broken cannot be read";
+        yield* boot(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const { runId } = yield* workflows.start(
+              "lifecycle-probe",
+              { thread: "broken" },
+              { idempotencyKey: "unreadable" },
+            );
+            const stopped = yield* workflows.waitFor(runId, paused);
+            assert.include(stopped.detail ?? "", "failed 5 times in a row (limit 5)");
+            assert.include(stopped.detail ?? "", "the event store of thread broken cannot be read");
+            const { steps } = yield* workflows.get(runId);
+            const failed = steps.find((one) => one.name === "probe");
+            assert.equal(failed?.status, "failed");
+            assert.include(failed?.detail ?? "", "cannot be read");
+            // The source is back: resuming opens the wait again and it is ended by the thread.
+            delete houston.failures.thread;
+            yield* workflows.resume(runId);
+            yield* workflows.waitFor(runId, waiting);
+            yield* houston.set("broken", ["settled"]);
+            assert.equal((yield* workflows.waitFor(runId, ended)).result, "settled");
+          }),
+        );
+      }),
+    ),
 );
 
 it.effect("a failure that clears within the tries does not end the wait", () =>
@@ -280,8 +282,15 @@ it.effect("a wait on a file in a project that was removed fails with the reason"
       const runId = yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
-          const { runId } = yield* workflows.start("lifecycle-file", {}, { idempotencyKey: "gone" });
-          yield* workflows.waitFor(runId, (run) => run.status === "waiting" && run.detail === "file");
+          const { runId } = yield* workflows.start(
+            "lifecycle-file",
+            {},
+            { idempotencyKey: "gone" },
+          );
+          yield* workflows.waitFor(
+            runId,
+            (run) => run.status === "waiting" && run.detail === "file",
+          );
           return runId;
         }),
       );
@@ -334,11 +343,11 @@ it.effect("a merge queue whose link is not set fails the wait with the reason", 
 
 /** A stand-in for `fs.watch` that keeps what it opened, and can run out of watchers. */
 const standInWatch = () => {
-  const opened: Array<{ folder: string; closed: boolean; watcher: EventEmitter }> = [];
+  const opened: Array<{ folder: string; closed: boolean; watcher: NodeEvents.EventEmitter }> = [];
   const limit: { reason?: string } = {};
   const watch = ((folder: string) => {
     if (limit.reason !== undefined) throw new Error(limit.reason);
-    const watcher = Object.assign(new EventEmitter(), {
+    const watcher = Object.assign(new NodeEvents.EventEmitter(), {
       close: () => {
         entry.closed = true;
       },
@@ -350,65 +359,69 @@ const standInWatch = () => {
   return { watch, opened, limit };
 };
 
-it.live("a file watcher that reported an error is opened again, and one that cannot be fails the stream", () =>
-  Effect.gen(function* () {
-    const base = NodeFS.mkdtempSync(NodePath.join(ROOT, "houston-fs-dead-"));
-    try {
-      const stand = standInWatch();
-      const states = yield* Queue.unbounded<boolean>();
-      const failure = yield* Queue.unbounded<string>();
-      yield* Stream.runForEach(
-        fileStates(NodePath.join(base, "file.txt"), { watch: stand.watch }),
-        (state) => Queue.offer(states, state.exists),
-      ).pipe(
-        Effect.catch((error) => Queue.offer(failure, error.reason)),
-        Effect.forkScoped,
-      );
-      assert.isFalse(yield* Queue.take(states).pipe(Effect.timeout("5 seconds")));
-      assert.lengthOf(stand.opened, 1);
-      // The watcher dies, and the folder it watched is the same.
-      stand.opened[0]!.watcher.emit("error", new Error("EIO: the watched folder went away"));
-      assert.isFalse(yield* Queue.take(states).pipe(Effect.timeout("5 seconds")));
-      assert.lengthOf(stand.opened, 2, "a second watcher was opened on the same folder");
-      assert.isTrue(stand.opened[0]!.closed);
-      assert.equal(stand.opened[1]!.folder, base);
-      // The next one cannot be opened.
-      stand.limit.reason = "ENOSPC: System limit for number of file watchers reached";
-      stand.opened[1]!.watcher.emit("error", new Error("EIO"));
-      const reason = yield* Queue.take(failure).pipe(Effect.timeout("5 seconds"));
-      assert.include(reason, "ENOSPC");
-      assert.include(reason, base);
-    } finally {
-      NodeFS.rmSync(base, { recursive: true, force: true });
-    }
-  }).pipe(Effect.scoped),
+it.live(
+  "a file watcher that reported an error is opened again, and one that cannot be fails the stream",
+  () =>
+    Effect.gen(function* () {
+      const base = NodeFS.mkdtempSync(NodePath.join(ROOT, "houston-fs-dead-"));
+      try {
+        const stand = standInWatch();
+        const states = yield* Queue.unbounded<boolean>();
+        const failure = yield* Queue.unbounded<string>();
+        yield* Stream.runForEach(
+          fileStates(NodePath.join(base, "file.txt"), { watch: stand.watch }),
+          (state) => Queue.offer(states, state.exists),
+        ).pipe(
+          Effect.catch((error) => Queue.offer(failure, error.reason)),
+          Effect.forkScoped,
+        );
+        assert.isFalse(yield* Queue.take(states).pipe(Effect.timeout("5 seconds")));
+        assert.lengthOf(stand.opened, 1);
+        // The watcher dies, and the folder it watched is the same.
+        stand.opened[0]!.watcher.emit("error", new Error("EIO: the watched folder went away"));
+        assert.isFalse(yield* Queue.take(states).pipe(Effect.timeout("5 seconds")));
+        assert.lengthOf(stand.opened, 2, "a second watcher was opened on the same folder");
+        assert.isTrue(stand.opened[0]!.closed);
+        assert.equal(stand.opened[1]!.folder, base);
+        // The next one cannot be opened.
+        stand.limit.reason = "ENOSPC: System limit for number of file watchers reached";
+        stand.opened[1]!.watcher.emit("error", new Error("EIO"));
+        const reason = yield* Queue.take(failure).pipe(Effect.timeout("5 seconds"));
+        assert.include(reason, "ENOSPC");
+        assert.include(reason, base);
+      } finally {
+        NodeFS.rmSync(base, { recursive: true, force: true });
+      }
+    }).pipe(Effect.scoped),
 );
 
-it.live("a watched path whose link was swapped for another is refused before the file is read", () =>
-  Effect.gen(function* () {
-    const base = NodeFS.mkdtempSync(NodePath.join(ROOT, "houston-fs-swap-"));
-    try {
-      const stand = standInWatch();
-      const watched = NodePath.join(base, "file.txt");
-      let resolves: string = watched;
-      const states = yield* Queue.unbounded<boolean>();
-      const failure = yield* Queue.unbounded<string>();
-      yield* Stream.runForEach(
-        fileStates(watched, { watch: stand.watch, resolve: () => Effect.succeed(resolves) }),
-        (state) => Queue.offer(states, state.exists),
-      ).pipe(
-        Effect.catch((error) => Queue.offer(failure, error.reason)),
-        Effect.forkScoped,
-      );
-      assert.isFalse(yield* Queue.take(states).pipe(Effect.timeout("5 seconds")));
-      // The link now leads somewhere else, outside what the wait was allowed.
-      resolves = "/etc/hostname";
-      stand.opened[0]!.watcher.emit("error", new Error("poke"));
-      const reason = yield* Queue.take(failure).pipe(Effect.timeout("5 seconds"));
-      assert.include(reason, watched);
-      assert.include(reason, "/etc/hostname");
-    } finally {
-      NodeFS.rmSync(base, { recursive: true, force: true });
-    }
-  }).pipe(Effect.scoped),
+it.live(
+  "a watched path whose link was swapped for another is refused before the file is read",
+  () =>
+    Effect.gen(function* () {
+      const base = NodeFS.mkdtempSync(NodePath.join(ROOT, "houston-fs-swap-"));
+      try {
+        const stand = standInWatch();
+        const watched = NodePath.join(base, "file.txt");
+        let resolves: string = watched;
+        const states = yield* Queue.unbounded<boolean>();
+        const failure = yield* Queue.unbounded<string>();
+        yield* Stream.runForEach(
+          fileStates(watched, { watch: stand.watch, resolve: () => Effect.succeed(resolves) }),
+          (state) => Queue.offer(states, state.exists),
+        ).pipe(
+          Effect.catch((error) => Queue.offer(failure, error.reason)),
+          Effect.forkScoped,
+        );
+        assert.isFalse(yield* Queue.take(states).pipe(Effect.timeout("5 seconds")));
+        // The link now leads somewhere else, outside what the wait was allowed.
+        resolves = "/etc/hostname";
+        stand.opened[0]!.watcher.emit("error", new Error("poke"));
+        const reason = yield* Queue.take(failure).pipe(Effect.timeout("5 seconds"));
+        assert.include(reason, watched);
+        assert.include(reason, "/etc/hostname");
+      } finally {
+        NodeFS.rmSync(base, { recursive: true, force: true });
+      }
+    }).pipe(Effect.scoped),
 );

@@ -36,7 +36,10 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { hasReadOnlyRun } from "../houston/sideThreads.ts";
-import { markReadOnlyThread, WORKFLOW_THREAD_PREFIX } from "../houston/workflows/readOnlyThreads.ts";
+import {
+  markReadOnlyThread,
+  WORKFLOW_THREAD_PREFIX,
+} from "../houston/workflows/readOnlyThreads.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   type AgentUsage,
@@ -141,7 +144,10 @@ export const usageOfTurn = (
  * floor; an attempt none of whose turns reported anything is unavailable.
  */
 export const usageOfAttempt = (
-  turns: ReadonlyArray<{ readonly runAttemptId?: string | null; readonly turnTokenUsage?: unknown }>,
+  turns: ReadonlyArray<{
+    readonly runAttemptId?: string | null;
+    readonly turnTokenUsage?: unknown;
+  }>,
   attemptId: string | null,
 ): AgentUsage => {
   const own = turns.filter((turn) => turn.runAttemptId === attemptId);

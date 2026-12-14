@@ -179,17 +179,14 @@ it.effect(
 );
 
 it.effect("a file seen again with the time it had at open is not a change", () =>
-  skewed(
-    "changed",
-    { exists: true, modifiedMs: 42_000 },
-    ({ houston, workflows, runId }) =>
-      Effect.gen(function* () {
-        yield* houston.setFile(FILE, { exists: true, modifiedMs: 42_000 });
-        yield* TestClock.adjust("1 minute");
-        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
-        yield* houston.setFile(FILE, { exists: true, modifiedMs: 43_000 });
-        assert.equal((yield* workflows.waitFor(runId, ended)).result, "changed:true");
-      }),
+  skewed("changed", { exists: true, modifiedMs: 42_000 }, ({ houston, workflows, runId }) =>
+    Effect.gen(function* () {
+      yield* houston.setFile(FILE, { exists: true, modifiedMs: 42_000 });
+      yield* TestClock.adjust("1 minute");
+      assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+      yield* houston.setFile(FILE, { exists: true, modifiedMs: 43_000 });
+      assert.equal((yield* workflows.waitFor(runId, ended)).result, "changed:true");
+    }),
   ),
 );
 
@@ -261,20 +258,24 @@ it.effect("a path outside every registered project is refused, naming it", () =>
   ),
 );
 
-it.effect("a file in a worktree Houston made for a project may be watched, and one beside it may not", () =>
-  inEnvironment(
-    Effect.gen(function* () {
-      const houston = yield* fakeHouston;
-      const worktree = NodePath.join(ROOT, "houston-fs-worktrees", "app", "feature-a");
-      houston.worktrees.push(worktree);
-      const inside = NodePath.join(worktree, "src", "out.txt");
-      assert.equal(yield* houston.service.files.resolve(inside), inside);
-      const beside = yield* Effect.flip(
-        houston.service.files.resolve(NodePath.join(ROOT, "houston-fs-worktrees", "app", "other")),
-      );
-      assert.include(beside.reason, "every worktree Houston made");
-    }),
-  ),
+it.effect(
+  "a file in a worktree Houston made for a project may be watched, and one beside it may not",
+  () =>
+    inEnvironment(
+      Effect.gen(function* () {
+        const houston = yield* fakeHouston;
+        const worktree = NodePath.join(ROOT, "houston-fs-worktrees", "app", "feature-a");
+        houston.worktrees.push(worktree);
+        const inside = NodePath.join(worktree, "src", "out.txt");
+        assert.equal(yield* houston.service.files.resolve(inside), inside);
+        const beside = yield* Effect.flip(
+          houston.service.files.resolve(
+            NodePath.join(ROOT, "houston-fs-worktrees", "app", "other"),
+          ),
+        );
+        assert.include(beside.reason, "every worktree Houston made");
+      }),
+    ),
 );
 
 it.effect("resolveWatchable keeps a path in its project, through .. and links", () =>

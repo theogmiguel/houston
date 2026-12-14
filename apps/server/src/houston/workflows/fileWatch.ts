@@ -138,6 +138,7 @@ export const resolveWatchable = Effect.fn("FileWatch.resolveWatchable")(function
 });
 
 /** The file as the file system has it now. */
+// oxlint-disable-next-line houston/require-traced-definition -- a single stat, a per-look read an enclosing wait span owns
 export const readFileState = (path: string) =>
   Effect.promise((): Promise<FileState> =>
     NodeFS.promises.stat(path).then(
@@ -170,12 +171,10 @@ export interface FileSource {
 }
 
 /**
- * The file's state now, then again after each burst of changes beside it. The folder watched is
- * the file's own, or the closest one that exists while the file's folder does not, and watching
- * moves down as the missing folders appear. The watcher is opened before the file is looked at,
- * so a change in between is not lost. A watcher that reports an error is closed and opened again
- * at the next look, even when the folder is the same, and a failure to open one (the system's
- * limit of watchers, a folder that went away) fails the stream with the reason.
+ * The file's state now, then again after each burst of changes beside it. It watches the file's
+ * folder, or the closest existing one, moving down as folders appear, and opens the watcher before
+ * looking at the file. A watcher that errors is reopened at the next look; failing to open one
+ * fails the stream with the reason.
  */
 // oxlint-disable-next-line houston/require-traced-definition -- it returns a stream fed by the native watcher; there is no single operation to span
 export const fileStates = (
@@ -236,6 +235,9 @@ export const fileStates = (
           yield* open();
           yield* Queue.offer(queue, yield* readFileState(path));
         }),
-      ).pipe(Effect.catch((error) => Queue.fail(queue, error)), Effect.forkScoped);
+      ).pipe(
+        Effect.catch((error) => Queue.fail(queue, error)),
+        Effect.forkScoped,
+      );
     }),
   );

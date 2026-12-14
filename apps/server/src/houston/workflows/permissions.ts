@@ -80,8 +80,7 @@ export const unlistedPermissions = (
     : permissionLabels(declared).filter((label) => !listed.includes(label));
 
 /** The permissions as the approval view and the run list print them. */
-export const permissionLabels = (permissions: WorkflowPermissions): ReadonlyArray<string> =>
-  [
-    ...permissions.threads.map((one) => `threads:${one}`),
-    ...permissions.mergeQueue.map((one) => `mergeQueue:${one}`),
-  ];
+export const permissionLabels = (permissions: WorkflowPermissions): ReadonlyArray<string> => [
+  ...permissions.threads.map((one) => `threads:${one}`),
+  ...permissions.mergeQueue.map((one) => `mergeQueue:${one}`),
+];

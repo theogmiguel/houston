@@ -154,12 +154,11 @@ export const makeMergeQueue = (
           const queue = yield* link.get;
           const projectId = yield* projectIdOf(pullRequest.project);
           return queue.subscribe({ projectId }).pipe(
-            Stream.mapEffect(
-              (snapshot): Effect.Effect<MergeQueuePosition, WorkflowHoustonError> =>
-                Effect.gen(function* () {
-                  const found = yield* standing(queue, projectId, pullRequest, snapshot.entries);
-                  return found === "absent" ? yield* settled(queue, projectId, pullRequest) : found;
-                }).pipe(Effect.mapError(queueFailure("Could not read the merge queue"))),
+            Stream.mapEffect((snapshot): Effect.Effect<MergeQueuePosition, WorkflowHoustonError> =>
+              Effect.gen(function* () {
+                const found = yield* standing(queue, projectId, pullRequest, snapshot.entries);
+                return found === "absent" ? yield* settled(queue, projectId, pullRequest) : found;
+              }).pipe(Effect.mapError(queueFailure("Could not read the merge queue"))),
             ),
             Stream.changes,
             // A project the queue no longer knows has nothing in line.

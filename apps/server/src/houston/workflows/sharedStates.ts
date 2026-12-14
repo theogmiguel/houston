@@ -27,9 +27,8 @@ interface Entry {
  * join it and are given the state as it last was, and the last to leave closes it. Lives in the
  * scope it is made in.
  */
-export const shareThreadStates = Effect.fnUntraced(function* (
-  houston: WorkflowHouston["Service"],
-) {
+// oxlint-disable-next-line houston/require-traced-definition -- it builds the sharing once per engine; the waits it serves carry the spans
+export const shareThreadStates = Effect.fnUntraced(function* (houston: WorkflowHouston["Service"]) {
   const parent = yield* Effect.scope;
   const entries = new Map<string, Entry>();
   const gate = yield* Semaphore.make(1);
