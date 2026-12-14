@@ -70,6 +70,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type { HoustonLayoutThreadMembership } from "@houston-app/contracts/houston/layoutWorkspaces";
+import type {
+  HoustonWorkflowApprovalDetail,
+  HoustonWorkflowApprovals,
+  WorkflowDefinitionFiles,
+  WorkflowRunDetail,
+  WorkflowRunsSnapshot,
+} from "@houston-app/contracts";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -633,6 +640,35 @@ let usageFixture: {
   readonly sources?: ReadonlyArray<UsageSource>;
 } | null = null;
 
+/** What the fake server answers the workflow calls with; null until a test installs it. */
+export interface FakeWorkflows {
+  readonly approvals: HoustonWorkflowApprovals;
+  readonly snapshot: WorkflowRunsSnapshot;
+  /** A run's detail by run id, as `workflows.get` returns it. */
+  readonly runs: Readonly<Record<string, WorkflowRunDetail>>;
+  /** A file's review by name, as `houston.workflow.approvalDetail` returns it. */
+  readonly details: Readonly<Record<string, HoustonWorkflowApprovalDetail | "unreadable">>;
+  readonly definition?: WorkflowDefinitionFiles;
+}
+let workflowsFixture: FakeWorkflows | null = null;
+// Subscriptions outlive a test, as the app keeps them warm, so a test that installs other
+// workflow state sends it down the streams that are already open.
+const workflowApprovalSubscribers = new Set<Queue.Queue<HoustonWorkflowApprovals>>();
+const workflowRunSubscribers = new Set<Queue.Queue<WorkflowRunsSnapshot>>();
+/** The workflow calls a person's clicks made, in order, as `{method, input}`. */
+export const workflowCommands: Array<{ readonly method: string; readonly input: unknown }> = [];
+
+/** Sends the approval list a changed file or a new request would produce to open subscriptions. */
+export function publishWorkflowApprovals(approvals: HoustonWorkflowApprovals): void {
+  if (workflowsFixture !== null) workflowsFixture = { ...workflowsFixture, approvals };
+  for (const queue of workflowApprovalSubscribers) Effect.runSync(Queue.offer(queue, approvals));
+}
+
+const workflowCommand = (method: string) => (input: never) => {
+  workflowCommands.push({ method, input });
+  return Effect.succeed({ changed: true, problems: [] });
+};
+
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -895,6 +931,47 @@ const handlers: Record<string, (input: never) => unknown> = {
           }),
         }),
   [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
+  [WS_METHODS.workflowsSubscribe]: () =>
+    subscribe(workflowsFixture === null ? [] : [workflowsFixture.snapshot], (queue) => {
+      workflowRunSubscribers.add(queue);
+      return () => workflowRunSubscribers.delete(queue);
+    }),
+  [WS_METHODS.houstonWorkflowApprovalsSubscribe]: () =>
+    subscribe(workflowsFixture === null ? [] : [workflowsFixture.approvals], (queue) => {
+      workflowApprovalSubscribers.add(queue);
+      return () => workflowApprovalSubscribers.delete(queue);
+    }),
+  [WS_METHODS.workflowsGet]: (input: never) => {
+    const detail = workflowsFixture?.runs[(input as { readonly runId: string }).runId];
+    return detail === undefined ? Effect.never : Effect.succeed(detail);
+  },
+  [WS_METHODS.houstonWorkflowApprovalDetail]: (input: never) => {
+    const detail = workflowsFixture?.details[(input as { readonly name: string }).name];
+    if (detail === undefined) return Effect.never;
+    return detail === "unreadable"
+      ? Effect.fail(new Error("ENOENT: the file is not in the workflows folder"))
+      : Effect.succeed(detail);
+  },
+  // Answered even before a test installs workflows: a query left pending would stay pending in
+  // the app's warm cache for the tests that follow.
+  [WS_METHODS.workflowsGetDefinition]: () =>
+    Effect.succeed(
+      workflowsFixture?.definition ?? {
+        directory: "",
+        single: false,
+        revision: 0,
+        problem: null,
+        files: [],
+        problems: [],
+      },
+    ),
+  [WS_METHODS.houstonWorkflowApprove]: workflowCommand("approve"),
+  [WS_METHODS.houstonWorkflowDeny]: workflowCommand("deny"),
+  [WS_METHODS.houstonWorkflowRevoke]: workflowCommand("revoke"),
+  [WS_METHODS.houstonWorkflowSetEnabled]: workflowCommand("setEnabled"),
+  [WS_METHODS.workflowsResume]: workflowCommand("resume"),
+  [WS_METHODS.workflowsCancel]: workflowCommand("cancel"),
+  [WS_METHODS.workflowsAnswer]: workflowCommand("answer"),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -986,6 +1063,8 @@ export function installFakeEnvironment(
       /** Host to viewer login, so the authored involvement filter keeps the rows. */
       readonly viewers?: Readonly<Record<string, string>>;
     };
+    /** What the workflow calls answer with. */
+    readonly workflows?: FakeWorkflows;
     /** A composed usage summary: the fake echoes the asked window around these buckets. */
     readonly usage?: {
       readonly buckets: ReadonlyArray<UsageBucket>;
@@ -1005,6 +1084,16 @@ export function installFakeEnvironment(
   projectRepositoriesFixture = options.repositories ?? null;
   pullRequestListFixture = options.pullRequests ?? null;
   usageFixture = options.usage ?? null;
+  workflowsFixture = options.workflows ?? null;
+  workflowCommands.length = 0;
+  if (workflowsFixture !== null) {
+    for (const queue of workflowRunSubscribers) {
+      Effect.runSync(Queue.offer(queue, workflowsFixture.snapshot));
+    }
+    for (const queue of workflowApprovalSubscribers) {
+      Effect.runSync(Queue.offer(queue, workflowsFixture.approvals));
+    }
+  }
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
   globalThis.fetch = async (input, init) => {
@@ -1064,6 +1153,8 @@ export function installFakeEnvironment(
       projectRepositoriesFixture = null;
       pullRequestListFixture = null;
       usageFixture = null;
+      workflowsFixture = null;
+      workflowCommands.length = 0;
       gitActionRequests.length = 0;
       mutableProvider.models = [...defaultProviderModels];
     },

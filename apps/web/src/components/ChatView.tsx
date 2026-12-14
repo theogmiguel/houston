@@ -310,6 +310,8 @@ import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { SubagentParentHeader } from "./chat/SubagentParentHeader";
+import { WorkflowRunPane } from "./workflows/WorkflowRunPane";
+import { openWorkflowRun, useOpenWorkflowRun } from "./workflows/workflowRunOpen";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
@@ -1736,6 +1738,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const timelineEmpty = timelineEntries.length === 0 && !hasStreamedTimelineRows;
   const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
+  const openWorkflowRunId = useOpenWorkflowRun(displayedTimelineKey);
   const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
   const {
     worktreeSetup,
@@ -3877,127 +3880,152 @@ export default function ChatView(props: ChatViewProps) {
               onOpenProviderSetup={openProviderSetupStable}
             />
             <div {...conversationArea} className="relative flex min-h-0 flex-1 flex-col bg-pane">
-              {parentStrip === null ? null : (
-                <SubagentParentHeader
-                  title={parentStrip.title}
-                  kind={workflowOpeningParentId === null ? "subagent" : "workflow"}
-                  environmentLabel={parentStrip.environmentLabel}
-                  onOpen={parentStrip.open}
-                />
-              )}
-              <ThreadErrorCardProvider value={timelineThreadError}>
-                <ThreadTimeline
-                  pendingApprovals={timelinePendingApprovals}
-                  heldApprovalRequestIds={heldApprovalRequestIds}
-                  respondingRequestIds={respondingRequestIds}
-                  onRespondToApproval={onRespondToApprovalStable}
-                  canOperateThread={canOperateThread}
-                  threadDetailRef={routeThreadDetailRef}
-                  entriesInput={timelineEntriesInput}
-                  draftEntries={isServerThread ? null : draftTimelineEntries}
-                  activeThreadKey={activeThreadKey}
-                  syncing={threadSyncPhase !== null}
-                  detailLoading={threadDetailLoading}
-                  citationRequest={citationRequest}
-                  citationHistory={citationHistory}
-                  onCiteAssistantText={citeAssistantTextStable}
-                  onReplyToResponse={replyToResponseStable}
-                  {...(activeProject
-                    ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
-                    : {})}
-                  isWorking={isWorking}
-                  runlessWorkActive={runlessWorkStartedAt !== null}
-                  isCompacting={isCompacting}
-                  awaitingUser={
-                    activePendingApproval !== null
-                      ? "approval"
-                      : activePendingUserInput !== null ||
-                          // A secret request has no runtime request; the shell carries it.
-                          activeThreadShell?.hasPendingUserInput === true
-                        ? "input"
-                        : null
-                  }
-                  awaitingRequestId={
-                    activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
-                  }
-                  threadStatusPill={activeThreadStatusPill}
-                  activeTurnStartedAt={activeWorkStartedAt}
-                  worktreeSetup={worktreeSetup}
-                  onCancelWorktreeSetup={onCancelWorktreeSetupStable}
-                  retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
-                  onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
-                  {...(draftId
-                    ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
-                    : {})}
-                  {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
-                  isPreparingWorktree={isPreparingWorktree}
-                  footer={timelineFooter}
-                  listRef={legendListRef}
-                  runs={serverProjection?.runs ?? []}
-                  latestRun={activeActivityRun}
-                  announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
-                  detailBehindShell={isDetailBehindShell(
-                    activeLatestRun,
-                    activeThreadShell?.latestRun ?? null,
+              {openWorkflowRunId === null ? (
+                <>
+                  {parentStrip === null ? null : (
+                    <SubagentParentHeader
+                      title={parentStrip.title}
+                      kind={workflowOpeningParentId === null ? "subagent" : "workflow"}
+                      environmentLabel={parentStrip.environmentLabel}
+                      onOpen={parentStrip.open}
+                    />
                   )}
-                  runningRunId={activeRunningTurnId}
-                  turnDiffSummaries={turnDiffSummaries}
-                  changeBannerRunId={changeBannerRunId}
-                  activeThreadEnvironmentId={
-                    displayedThreadRef?.environmentId ?? activeThread.environmentId
-                  }
-                  routeThreadKey={displayedTimelineKey}
-                  displayThreadKey={displayedTimelineKey}
-                  announceTurnStatus={!isProviderSubagent}
-                  onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
-                  // Side chat runs keep no checkpoints to diff, and a fork would promote the side chat.
-                  {...(embedded
-                    ? {}
-                    : { onOpenTurnDiff: onOpenTurnDiffStable, onForkFromRun: onForkFromRunStable })}
-                  {...(secondOpinionOffered
-                    ? {
-                        secondOpinion: {
-                          entries: providerInstanceEntries,
-                          onRequest: requestSecondOpinionStable,
-                        },
+                  <ThreadErrorCardProvider value={timelineThreadError}>
+                    <ThreadTimeline
+                      pendingApprovals={timelinePendingApprovals}
+                      heldApprovalRequestIds={heldApprovalRequestIds}
+                      respondingRequestIds={respondingRequestIds}
+                      onRespondToApproval={onRespondToApprovalStable}
+                      canOperateThread={canOperateThread}
+                      threadDetailRef={routeThreadDetailRef}
+                      entriesInput={timelineEntriesInput}
+                      draftEntries={isServerThread ? null : draftTimelineEntries}
+                      activeThreadKey={activeThreadKey}
+                      syncing={threadSyncPhase !== null}
+                      detailLoading={threadDetailLoading}
+                      citationRequest={citationRequest}
+                      citationHistory={citationHistory}
+                      onCiteAssistantText={citeAssistantTextStable}
+                      onReplyToResponse={replyToResponseStable}
+                      {...(activeProject
+                        ? {
+                            onRunShellCommand:
+                              parentPanel?.runShellCommand ?? runShellCommandStable,
+                          }
+                        : {})}
+                      isWorking={isWorking}
+                      runlessWorkActive={runlessWorkStartedAt !== null}
+                      isCompacting={isCompacting}
+                      awaitingUser={
+                        activePendingApproval !== null
+                          ? "approval"
+                          : activePendingUserInput !== null ||
+                              // A secret request has no runtime request; the shell carries it.
+                              activeThreadShell?.hasPendingUserInput === true
+                            ? "input"
+                            : null
                       }
-                    : {})}
-                  onOpenThread={onOpenRelatedThreadStable}
-                  parentThreadLink={parentThreadLink}
-                  workflowOpening={workflowOpening}
-                  supportsConversationRollback={supportsConversationRollback}
-                  threadStartCheckpointReady={threadStartCheckpointReady}
-                  availableRevertTurnCounts={availableRevertTurnCounts}
-                  onRevertToTurnCount={onRevertTimelineTurnStable}
-                  onUseArtifactTemplate={insertArtifactTemplateStable}
-                  onSendAppMessage={sendAppMessageStable}
-                  isRevertingCheckpoint={isRevertingCheckpoint}
-                  onImageExpand={onExpandTimelineImageStable}
-                  onFileOpen={openFileAttachmentStable}
-                  onFileDownload={downloadFileAttachmentStable}
-                  markdownCwd={gitCwd ?? undefined}
-                  resolvedTheme={resolvedTheme}
-                  timestampFormat={timestampFormat}
-                  workspaceRoot={activeWorkspaceRoot}
-                  skills={timelineSkills}
-                  anchorMessageId={timelineAnchorMessageId}
-                  onAnchorReady={onTimelineAnchorReadyStable}
-                  onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
-                  contentInsetEndAdjustment={composerTimelineInset}
-                  liveFollowEnabled={timelineLiveFollowEnabled}
-                  onIsAtEndChange={onIsAtEndChangeStable}
-                  onViewportAttach={attachTimelineViewport}
-                  onFooterGrow={onTimelineFooterGrowStable}
-                  hideEmptyPlaceholder={
-                    isDraftHeroState || threadDetailLoading || (embedded && isLocalDraftThread)
-                  }
-                  emptyPlaceholderInset={composerReservedHeight}
-                  topFadeEnabled={!hasTimelineTopBanner}
-                  {...(threadHistoryControls === undefined
-                    ? {}
-                    : { historyControls: threadHistoryControls })}
-                />
-              </ThreadErrorCardProvider>
+                      awaitingRequestId={
+                        activePendingApproval?.requestId ??
+                        activePendingUserInput?.requestId ??
+                        null
+                      }
+                      threadStatusPill={activeThreadStatusPill}
+                      activeTurnStartedAt={activeWorkStartedAt}
+                      worktreeSetup={worktreeSetup}
+                      onCancelWorktreeSetup={onCancelWorktreeSetupStable}
+                      retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
+                      onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
+                      {...(draftId
+                        ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
+                        : {})}
+                      {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
+                      isPreparingWorktree={isPreparingWorktree}
+                      footer={timelineFooter}
+                      listRef={legendListRef}
+                      runs={serverProjection?.runs ?? []}
+                      latestRun={activeActivityRun}
+                      announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
+                      detailBehindShell={isDetailBehindShell(
+                        activeLatestRun,
+                        activeThreadShell?.latestRun ?? null,
+                      )}
+                      runningRunId={activeRunningTurnId}
+                      turnDiffSummaries={turnDiffSummaries}
+                      changeBannerRunId={changeBannerRunId}
+                      activeThreadEnvironmentId={
+                        displayedThreadRef?.environmentId ?? activeThread.environmentId
+                      }
+                      routeThreadKey={displayedTimelineKey}
+                      displayThreadKey={displayedTimelineKey}
+                      announceTurnStatus={!isProviderSubagent}
+                      onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
+                      // Side chat runs keep no checkpoints to diff, and a fork would promote the side chat.
+                      {...(embedded
+                        ? {}
+                        : {
+                            onOpenTurnDiff: onOpenTurnDiffStable,
+                            onForkFromRun: onForkFromRunStable,
+                          })}
+                      {...(secondOpinionOffered
+                        ? {
+                            secondOpinion: {
+                              entries: providerInstanceEntries,
+                              onRequest: requestSecondOpinionStable,
+                            },
+                          }
+                        : {})}
+                      onOpenThread={onOpenRelatedThreadStable}
+                      parentThreadLink={parentThreadLink}
+                      workflowOpening={workflowOpening}
+                      supportsConversationRollback={supportsConversationRollback}
+                      threadStartCheckpointReady={threadStartCheckpointReady}
+                      availableRevertTurnCounts={availableRevertTurnCounts}
+                      onRevertToTurnCount={onRevertTimelineTurnStable}
+                      onUseArtifactTemplate={insertArtifactTemplateStable}
+                      onSendAppMessage={sendAppMessageStable}
+                      isRevertingCheckpoint={isRevertingCheckpoint}
+                      onImageExpand={onExpandTimelineImageStable}
+                      onFileOpen={openFileAttachmentStable}
+                      onFileDownload={downloadFileAttachmentStable}
+                      markdownCwd={gitCwd ?? undefined}
+                      resolvedTheme={resolvedTheme}
+                      timestampFormat={timestampFormat}
+                      workspaceRoot={activeWorkspaceRoot}
+                      skills={timelineSkills}
+                      anchorMessageId={timelineAnchorMessageId}
+                      onAnchorReady={onTimelineAnchorReadyStable}
+                      onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
+                      contentInsetEndAdjustment={composerTimelineInset}
+                      liveFollowEnabled={timelineLiveFollowEnabled}
+                      onIsAtEndChange={onIsAtEndChangeStable}
+                      onViewportAttach={attachTimelineViewport}
+                      onFooterGrow={onTimelineFooterGrowStable}
+                      hideEmptyPlaceholder={
+                        isDraftHeroState || threadDetailLoading || (embedded && isLocalDraftThread)
+                      }
+                      emptyPlaceholderInset={composerReservedHeight}
+                      topFadeEnabled={!hasTimelineTopBanner}
+                      {...(threadHistoryControls === undefined
+                        ? {}
+                        : { historyControls: threadHistoryControls })}
+                    />
+                  </ThreadErrorCardProvider>
+                </>
+              ) : (
+                <>
+                  <SubagentParentHeader
+                    title={activeThread.title}
+                    kind="workflow"
+                    onOpen={() => openWorkflowRun(displayedTimelineKey, null)}
+                  />
+                  <WorkflowRunPane
+                    environmentId={displayedThreadRef?.environmentId ?? activeThread.environmentId}
+                    runId={openWorkflowRunId}
+                    bottomInset={composerReservedHeight}
+                  />
+                </>
+              )}
 
               <ScrollToEndButton
                 bottom={scrollToEndClearance + 4}

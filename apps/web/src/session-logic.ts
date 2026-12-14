@@ -1,3 +1,4 @@
+import type { ThreadWorkflowItem } from "@houston-app/client-runtime/workflow-thread";
 import type {
   ThreadStructure,
   ThreadStructureRuntime,
@@ -153,6 +154,13 @@ export type TimelineEntry = (
       readonly itemId: TurnItemId;
       readonly revision: string;
       readonly mcpApp: McpAppReference;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "workflow";
+      readonly createdAt: string;
+      /** An approval request or a run, from the workflows of the thread's agent; not a turn item. */
+      readonly item: ThreadWorkflowItem;
     }
   | {
       readonly id: string;

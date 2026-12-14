@@ -55,6 +55,7 @@ import { Route as ChatSettingsThreadsRouteImport } from './routes/_chat.settings
 import { Route as ChatSettingsToolsRouteImport } from './routes/_chat.settings.tools'
 import { Route as ChatSettingsUsageRouteImport } from './routes/_chat.settings.usage'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
+import { Route as ChatSettingsWorkflowsRouteImport } from './routes/_chat.settings.workflows'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 
 const ChatRoute = ChatRouteImport.update({
@@ -291,6 +292,11 @@ const ChatSettingsVoiceRoute = ChatSettingsVoiceRouteImport.update({
   path: '/voice',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsWorkflowsRoute = ChatSettingsWorkflowsRouteImport.update({
+  id: '/workflows',
+  path: '/workflows',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
 const ChatSettingsWorktreesRoute = ChatSettingsWorktreesRouteImport.update({
   id: '/worktrees',
   path: '/worktrees',
@@ -343,6 +349,7 @@ export interface FileRoutesByFullPath {
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/usage': typeof ChatSettingsUsageRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
+  '/settings/workflows': typeof ChatSettingsWorkflowsRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
 }
 export interface FileRoutesByTo {
@@ -391,6 +398,7 @@ export interface FileRoutesByTo {
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/usage': typeof ChatSettingsUsageRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
+  '/settings/workflows': typeof ChatSettingsWorkflowsRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
 }
 export interface FileRoutesById {
@@ -441,6 +449,7 @@ export interface FileRoutesById {
   '/_chat/settings/tools': typeof ChatSettingsToolsRoute
   '/_chat/settings/usage': typeof ChatSettingsUsageRoute
   '/_chat/settings/voice': typeof ChatSettingsVoiceRoute
+  '/_chat/settings/workflows': typeof ChatSettingsWorkflowsRoute
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
 }
 export interface FileRouteTypes {
@@ -491,6 +500,7 @@ export interface FileRouteTypes {
     | '/settings/tools'
     | '/settings/usage'
     | '/settings/voice'
+    | '/settings/workflows'
     | '/settings/worktrees'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -539,6 +549,7 @@ export interface FileRouteTypes {
     | '/settings/tools'
     | '/settings/usage'
     | '/settings/voice'
+    | '/settings/workflows'
     | '/settings/worktrees'
   id:
     | '__root__'
@@ -588,6 +599,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/tools'
     | '/_chat/settings/usage'
     | '/_chat/settings/voice'
+    | '/_chat/settings/workflows'
     | '/_chat/settings/worktrees'
   fileRoutesById: FileRoutesById
 }
@@ -924,6 +936,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsVoiceRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
+    '/_chat/settings/workflows': {
+      id: '/_chat/settings/workflows'
+      path: '/workflows'
+      fullPath: '/settings/workflows'
+      preLoaderRoute: typeof ChatSettingsWorkflowsRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/worktrees': {
       id: '/_chat/settings/worktrees'
       path: '/worktrees'
@@ -965,6 +984,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsToolsRoute: typeof ChatSettingsToolsRoute
   ChatSettingsUsageRoute: typeof ChatSettingsUsageRoute
   ChatSettingsVoiceRoute: typeof ChatSettingsVoiceRoute
+  ChatSettingsWorkflowsRoute: typeof ChatSettingsWorkflowsRoute
   ChatSettingsWorktreesRoute: typeof ChatSettingsWorktreesRoute
 }
 
@@ -999,6 +1019,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsToolsRoute: ChatSettingsToolsRoute,
   ChatSettingsUsageRoute: ChatSettingsUsageRoute,
   ChatSettingsVoiceRoute: ChatSettingsVoiceRoute,
+  ChatSettingsWorkflowsRoute: ChatSettingsWorkflowsRoute,
   ChatSettingsWorktreesRoute: ChatSettingsWorktreesRoute,
 }
 

@@ -413,19 +413,26 @@ export function workflowAgentsSummary(group: SubagentWorkflowGroup | null): stri
     group === null
       ? []
       : [...group.phases.flatMap((phase) => phase.members), ...group.unphasedMembers];
-  if (members.length === 0) return null;
+  return agentStatusesSummary(members.map((member) => member.status));
+}
+
+/** The summary line for agents known only by their status: "8 agents · 1 working · 7 done". */
+export function agentStatusesSummary(
+  statuses: ReadonlyArray<Parameters<typeof isTerminalSubagentStatus>[0]>,
+): string | null {
+  if (statuses.length === 0) return null;
   const counts = new Map<string, number>();
-  for (const member of members) {
-    const key = isTerminalSubagentStatus(member.status)
-      ? member.status === "completed"
+  for (const status of statuses) {
+    const key = isTerminalSubagentStatus(status)
+      ? status === "completed"
         ? "done"
-        : member.status === "failed"
+        : status === "failed"
           ? "failed"
           : "stopped"
       : "working";
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return `${members.length} ${members.length === 1 ? "agent" : "agents"} · ${[
+  return `${statuses.length} ${statuses.length === 1 ? "agent" : "agents"} · ${[
     "working",
     "done",
     "failed",

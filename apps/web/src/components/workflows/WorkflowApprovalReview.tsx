@@ -1,0 +1,269 @@
+import { parseDiffFromFile, type FileDiffMetadata } from "@pierre/diffs";
+import { FileDiff } from "@pierre/diffs/react";
+import { useState } from "react";
+import { TriangleAlertIcon } from "lucide-react";
+import type { HoustonWorkflowApprovalDetail } from "@houston-app/contracts";
+
+import { useRenderedAppearance } from "~/hooks/useTheme";
+import { resolveDiffThemeName } from "~/lib/diffRendering";
+import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
+import { DIFF_VIEW_UNSAFE_CSS } from "../diffs/StyledDiffCodeView";
+import { RelativeTime } from "../RelativeTime";
+import { Alert, AlertDescription } from "../ui/alert";
+import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
+import { Label } from "../ui/label";
+import { Text } from "../ui/text";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  WORKFLOW_FLAG_CHIP,
+  WORKFLOW_GROUP_CARD,
+  WORKFLOW_ROW_DIVIDER,
+  WORKFLOW_SOURCE_BLOCK,
+  WORKFLOW_SOURCE_FRAME,
+} from "../ui/workflow-recipes";
+import {
+  describeOffMachine,
+  describePermission,
+  describeRuntimeMode,
+  shortHash,
+} from "./workflowPresentation";
+
+const ESCAPED_CHARACTER = /(\\u\{[0-9A-Fa-f]{1,6}\})/g;
+
+/** The statement the review exists for. It appears here and nowhere else. */
+export function WorkflowApprovalWarning() {
+  return (
+    <Alert variant="warning">
+      <TriangleAlertIcon aria-hidden />
+      <AlertDescription>
+        Approving lets this file run any code as you on this machine, with your network and file
+        access. There is no sandbox.
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function PermissionRows({ detail }: { readonly detail: HoustonWorkflowApprovalDetail }) {
+  const { runtimeModes, permissions, offMachine } = detail.approval;
+  const rows = [
+    ...runtimeModes.map((mode) => ({ key: `mode:${mode}`, label: describeRuntimeMode(mode) })),
+    ...permissions.map((permission) => ({
+      key: `permission:${permission}`,
+      label: describePermission(permission),
+    })),
+  ];
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Text as="h3" variant="caption" tone="muted" weight="medium" className="ml-1">
+        What it may do
+      </Text>
+      <div className={WORKFLOW_GROUP_CARD}>
+        {rows.length === 0 ? (
+          <div className="px-3 py-2">
+            <Text variant="callout" tone="muted">
+              Declares nothing beyond its own run.
+            </Text>
+          </div>
+        ) : (
+          rows.map((row) => (
+            <div key={row.key} className={`${WORKFLOW_ROW_DIVIDER} px-3 py-2`}>
+              <Text variant="callout">{row.label}</Text>
+            </div>
+          ))
+        )}
+        {offMachine.length === 0 ? null : (
+          <div className={`${WORKFLOW_ROW_DIVIDER} flex flex-col gap-1 px-3 py-2`}>
+            <Text variant="caption" tone="warning" weight="medium">
+              Reaches outside this machine
+            </Text>
+            {offMachine.map((line) => (
+              <Text key={line} variant="callout">
+                {describeOffMachine(line)}
+              </Text>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SourceBlock({ source }: { readonly source: string }) {
+  const parts = source.split(ESCAPED_CHARACTER);
+  return (
+    <pre className={WORKFLOW_SOURCE_BLOCK}>
+      {parts.map((part, index) =>
+        index % 2 === 1 ? (
+          // oxlint-disable-next-line react/no-array-index-key -- the parts are one string's pieces: only their position tells them apart
+          <mark key={index} className={WORKFLOW_FLAG_CHIP}>
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </pre>
+  );
+}
+
+function SourceDiff({ diff }: { readonly diff: FileDiffMetadata }) {
+  const appearance = useRenderedAppearance();
+  return (
+    <div className={WORKFLOW_SOURCE_FRAME}>
+      <FileDiff
+        fileDiff={diff}
+        options={{
+          diffStyle: "unified",
+          lineDiffType: "none",
+          overflow: "scroll",
+          disableFileHeader: true,
+          theme: resolveDiffThemeName(appearance),
+          themeType: appearance,
+          preferredHighlighter: PREFERRED_HIGHLIGHTER,
+          unsafeCSS: DIFF_VIEW_UNSAFE_CSS,
+        }}
+      />
+    </div>
+  );
+}
+
+/**
+ * The review in the order of the decision: what changed, what it may do, the source. The warning
+ * and the buttons are separate pieces so a card and a dialog can place them.
+ */
+export function WorkflowApprovalBody({
+  detail,
+}: {
+  readonly detail: HoustonWorkflowApprovalDetail;
+}) {
+  const { approval, current, approved, warnings } = detail;
+  const [fileIndex, setFileIndex] = useState(0);
+  const file = current[fileIndex] ?? current[0];
+  if (file === undefined) return null;
+  const before = approved?.find((candidate) => candidate.path === file.path) ?? null;
+  const diff =
+    approved === null || before === null
+      ? null
+      : parseDiffFromFile(
+          { name: file.path, contents: before.source },
+          { name: file.path, contents: file.source },
+        );
+  const unchanged = before !== null && before.source === file.source;
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <Text variant="callout" tone="muted">
+          {approved === null ? (
+            <>First approval · {shortHash(approval.hash)}</>
+          ) : (
+            <>
+              Changed since you approved{" "}
+              {approval.approvedAt === null ? null : (
+                <RelativeTime timestamp={approval.approvedAt} />
+              )}{" "}
+              · {shortHash(approval.approvedHash ?? "")} → {shortHash(approval.hash)}
+            </>
+          )}
+        </Text>
+        {approved === null ? null : (
+          <Text variant="caption" tone="muted">
+            Until you approve it, the version you approved keeps running.
+          </Text>
+        )}
+      </div>
+      <PermissionRows detail={detail} />
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Text as="h3" variant="caption" tone="muted" weight="medium" className="ml-1">
+            {approved === null ? "Source" : "Changes"}
+          </Text>
+          {current.length < 2 ? (
+            <Text variant="caption" tone="muted" mono>
+              {file.path}
+            </Text>
+          ) : (
+            <ToggleGroup
+              value={[String(fileIndex)]}
+              onValueChange={(next) => setFileIndex(Number(next[0] ?? 0))}
+            >
+              {current.map((entry, index) => (
+                <Toggle key={entry.path} value={String(index)}>
+                  {entry.path}
+                  {entry.flags.length === 0 ? "" : ` · ${entry.flags.length}`}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          )}
+        </div>
+        {warnings.length === 0 ? null : (
+          <Alert variant="error">
+            <TriangleAlertIcon aria-hidden />
+            <AlertDescription>{warnings.join(" ")}</AlertDescription>
+          </Alert>
+        )}
+        {unchanged ? (
+          <Text variant="callout" tone="muted">
+            {file.path} is the same as the version you approved.
+          </Text>
+        ) : diff === null ? (
+          <SourceBlock source={file.source} />
+        ) : (
+          <SourceDiff diff={diff} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Approve and deny, one click each. A file holding hidden characters adds one acknowledgement
+ * above them; nothing else stands between a person and the decision.
+ */
+export function WorkflowApprovalActions({
+  detail,
+  approveLabel,
+  busy,
+  canApprove,
+  onApprove,
+  onDeny,
+}: {
+  readonly detail: HoustonWorkflowApprovalDetail;
+  readonly approveLabel: string;
+  readonly busy: boolean;
+  readonly canApprove: boolean;
+  readonly onApprove: () => void;
+  /** Absent when the request is not one to refuse, such as a file reviewed from the settings. */
+  readonly onDeny?: (() => void) | undefined;
+}) {
+  const [acknowledged, setAcknowledged] = useState(false);
+  const flagged = detail.warnings.length > 0;
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5">
+      {flagged ? (
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id="workflow-acknowledge-hidden"
+            checked={acknowledged}
+            onCheckedChange={(next) => setAcknowledged(next === true)}
+          />
+          <Label htmlFor="workflow-acknowledge-hidden">I read the highlighted characters</Label>
+        </div>
+      ) : null}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Button
+          variant="primary"
+          disabled={busy || !canApprove || (flagged && !acknowledged)}
+          onClick={onApprove}
+        >
+          {approveLabel}
+        </Button>
+        {onDeny === undefined ? null : (
+          <Button variant="ghost" disabled={busy || !canApprove} onClick={onDeny}>
+            Deny
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
