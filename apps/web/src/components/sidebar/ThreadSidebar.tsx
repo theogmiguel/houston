@@ -17,7 +17,16 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { type EnvironmentId, ThreadId } from "@houston-app/contracts";
 
 import { openThreadInLayout } from "../../threads/openThreadInLayout";
@@ -146,7 +155,6 @@ import {
   workspaceDeletionMessage,
 } from "./workspaceDeletion";
 import { SidebarWorkflowNeeds } from "../workflows/SidebarWorkflowNeeds";
-import { WorkflowRunDialog } from "../workflows/WorkflowRunDialog";
 import { openWorkflowRun } from "../workflows/workflowRunOpen";
 import { type EnvironmentWorkflowNeed, useWorkflowNeeds } from "../../state/workflows";
 import { useNeedsYouAnswer } from "./needsYouAnswer";
@@ -264,6 +272,13 @@ import { olderSettledScopesForProjects } from "../../threads/olderSettledScopes"
 import { useThreadSearch } from "../../state/queries";
 import { findForMessageMatch, openThreadFindOnQuery } from "../chat/threadFindStore";
 import { parseThreadRoutePathname } from "../../threadRoutes";
+
+// A run no thread started opens over the sidebar only when someone opens it, so its dialog loads then.
+const WorkflowRunDialog = lazy(() =>
+  import("../workflows/WorkflowRunDialog").then((module) => ({
+    default: module.WorkflowRunDialog,
+  })),
+);
 
 type DraggedThread = WorkspaceDragSource;
 
@@ -1291,11 +1306,13 @@ export function ThreadSidebar({
                   className="flex flex-1 flex-col px-2 pb-10"
                 >
                   {openedRun === null ? null : (
-                    <WorkflowRunDialog
-                      environmentId={openedRun.environmentId}
-                      runId={openedRun.runId}
-                      onClose={() => setOpenedRun(null)}
-                    />
+                    <Suspense fallback={null}>
+                      <WorkflowRunDialog
+                        environmentId={openedRun.environmentId}
+                        runId={openedRun.runId}
+                        onClose={() => setOpenedRun(null)}
+                      />
+                    </Suspense>
                   )}
                   <SidebarNeedsYouSection
                     entries={needsYouEntries}

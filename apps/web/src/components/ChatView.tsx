@@ -130,8 +130,10 @@ import { resolveThreadReferenceCopyTarget } from "@houston-app/client-runtime/th
 import { resolveTerminalSessionLabel } from "@houston-app/shared/terminalLabels";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  lazy,
   type RefObject,
   type SetStateAction,
+  Suspense,
   use,
   useEffect,
   useLayoutEffect,
@@ -310,7 +312,6 @@ import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { SubagentParentHeader } from "./chat/SubagentParentHeader";
-import { WorkflowRunPane } from "./workflows/WorkflowRunPane";
 import { openWorkflowRun, useOpenWorkflowRun } from "./workflows/workflowRunOpen";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -433,6 +434,11 @@ const EMPTY_PROVIDERS: ServerProvider[] = [];
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 import type { CodexArtifactTemplate } from "@houston-app/shared/codexArtifactTemplates";
+
+// A workflow run opens in place of the conversation only when someone opens one, so its pane loads then.
+const WorkflowRunPane = lazy(() =>
+  import("./workflows/WorkflowRunPane").then((module) => ({ default: module.WorkflowRunPane })),
+);
 
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
 const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
@@ -4019,11 +4025,15 @@ export default function ChatView(props: ChatViewProps) {
                     kind="workflow"
                     onOpen={() => openWorkflowRun(displayedTimelineKey, null)}
                   />
-                  <WorkflowRunPane
-                    environmentId={displayedThreadRef?.environmentId ?? activeThread.environmentId}
-                    runId={openWorkflowRunId}
-                    bottomInset={composerReservedHeight}
-                  />
+                  <Suspense fallback={null}>
+                    <WorkflowRunPane
+                      environmentId={
+                        displayedThreadRef?.environmentId ?? activeThread.environmentId
+                      }
+                      runId={openWorkflowRunId}
+                      bottomInset={composerReservedHeight}
+                    />
+                  </Suspense>
                 </>
               )}
 
