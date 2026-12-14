@@ -1124,10 +1124,14 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         Record<string, { status: string; result: string | null }>
       >();
       const state: { roster: ReadonlyArray<unknown> | undefined } = { roster: undefined };
+      const terminals: Array<string> = [];
       let wake = yield* Deferred.make<void>();
       yield* runtime.events.pipe(
         Stream.tap((event) =>
           Effect.gen(function* () {
+            if (event.type === "turn.terminal") {
+              terminals.push(event.status);
+            }
             if (event.type === "subagent.updated" && event.subagent.title !== null) {
               calls.set(event.subagent.title, {
                 status: event.subagent.status,
@@ -1166,7 +1170,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             yield* until(check);
           });
         });
-      return { calls, callsAtChildTurnStart, childTurns, state, until };
+      return { calls, callsAtChildTurnStart, childTurns, state, terminals, until };
     });
   const launchedAndRunning = [
     ...backgroundLaunch(CHILD),
@@ -1193,6 +1197,36 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       );
       assert.deepEqual(watch.state.roster, []);
       assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(thread));
+    }).pipe(Effect.scoped),
+  );
+
+  // The parent turn has ended and the session sits idle, but the background
+  // child still runs on the shared server: the roster holds it and the probe
+  // reports it, so the idle release must keep the session live for its
+  // completion instead of releasing at the pin cap.
+  it.effect("holds a running background child on the roster after the parent turn ends", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...launchedAndRunning,
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const watch = yield* watchCalls(runtime, thread);
+      yield* runtime.startTurn(withLineage(thread));
+      yield* watch.until(
+        () =>
+          watch.terminals.includes("completed") &&
+          watch.calls.get("Sleep")?.status === "running" &&
+          watch.state.roster?.length === 1,
+      );
+      const roster = watch.state.roster as ReadonlyArray<{
+        readonly kind: string;
+        readonly taskId: string;
+      }>;
+      assert.equal(roster[0]?.kind, "subagent");
+      assert.equal(roster[0]?.taskId, "call-background");
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(thread));
+      assert.isUndefined(runtime.backgroundTasksEndWithProcess);
     }).pipe(Effect.scoped),
   );
 
