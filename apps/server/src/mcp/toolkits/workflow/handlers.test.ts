@@ -1,5 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -112,6 +112,7 @@ it.effect("an agent's tool can ask for an approval and never give one", () =>
         requestedAt: "2026-01-01T00:00:00.000Z",
         expiresAt: "2026-01-01T00:10:00.000Z",
         requestedBy: null,
+        stale: false,
         thenStart: null,
       },
       files: ["release.ts"],
@@ -345,6 +346,7 @@ const requestedFull = {
     requestedAt: "2026-01-01T00:00:00.000Z",
     expiresAt: "2026-01-01T00:10:00.000Z",
     requestedBy: null,
+    stale: false,
     thenStart: null,
   },
   files: ["release.ts"],
@@ -557,3 +559,95 @@ it.effect("a thread changes only its own runs, and uses none of what reaches oth
     expect(cancelled).toEqual(["run-1"]);
   }),
 );
+
+const runWith = (runId: string, extra: { originThreadId?: string; parentRunId?: string }) =>
+  ({
+    ...(runDetail(extra.originThreadId) as unknown as { run: Record<string, unknown> }).run,
+    runId,
+    parentRunId: extra.parentRunId ?? null,
+  }) as never;
+
+describe("what a thread reads of workflow runs", () => {
+  // Three runs: one from this thread, a child it started, and another thread's.
+  const mine = runWith("run-mine", { originThreadId: thread.threadId });
+  const child = runWith("run-child", { parentRunId: "run-mine" });
+  const theirs = runWith("run-theirs", { originThreadId: "thread:other" });
+  const questionOf = (runId: string) => ({
+    runId,
+    name: "approve",
+    request: {},
+    askedAt: "2026-11-20T00:00:00.000Z",
+    thread: null,
+  });
+  const reading = handlersWith(
+    {
+      list: () => Effect.succeed([theirs, child, mine]),
+      get: (runId) =>
+        Effect.succeed({
+          ...(runDetail() as unknown as object),
+          run: [mine, child, theirs].find((run) => (run as { runId: string }).runId === runId),
+        } as never),
+      questions: Effect.succeed([
+        questionOf("run-theirs"),
+        questionOf("run-child"),
+      ] as never),
+      stored: () => Effect.succeed([{ key: "secret", value: "other workflow's" }]),
+    },
+    asThread,
+  );
+
+  it.effect("lists the runs it started and what they started, and no one else's", () =>
+    Effect.gen(function* () {
+      const listed = yield* call({ action: "list" }).pipe(Effect.provide(reading));
+      expect(listed).toEqual({ runs: [child, mine] });
+      const paged = yield* call({ action: "list", limit: 1 }).pipe(Effect.provide(reading));
+      expect(paged).toEqual({ runs: [child], more: true });
+      const next = yield* call({ action: "list", limit: 1, before: "run-child" }).pipe(
+        Effect.provide(reading),
+      );
+      expect(next).toEqual({ runs: [mine], more: false });
+    }),
+  );
+
+  it.effect("reads its own runs and a child's, and refuses another thread's run", () =>
+    Effect.gen(function* () {
+      const own = yield* call({ action: "read", runId: "run-child" }).pipe(Effect.provide(reading));
+      expect(own).toMatchObject({ run: { runId: "run-child" } });
+      const refused = yield* call({ action: "read", runId: "run-theirs" }).pipe(
+        Effect.provide(reading),
+      );
+      expect(refused).toMatchObject({
+        message: expect.stringContaining("Run run-theirs was not started from this thread"),
+      });
+    }),
+  );
+
+  it.effect("lists only the questions of those runs", () =>
+    Effect.gen(function* () {
+      const asked = yield* call({ action: "questions" }).pipe(Effect.provide(reading));
+      expect(asked).toEqual({ questions: [questionOf("run-child")] });
+    }),
+  );
+
+  it.effect("cannot read what other workflows keep in the store", () =>
+    Effect.gen(function* () {
+      const refused = yield* call({ action: "store", key: "secret" }).pipe(Effect.provide(reading));
+      expect(refused).toMatchObject({ message: expect.stringContaining("cannot use `store`") });
+    }),
+  );
+
+  it.effect("a client outside a thread still reads every run and the store", () =>
+    Effect.gen(function* () {
+      const everything = handlersWith({
+        list: () => Effect.succeed([theirs, child, mine]),
+        stored: () => Effect.succeed([{ key: "k", value: 1 }]),
+      });
+      expect(yield* call({ action: "list" }).pipe(Effect.provide(everything))).toEqual({
+        runs: [theirs, child, mine],
+      });
+      expect(yield* call({ action: "store" }).pipe(Effect.provide(everything))).toEqual({
+        entries: [{ key: "k", value: 1 }],
+      });
+    }),
+  );
+});

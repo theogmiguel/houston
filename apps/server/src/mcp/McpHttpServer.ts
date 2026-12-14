@@ -307,6 +307,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
   );
+  const workflowsOn = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.workflowsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -340,7 +344,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       const refusal = yield* houstonTaskSubmitRefusal(request, limited);
       if (refusal !== undefined) return refusal;
     }
-    return { ...limited, linkedEnvironments };
+    return { ...limited, linkedEnvironments, workflowsEnabled: yield* workflowsOn };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {

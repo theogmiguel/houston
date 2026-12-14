@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@houston-app/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import { type WorkflowRun } from "../../../workflows/WorkflowStore.ts";
 import * as WorkflowRuntime from "../../../workflows/WorkflowRuntime.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -22,17 +23,19 @@ const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
 
 /**
- * What an agent in a thread may do with the tool: write and run a workflow it asks a person to
- * approve, and follow its own runs. Hooks (secret URLs), the store, signals and withdrawals reach
+ * The reads an agent in a thread has: the approval views of workflow files, and the runs started
+ * from this thread (and what they started), which `list`, `read` and `questions` narrow to.
+ * `store` holds what other workflows keep, so it is not here.
+ */
+const THREAD_READ_ACTIONS: ReadonlySet<string> = new Set(
+  WORKFLOW_READ_ACTIONS.filter((action) => action !== "store"),
+);
+/**
+ * What else an agent in a thread may do with the tool: ask a person to approve a workflow it wrote,
+ * start and follow its own runs. Hooks (secret URLs), the store, signals and withdrawals reach
  * other workflows' runs, and revoking an approval is a person's.
  */
-const THREAD_ACTIONS: ReadonlySet<string> = new Set([
-  ...WORKFLOW_READ_ACTIONS,
-  "start",
-  "request_approval",
-  "resume",
-  "cancel",
-]);
+const THREAD_ACTIONS: ReadonlySet<string> = new Set(["start", "request_approval", "resume", "cancel"]);
 const THREAD_RUN_ACTIONS: ReadonlySet<string> = new Set(["resume", "cancel"]);
 
 /** The thread an MCP call acts as, when it comes from one. */
@@ -40,6 +43,34 @@ const callerThread = Effect.map(
   McpInvocationContext.McpInvocationContext,
   (scope) => scope.thread?.threadId,
 );
+
+/** The longest chain of parent runs followed to find the thread a run came from. */
+const MAX_RUN_ANCESTRY = 32;
+
+/**
+ * Whether `run` started from `thread`, or from a run that did: the runs a thread's agent may see.
+ * A run found through `known` costs no read; a parent outside it is read once.
+ */
+const startedFromThread = Effect.fn("WorkflowTool.startedFromThread")(function* (
+  workflows: Workflows.Workflows["Service"],
+  thread: string,
+  run: WorkflowRun,
+  known: ReadonlyMap<string, WorkflowRun>,
+) {
+  let current: WorkflowRun | undefined = run;
+  for (let depth = 0; current !== undefined && depth < MAX_RUN_ANCESTRY; depth++) {
+    if (current.originThreadId === thread) return true;
+    const parent: string | null = current.parentRunId;
+    if (parent === null) return false;
+    current =
+      known.get(parent) ??
+      (yield* workflows.get(parent).pipe(
+        Effect.map((found) => found.run),
+        Effect.orElseSucceed(() => undefined),
+      ));
+  }
+  return false;
+});
 
 /** Where a refused start of an unknown workflow points an agent, which cannot see the file list. */
 const NOT_REGISTERED_HINT =
@@ -51,6 +82,12 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
+        const thread = yield* callerThread;
+        if (thread !== undefined && !THREAD_READ_ACTIONS.has(input.action)) {
+          return yield* invalid(
+            `An agent in a thread cannot use \`${input.action}\` on workflows: it holds what other workflows keep. Ask the person, or have them use the Houston app or the \`houston workflow\` command.`,
+          );
+        }
         if (input.action === "approvals" || input.action === "approval") {
           const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
           if (input.action === "approvals") return { approvals: yield* definitions.approvals };
@@ -62,7 +99,18 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           };
         }
         if (input.action === "questions") {
-          const questions = yield* workflows.questions.pipe(Effect.mapError(refused));
+          const all = yield* workflows.questions.pipe(Effect.mapError(refused));
+          const questions =
+            thread === undefined
+              ? all
+              : yield* Effect.filter(all, (question) =>
+                  workflows.get(question.runId).pipe(
+                    Effect.flatMap(({ run }) =>
+                      startedFromThread(workflows, thread, run, new Map()),
+                    ),
+                    Effect.orElseSucceed(() => false),
+                  ),
+                );
           return {
             questions:
               input.kind === undefined
@@ -78,6 +126,28 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         if (input.action === "list") {
           const paged = input.limit !== undefined || input.before !== undefined;
           const limit = input.limit ?? 500;
+          if (thread !== undefined) {
+            // A thread sees only its own runs, so the page is cut from the runs it may see.
+            const every = yield* workflows
+              .list({
+                ...(input.status === undefined ? {} : { status: input.status }),
+                ...(input.tag === undefined ? {} : { tag: input.tag }),
+                ...(input.subject === undefined ? {} : { subject: input.subject }),
+              })
+              .pipe(Effect.mapError(refused));
+            const known = new Map(every.map((run) => [run.runId, run]));
+            const mine = yield* Effect.filter(every, (run) =>
+              startedFromThread(workflows, thread, run, known),
+            );
+            const at =
+              input.before === undefined ? -1 : mine.findIndex((run) => run.runId === input.before);
+            // A `before` this thread cannot see is the end of its list, not the start of it.
+            const from = input.before !== undefined && at < 0 ? mine.length : at + 1;
+            const page = mine.slice(from, from + limit);
+            return paged
+              ? { runs: page, more: from + limit < mine.length }
+              : { runs: mine };
+          }
           const runs = yield* workflows
             .list({
               ...(input.status === undefined ? {} : { status: input.status }),
@@ -91,7 +161,16 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           return paged ? { runs: runs.slice(0, limit), more: runs.length > limit } : { runs };
         }
         const runId = yield* required(input.runId, "runId");
-        return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        const found = yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        if (
+          thread !== undefined &&
+          !(yield* startedFromThread(workflows, thread, found.run, new Map()))
+        ) {
+          return yield* invalid(
+            `Run ${runId} was not started from this thread, so this thread cannot read it. \`list\` shows the runs it started.`,
+          );
+        }
+        return found;
       }),
     ),
     McpToolAccess.writesOwnerWork("start or change workflow runs, or list their hooks", (input) =>
