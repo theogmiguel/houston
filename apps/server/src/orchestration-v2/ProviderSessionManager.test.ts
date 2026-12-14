@@ -3329,6 +3329,128 @@ it.effect(
     }),
 );
 
+it.effect(
+  "ProviderSessionManagerV2 keeps a process-bound session past the pin cap while a recurring cron job waits",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const probe = yield* Ref.make(true);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-pin-cron-job");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const cronEntry = (nextFireAt: string) => ({
+          taskId: "claude-cron:job-1",
+          kind: "monitor" as const,
+          description: `Cron at ${nextFireAt}: Check the deploy`,
+        });
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [cronEntry("2030-01-15T18:32:00.000Z")],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // Five hours is far past the pin cap; the cron job's next fire holds the session.
+        yield* TestClock.adjust(Duration.hours(5));
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+        // The job fires and renews to its next fire; the session stays kept.
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [cronEntry("2030-01-16T18:32:00.000Z")],
+        });
+        yield* TestClock.adjust(Duration.hours(2));
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+        // The job is deleted: the entry leaves and the next window releases the session.
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* Ref.set(probe, false);
+        yield* TestClock.adjust(Duration.seconds(61));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 60_000,
+            hasPendingBackgroundWork: Ref.get(probe),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 does not exempt the pin cap for a paused cron job with no roster entry",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-pin-cron-paused");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        // A paused job has no known next fire, so the adapter roster holds no entry for it.
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // The probe alone never exempts the cap; only roster work does.
+        yield* TestClock.adjust(Duration.minutes(4));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect.each([
   "a completed subagent turn item",
   "an app-owned subagent turn item",

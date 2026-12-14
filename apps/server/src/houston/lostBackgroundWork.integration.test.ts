@@ -47,6 +47,8 @@ const taskId = "b8sleep180";
 const exitNote = "your agent process exited";
 const scheduledWakeupTaskId = "claude-schedule-wakeup";
 const scheduledWakeupPrompt = "Check the deploy and report whether it finished.";
+const cronTaskId = "claude-cron:cron-job-1";
+const cronPrompt = "Check the deploy and report whether it finished.";
 
 function frame(value: unknown): SDKMessage {
   return value as SDKMessage;
@@ -102,6 +104,51 @@ const scheduledWakeupFrames = (input: {
   }),
 ];
 
+// The frames Claude Code sends when the agent creates a session cron job.
+const cronJobFrames = (uuid: string, recurring = true) => [
+  frame({
+    type: "assistant",
+    message: {
+      model: "claude-sonnet-4-6",
+      id: `msg_${uuid}`,
+      type: "message",
+      role: "assistant",
+      content: [
+        {
+          type: "tool_use",
+          id: "toolu_cron_create",
+          name: "CronCreate",
+          input: { cron: "32 18 * * *", prompt: cronPrompt, recurring },
+        },
+      ],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    parent_tool_use_id: null,
+    uuid,
+    session_id: sessionId,
+  }),
+  frame({
+    type: "user",
+    message: {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "toolu_cron_create", content: "Cron created." },
+      ],
+    },
+    parent_tool_use_id: null,
+    uuid: `${uuid}-result`,
+    session_id: sessionId,
+    tool_use_result: {
+      id: "cron-job-1",
+      humanSchedule: "At 18:32 every day",
+      recurring,
+      nextFireAt: Date.UTC(2026, 11, 14, 18, 32),
+    },
+  }),
+];
+
 const scheduledWakeup = (uuid: string) =>
   scheduledWakeupFrames({
     toolUseId: "toolu_schedule_wakeup",
@@ -143,6 +190,12 @@ type Scenario = {
   readonly awaited: boolean;
   /** The agent also scheduled its next wake-up, which the process holds. */
   readonly scheduleWakeup?: boolean;
+  /** The agent also created a recurring session cron job, which the process holds. */
+  readonly scheduleCron?: boolean;
+  /** The agent created a one-shot session cron job, which dies with the process. */
+  readonly scheduleCronOnce?: boolean;
+  /** No background shell task runs; only scheduled work (if any) is pending. */
+  readonly withoutBackgroundTask?: boolean;
   /** The CLI reports the task finished, emptying its list, before the process exits. */
   readonly workEndsFirst?: boolean;
   /** What the user does after the turn instead of the process being killed. */
@@ -292,13 +345,15 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
         });
         yield* startTurn("first", "Sleep 180 seconds in the background and wait for it.");
         const firstProcess = processes[0]!;
-        const rostered = yield* watch(
-          (event) =>
-            event.type === "provider-thread.updated" &&
-            event.payload.pendingBackgroundTasks?.some((task) => task.taskId === taskId) === true,
-        );
-        yield* Queue.offer(firstProcess, roster([taskId], "roster"));
-        yield* Fiber.join(rostered);
+        if (scenario.withoutBackgroundTask !== true) {
+          const rostered = yield* watch(
+            (event) =>
+              event.type === "provider-thread.updated" &&
+              event.payload.pendingBackgroundTasks?.some((task) => task.taskId === taskId) === true,
+          );
+          yield* Queue.offer(firstProcess, roster([taskId], "roster"));
+          yield* Fiber.join(rostered);
+        }
         if (scenario.awaited) {
           const records = yield* orchestrator.getThreadRecords(threadId, ["providerThreads"]);
           const providerThread = records.providerThreads[0]!;
@@ -322,6 +377,16 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
           // Frames are read in order, so the wake-up is on the roster before the turn's result.
           for (const wakeupFrame of scheduledWakeup("schedule-wakeup")) {
             yield* Queue.offer(firstProcess, wakeupFrame);
+          }
+        }
+        if (scenario.scheduleCron === true) {
+          for (const cronFrame of cronJobFrames("schedule-cron")) {
+            yield* Queue.offer(firstProcess, cronFrame);
+          }
+        }
+        if (scenario.scheduleCronOnce === true) {
+          for (const cronFrame of cronJobFrames("schedule-cron-once", false)) {
+            yield* Queue.offer(firstProcess, cronFrame);
           }
         }
         if (scenario.workEndsFirst === true) {
@@ -548,10 +613,36 @@ it.effect("records a scheduled wake-up a provider exit stops and wakes the agent
   ),
 );
 
+it.effect("records a one-shot cron job a provider exit stops, as unawaited, and wakes no one", () =>
+  exitWhileIdle({ awaited: false, withoutBackgroundTask: true, scheduleCronOnce: true }, (probe) =>
+    Effect.gen(function* () {
+      const recorded = yield* recordedOf(probe);
+      assert.deepEqual(
+        recorded?.map((work) => [work.id, work.kind, work.awaited, work.cause]),
+        [[cronTaskId, "monitor", undefined, "provider_exit"]],
+        "the run records the one-shot cron job the exited process took with it",
+      );
+      assert.include(
+        recorded?.[0]?.label ?? "",
+        cronPrompt,
+        "the record names the cron job's prompt",
+      );
+      const projection = yield* projectionOf(probe);
+      assert.equal(
+        projection.providerThreads[0]?.pendingBackgroundTasks?.length ?? 0,
+        0,
+        "the lost cron job leaves the list",
+      );
+      assert.lengthOf(yield* laterRunsOf(probe), 0, "an unawaited cron loss wakes no one");
+      assert.lengthOf(probe.offers, 1, "no continuation prompt is offered");
+    }),
+  ),
+);
+
 it.effect.each(["stop", "delete"] as const)(
   "does not report a loss or wake the agent when the user's %s ends Claude's process",
   (before) =>
-    exitWhileIdle({ awaited: true, before, scheduleWakeup: true }, (probe) =>
+    exitWhileIdle({ awaited: true, before, scheduleWakeup: true, scheduleCron: true }, (probe) =>
       Effect.gen(function* () {
         assert.deepEqual(probe.calls, ["close"], `the ${before} ends the process`);
         assert.include(
@@ -559,6 +650,13 @@ it.effect.each(["stop", "delete"] as const)(
           scheduledWakeupTaskId,
           `the scheduled wake-up is waiting when the ${before} ends the process`,
         );
+        const cronEntry = probe.rosterBeforeUserAction.find((task) => task.taskId === cronTaskId);
+        assert.isDefined(cronEntry, `the cron job is waiting when the ${before} ends the process`);
+        assert.isNotTrue(
+          cronEntry?.awaited,
+          "a cron job is never awaited, so its end wakes no one",
+        );
+        assert.equal(cronEntry?.kind, "monitor", "a cron job is rostered as monitor-like work");
         const projection = yield* projectionOf(probe);
         assert.equal(
           yield* recordedOf(probe),
