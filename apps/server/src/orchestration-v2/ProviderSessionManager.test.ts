@@ -3487,10 +3487,11 @@ it.effect(
 );
 
 it.effect(
-  "ProviderSessionManagerV2 releases at the pin cap when the runtime outlives its process",
+  "ProviderSessionManagerV2 keeps a session past the pin cap while roster work that outlives its process runs",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
+      const probe = yield* Ref.make(true);
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -3504,21 +3505,31 @@ it.effect(
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
+        // An OpenCode background child: it outlives the session on a shared
+        // server, so the runtime does not declare its tasks end with the
+        // process, but the roster holds it while it runs.
         yield* seedAttachedProviderThread({
           idAllocator,
           eventSink,
           threadId,
           providerSessionId,
           now,
-          pendingBackgroundTasks: [{ taskId: "shared-server-task", kind: "command" }],
+          pendingBackgroundTasks: [{ taskId: "shared-server-task", kind: "subagent" }],
         });
         yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
 
+        // Past the pin cap the session stays live so the completion can
+        // reach it instead of waiting silently for the next user message.
         yield* TestClock.adjust(Duration.minutes(4));
-        assert.isFalse(
+        assert.isTrue(
           yield* manager.isLive(providerSessionId),
-          "work that outlives the process keeps the cap",
+          "roster work that outlives the process exempts the pin cap",
         );
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+        yield* Ref.set(probe, false);
+        yield* TestClock.adjust(Duration.seconds(61));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
         assert.equal((yield* Ref.get(state)).closeCount, 1);
       }).pipe(
         Effect.provide(
@@ -3527,7 +3538,7 @@ it.effect(
             idleTimeoutMs: 60_000,
             maxIdlePinMs: 120_000,
             backgroundTasksEndWithProcess: false,
-            hasPendingBackgroundWork: Effect.succeed(true),
+            hasPendingBackgroundWork: Ref.get(probe),
           }),
         ),
       );

@@ -1374,12 +1374,9 @@ export const layerWithOptions = (
         ReturnType<typeof readRunningCommandWorkTargets>
       >[number];
 
-      /**
-       * Running work a process-bound release would kill with the process: a non-empty
-       * provider-thread roster for the session, or a running provider-native subagent turn
-       * item on one of its provider threads. Claude background subagents are projected as
-       * turn items and never reach the roster.
-       */
+      /** Running roster work for the session: a non-empty roster, or a running
+       * provider-native subagent turn item. Command turn items are not counted:
+       * a capped release records them instead of exempting the cap. */
       const readRunningBackgroundWork = Effect.fn(
         "ProviderSessionManager.readRunningBackgroundWork",
       )(function* (entry: LiveSessionEntry) {
@@ -1983,15 +1980,12 @@ export const layerWithOptions = (
                 );
               }
             }
-            // Only running work that dies with the process is exempt from the cap. A failed
-            // exemption read stays capped: a stale roster is cheaper to lose than a pinned process.
+            // Running roster work exempts the cap whether it dies with the process
+            // or outlives it: released early, no live session receives the outliving
+            // work's completion. No-probe and failed probes never exempt. A failed
+            // exemption read stays capped rather than pinning on a stale roster.
             let exempt = false;
-            if (
-              hasPendingWork &&
-              !probeFailed &&
-              !probeMissing &&
-              probedRuntime.backgroundTasksEndWithProcess === true
-            ) {
+            if (hasPendingWork && !probeFailed && !probeMissing) {
               exempt = yield* readRunningBackgroundWork(entry).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logWarning(
