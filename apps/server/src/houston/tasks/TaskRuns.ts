@@ -77,6 +77,7 @@ import {
   taskRunStateOf,
 } from "./rules.ts";
 import { slackBriefOf } from "../slack/Brief.ts";
+import { WORKFLOW_THREAD_PREFIX } from "../workflows/readOnlyThreads.ts";
 import * as TaskGit from "./TaskGit.ts";
 import { ThreadRepositoryResolver } from "../../project/threadRepositories.ts";
 import { HoustonTaskService, USER_ACTOR } from "./TaskService.ts";
@@ -107,20 +108,35 @@ const LIVE_THREAD_RUN: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
 
 /** Whether a thread is recorded as a task's planner or reviewer, or as a workflow agent started read-only. */
 const readOnlyThreadsOf = (sql: SqlClient.SqlClient) => ({
-  isReadOnly: Effect.fn("HoustonReadOnlyThreads.isReadOnly")(
-    (threadId: ThreadId) =>
-      sql<{ readonly one: number }>`
-        SELECT 1 AS one FROM houston_task_planning WHERE thread_id = ${threadId}
-        UNION ALL
-        SELECT 1 AS one FROM houston_task_runs WHERE thread_id = ${threadId} AND kind = 'review'
-        UNION ALL
-        SELECT 1 AS one FROM workflow_read_only_threads WHERE thread_id = ${threadId}
-        LIMIT 1
-      `,
-    Effect.map((rows) => rows.length > 0),
-    // A thread whose record cannot be read is not given write access.
-    Effect.orElseSucceed(() => true),
-  ),
+  isReadOnly: Effect.fn("HoustonReadOnlyThreads.isReadOnly")(function* (threadId: ThreadId) {
+    const ofTask = yield* sql<{ readonly one: number }>`
+      SELECT 1 AS one FROM houston_task_planning WHERE thread_id = ${threadId}
+      UNION ALL
+      SELECT 1 AS one FROM houston_task_runs WHERE thread_id = ${threadId} AND kind = 'review'
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      // A thread whose record cannot be read is not given write access.
+      Effect.orElseSucceed(() => true),
+    );
+    if (ofTask) return true;
+    return yield* sql<{ readonly one: number }>`
+      SELECT 1 AS one FROM workflow_read_only_threads WHERE thread_id = ${threadId} LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      // The record that a workflow's agent is read-only could not be read. Only a thread an agent
+      // step started can be in it, and those are told by their id, so only they are refused write
+      // access; any other thread's access does not depend on a table it is not in.
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning(
+            `Could not read whether thread ${threadId} is a read-only workflow agent: ${String(error)}`,
+          ),
+          threadId.startsWith(WORKFLOW_THREAD_PREFIX),
+        ),
+      ),
+    );
+  }),
   submitToolOf: Effect.fn("HoustonReadOnlyThreads.submitToolOf")(
     (threadId: ThreadId) =>
       sql<{ readonly tool: HoustonTaskSubmitTool }>`

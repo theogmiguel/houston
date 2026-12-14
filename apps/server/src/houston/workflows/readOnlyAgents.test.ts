@@ -29,8 +29,9 @@ import { type AgentResult, WorkflowAgents } from "../../workflows/WorkflowAgents
 import { agent } from "../../workflows/workflowAgent.ts";
 import { workflow } from "../../workflows/workflow.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
+import { HoustonReadOnlyThreads } from "../sideThreads.ts";
 import { layerReadOnlyThreads } from "../tasks/TaskRuns.ts";
-import { markReadOnlyThread } from "./readOnlyThreads.ts";
+import { markReadOnlyThread, WORKFLOW_THREAD_PREFIX } from "./readOnlyThreads.ts";
 import { primitivesHarness } from "./primitives.testkit.ts";
 
 const READ_ONLY = {
@@ -206,4 +207,25 @@ it.effect("a step that continues a thread cannot ask for it read-only, and is to
     assert.include(paused.detail ?? "", "continues `thread`, which keeps how it started");
     assert.include(paused.detail ?? "", "Drop `readOnly`");
   }),
+);
+
+it.effect(
+  "an unreadable workflow record leaves a thread no workflow started with the access it had",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const readOnly = yield* HoustonReadOnlyThreads;
+      yield* markReadOnlyThread(sql, `${WORKFLOW_THREAD_PREFIX}marked`, "run-1");
+      assert.isTrue(yield* readOnly.isReadOnly(ThreadId.make(`${WORKFLOW_THREAD_PREFIX}marked`)));
+      assert.isFalse(yield* readOnly.isReadOnly(ThreadId.make("thread:plain")));
+      // The table cannot be read: a thread an agent step started is still held read-only, and no
+      // other thread loses its write access to a table it is not in.
+      yield* sql`ALTER TABLE workflow_read_only_threads RENAME TO workflow_read_only_threads_gone`;
+      assert.isTrue(yield* readOnly.isReadOnly(ThreadId.make(`${WORKFLOW_THREAD_PREFIX}marked`)));
+      assert.isTrue(yield* readOnly.isReadOnly(ThreadId.make(`${WORKFLOW_THREAD_PREFIX}other`)));
+      assert.isFalse(yield* readOnly.isReadOnly(ThreadId.make("thread:plain")));
+      assert.isFalse(yield* readOnly.isReadOnly(ThreadId.make("a-thread-of-the-user")));
+    }).pipe(
+      Effect.provide(layerReadOnlyThreads.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+    ),
 );
