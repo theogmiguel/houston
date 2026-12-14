@@ -11,6 +11,7 @@ import {
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2TurnItem,
   OrchestrationV2RuntimeRequest,
   ProviderInstanceId,
@@ -75,6 +76,7 @@ import type { InferenceServerId } from "@houston-app/contracts/houston/inference
 import * as InferenceGatewayCredentials from "../houston/inference/InferenceGatewayCredentials.ts";
 import * as EventSink from "./EventSink.ts";
 import { writeLostBackgroundWork } from "../houston/lostBackgroundWork.ts";
+import { compactLabel } from "./RestartBackgroundNote.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -1298,6 +1300,80 @@ export const layerWithOptions = (
         ReturnType<typeof readUnverifiedBackgroundWorkTargets>
       >[number];
 
+      // Running command items a pin-ceiling release stops with the process, projected as
+      // active command_execution turn items on the session's provider threads (Codex keeps
+      // no roster for them). Read when the session leaves the live map, before a
+      // replacement reports its own.
+      const readRunningCommandWorkTargets = Effect.fn(
+        "ProviderSessionManager.readRunningCommandWorkTargets",
+      )(
+        function* (input: {
+          readonly entry: LiveSessionEntry;
+          readonly detachedThreadId?: ThreadId;
+        }) {
+          const providerSessionId = input.entry.runtime.providerSessionId;
+          const threadIds = new Set(input.entry.attachedThreadIds);
+          if (input.detachedThreadId !== undefined) threadIds.add(input.detachedThreadId);
+          const targets: Array<{
+            readonly threadId: ThreadId;
+            readonly providerSessionId: ProviderSessionId;
+            readonly providerThreadId: ProviderThreadId;
+            readonly cancelledWork: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
+          }> = [];
+          for (const threadId of threadIds) {
+            const projection = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["providerThreads", "turnItems"],
+              {
+                turnItemTypes: ["command_execution"],
+                turnItemStatuses: ["pending", "running", "waiting"],
+              },
+            );
+            for (const providerThread of projection.providerThreads) {
+              if (providerThread.providerSessionId !== providerSessionId) continue;
+              const cancelledWork: Array<OrchestrationV2RestartCancelledBackgroundWork> = [];
+              for (const item of projection.turnItems) {
+                if (
+                  item.type !== "command_execution" ||
+                  item.providerThreadId !== providerThread.id ||
+                  !isOrchestrationV2WorkActive(item.status)
+                ) {
+                  continue;
+                }
+                cancelledWork.push({
+                  kind: "shell",
+                  label: compactLabel(item.input, 80) ?? "background command",
+                  id: item.id,
+                });
+              }
+              if (cancelledWork.length === 0) continue;
+              targets.push({
+                threadId,
+                providerSessionId,
+                providerThreadId: providerThread.id,
+                cancelledWork,
+              });
+            }
+          }
+          return targets;
+        },
+        (effect, input) =>
+          effect.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "orchestration-v2.provider-session-release-running-commands-failed",
+                {
+                  providerSessionId: input.entry.runtime.providerSessionId,
+                  cause,
+                },
+              ).pipe(Effect.as([])),
+            ),
+          ),
+      );
+      type RunningCommandWorkTarget = Effect.Success<
+        ReturnType<typeof readRunningCommandWorkTargets>
+      >[number];
+
       /**
        * Running work a process-bound release would kill with the process: a non-empty
        * provider-thread roster for the session, or a running provider-native subagent turn
@@ -1419,6 +1495,8 @@ export const layerWithOptions = (
         readonly replaced: boolean;
         readonly recordUnverifiedBackgroundWork?: boolean;
         readonly unverifiedBackgroundWorkTargets?: ReadonlyArray<UnverifiedBackgroundWorkTarget>;
+        readonly recordRunningCommandWork?: boolean;
+        readonly runningCommandWorkTargets?: ReadonlyArray<RunningCommandWorkTarget>;
       }) =>
         Effect.all(
           [
@@ -1505,6 +1583,42 @@ export const layerWithOptions = (
                           { discard: true },
                         );
                       }
+                    }
+                    if (input.recordRunningCommandWork === true) {
+                      // A provider thread whose roster was recorded above needs no command entry.
+                      const recordedProviderThreadIds = new Set(
+                        input.releasedBackgroundTasks.map((released) =>
+                          String(released.providerThreadId),
+                        ),
+                      );
+                      const targets = (input.runningCommandWorkTargets ?? []).filter(
+                        (target) => !recordedProviderThreadIds.has(String(target.providerThreadId)),
+                      );
+                      yield* Effect.forEach(
+                        targets,
+                        (target) =>
+                          writeLostBackgroundWork(
+                            {
+                              readRuns: (threadId) =>
+                                projectionStore
+                                  .getThreadRecords(threadId, ["runs"])
+                                  .pipe(Effect.map(({ runs }) => runs)),
+                              eventSink,
+                              allocateEventId: idAllocator.allocate.event({
+                                threadId: target.threadId,
+                                providerSessionId: target.providerSessionId,
+                              }),
+                            },
+                            {
+                              threadId: target.threadId,
+                              providerThreadId: target.providerThreadId,
+                              cancelledWork: target.cancelledWork,
+                              cause: "idle_release",
+                              notAfter: input.releasedAt,
+                            },
+                          ),
+                        { discard: true },
+                      );
                     }
                   }),
                 )
@@ -1660,6 +1774,8 @@ export const layerWithOptions = (
         readonly gracefulSubscribers?: boolean;
         /** A pin-ceiling release of a runtime with no probe: record unverified work. */
         readonly recordUnverifiedBackgroundWork?: boolean;
+        /** A pin-ceiling release: record the running commands it stops. */
+        readonly recordRunningCommandWork?: boolean;
       }) =>
         Effect.acquireUseRelease(
           removeLiveEntry(input),
@@ -1678,6 +1794,15 @@ export const layerWithOptions = (
                   const unverifiedBackgroundWorkTargets =
                     input.recordUnverifiedBackgroundWork === true
                       ? yield* readUnverifiedBackgroundWorkTargets({
+                          entry,
+                          ...(input.detachedThreadId === undefined
+                            ? {}
+                            : { detachedThreadId: input.detachedThreadId }),
+                        })
+                      : [];
+                  const runningCommandWorkTargets =
+                    input.recordRunningCommandWork === true
+                      ? yield* readRunningCommandWorkTargets({
                           entry,
                           ...(input.detachedThreadId === undefined
                             ? {}
@@ -1709,6 +1834,8 @@ export const layerWithOptions = (
                     releasedAt,
                     recordUnverifiedBackgroundWork: input.recordUnverifiedBackgroundWork ?? false,
                     unverifiedBackgroundWorkTargets,
+                    recordRunningCommandWork: input.recordRunningCommandWork ?? false,
+                    runningCommandWorkTargets,
                   };
                   const recorded = yield* Effect.exit(
                     writeReleaseRecords({ ...records, replaced: false }),
@@ -1910,14 +2037,19 @@ export const layerWithOptions = (
               });
             }
             // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
-            // Reaching here with pending work means the pin ceiling expired unexempted, so a
-            // no-probe runtime records unverified work at this release.
+            // Reaching here with pending work means the pin ceiling expired unexempted: a no-probe
+            // runtime records unverified work, and a non-process-bound one (Codex) records the
+            // running commands it stops, where a process-bound runtime records its roster.
             yield* releaseEntry({
               providerSessionId: input.providerSessionId,
               reason: "idle_timeout",
               cancelIdleFiber: false,
               onlyIfIdleGeneration: input.generation,
               recordUnverifiedBackgroundWork: probeMissing,
+              recordRunningCommandWork:
+                hasPendingWork &&
+                !probeMissing &&
+                probedRuntime.backgroundTasksEndWithProcess !== true,
             }).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("orchestration-v2.driver-session.idle-release-failed", {

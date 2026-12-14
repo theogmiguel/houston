@@ -18,7 +18,7 @@ const MAX_LABEL_LENGTH = 160;
 
 const WHITESPACE_RUN = /\s+/g;
 
-function compactLabel(value: unknown, maxLength = MAX_LABEL_LENGTH): string | undefined {
+export function compactLabel(value: unknown, maxLength = MAX_LABEL_LENGTH): string | undefined {
   if (typeof value !== "string") return undefined;
   const text = value.replaceAll(WHITESPACE_RUN, " ").trim();
   if (text.length === 0) return undefined;

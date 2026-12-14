@@ -477,6 +477,55 @@ const seedSubagentTurnItem = Effect.fnUntraced(function* (input: {
   });
 });
 
+/** Writes a running command turn item on the provider thread, as Codex projects a command still running. */
+const seedRunningCommandTurnItem = Effect.fnUntraced(function* (input: {
+  readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
+  readonly eventSink: EventSink.EventSinkV2["Service"];
+  readonly threadId: ThreadId;
+  readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+  readonly runId?: RunId | null;
+  readonly now: DateTime.Utc;
+  readonly command: string;
+  readonly itemId?: string;
+  readonly ordinal?: number;
+  readonly status?: "running" | "completed";
+}) {
+  const itemId = TurnItemId.make(input.itemId ?? "turn-item-running-command");
+  yield* input.eventSink.write({
+    events: [
+      {
+        id: yield* input.idAllocator.allocate.event({ threadId: input.threadId }),
+        type: "turn-item.updated",
+        threadId: input.threadId,
+        occurredAt: input.now,
+        payload: {
+          id: itemId,
+          threadId: input.threadId,
+          runId: input.runId ?? null,
+          nodeId: null,
+          providerThreadId: input.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: {
+            driver: CODEX_DRIVER,
+            nativeId: "native-running-command",
+            strength: "strong",
+          },
+          parentItemId: null,
+          ordinal: input.ordinal ?? 0,
+          status: input.status ?? "running",
+          title: null,
+          startedAt: input.now,
+          completedAt: input.status === "completed" ? input.now : null,
+          updatedAt: input.now,
+          type: "command_execution",
+          input: input.command,
+        },
+      },
+    ],
+  });
+  return itemId;
+});
+
 /** Writes a started run on the thread's provider thread, as a prompt would leave it. */
 const seedRun = Effect.fnUntraced(function* (input: {
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
@@ -3855,6 +3904,353 @@ it.effect(
             idleTimeoutMs: 60_000,
             maxIdlePinMs: 120_000,
             backgroundTasksEndWithProcess: false,
+            capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 records a running Codex command stopped by the pin ceiling without a continuation",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-codex-command");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        // Codex projects a command it started as a running command_execution
+        // turn item while its probe reports the work as pending.
+        const commandItemId = yield* seedRunningCommandTurnItem({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          runId: run.id,
+          now,
+          command: "sleep 9000",
+        });
+        const secondCommandItemId = yield* seedRunningCommandTurnItem({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          runId: run.id,
+          now,
+          command: "sleep 6000",
+          itemId: "turn-item-running-command-2",
+          ordinal: 1,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isTrue(
+          yield* manager.isLive(providerSessionId),
+          "the running command pins the session past the first window",
+        );
+        assert.isUndefined(
+          (yield* projectionStore.getThreadProjection(threadId)).runs.find(
+            (candidate) => candidate.id === run.id,
+          )?.restartCancelledBackgroundWork,
+          "a pinned idle window records nothing while the session stays live",
+        );
+
+        yield* TestClock.adjust(Duration.seconds(121));
+        assert.isFalse(
+          yield* manager.isLive(providerSessionId),
+          "the pin releases the session at the cap",
+        );
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs
+            .find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork?.map((work) => [
+              work.kind,
+              work.label,
+              work.cause,
+              work.awaited,
+              work.id,
+            ]),
+          [
+            ["shell", "sleep 9000", "idle_release", undefined, commandItemId],
+            ["shell", "sleep 6000", "idle_release", undefined, secondCommandItemId],
+          ],
+          "the cap release records each running command on the current run",
+        );
+        assert.lengthOf(
+          yield* Ref.get(effects),
+          0,
+          "a shell command is not awaited work, so it queues no continuation",
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            // As the Codex runtime: a probe, but no process-bound declaration.
+            backgroundTasksEndWithProcess: false,
+            hasPendingBackgroundWork: Effect.succeed(true),
+            capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 bounds a running command label stopped by the pin ceiling to 80 characters",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-codex-long-command");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        const command = `sleep 9000 ${"x".repeat(120)}`;
+        yield* seedRunningCommandTurnItem({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          runId: run.id,
+          now,
+          command,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        yield* TestClock.adjust(Duration.minutes(3));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+
+        const work = (yield* projectionStore.getThreadProjection(threadId)).runs.find(
+          (candidate) => candidate.id === run.id,
+        )?.restartCancelledBackgroundWork;
+        assert.deepEqual(
+          work?.map((entry) => [entry.kind, entry.label, entry.cause]),
+          [["shell", `${command.slice(0, 79)}…`, "idle_release"]],
+          "the recorded label is the command bounded to 80 characters",
+        );
+        assert.equal(work?.[0]?.label.length, 80);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            backgroundTasksEndWithProcess: false,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 records nothing when a pin-ceiling release stops no running command",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-codex-no-command");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        // A command that already finished is not stopped by the release.
+        yield* seedRunningCommandTurnItem({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          runId: run.id,
+          now,
+          command: "sleep 5",
+          status: "completed",
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isTrue(
+          yield* manager.isLive(providerSessionId),
+          "the probe pins the session even without a running command",
+        );
+        yield* TestClock.adjust(Duration.seconds(121));
+        assert.isFalse(
+          yield* manager.isLive(providerSessionId),
+          "the pin releases the session at the cap",
+        );
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.isUndefined(
+          projection.runs.find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork,
+          "no running command was stopped, so nothing is recorded",
+        );
+        assert.lengthOf(yield* Ref.get(effects), 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            backgroundTasksEndWithProcess: false,
+            hasPendingBackgroundWork: Effect.succeed(true),
+            capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 records only the roster for a process-bound runtime at the pin ceiling, not its command items",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-process-bound-command");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [
+            { taskId: "process-bound-sleep", kind: "command", description: "sleep 300" },
+          ],
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        yield* seedRunningCommandTurnItem({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          runId: run.id,
+          now,
+          command: "sleep 9000",
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // The probe fails for the whole cap, as in the roster-record tests, so the
+        // pin releases with the roster still set.
+        yield* TestClock.adjust(Duration.minutes(3));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs
+            .find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork?.map((work) => [
+              work.id,
+              work.kind,
+              work.label,
+              work.cause,
+            ]),
+          [["process-bound-sleep", "shell", "sleep 300 (id process-bound-sleep)", "idle_release"]],
+          "the roster entry is recorded once and the command item adds no second entry",
+        );
+        assert.lengthOf(yield* Ref.get(effects), 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            hasPendingBackgroundWork: Effect.die("probe failed"),
             capturedEffects: effects,
           }),
         ),
