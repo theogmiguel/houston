@@ -33,6 +33,30 @@ describe("cron expressions", () => {
     assert.equal(next("0 0 29 2 *", "UTC", "2026-12-01T00:00:00Z"), "2028-02-29T00:00:00.000Z");
   });
 
+  it("narrow a day by a star-step field when the other day field is a star-step too", () => {
+    // Vixie cron: a day field that starts with "*" makes both day fields apply together.
+    // Tuesday 2 January 2024; every second weekday-number (Sun, Tue, Thu, Sat) next fires on Thursday.
+    assert.equal(next("0 0 * * */2", "UTC", "2024-01-02T00:00:00Z"), "2024-01-04T00:00:00.000Z");
+    // Every odd day of the month after the 3rd is the 5th, not the 4th.
+    assert.equal(next("0 0 */2 * *", "UTC", "2024-01-03T00:00:00Z"), "2024-01-05T00:00:00.000Z");
+    // Both fields apply: an odd day that is also a Sunday, Tuesday, Thursday or Saturday.
+    assert.equal(next("0 0 */2 * */2", "UTC", "2024-01-03T00:00:00Z"), "2024-01-07T00:00:00.000Z");
+  });
+
+  it("keep the either-day reading only when neither day field starts with a star", () => {
+    // Day 15 or Monday: Monday 1 January 2024 comes first.
+    assert.equal(next("0 0 15 * 1", "UTC", "2023-12-26T00:00:00Z"), "2024-01-01T00:00:00.000Z");
+    // A list and a range written without a star are still either.
+    assert.equal(next("0 0 10,20 * 1-2", "UTC", "2024-01-02T12:00:00Z"), "2024-01-08T00:00:00.000Z");
+    // A star in the other field leaves one field to decide.
+    assert.equal(next("0 0 5 * *", "UTC", "2024-01-01T00:00:00Z"), "2024-01-05T00:00:00.000Z");
+    assert.equal(next("0 0 * * 5", "UTC", "2024-01-05T00:00:00Z"), "2024-01-12T00:00:00.000Z");
+    // Sunday as 0 and as 7 are the same day.
+    assert.equal(next("0 0 * * 0", "UTC", "2024-01-01T00:00:00Z"), "2024-01-07T00:00:00.000Z");
+    assert.equal(next("0 0 * * 7", "UTC", "2024-01-01T00:00:00Z"), "2024-01-07T00:00:00.000Z");
+    assert.equal(next("0 0 */10 * 7", "UTC", "2024-01-01T00:00:00Z"), "2024-01-21T00:00:00.000Z");
+  });
+
   it("follow the clock of the time zone, including a zone with no daylight saving", () => {
     assert.equal(
       next("0 9 * * *", "America/Sao_Paulo", "2026-12-11T00:00:00Z"),

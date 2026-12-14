@@ -38,7 +38,7 @@ export interface Cron {
   readonly months: ReadonlySet<number>;
   /** 0 is Sunday; 7 is read as Sunday too. */
   readonly daysOfWeek: ReadonlySet<number>;
-  // A day field that starts with a star does not narrow its day; when both are written, either matches.
+  // Whether a day field starts with a star: if either does both must match, otherwise either may.
   readonly anyDayOfMonth: boolean;
   readonly anyDayOfWeek: boolean;
 }
@@ -237,13 +237,12 @@ const instantOf = (timeZone: string, localAsUtc: number): number | null => {
   return first;
 };
 
+// Vixie cron: when either day field starts with a star both must match, so "*/2" in one narrows
+// the other; only when neither starts with a star does a day match either field.
 const daysMatch = (cron: Cron, day: number, weekday: number): boolean => {
   const ofMonth = cron.daysOfMonth.has(day);
   const ofWeek = cron.daysOfWeek.has(weekday);
-  if (cron.anyDayOfMonth && cron.anyDayOfWeek) return true;
-  if (cron.anyDayOfMonth) return ofWeek;
-  if (cron.anyDayOfWeek) return ofMonth;
-  // Both written: either one, as cron has always read them.
+  if (cron.anyDayOfMonth || cron.anyDayOfWeek) return ofMonth && ofWeek;
   return ofMonth || ofWeek;
 };
 
