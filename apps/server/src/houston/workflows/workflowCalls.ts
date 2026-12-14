@@ -18,11 +18,9 @@ export interface WorkflowCalls {
   /** The name of every `workflow("name", …)` call whose name is a string literal. */
   readonly declared: ReadonlyArray<string>;
   /**
-   * What the code spells out that reaches off this machine, as the approval view lists it:
-   * `webhook` for a trigger anything can post to, `github:write` for a comment, a new item or a
-   * state change on an issue or pull request, `network` for `fetch`, `WebSocket` and the like, and
-   * `computed` when a spelling cannot be followed. It reads the text only: code can reach the
-   * network by ways the text does not name, so the list is what the file says, not all it can do.
+   * What the code spells out that reaches off this machine: `webhook`, `github:write`, `network`
+   * for `fetch`, `WebSocket` and the like, `computed` for a spelling this reader cannot follow.
+   * It reads the text only, so it is what the file says, not all it can do.
    */
   readonly offMachine: ReadonlyArray<string>;
 }

@@ -37,11 +37,13 @@ const NETWORK_MODULES = new Set(["net", "http", "https", "http2", "dgram", "tls"
 /** Node built-ins that start other processes or threads, which can do anything a script can. */
 const PROCESS_MODULES = new Set(["child_process", "cluster", "worker_threads"]);
 
+const NODE_SCHEME = /^node:/;
+
 /** What importing `specifiers` lets a file do off this machine: `network` and `processes`. */
 export const offMachineOfImports = (specifiers: Iterable<string>): ReadonlyArray<string> => {
   const found = new Set<string>();
   for (const specifier of specifiers) {
-    const module = specifier.replace(/^node:/, "").split("/")[0]!;
+    const module = specifier.replace(NODE_SCHEME, "").split("/")[0]!;
     if (NETWORK_MODULES.has(module)) found.add("network");
     if (PROCESS_MODULES.has(module)) found.add("processes");
   }

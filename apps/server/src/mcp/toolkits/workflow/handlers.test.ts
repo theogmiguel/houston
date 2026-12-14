@@ -587,10 +587,7 @@ describe("what a thread reads of workflow runs", () => {
           ...(runDetail() as unknown as object),
           run: [mine, child, theirs].find((run) => (run as { runId: string }).runId === runId),
         } as never),
-      questions: Effect.succeed([
-        questionOf("run-theirs"),
-        questionOf("run-child"),
-      ] as never),
+      questions: Effect.succeed([questionOf("run-theirs"), questionOf("run-child")] as never),
       stored: () => Effect.succeed([{ key: "secret", value: "other workflow's" }]),
     },
     asThread,

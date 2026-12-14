@@ -17,6 +17,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
@@ -719,6 +720,23 @@ const approvedRuns = <A, E, R, EL, RL>(
     Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
   );
 
+/**
+ * Like `approvedRuns`, but the clock stands still until the body asks for it: a pending request
+ * expires on the server's clock, so a clock that races ahead would expire it before it is read.
+ */
+const approvedRunsOnDemand = <A, E, R, EL, RL>(
+  runtime: Layer.Layer<Workflows.Workflows | WorkflowRuntime.WorkflowDefinitions, EL, RL>,
+  body: (
+    startClock: Effect.Effect<void, never, Scope.Scope>,
+  ) => Effect.Effect<A, E, R | Scope.Scope>,
+) =>
+  Effect.gen(function* () {
+    const startClock = Effect.forkScoped(Effect.forever(TestClock.adjust("1 second"))).pipe(
+      Effect.asVoid,
+    );
+    return yield* body(startClock);
+  }).pipe(Effect.provide(runtime), Effect.scoped);
+
 it.effect(
   "a file nobody approved does not run, however it got there, until its hash is approved",
   () =>
@@ -809,29 +827,38 @@ it.effect("an approval an agent asked for starts its run from that agent's threa
       false,
     );
     yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
-    yield* approvedRuns(
-      runtime,
+    yield* approvedRunsOnDemand(runtime, (startClock) =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
         const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
-        yield* definitions.requestApproval("flow.ts", hash, {
+        const requested = yield* definitions.requestApproval("flow.ts", hash, {
           requestedBy: "thread-author",
           thenStart: { workflow: "flow", idempotencyKey: "ask-1" },
         });
         const approved = yield* approveAndStart(definitions, workflows, {
           name: "flow.ts",
           hash,
+          code: requested.request.code,
         });
         assert.isTrue(approved.changed);
         const runId = "started" in approved ? approved.started?.runId : undefined;
         assert.isString(runId);
+        yield* startClock;
         const run = yield* workflows.waitFor(runId!, (r) => r.status === "completed");
         assert.equal(run.result, "one");
         assert.equal((yield* workflows.get(runId!)).run.originThreadId, "thread-author");
         // The same approval cannot be spent twice.
         const again = yield* approveAndStart(definitions, workflows, { name: "flow.ts", hash });
         assert.notProperty(again, "started");
+        const reused = yield* Effect.flip(
+          approveAndStart(definitions, workflows, {
+            name: "flow.ts",
+            hash,
+            code: requested.request.code,
+          }),
+        );
+        assert.include(reused.message, "flow.ts");
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -850,19 +877,19 @@ it.effect("an approval whose run cannot start still approves, and says why", () 
       at("flow.ts"),
       `Houston.workflow("flow", { version: 1, payload: Schema.Struct({ n: Schema.Number }), returns: Schema.String }, () => Effect.succeed("one"));\n`,
     );
-    yield* approvedRuns(
-      runtime,
+    yield* approvedRunsOnDemand(runtime, () =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
         const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
-        yield* definitions.requestApproval("flow.ts", hash, {
+        const requested = yield* definitions.requestApproval("flow.ts", hash, {
           requestedBy: "thread-author",
           thenStart: { workflow: "flow", input: { n: "not a number" }, idempotencyKey: "ask-2" },
         });
         const approved = yield* approveAndStart(definitions, workflows, {
           name: "flow.ts",
           hash,
+          code: requested.request.code,
         });
         assert.isTrue(approved.changed);
         assert.include(

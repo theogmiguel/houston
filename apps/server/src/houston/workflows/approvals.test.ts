@@ -580,9 +580,9 @@ it.effect("a confirmation without a code drops a request unstarted, and its thre
     const { approvals, directory } = yield* setup();
     const hash = yield* hashOf(approvals, directory, "flow.ts");
     const heard: Array<Approvals.EndedRequest> = [];
-    yield* Stream.runForEach(approvals.ended, (ended) => Effect.sync(() => void heard.push(ended))).pipe(
-      Effect.forkScoped,
-    );
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
     yield* Effect.yieldNow;
     yield* approvals.request(directory, "flow.ts", hash, {
       requestedBy: "thread-1",
@@ -653,9 +653,14 @@ it.effect("a thread may hold only so many requests, and the cap says what it is"
     const { approvals, directory, write } = yield* setup();
     for (let index = 0; index < Approvals.MAX_PENDING_PER_THREAD; index++) {
       yield* write(`t${index}.ts`, `export default [];\n// ${index}\n`);
-      yield* approvals.request(directory, `t${index}.ts`, yield* hashOf(approvals, directory, `t${index}.ts`), {
-        requestedBy: "thread-1",
-      });
+      yield* approvals.request(
+        directory,
+        `t${index}.ts`,
+        yield* hashOf(approvals, directory, `t${index}.ts`),
+        {
+          requestedBy: "thread-1",
+        },
+      );
     }
     yield* write("more.ts", "export default [];\n");
     const moreHash = yield* hashOf(approvals, directory, "more.ts");
@@ -664,7 +669,10 @@ it.effect("a thread may hold only so many requests, and the cap says what it is"
     );
     assert.include(refused.message, "thread-1");
     assert.include(refused.message, `already has ${Approvals.MAX_PENDING_PER_THREAD}`);
-    assert.include(refused.message, `the most one thread may (${Approvals.MAX_PENDING_PER_THREAD})`);
+    assert.include(
+      refused.message,
+      `the most one thread may (${Approvals.MAX_PENDING_PER_THREAD})`,
+    );
     assert.include(refused.message, "more.ts");
     // Another thread is not held to it, and the same thread may re-ask a file it already holds.
     yield* approvals.request(directory, "more.ts", moreHash, { requestedBy: "thread-2" });
@@ -701,13 +709,13 @@ it.effect("a request that expires, is denied or is withdrawn tells the thread th
   Effect.gen(function* () {
     const { approvals, directory, write } = yield* setup();
     const heard: Array<Approvals.EndedRequest> = [];
-    yield* Stream.runForEach(approvals.ended, (ended) => Effect.sync(() => void heard.push(ended))).pipe(
-      Effect.forkScoped,
-    );
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
     const changes: Array<void> = [];
-    yield* Stream.runForEach(approvals.changes, (event) => Effect.sync(() => void changes.push(event))).pipe(
-      Effect.forkScoped,
-    );
+    yield* Stream.runForEach(approvals.changes, (event) =>
+      Effect.sync(() => void changes.push(event)),
+    ).pipe(Effect.forkScoped);
     yield* Effect.yieldNow;
     const hash = yield* hashOf(approvals, directory, "flow.ts");
     yield* write("other.ts", "export default [];\n");
@@ -842,36 +850,35 @@ it.effect("what a file does off this machine is read from its text for the appro
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-it.effect("network and process use the file spells out is listed, as `network` and `processes`", () =>
-  Effect.gen(function* () {
-    const { approvals, directory, write } = yield* setup();
-    const offMachineOf = (source: string) =>
-      write("flow.ts", `${flow}${source}\n`).pipe(
-        Effect.andThen(approvals.detail(directory, "flow.ts")),
-        Effect.map((detail) => detail.approval.offMachine),
-      );
-    for (const [source, expected] of [
-      [`import * as http from "node:https";`, ["network"]],
-      [`import { connect } from "net";`, ["network"]],
-      [`import { createSocket } from "node:dgram";`, ["network"]],
-      [`import { lookup } from "node:dns/promises";`, ["network"]],
-      [`import { spawn } from "node:child_process";`, ["processes"]],
-      [`import { Worker } from "worker_threads";`, ["processes"]],
-      [`const body = await fetch("https://example.com");`, ["network"]],
-      [`const socket = new WebSocket("wss://example.com");`, ["network"]],
-      [`const get = globalThis.fetch;`, ["network"]],
-      [
-        `import { exec } from "node:child_process"; fetch("x");`,
-        ["network", "processes"],
-      ],
-      [`const loaded = process.getBuiltinModule("node:net");`, ["computed"]],
-      // Reading a file or a path reaches nowhere, and another object's `fetch` is its own.
-      [`import { readFile } from "node:fs/promises"; import path from "node:path";`, []],
-      [`const rows = await store.fetch("key");`, []],
-    ] as const) {
-      assert.deepStrictEqual(yield* offMachineOf(source), expected, source);
-    }
-  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+it.effect(
+  "network and process use the file spells out is listed, as `network` and `processes`",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory, write } = yield* setup();
+      const offMachineOf = (source: string) =>
+        write("flow.ts", `${flow}${source}\n`).pipe(
+          Effect.andThen(approvals.detail(directory, "flow.ts")),
+          Effect.map((detail) => detail.approval.offMachine),
+        );
+      for (const [source, expected] of [
+        [`import * as http from "node:https";`, ["network"]],
+        [`import { connect } from "net";`, ["network"]],
+        [`import { createSocket } from "node:dgram";`, ["network"]],
+        [`import { lookup } from "node:dns/promises";`, ["network"]],
+        [`import { spawn } from "node:child_process";`, ["processes"]],
+        [`import { Worker } from "worker_threads";`, ["processes"]],
+        [`const body = await fetch("https://example.com");`, ["network"]],
+        [`const socket = new WebSocket("wss://example.com");`, ["network"]],
+        [`const get = globalThis.fetch;`, ["network"]],
+        [`import { exec } from "node:child_process"; fetch("x");`, ["network", "processes"]],
+        [`const loaded = process.getBuiltinModule("node:net");`, ["computed"]],
+        // Reading a file or a path reaches nowhere, and another object's `fetch` is its own.
+        [`import { readFile } from "node:fs/promises"; import path from "node:path";`, []],
+        [`const rows = await store.fetch("key");`, []],
+      ] as const) {
+        assert.deepStrictEqual(yield* offMachineOf(source), expected, source);
+      }
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a request, an approval and a switch each announce themselves to a watcher", () =>

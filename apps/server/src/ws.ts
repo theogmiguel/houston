@@ -1623,7 +1623,10 @@ export const layerWsRpc = (
           Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
           Effect.provideService(SecureRandom.SecureRandom, workflowRandom),
           Effect.catchCause((cause) =>
-            Effect.logWarning(`Could not tell thread ${threadId} how its approval request ended`, cause),
+            Effect.logWarning(
+              `Could not tell thread ${threadId} how its approval request ended`,
+              cause,
+            ),
           ),
         );
       // The service's messages are built from its own attributes, so they are safe to send.

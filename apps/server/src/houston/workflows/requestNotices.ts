@@ -63,7 +63,10 @@ export const followEndedRequests = Effect.fn("WorkflowApprovals.followEndedReque
         Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
         Effect.provideService(SecureRandom.SecureRandom, random),
         Effect.catchCause((cause) =>
-          Effect.logWarning(`Could not tell thread ${ended.requestedBy} that ${ended.name} ended`, cause),
+          Effect.logWarning(
+            `Could not tell thread ${ended.requestedBy} that ${ended.name} ended`,
+            cause,
+          ),
         ),
       ),
     ),

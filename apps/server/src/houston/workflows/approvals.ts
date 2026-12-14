@@ -218,11 +218,9 @@ export class WorkflowApprovals extends Context.Service<
       origin?: RequestOrigin,
     ) => Effect.Effect<HoustonWorkflowApprovalRequested, HoustonWorkflowApprovalError>;
     /**
-     * A person's confirmation: the file must still be the bundle `hash` names. With `code`, it is
-     * the pending request's, which must be live and still the one the person read. Without one,
-     * the person confirmed in the app a file they read there: a request for it is dropped, not
-     * spent, so what a request asked to start never starts from a click that did not see it.
-     * Gives the spent request.
+     * A person's confirmation of the bundle `hash` names. With `code` it spends that live request
+     * and gives it back. Without one, a request for the file is dropped unstarted, so a click that
+     * did not see what the request asked to start never starts it.
      */
     readonly approve: (
       directory: string,
@@ -794,7 +792,8 @@ export const layer = Layer.effect(
               `Thread ${requester} already has ${live.length} approval requests waiting (${live.map((waiting) => waiting.name).join(", ")}), the most one thread may (${MAX_PENDING_PER_THREAD}); it asked for ${name}. Wait for the person to decide them or for one to expire (${APPROVAL_REQUEST_TTL_MINUTES} minutes), then ask again.`,
             );
           }
-          const windowStart = nowMs - Duration.toMillis(Duration.minutes(REQUEST_RATE_WINDOW_MINUTES));
+          const windowStart =
+            nowMs - Duration.toMillis(Duration.minutes(REQUEST_RATE_WINDOW_MINUTES));
           const recent = ((yield* Ref.get(asked)).get(requester) ?? []).filter(
             (at) => at > windowStart,
           );

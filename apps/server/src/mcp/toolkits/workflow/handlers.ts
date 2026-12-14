@@ -35,7 +35,12 @@ const THREAD_READ_ACTIONS: ReadonlySet<string> = new Set(
  * start and follow its own runs. Hooks (secret URLs), the store, signals and withdrawals reach
  * other workflows' runs, and revoking an approval is a person's.
  */
-const THREAD_ACTIONS: ReadonlySet<string> = new Set(["start", "request_approval", "resume", "cancel"]);
+const THREAD_ACTIONS: ReadonlySet<string> = new Set([
+  "start",
+  "request_approval",
+  "resume",
+  "cancel",
+]);
 const THREAD_RUN_ACTIONS: ReadonlySet<string> = new Set(["resume", "cancel"]);
 
 /** The thread an MCP call acts as, when it comes from one. */
@@ -144,9 +149,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             // A `before` this thread cannot see is the end of its list, not the start of it.
             const from = input.before !== undefined && at < 0 ? mine.length : at + 1;
             const page = mine.slice(from, from + limit);
-            return paged
-              ? { runs: page, more: from + limit < mine.length }
-              : { runs: mine };
+            return paged ? { runs: page, more: from + limit < mine.length } : { runs: mine };
           }
           const runs = yield* workflows
             .list({
@@ -218,7 +221,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           if (standing?.state === "approved" && standing.hash === hash) {
             if (!standing.enabled) {
               return yield* invalid(
-                `${file} is approved but switched off. A person switches it on in Settings → Workflows.`,
+                `${file} is approved but switched off. A person switches it on in Settings → Automations.`,
               );
             }
             if (starting === undefined) {
