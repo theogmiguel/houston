@@ -1,7 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { threadStateOf } from "./liveHouston.ts";
+import * as Effect from "effect/Effect";
+
+import { inCheckoutOf, threadStateOf } from "./liveHouston.ts";
 
 const at = (millis: number) => DateTime.makeUnsafe(millis);
 const shell = (
@@ -45,4 +47,29 @@ it("a thread that is gone, or marked deleted, is deleted and nothing else", () =
   const marked = threadStateOf("t", shell({ deletedAt: at(9_000), settledOverride: "settled" }));
   assert.deepStrictEqual(marked.holds, ["deleted"]);
   assert.equal(marked.since.deleted, "1970-01-01T00:00:09.000Z");
+});
+
+const checkout = (managed: ReadonlyArray<string>, withThreads: ReadonlyArray<string>) => (target: string) =>
+  Effect.runSync(
+    inCheckoutOf(target, {
+      isManaged: (folder) => Effect.succeed(managed.includes(folder)),
+      belongsToProject: (folder) => Effect.succeed(withThreads.includes(folder)),
+    }),
+  );
+
+it("a path is in a checkout only inside a managed worktree a registered project's thread works in", () => {
+  const inside = checkout(["/w/app/feature"], ["/w/app/feature"]);
+  assert.isTrue(inside("/w/app/feature/src/a.ts"));
+  assert.isTrue(inside("/w/app/feature"));
+  assert.isFalse(inside("/w/app/other/src/a.ts"));
+  // A managed folder nobody works in is not open to watching.
+  assert.isFalse(checkout(["/w/app/feature"], [])("/w/app/feature/a.ts"));
+});
+
+it("a thread that records a broad folder as its worktree opens nothing beyond Houston's own", () => {
+  // The recorded folders are a home directory and the filesystem root; neither is a managed shape.
+  const broad = checkout(["/w/app/feature"], ["/home/me", "/", "/w/app"]);
+  assert.isFalse(broad("/home/me/.ssh/config"));
+  assert.isFalse(broad("/etc/hostname"));
+  assert.isFalse(broad("/w/app/other/a.ts"));
 });

@@ -20,6 +20,7 @@ import * as NodePath from "node:path";
 
 import { fileStates, readFileState, resolveWatchable } from "./fileWatch.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import { makeIsManagedWorktreePath } from "../../worktreesDirectory.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import {
   type ThreadState,
@@ -79,6 +80,26 @@ export const threadStateOf = (threadId: string, shell: ShellFields | null): Thre
   return { threadId, holds, since };
 };
 
+/**
+ * Whether `target` is inside a worktree Houston made for a registered project. Only a folder in
+ * the shape Houston gives its worktrees (`<worktrees folder>/<repository>/<name>`) counts, whatever
+ * a thread records as its worktree: a thread whose recorded folder is a home directory or a
+ * filesystem root must not open that folder to watching. The worktree folders are not listed: each
+ * folder above the target is asked for, an indexed look-up that never reads every project's threads.
+ */
+export const inCheckoutOf = Effect.fn("WorkflowHouston.inCheckoutOf")(function* <E>(
+  target: string,
+  ask: {
+    readonly isManaged: (folder: string) => Effect.Effect<boolean>;
+    readonly belongsToProject: (folder: string) => Effect.Effect<boolean, E>;
+  },
+) {
+  for (let folder = target; ; folder = NodePath.dirname(folder)) {
+    if ((yield* ask.isManaged(folder)) && (yield* ask.belongsToProject(folder))) return true;
+    if (NodePath.dirname(folder) === folder) return false;
+  }
+});
+
 const failure = (what: string) => (cause: unknown) =>
   new WorkflowHoustonError({
     reason: `${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -117,32 +138,23 @@ const make = Effect.gen(function* () {
   const listProjects = projects
     .listShells()
     .pipe(Effect.mapError(failure("Could not list the registered projects")));
-  /**
-   * Whether `target` is inside a worktree Houston made for a registered project. The worktree
-   * folders are not listed: each folder above the target is asked for as a thread's worktree,
-   * which is an indexed look-up and never reads the threads of every project.
-   */
+  const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const inManagedCheckout = Effect.fn("WorkflowHouston.inManagedCheckout")(function* (
     target: string,
   ) {
     const registered = new Set((yield* listProjects).map((project) => String(project.id)));
-    for (
-      let folder = target, parent = NodePath.dirname(folder);
-      ;
-      folder = parent, parent = NodePath.dirname(folder)
-    ) {
-      const snapshot = yield* orchestrator
-        .getShellSnapshot({ worktreePath: folder })
-        .pipe(Effect.mapError(failure("Could not look up the worktrees of threads")));
-      if (
-        snapshot.threads.some(
-          (thread) => thread.deletedAt === null && registered.has(String(thread.projectId)),
-        )
-      ) {
-        return true;
-      }
-      if (parent === folder) return false;
-    }
+    return yield* inCheckoutOf(target, {
+      isManaged: isManagedWorktreePath,
+      belongsToProject: (folder) =>
+        orchestrator.getShellSnapshot({ worktreePath: folder }).pipe(
+          Effect.map((snapshot) =>
+            snapshot.threads.some(
+              (thread) => thread.deletedAt === null && registered.has(String(thread.projectId)),
+            ),
+          ),
+          Effect.mapError(failure("Could not look up the worktrees of threads")),
+        ),
+    });
   });
   const resolveFile = Effect.fn("WorkflowHouston.files.resolve")(function* (path: string) {
     const shells = yield* listProjects;
