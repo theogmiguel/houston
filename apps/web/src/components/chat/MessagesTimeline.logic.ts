@@ -96,8 +96,14 @@ function workflowItemsEqual(left: ThreadWorkflowItem, right: ThreadWorkflowItem)
     return left.run.runId === right.run.runId && left.run.updatedAt === right.run.updatedAt;
   }
   if (left.kind === "approval" && right.kind === "approval") {
+    // Everything the card draws from the request: a request that went stale, or a newer one
+    // with another code, must replace the row.
     return (
       left.id === right.id &&
+      left.request.code === right.request.code &&
+      left.request.hash === right.request.hash &&
+      left.request.stale === right.request.stale &&
+      left.request.requestedAt === right.request.requestedAt &&
       left.request.expiresAt === right.request.expiresAt &&
       left.approval.state === right.approval.state
     );

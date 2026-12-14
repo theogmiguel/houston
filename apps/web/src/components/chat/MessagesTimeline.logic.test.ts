@@ -5144,3 +5144,47 @@ describe("answer footer visibility", () => {
     expect(answerRows.map((row) => row.assistantMetaAlwaysVisible === true)).toEqual([false, true]);
   });
 });
+
+describe("computeStableMessagesTimelineRows for workflow approvals", () => {
+  const approvalRow = (overrides: { readonly stale?: boolean; readonly code?: string }) =>
+    ({
+      kind: "workflow",
+      id: "approval:deploy.ts:H1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      item: {
+        kind: "approval",
+        id: "approval:deploy.ts:H1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        approval: { name: "deploy.ts", state: "pending" },
+        request: {
+          name: "deploy.ts",
+          hash: "H1",
+          code: overrides.code ?? "AAAA-1111",
+          requestedAt: "2026-01-01T00:00:00.000Z",
+          expiresAt: "2026-01-01T00:10:00.000Z",
+          requestedBy: "thread-1",
+          thenStart: null,
+          stale: overrides.stale ?? false,
+        },
+      },
+    }) as unknown as MessagesTimelineRow;
+  const stableOf = (rows: MessagesTimelineRow[]) =>
+    computeStableMessagesTimelineRows(rows, { result: [], byId: new Map() });
+
+  it("replaces the row when its request went stale with nothing else changed", () => {
+    const stable = stableOf([approvalRow({})]);
+    const next = computeStableMessagesTimelineRows([approvalRow({ stale: true })], stable);
+    expect(next.result[0]).toMatchObject({ item: { request: { stale: true } } });
+  });
+
+  it("replaces the row when a newer request for the same file carries another code", () => {
+    const stable = stableOf([approvalRow({})]);
+    const next = computeStableMessagesTimelineRows([approvalRow({ code: "BBBB-2222" })], stable);
+    expect(next.result[0]).toMatchObject({ item: { request: { code: "BBBB-2222" } } });
+  });
+
+  it("keeps the row when the request is the same", () => {
+    const stable = stableOf([approvalRow({})]);
+    expect(computeStableMessagesTimelineRows([approvalRow({})], stable)).toBe(stable);
+  });
+});
