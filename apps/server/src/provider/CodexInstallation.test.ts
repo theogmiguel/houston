@@ -10,10 +10,12 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
@@ -221,25 +223,48 @@ const compileNative = Effect.fn("test.compileNative")(function* (
 
 it.effect("recognizes an installed Codex after a temporary local probe failure clears", () =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const h = yield* makeHarness({ local: { version: "0.156.1" } });
-    const unavailable = `${h.baseDir}/unavailable`;
-    yield* fs.writeFileString(unavailable, "");
-    yield* fs.writeFileString(
-      h.localBinaryPath,
-      `#!/bin/sh\n[ -f '${unavailable}' ] && exit 1\ncase "$1" in --version) printf 'codex-cli 0.156.1\\n';; esac\n`,
-      { mode: 0o755 },
+    let available = false;
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(999),
+          stdin: Sink.drain,
+          stdout:
+            available && ChildProcess.isStandardCommand(command) && command.args[0] === "--version"
+              ? Stream.fromIterable([new TextEncoder().encode("codex-cli 0.156.1\n")])
+              : Stream.empty,
+          stderr: Stream.empty,
+          all: Stream.empty,
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(available ? 0 : 1)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: ChildProcessSpawner.ExitCode(available ? 0 : 1),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
     );
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const h = yield* makeHarness({
+      local: { version: "0.156.1" },
+      platform,
+      spawner,
+    });
     expect(Option.isNone(yield* h.installation.resolve().pipe(Effect.option))).toBe(true);
 
-    yield* fs.remove(unavailable);
+    available = true;
     yield* TestClock.adjust("10 minutes");
-    const recovered = yield* h.installation.resolve().pipe(Effect.option);
-    expect(Option.getOrNull(recovered)).toMatchObject({
+    const recovered = Option.getOrNull(yield* h.installation.resolve().pipe(Effect.option));
+    expect(recovered).toMatchObject({
       source: "local",
-      executablePath: h.localBinaryPath,
       version: "0.156.1",
     });
+    expect(path.resolve(recovered!.executablePath)).toBe(path.resolve(h.localBinaryPath));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
