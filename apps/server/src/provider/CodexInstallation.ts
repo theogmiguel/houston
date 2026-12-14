@@ -36,6 +36,9 @@ const CODE_MODE_HOST_SHIM = /^(?:volta-shim|mise|aqua-proxy)(?:\.exe)?$/iu;
 const CODEX_CLI_VERSION = /^codex-cli (\d+\.\d+\.\d+)$/u;
 const LINE_BREAK = /\r?\n/u;
 const TRAILING_SLASH = /\/$/u;
+// A local executable whose check failed is probed again after this long; a minute keeps a flaky
+// start from hiding an installed CLI without spawning it on every status refresh.
+const LOCAL_PROBE_RETRY_AFTER_MS = 60_000;
 
 const DRIVER = ProviderDriverKind.make("codex");
 const STAGING_STALE_AFTER_MS = 24 * 60 * 60_000;
@@ -382,7 +385,12 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     Effect.scoped,
     Effect.orElseSucceed(() => false),
   );
-  const localCache = new Map<string, { fingerprint: string; executable: CodexExecutable | null }>();
+  // A failed or timed-out check can be temporary, so it is retried after a delay instead of cached
+  // until the executable changes.
+  const localCache = new Map<
+    string,
+    { fingerprint: string; executable: CodexExecutable | null; retryAt: number | null }
+  >();
   const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(
     function* () {
       const executablePath = yield* resolveCommandPath("codex", { env: environment }).pipe(
@@ -404,8 +412,10 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       const info = yield* fs.stat(executablePath);
       const fingerprint = `${realExecutablePath}:${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}:${Option.getOrUndefined(info.ino)}`;
       const cached = localCache.get(executablePath);
+      const checkedNow = yield* Clock.currentTimeMillis;
       const executable =
-        cached?.fingerprint === fingerprint
+        cached?.fingerprint === fingerprint &&
+        (cached.retryAt === null || checkedNow < cached.retryAt)
           ? cached.executable
           : yield* Effect.gen(function* () {
               const output = yield* runCommand(executablePath, ["--version"]);
@@ -422,7 +432,11 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
               Effect.timeout("5 seconds"),
               Effect.orElseSucceed(() => null),
             );
-      localCache.set(executablePath, { fingerprint, executable });
+      localCache.set(executablePath, {
+        fingerprint,
+        executable,
+        retryAt: executable ? null : (yield* Clock.currentTimeMillis) + LOCAL_PROBE_RETRY_AFTER_MS,
+      });
       if (!executable) return null;
       const advisory = yield* compatibility(executable.version);
       return advisory?.status === "supported" ? executable : null;
