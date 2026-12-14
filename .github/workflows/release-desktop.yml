@@ -496,7 +496,11 @@ jobs:
           [ "$ARCH" = "arm64" ] && app="release/mac-arm64/Houston.app"
           out=$(env -u HOUSTON_CHANNEL "$app/Contents/MacOS/Houston" --version)
           [ "$out" = "$base" ] || { echo "::error::$app printed '$out', expected '$base'"; exit 1; }
-          marker=$(tr -d '[:space:]' < "$app/Contents/Resources/macos-signing")
+          # A tag packaged before the marker existed is an unsigned build.
+          marker=none
+          if [ -f "$app/Contents/Resources/macos-signing" ]; then
+            marker=$(tr -d '[:space:]' < "$app/Contents/Resources/macos-signing")
+          fi
           expected=none
           [ "$APPLE_SIGNED" = "true" ] && expected=developer-id
           [ "$marker" = "$expected" ] || { echo "::error::$app carries signing marker '$marker', expected '$expected'"; exit 1; }

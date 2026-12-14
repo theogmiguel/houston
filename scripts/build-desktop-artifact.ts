@@ -371,7 +371,7 @@ export function resolveDesktopBuildPlatform(platform: string): BuildPlatform {
 
 export function resolveDesktopBuildTarget(platform: BuildPlatform, target: string): string {
   const supported: Record<BuildPlatform, readonly string[]> = {
-    mac: ["dmg", "zip"],
+    mac: ["dmg"],
     linux: ["AppImage", "deb"],
     win: ["nsis"],
   };
@@ -748,6 +748,14 @@ function detectHostPlatform(host: NodeJS.Platform): BuildPlatform {
   return "linux";
 }
 
+/** A caller's env replaces the parent's, so a key it removed stays removed in the child. */
+export function childProcessEnv(
+  env: NodeJS.ProcessEnv | undefined,
+  parent: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return env ?? parent;
+}
+
 function run(
   command: string,
   args: readonly string[],
@@ -755,7 +763,7 @@ function run(
 ): void {
   const result = NodeChildProcess.spawnSync(command, [...args], {
     cwd: input.cwd ?? REPO_ROOT,
-    env: { ...process.env, ...input.env },
+    env: childProcessEnv(input.env),
     stdio: input.verbose === true ? "inherit" : "pipe",
     encoding: "utf8",
     shell: process.platform === "win32",
@@ -1110,6 +1118,26 @@ async function splitWindowsArchives(
   );
 }
 
+/** The environment electron-builder runs with, built from the packaging script's own. */
+export function resolveElectronBuilderEnv(
+  parent: NodeJS.ProcessEnv,
+  macSigning: MacSigning,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...parent };
+  // electron-builder treats empty signing variables as enabled.
+  for (const [key, value] of Object.entries(env)) {
+    if (value === "") delete env[key];
+  }
+  // Only a Developer ID macOS build signs inside electron-builder; Windows is signed after
+  // packaging, and every other build must not pick up an identity from the host keychain.
+  if (macSigning !== "developer-id") {
+    env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+    delete env.CSC_LINK;
+    delete env.CSC_KEY_PASSWORD;
+  }
+  return env;
+}
+
 function runElectronBuilder(options: BuildOptions, stageAppDir: string): void {
   const args = [
     "exec",
@@ -1124,18 +1152,7 @@ function runElectronBuilder(options: BuildOptions, stageAppDir: string): void {
     "--publish",
     "never",
   ];
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  // electron-builder treats empty signing variables as enabled.
-  for (const [key, value] of Object.entries(env)) {
-    if (value === "") delete env[key];
-  }
-  // Only a Developer ID macOS build signs inside electron-builder; Windows is signed after
-  // packaging, and every other build must not pick up an identity from the host keychain.
-  if (options.macSigning !== "developer-id") {
-    env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
-    delete env.CSC_LINK;
-    delete env.CSC_KEY_PASSWORD;
-  }
+  const env = resolveElectronBuilderEnv(process.env, options.macSigning);
   console.log(
     `[desktop-artifact] Building ${options.platform}/${options.target} (arch=${options.arch}, version=${options.version}${options.platform === "mac" ? `, signing=${options.macSigning}` : ""})...`,
   );

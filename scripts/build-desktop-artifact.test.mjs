@@ -23,6 +23,8 @@ import {
   MAC_SIGNING_ENV,
   MAC_SIGNING_MARKER,
   resolveMacSigning,
+  resolveElectronBuilderEnv,
+  childProcessEnv,
   asarEntryPath,
   missingPackagedResources,
   PACKAGED_RESOURCE_REQUIREMENTS,
@@ -329,6 +331,22 @@ NodeTest.test("macOS signing needs every Apple secret or none", () => {
   );
   NodeAssert.equal(MAC_SIGNING_ENV.length, 5);
 });
+
+NodeTest.test(
+  "an unsigned build hands electron-builder no signing variables, even empty ones",
+  () => {
+    // The release workflow passes CSC_LINK="" when the Apple secrets are absent; electron-builder
+    // reads an empty CSC_LINK as a certificate path and fails with "<project dir> not a file".
+    const parent = { PATH: "/bin", CSC_LINK: "", CSC_KEY_PASSWORD: "", APPLE_API_KEY: "" };
+    const env = resolveElectronBuilderEnv(parent, "none");
+    NodeAssert.deepEqual(env, { PATH: "/bin", CSC_IDENTITY_AUTO_DISCOVERY: "false" });
+    NodeAssert.deepEqual(childProcessEnv(env, parent), env);
+
+    const signed = resolveElectronBuilderEnv({ ...parent, CSC_LINK: "p12" }, "developer-id");
+    NodeAssert.equal(signed.CSC_LINK, "p12");
+    NodeAssert.equal(signed.CSC_IDENTITY_AUTO_DISCOVERY, undefined);
+  },
+);
 
 NodeTest.test("only the Linux AppImage drops its version so updates replace it in place", () => {
   const linux = buildConfig("linux", "AppImage");
