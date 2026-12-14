@@ -143,6 +143,12 @@ export interface Inspection {
   readonly runtimeModes: ReadonlyArray<string>;
   /** What the bundle on disk declares it may do beyond its own run, and `computed` for what it does not spell out. */
   readonly permissions: ReadonlyArray<string>;
+  /**
+   * What the approved copy's text declares, as the approval view listed it when it was approved;
+   * null when nothing trusted is approved. A workflow that loads with more than this is refused,
+   * so what the reading missed cannot be granted.
+   */
+  readonly approvedPermissions: ReadonlyArray<string> | null;
   /** An approval asked for and not yet confirmed by a person. */
   readonly pendingRequest: HoustonWorkflowApprovalRequest | null;
 }
@@ -526,6 +532,7 @@ export const layer = Layer.effect(
           problemLine,
           runtimeModes,
           permissions,
+          approvedPermissions: null,
           pendingRequest,
         } satisfies Inspection;
       }
@@ -546,6 +553,10 @@ export const layer = Layer.effect(
         problemLine,
         runtimeModes,
         permissions,
+        approvedPermissions:
+          trusted && copy !== null
+            ? permissionsOfBundle(copy.files.map((file) => readSyntax(file.path, file.source)))
+            : null,
         pendingRequest,
       } satisfies Inspection;
     });

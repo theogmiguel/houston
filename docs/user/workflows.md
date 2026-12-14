@@ -98,7 +98,11 @@ plain spelling is listed as such: `permissions: { threads: "send" }` with litera
 else, such as a computed or quoted `permissions` key, a spread, options held in a variable, the
 `workflow` function under another name, or an `invoke` or `start` of a workflow that is not
 defined by name in the same files, is listed as `computed`, because the file may then ask for more
-than the view can show. A workflow it starts runs with its own approved permissions.
+than the view can show. A workflow it starts runs with its own approved permissions. The reading
+is checked against the running code: a workflow whose `workflow(…)` call declares a permission the
+view did not list for its file is not loaded, and the problem names what was missing, so what the
+reading could not see is never granted. A file whose list says `computed` covers any, because the
+approval was given knowing the view could not say.
 
 Saving a file from Houston writes it and nothing more. An agent can write files into the folder,
 but nothing an agent or an MCP client can call approves one. Revoking a file with unfinished runs

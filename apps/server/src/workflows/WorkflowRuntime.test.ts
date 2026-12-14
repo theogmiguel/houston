@@ -87,6 +87,11 @@ const importFromTemporaryCopy: WorkflowRuntime.ModuleImporter = (url) => {
   return import(NodeURL.pathToFileURL(target).href + suffix);
 };
 
+/** While set, the approved permissions `trusting.inspect` reports, as if the reading had missed some. */
+const approvedPermissionsSeenAs: { permissions: ReadonlyArray<string> | undefined } = {
+  permissions: undefined,
+};
+
 /** Asks for the approval of `name` and confirms it as a person's client would, with the code. */
 const confirm = Effect.fn("confirm")(function* (
   definitions: WorkflowRuntime.WorkflowDefinitions["Service"],
@@ -141,11 +146,15 @@ const setup = Effect.fn("setup")(function* (
   const trusting = Approvals.WorkflowApprovals.of({
     ...approvals,
     inspect: Effect.fn("trusting.inspect")(function* (where, name) {
+      const seenAs = (inspection: Approvals.Inspection) =>
+        approvedPermissionsSeenAs.permissions === undefined
+          ? inspection
+          : { ...inspection, approvedPermissions: approvedPermissionsSeenAs.permissions };
       const found = yield* approvals.inspect(where, name);
-      if (found.state === "approved" || found.hash === null) return found;
+      if (found.state === "approved" || found.hash === null) return seenAs(found);
       const { request } = yield* Effect.orDie(approvals.request(where, name, found.hash));
       yield* Effect.orDie(approvals.approve(where, name, found.hash, request.code));
-      return yield* approvals.inspect(where, name);
+      return seenAs(yield* approvals.inspect(where, name));
     }),
   });
   const made = WorkflowRuntime.make(
@@ -1226,3 +1235,35 @@ it("the authoring API cannot be replaced by assignment, and schemas are left alo
   }, TypeError);
   assert.equal(api.issues.comment(), "real");
 });
+
+it.effect(
+  "a workflow that loads with permissions its approval did not list is not loaded, and says what was missing",
+  () =>
+    Effect.gen(function* () {
+      const { runtime } = yield* setup();
+      const source = `T3.workflow("sender", { version: 1, payload: Schema.Struct({}), permissions: { threads: "send" } }, () => Effect.void);\n`;
+      try {
+        yield* Effect.gen(function* () {
+          const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+          // The reading of the text listed nothing, as if it had missed a spelling.
+          approvedPermissionsSeenAs.permissions = [];
+          const refused = yield* definitions.save("sender.ts", source);
+          const problem = refused.problems.find((one) => one.file === "sender.ts");
+          assert.include(problem?.message ?? "", "It is not loaded");
+          assert.include(problem?.message ?? "", 'workflow "sender" declares threads:send');
+          assert.include(problem?.message ?? "", "listed no permissions");
+          // What the approval view lists is what may load: this one is listed, and `computed` covers any.
+          for (const [index, listed] of [["threads:send"], ["computed"]].entries()) {
+            approvedPermissionsSeenAs.permissions = listed;
+            const allowed = yield* definitions.save("sender.ts", `${source}// ${index}\n`);
+            assert.isUndefined(
+              allowed.problems.find((one) => one.file === "sender.ts"),
+              listed.join(),
+            );
+          }
+        }).pipe(Effect.provide(runtime));
+      } finally {
+        approvedPermissionsSeenAs.permissions = undefined;
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

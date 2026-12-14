@@ -168,6 +168,11 @@ describe("permissions read from the call, not from the word", () => {
       'eval("workflow(\'a\', { permissions: { threads: \'send\' } }, body)");',
       'new Function("return 1")();',
       'const run = eval; run("1");',
+      '(() => {})["constructor"]("return 1")();',
+      'const { constructor: make } = () => {}; make("return 1")();',
+      'Reflect.get(Houston, "workflow")("a", { permissions: { threads: "send" } }, body);',
+      'Object.entries(Houston);',
+      '({ ...Houston }).workflow("a", { permissions: { threads: "send" } }, body);',
       '(() => {}).constructor("return 1")();',
       // A prototype that declares them, and a key picked at run time out of the module.
       'workflow("a", { __proto__: { permissions: { threads: "send" } } }, body);',

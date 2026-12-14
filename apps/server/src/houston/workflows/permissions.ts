@@ -65,6 +65,20 @@ export const readPermissions = (workflow: string, value: unknown): WorkflowPermi
   };
 };
 
+/**
+ * What a loaded workflow declares that the approval view did not list for its file. The view's
+ * list is read from the text, and this is the check that the text and the running code agree: a
+ * spelling the reading missed is refused here, whatever it was. A list that says `computed` told
+ * the approver it could not say, so it covers anything.
+ */
+export const unlistedPermissions = (
+  declared: WorkflowPermissions,
+  listed: ReadonlyArray<string>,
+): ReadonlyArray<string> =>
+  listed.includes("computed")
+    ? []
+    : permissionLabels(declared).filter((label) => !listed.includes(label));
+
 /** The permissions as the approval view and the run list print them. */
 export const permissionLabels = (permissions: WorkflowPermissions): ReadonlyArray<string> =>
   [

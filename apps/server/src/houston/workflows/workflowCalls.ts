@@ -22,9 +22,11 @@ const COMPUTED: WorkflowCalls = { permissions: ["computed"], starts: ["computed"
 /** The names of the functions that make or start workflows; no other use of them is followed. */
 const WORKFLOW_FUNCTIONS = new Set(["workflow", "invoke", "start"]);
 /** Objects that hold the workflow functions, or every global, so a computed key into one may reach them. */
-const WHOLE_NAMESPACES = new Set(["Houston", "globalThis", "global", "self", "window"]);
+const WHOLE_NAMESPACES = new Set(["Houston", "T3", "globalThis", "global", "self", "window"]);
+/** The workflow API itself: only `Houston.name` reaches into it. */
+const API_OBJECTS = new Set(["Houston", "T3"]);
 /** These build code from text, which nothing here can read, however they are reached. */
-const CODE_FROM_TEXT = new Set(["eval", "Function"]);
+const CODE_FROM_TEXT = new Set(["eval", "Function", "constructor", "Reflect"]);
 
 type Node = Acorn.Node & { readonly [key: string]: any };
 
@@ -252,7 +254,8 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
       // `const { workflow: make } = Houston` takes the function under another name.
       for (const property of node.properties as Array<Node>) {
         const key = property.type === "Property" ? (property.key as Node) : undefined;
-        if (key !== undefined && WORKFLOW_FUNCTIONS.has(key.name ?? String(key.value))) {
+        const named = key === undefined ? undefined : (key.name ?? String(key.value));
+        if (named !== undefined && (WORKFLOW_FUNCTIONS.has(named) || CODE_FROM_TEXT.has(named))) {
           unreadable();
         }
       }
@@ -261,6 +264,14 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
         parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand;
       // `eval` or `Function` however it is reached: the code it builds is not in the text.
       if (CODE_FROM_TEXT.has(node.name) && !objectKey) unreadable();
+      // The API handed on whole (`{ ...Houston }`, `Object.entries(Houston)`), or reached into by
+      // a computed key, gives its functions without naming them.
+      if (
+        API_OBJECTS.has(node.name) &&
+        !(parent?.type === "MemberExpression" && parent.object === node && !parent.computed)
+      ) {
+        unreadable();
+      }
       // The function under another name, or passed around as a value: `const make = workflow`.
       if ((node.name === "workflow" || node.name === "invoke") && !objectKey) {
         unreadable();
@@ -278,7 +289,7 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
     } else if (
       node.type === "MemberExpression" &&
       !node.computed &&
-      node.property.name === "constructor"
+      CODE_FROM_TEXT.has(node.property.name)
     ) {
       // `(() => {}).constructor("…")` is `Function`.
       unreadable();
