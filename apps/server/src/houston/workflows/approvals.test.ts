@@ -13,6 +13,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
+import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -404,6 +405,24 @@ it.effect(
       assert.notEqual(lone.hash, unix);
       assert.equal(lone.state, "changed");
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("on Windows the hash and the approval do not depend on the casing a caller used", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup("win32");
+    // This file system tells the two names apart, so a hard link stands in for a case-insensitive one.
+    yield* write("Release.ts", flow);
+    NodeFs.linkSync(NodePath.join(directory, "Release.ts"), NodePath.join(directory, "release.ts"));
+    const lower = yield* hashOf(approvals, directory, "release.ts");
+    const exact = yield* hashOf(approvals, directory, "Release.ts");
+    assert.equal(lower, exact);
+
+    const { request } = yield* approvals.request(directory, "release.ts", lower);
+    yield* approvals.approve(directory, "release.ts", lower, request.code);
+    const listed = yield* approvals.inspect(directory, "Release.ts");
+    assert.equal(listed.state, "approved");
+    assert.equal(listed.approvedHash, listed.hash);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect(

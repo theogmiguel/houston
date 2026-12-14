@@ -218,12 +218,16 @@ export const layer = Layer.effect(
     const macPayload = (name: string, hash: string, json: string, nonce: string) =>
       encodeSigned([name, hash, json, nonce]).pipe(Effect.orDie);
 
+    // Paths are hashed as keys, so the casing a caller used for a file the platform names
+    // without regard to case does not change the hash.
     const hashOf = (files: ReadonlyArray<HoustonWorkflowBundleFile>) =>
       digest
         .digest(
           Digest.sha256,
           new TextEncoder().encode(
-            encodeHashed(files.map((file) => [file.path, hashedSource(file.source)] as const)),
+            encodeHashed(
+              files.map((file) => [keyOf(file.path), hashedSource(file.source)] as const),
+            ),
           ),
         )
         .pipe(Effect.map(Hex.encode), Effect.orDie);
@@ -480,7 +484,7 @@ export const layer = Layer.effect(
       const copy = approved === null ? null : yield* trustedCopy(approved);
       const entry = copy?.entry ?? null;
       if (approved === null) {
-        verified.delete(name);
+        verified.delete(keyOf(name));
         return {
           state: "pending",
           hash,
