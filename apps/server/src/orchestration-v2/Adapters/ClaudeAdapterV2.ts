@@ -3560,6 +3560,27 @@ type ClaudeScheduleWakeupCall = {
   readonly stop: boolean;
 };
 
+/** A session cron job Houston knows about; known next fire is what makes it pending. */
+type ClaudeCronJob = {
+  readonly jobId: string;
+  readonly cron: string | undefined;
+  readonly prompt: string | undefined;
+  readonly recurring: boolean;
+  readonly nextFireAt: number | undefined;
+};
+
+/** A CronCreate/CronList/CronDelete call in flight, named by its input. */
+type ClaudeCronToolCall =
+  | {
+      readonly kind: "create";
+      readonly nativeThreadId: string;
+      readonly cron: string | undefined;
+      readonly prompt: string | undefined;
+      readonly recurring: boolean;
+    }
+  | { readonly kind: "delete"; readonly nativeThreadId: string; readonly id: string | undefined }
+  | { readonly kind: "list"; readonly nativeThreadId: string };
+
 /** The wake prompt as the agent will submit it, whitespace-normalized for exact matching. */
 function claudeScheduleWakeupPrompt(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -3602,6 +3623,149 @@ function claudeScheduleWakeupTurnMatches(turn: string, prompt: string): boolean 
 function claudeScheduleWakeupStructuredOutput(output: ClaudeNativeToolOutput): object | undefined {
   const value = claudeNativeToolOutputValue(output);
   return typeof value === "object" && value !== null ? value : undefined;
+}
+
+/** A session cron job is not a Claude task either, so Houston owns its roster id per job. */
+const CLAUDE_CRON_TASK_ID_PREFIX = "claude-cron:";
+
+function claudeCronTaskId(jobId: string): string {
+  return `${CLAUDE_CRON_TASK_ID_PREFIX}${jobId}`;
+}
+
+function isClaudeCronTaskId(taskId: string): boolean {
+  return taskId.startsWith(CLAUDE_CRON_TASK_ID_PREFIX);
+}
+
+/** The roster label names when the job next fires, then the prompt it will submit. */
+function claudeCronJobDescription(input: {
+  readonly firesAt: number;
+  readonly prompt: string | undefined;
+  readonly cron: string | undefined;
+}): string {
+  const waited =
+    claudeScheduleWakeupLabel(input.prompt) ??
+    claudeScheduleWakeupLabel(input.cron) ??
+    "scheduled cron job";
+  return `Cron at ${DateTime.formatIso(DateTime.makeUnsafe(input.firesAt))}: ${waited}`;
+}
+
+// Standard 5-field cron in local time: minute hour day-of-month month day-of-week.
+const CLAUDE_CRON_FIELD_RANGES = [
+  { min: 0, max: 59 },
+  { min: 0, max: 23 },
+  { min: 1, max: 31 },
+  { min: 1, max: 12 },
+  // Both 0 and 7 name Sunday; 7 is normalized when the field is read.
+  { min: 0, max: 7 },
+] as const;
+
+const CLAUDE_CRON_FIELD_ITEM = /^(?:(\*)|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/;
+
+function parseClaudeCronField(
+  field: string,
+  range: { readonly min: number; readonly max: number },
+): ReadonlySet<number> | undefined {
+  const values = new Set<number>();
+  for (const item of field.split(",")) {
+    const match = CLAUDE_CRON_FIELD_ITEM.exec(item);
+    if (match === null) return undefined;
+    const [, star, startText, endText, stepText] = match;
+    const step = stepText === undefined ? 1 : Number(stepText);
+    if (!Number.isInteger(step) || step <= 0) return undefined;
+    let start: number;
+    let end: number;
+    if (star !== undefined) {
+      start = range.min;
+      end = range.max;
+    } else {
+      start = Number(startText);
+      // A single value with a step means that value through the field's end.
+      end = endText === undefined ? (stepText === undefined ? start : range.max) : Number(endText);
+    }
+    if (start < range.min || end > range.max || start > end) return undefined;
+    for (let value = start; value <= end; value += step) {
+      values.add(value);
+    }
+  }
+  return values.size === 0 ? undefined : values;
+}
+
+const CLAUDE_CRON_EXPRESSION_WHITESPACE = /\s+/;
+
+/**
+ * Next minute-aligned epoch ms strictly after `afterEpochMs` when a 5-field local-time
+ * cron expression fires; undefined if invalid or silent for about five years. Both day
+ * fields restricted match on either; the scheduler's per-job offset is not included.
+ */
+export function nextClaudeCronFireAt(expression: string, afterEpochMs: number): number | undefined {
+  if (!Number.isFinite(afterEpochMs)) return undefined;
+  const trimmed = expression.trim();
+  if (trimmed.length === 0) return undefined;
+  const fields = trimmed.split(CLAUDE_CRON_EXPRESSION_WHITESPACE);
+  if (fields.length !== 5) return undefined;
+  const minutes = parseClaudeCronField(fields[0] ?? "", CLAUDE_CRON_FIELD_RANGES[0]);
+  const hours = parseClaudeCronField(fields[1] ?? "", CLAUDE_CRON_FIELD_RANGES[1]);
+  const dayOfMonth = parseClaudeCronField(fields[2] ?? "", CLAUDE_CRON_FIELD_RANGES[2]);
+  const months = parseClaudeCronField(fields[3] ?? "", CLAUDE_CRON_FIELD_RANGES[3]);
+  const dayOfWeekField = parseClaudeCronField(fields[4] ?? "", CLAUDE_CRON_FIELD_RANGES[4]);
+  if (
+    minutes === undefined ||
+    hours === undefined ||
+    dayOfMonth === undefined ||
+    months === undefined ||
+    dayOfWeekField === undefined
+  ) {
+    return undefined;
+  }
+  const dayOfWeek = new Set([...dayOfWeekField].map((value) => (value === 7 ? 0 : value)));
+  const dayOfMonthRestricted = dayOfMonth.size < 31;
+  const dayOfWeekRestricted = dayOfWeek.size < 7;
+  // Walk local wall-clock time, jumping by the coarsest field that cannot match, so a
+  // yearly expression costs months and days of steps rather than millions of minutes.
+  let cursor = DateTime.add(
+    DateTime.setParts(
+      DateTime.setZone(DateTime.makeUnsafe(afterEpochMs), DateTime.zoneMakeLocal()),
+      { second: 0, millisecond: 0 },
+    ),
+    { minutes: 1 },
+  );
+  const deadlineMs = afterEpochMs + 5 * 366 * 24 * 60 * 60 * 1000;
+  for (let steps = 0; steps < 1_000_000; steps++) {
+    if (DateTime.toEpochMillis(cursor) > deadlineMs) return undefined;
+    const parts = DateTime.toParts(cursor);
+    if (!months.has(parts.month)) {
+      cursor = DateTime.add(
+        DateTime.setParts(cursor, { day: 1, hour: 0, minute: 0, second: 0, millisecond: 0 }),
+        { months: 1 },
+      );
+      continue;
+    }
+    const dayOfMonthMatches = dayOfMonth.has(parts.day);
+    const dayOfWeekMatches = dayOfWeek.has(parts.weekDay);
+    const dayMatches =
+      dayOfMonthRestricted && dayOfWeekRestricted
+        ? dayOfMonthMatches || dayOfWeekMatches
+        : dayOfMonthMatches && dayOfWeekMatches;
+    if (!dayMatches) {
+      cursor = DateTime.add(
+        DateTime.setParts(cursor, { hour: 0, minute: 0, second: 0, millisecond: 0 }),
+        { days: 1 },
+      );
+      continue;
+    }
+    if (!hours.has(parts.hour)) {
+      cursor = DateTime.add(DateTime.setParts(cursor, { minute: 0, second: 0, millisecond: 0 }), {
+        hours: 1,
+      });
+      continue;
+    }
+    if (!minutes.has(parts.minute)) {
+      cursor = DateTime.add(cursor, { minutes: 1 });
+      continue;
+    }
+    return DateTime.toEpochMillis(cursor);
+  }
+  return undefined;
 }
 
 function parseClaudeBackgroundTaskEntry(
@@ -5660,6 +5824,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // The armed one-shot ScheduleWakeup's bounded prompt per provider thread: a user turn that
         // starts with it is the wake firing (S1a's stand-in for the SDK's wake-turn hook).
         const scheduledWakeupPromptsByNativeThread = yield* Ref.make(new Map<string, string>());
+        // Every session cron job Houston has seen per provider thread, paused ones included:
+        // only a job with a known next fire holds a roster entry.
+        const cronJobsByNativeThread = yield* Ref.make(
+          new Map<string, Map<string, ClaudeCronJob>>(),
+        );
         // Wake eligibility is separate from the Waiting roster. It survives empty
         // background_tasks_changed levels (SDK: empty level can precede task_notification) and
         // is consumed when the first idle notification is buffered/offered so duplicates cannot
@@ -5688,6 +5857,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const pendingSubagentLaunchesByToolUseId = new Map<string, PendingClaudeSubagentLaunch>();
         // A ScheduleWakeup call's result names its fire time; its input names the wake prompt.
         const scheduleWakeupCallsByToolUseId = new Map<string, ClaudeScheduleWakeupCall>();
+        // A cron call's result names the job; its input names the prompt and expression.
+        const cronCallsByToolUseId = new Map<string, ClaudeCronToolCall>();
         const settledTurnByNativeThread = new Map<string, ActiveClaudeTurnContext>();
         const subagentStopOutcomes = new Map<
           string,
@@ -6222,17 +6393,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             nativeThreadId: string,
             tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
           ) {
-            // The SDK level lists only live tasks, never a session cron, so a scheduled wake-up
-            // must survive the replace that clears and rebuilds every other entry.
-            const scheduledWakeupTask = rosterForNativeThread(
+            // The SDK level lists only live tasks, never a scheduled wake-up or a session
+            // cron, so both must survive the replace that clears and rebuilds every
+            // other entry.
+            const currentRoster = rosterForNativeThread(
               yield* Ref.get(pendingBackgroundTasksByNativeThread),
               nativeThreadId,
-            ).get(CLAUDE_SCHEDULE_WAKEUP_TASK_ID);
-            const nextTasks =
-              scheduledWakeupTask === undefined ||
-              tasks.some((task) => task.taskId === CLAUDE_SCHEDULE_WAKEUP_TASK_ID)
-                ? tasks
-                : [...tasks, scheduledWakeupTask];
+            );
+            const listedTaskIds = new Set(tasks.map((task) => task.taskId));
+            const preservedTasks = [...currentRoster.values()].filter(
+              (task) =>
+                (task.taskId === CLAUDE_SCHEDULE_WAKEUP_TASK_ID ||
+                  isClaudeCronTaskId(task.taskId)) &&
+                !listedTaskIds.has(task.taskId),
+            );
+            const nextTasks = preservedTasks.length === 0 ? tasks : [...tasks, ...preservedTasks];
             yield* Ref.update(pendingBackgroundTasksByNativeThread, (current) => {
               const updated = new Map(current);
               if (nextTasks.length === 0) {
@@ -6328,6 +6503,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             for (const [toolUseId, call] of scheduleWakeupCallsByToolUseId) {
               if (call.nativeThreadId === nativeThreadId) {
                 scheduleWakeupCallsByToolUseId.delete(toolUseId);
+              }
+            }
+            // A session cron also runs inside the process, so it dies with that roster.
+            yield* Ref.update(cronJobsByNativeThread, (current) => {
+              if (!current.has(nativeThreadId)) return current;
+              const updated = new Map(current);
+              updated.delete(nativeThreadId);
+              return updated;
+            });
+            for (const [toolUseId, call] of cronCallsByToolUseId) {
+              if (call.nativeThreadId === nativeThreadId) {
+                cronCallsByToolUseId.delete(toolUseId);
               }
             }
           });
@@ -9561,6 +9748,257 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           yield* emitRosterUpdate(input.nativeThreadId, input.activeContext);
         });
 
+        const clearClaudeCronJob = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          jobId: string,
+        ) {
+          const removedFromState = yield* Ref.modify(cronJobsByNativeThread, (current) => {
+            const jobs = current.get(nativeThreadId);
+            if (jobs?.has(jobId) !== true) return [false, current] as const;
+            const nextJobs = new Map(jobs);
+            nextJobs.delete(jobId);
+            const updated = new Map(current);
+            if (nextJobs.size === 0) updated.delete(nativeThreadId);
+            else updated.set(nativeThreadId, nextJobs);
+            return [true, updated] as const;
+          });
+          const removedFromRoster = yield* clearPendingBackgroundTask(
+            nativeThreadId,
+            claudeCronTaskId(jobId),
+          );
+          return removedFromState || removedFromRoster;
+        });
+
+        // A job with no known next fire is paused or unknown, so it holds no roster entry;
+        // it is never marked awaited, because a recurring job is not a wait.
+        const upsertClaudeCronJob = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          job: ClaudeCronJob,
+        ) {
+          const previous = (yield* Ref.get(cronJobsByNativeThread))
+            .get(nativeThreadId)
+            ?.get(job.jobId);
+          if (
+            previous !== undefined &&
+            previous.cron === job.cron &&
+            previous.prompt === job.prompt &&
+            previous.recurring === job.recurring &&
+            previous.nextFireAt === job.nextFireAt
+          ) {
+            return false;
+          }
+          yield* Ref.update(cronJobsByNativeThread, (current) => {
+            const jobs = new Map<string, ClaudeCronJob>(current.get(nativeThreadId) ?? []);
+            jobs.set(job.jobId, job);
+            return new Map(current).set(nativeThreadId, jobs);
+          });
+          if (job.nextFireAt === undefined) {
+            yield* clearPendingBackgroundTask(nativeThreadId, claudeCronTaskId(job.jobId));
+          } else {
+            yield* upsertPendingBackgroundTask(nativeThreadId, {
+              taskId: claudeCronTaskId(job.jobId),
+              kind: "background_task",
+              description: claudeCronJobDescription({
+                firesAt: job.nextFireAt,
+                prompt: job.prompt,
+                cron: job.cron,
+              }),
+            });
+          }
+          return true;
+        });
+
+        const finiteCronNextFireAt = (value: unknown): number | undefined =>
+          typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+        const cronJobIdFrom = (value: unknown): string | undefined =>
+          typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+
+        // The create result names the job and its first fire; the call named the prompt.
+        const applyClaudeCronCreateResult = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly call: Extract<ClaudeCronToolCall, { readonly kind: "create" }>;
+          readonly output: ClaudeNativeToolOutput;
+        }) {
+          const structured = claudeScheduleWakeupStructuredOutput(input.output);
+          if (structured === undefined) return false;
+          const jobId = cronJobIdFrom(Reflect.get(structured, "id"));
+          if (jobId === undefined) return false;
+          const recurring = Reflect.get(structured, "recurring");
+          return yield* upsertClaudeCronJob(input.nativeThreadId, {
+            jobId,
+            cron: input.call.cron,
+            prompt: input.call.prompt,
+            recurring: typeof recurring === "boolean" ? recurring : input.call.recurring,
+            nextFireAt: finiteCronNextFireAt(Reflect.get(structured, "nextFireAt")),
+          });
+        });
+
+        const applyClaudeCronDeleteResult = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly call: Extract<ClaudeCronToolCall, { readonly kind: "delete" }>;
+          readonly output: ClaudeNativeToolOutput;
+        }) {
+          const structured = claudeScheduleWakeupStructuredOutput(input.output);
+          const jobId =
+            cronJobIdFrom(structured === undefined ? undefined : Reflect.get(structured, "id")) ??
+            input.call.id;
+          if (jobId === undefined) return false;
+          return yield* clearClaudeCronJob(input.nativeThreadId, jobId);
+        });
+
+        // The list is the scheduler's whole roster: a known job absent from it is gone,
+        // and a listed job with no next fire is not pending.
+        const applyClaudeCronListResult = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly output: ClaudeNativeToolOutput;
+        }) {
+          const structured = claudeScheduleWakeupStructuredOutput(input.output);
+          if (structured === undefined) return false;
+          const jobsValue = Reflect.get(structured, "jobs");
+          if (!Array.isArray(jobsValue)) return false;
+          const previous =
+            (yield* Ref.get(cronJobsByNativeThread)).get(input.nativeThreadId) ??
+            new Map<string, ClaudeCronJob>();
+          const nextJobs = new Map<string, ClaudeCronJob>();
+          for (const entry of jobsValue) {
+            if (entry === null || typeof entry !== "object") continue;
+            const jobId = cronJobIdFrom(Reflect.get(entry, "id"));
+            if (jobId === undefined) continue;
+            const known = previous.get(jobId);
+            const cronValue = Reflect.get(entry, "cron");
+            const promptValue = Reflect.get(entry, "prompt");
+            const recurringValue = Reflect.get(entry, "recurring");
+            nextJobs.set(jobId, {
+              jobId,
+              cron:
+                typeof cronValue === "string" && cronValue.trim().length > 0
+                  ? cronValue.trim()
+                  : known?.cron,
+              prompt:
+                claudeScheduleWakeupPrompt(
+                  typeof promptValue === "string" ? promptValue : undefined,
+                ) ?? known?.prompt,
+              recurring:
+                typeof recurringValue === "boolean" ? recurringValue : (known?.recurring ?? true),
+              nextFireAt: finiteCronNextFireAt(Reflect.get(entry, "nextFireAt")),
+            });
+          }
+          let rosterChanged = false;
+          for (const previousJobId of previous.keys()) {
+            if (nextJobs.has(previousJobId)) continue;
+            rosterChanged =
+              (yield* clearClaudeCronJob(input.nativeThreadId, previousJobId)) || rosterChanged;
+          }
+          for (const job of nextJobs.values()) {
+            rosterChanged =
+              (yield* upsertClaudeCronJob(input.nativeThreadId, job)) || rosterChanged;
+          }
+          return rosterChanged;
+        });
+
+        // Reads each cron call's input before its result arrives, then the result.
+        const trackClaudeCronCalls = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly message: SDKMessage;
+          readonly activeContext: ActiveClaudeTurnContext | null;
+        }) {
+          for (const toolUse of claudeToolUseBlocksFromAssistantMessage(input.message)) {
+            const toolInput = claudeNativeToolInputFromUnknown(toolUse.input);
+            if (toolUse.name === "CronCreate") {
+              cronCallsByToolUseId.set(toolUse.id, {
+                kind: "create",
+                nativeThreadId: input.nativeThreadId,
+                cron: firstStringInputField(toolInput, ["cron"]),
+                prompt: claudeScheduleWakeupPrompt(firstStringInputField(toolInput, ["prompt"])),
+                // The SDK default is recurring; only an explicit false is one-shot.
+                recurring: inputRecordValue(toolInput, "recurring") !== false,
+              });
+            } else if (toolUse.name === "CronDelete") {
+              cronCallsByToolUseId.set(toolUse.id, {
+                kind: "delete",
+                nativeThreadId: input.nativeThreadId,
+                id: firstStringInputField(toolInput, ["id"]),
+              });
+            } else if (toolUse.name === "CronList") {
+              cronCallsByToolUseId.set(toolUse.id, {
+                kind: "list",
+                nativeThreadId: input.nativeThreadId,
+              });
+            }
+          }
+          let rosterChanged = false;
+          for (const { toolResult, output } of claudeToolResultEntriesFromMessage(input.message)) {
+            const call = cronCallsByToolUseId.get(toolResult.tool_use_id);
+            if (call === undefined) continue;
+            cronCallsByToolUseId.delete(toolResult.tool_use_id);
+            // A rejected call changed nothing on Claude's side either.
+            if (isClaudeToolResultError(toolResult)) continue;
+            const changed =
+              call.kind === "create"
+                ? yield* applyClaudeCronCreateResult({
+                    nativeThreadId: input.nativeThreadId,
+                    call,
+                    output,
+                  })
+                : call.kind === "delete"
+                  ? yield* applyClaudeCronDeleteResult({
+                      nativeThreadId: input.nativeThreadId,
+                      call,
+                      output,
+                    })
+                  : yield* applyClaudeCronListResult({
+                      nativeThreadId: input.nativeThreadId,
+                      output,
+                    });
+            rosterChanged = changed || rosterChanged;
+          }
+          if (!rosterChanged) return;
+          yield* emitRosterUpdate(input.nativeThreadId, input.activeContext);
+        });
+
+        // A firing submits the stored prompt as its user turn. A recurring job renews to
+        // the first fire after both that scheduled fire and now, so a late turn cannot
+        // resurrect a past next fire; a one-shot job is spent.
+        const trackClaudeCronTurn = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly message: SDKMessage;
+          readonly activeContext: ActiveClaudeTurnContext | null;
+        }) {
+          if (input.message.type !== "user") return;
+          const content = input.message.message.content;
+          if (typeof content !== "string") return;
+          const jobs = (yield* Ref.get(cronJobsByNativeThread)).get(input.nativeThreadId);
+          if (jobs === undefined) return;
+          const firing = [...jobs.values()].filter(
+            (job) =>
+              job.nextFireAt !== undefined &&
+              job.prompt !== undefined &&
+              claudeScheduleWakeupTurnMatches(content, job.prompt),
+          );
+          if (firing.length === 0) return;
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          let rosterChanged = false;
+          for (const job of firing) {
+            if (!job.recurring) {
+              rosterChanged =
+                (yield* clearClaudeCronJob(input.nativeThreadId, job.jobId)) || rosterChanged;
+              continue;
+            }
+            const renewed = nextClaudeCronFireAt(
+              job.cron ?? "",
+              Math.max(job.nextFireAt ?? 0, nowMs),
+            );
+            rosterChanged =
+              (yield* upsertClaudeCronJob(input.nativeThreadId, {
+                ...job,
+                nextFireAt: renewed,
+              })) || rosterChanged;
+          }
+          if (!rosterChanged) return;
+          yield* emitRosterUpdate(input.nativeThreadId, input.activeContext);
+        });
+
         const applyBackgroundTaskRosterMessage = Effect.fnUntraced(function* (input: {
           readonly nativeThreadId: string;
           readonly message: SDKMessage;
@@ -9744,6 +10182,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             activeContext: scheduleWakeupContext,
           });
           yield* trackScheduledWakeupTurn({
+            nativeThreadId: liveQuery.nativeThreadId,
+            message,
+            activeContext: scheduleWakeupContext,
+          });
+          // Session cron jobs arm, reconcile, delete and fire the same way.
+          yield* trackClaudeCronCalls({
+            nativeThreadId: liveQuery.nativeThreadId,
+            message,
+            activeContext: scheduleWakeupContext,
+          });
+          yield* trackClaudeCronTurn({
             nativeThreadId: liveQuery.nativeThreadId,
             message,
             activeContext: scheduleWakeupContext,
