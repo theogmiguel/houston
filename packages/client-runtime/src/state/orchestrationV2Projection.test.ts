@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EventId,
   type ThreadPullRequestLink,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
@@ -186,6 +187,36 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     const next = applyOrchestrationV2ProjectionEvent(emptyProjection, event);
     expect(next?.thread.archivedAt).toEqual(archivedAt);
     expect(next?.updatedAt).toEqual(archivedAt);
+  });
+
+  it("carries unverified cancelled background work onto the run", () => {
+    const projection = { ...emptyProjection, runs: [run] };
+    const event = {
+      id: EventId.make("event-background-work-cancelled"),
+      type: "run.background-work-cancelled",
+      threadId,
+      occurredAt: now,
+      payload: {
+        runId,
+        restartCancelledBackgroundWork: [
+          {
+            kind: "unverified",
+            label: "Codex cannot report background work",
+            cause: "idle_release" as const,
+          },
+        ],
+      },
+    } as OrchestrationV2DomainEvent;
+
+    const next = applyOrchestrationV2ProjectionEvent(projection, event);
+
+    expect(next?.runs[0]?.restartCancelledBackgroundWork).toEqual([
+      {
+        kind: "unverified",
+        label: "Codex cannot report background work",
+        cause: "idle_release",
+      },
+    ]);
   });
 
   it("preserves visible row identity when run updates do not change membership", () => {

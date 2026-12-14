@@ -175,6 +175,36 @@ it("names each cause in the cancelled-work note", () => {
   assert.include(restartAndIdleNote, "Houston released your idle agent session");
 });
 
+it("treats unverified work as unawaited and carries its note to the next user message once", () => {
+  const unverified = [
+    {
+      kind: "unverified" as const,
+      label: "Codex cannot report background work",
+      cause: "idle_release" as const,
+    },
+  ];
+  assert.isFalse(isAwaitedWork(unverified[0]!));
+  assert.isFalse(isAwaitedWork({ ...unverified[0]!, awaited: true as const }));
+  assert.include(
+    restartCancelledBackgroundWorkNote(unverified),
+    "- unverified: Codex cannot report background work",
+  );
+
+  const root = run(1, claudeThread, { restartCancelledBackgroundWork: unverified });
+  const next = run(2, claudeThread);
+  const later = run(3, claudeThread);
+  const pending = (target: OrchestrationV2Run, runs: ReadonlyArray<OrchestrationV2Run>) =>
+    pendingRestartCancelledBackgroundWork({
+      runs,
+      providerTurns: runs.filter((source) => source.id !== target.id).map(turnFor),
+      compactionMessageIds: new Set(),
+      run: target,
+      attempts: [{ id: target.activeAttemptId!, runId: target.id }],
+    });
+  assert.deepEqual(pending(next, [root, next]), unverified);
+  assert.deepEqual(pending(later, [root, next, later]), []);
+});
+
 it("lists the causes present in one fixed order for the note and the summary", () => {
   assert.deepEqual(
     cancelledWorkCauses([

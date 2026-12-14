@@ -720,7 +720,7 @@ export type OrchestrationV2DelegatedCompletionCohort =
   typeof OrchestrationV2DelegatedCompletionCohort.Type;
 
 export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
-  kind: Schema.Literals(["subagent", "shell", "monitor", "task"]),
+  kind: Schema.Literals(["subagent", "shell", "monitor", "task", "unverified"]),
   label: TrimmedNonEmptyString,
   id: Schema.optional(TrimmedNonEmptyString),
   /** The agent was waiting on this work, so its restart note wakes the agent even for a shell. */

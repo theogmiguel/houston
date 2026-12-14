@@ -6,6 +6,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Run,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
@@ -52,6 +53,7 @@ const writeLoss = (input: {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly notAfter?: DateTime.Utc;
   readonly cause?: "idle_release" | "provider_exit";
+  readonly cancelledWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
 }) => {
   const writes: Array<Parameters<EventSink.EventSinkV2Shape["writeWithEffects"]>[0]> = [];
   return Effect.gen(function* () {
@@ -65,7 +67,9 @@ const writeLoss = (input: {
       {
         threadId,
         providerThreadId,
-        tasks: [awaitedTask],
+        ...(input.cancelledWork === undefined
+          ? { tasks: [awaitedTask] }
+          : { cancelledWork: input.cancelledWork }),
         cause: input.cause ?? "idle_release",
         ...(input.notAfter === undefined ? {} : { notAfter: input.notAfter }),
       },
@@ -133,6 +137,38 @@ it.effect("queues the provider-exit continuation even for a run that still reads
       writes[0]?.effects.map((effect) => effect.commandId),
       [`command:provider-exit-continuation:${active.id}`],
     );
+  }),
+);
+
+it.effect("records unverified work with no continuation", () =>
+  Effect.gen(function* () {
+    const waiting = run({ id: "waiting", ordinal: 1, status: "waiting", requestedAt: at(0) });
+    const writes = yield* writeLoss({
+      runs: [waiting],
+      cancelledWork: [
+        {
+          kind: "unverified",
+          label: "Codex cannot report background work",
+          id: "unverified:provider-thread:lost-background-work-unit",
+        },
+      ],
+    });
+
+    assert.lengthOf(writes, 1);
+    assert.deepEqual(
+      writes[0]?.events[0]?.type === "run.background-work-cancelled"
+        ? writes[0].events[0].payload.restartCancelledBackgroundWork
+        : undefined,
+      [
+        {
+          kind: "unverified",
+          label: "Codex cannot report background work",
+          id: "unverified:provider-thread:lost-background-work-unit",
+          cause: "idle_release",
+        },
+      ],
+    );
+    assert.deepEqual(writes[0]?.effects, [], "unverified work never wakes the agent");
   }),
 );
 
