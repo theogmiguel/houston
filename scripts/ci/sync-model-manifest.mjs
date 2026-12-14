@@ -128,6 +128,23 @@ function driverSpanIndexes(text, spans, driver) {
 }
 
 /**
+ * A Codex model new to Houston must name the oldest Codex runtime that serves it, so an older
+ * managed runtime shows an update hint instead of silently missing the model.
+ */
+function requireCodexMinVersions(current, next) {
+  const known = new Set(modelSlugs(current, "codex"));
+  for (const model of next.providers?.codex?.models ?? []) {
+    if (known.has(model.slug)) continue;
+    const minVersion = model.adapter?.codex?.minVersion;
+    if (typeof minVersion !== "string" || minVersion.length === 0) {
+      throw new Error(
+        `Upstream Codex model ${JSON.stringify(model.slug)} has no adapter.codex.minVersion; expected a version string, such as Codex's minimal_client_version for that model. Add it upstream, or hold the sync until it is there.`,
+      );
+    }
+  }
+}
+
+/**
  * Renames keys in the upstream text rather than re-serialising the object, so the
  * formatter's layout survives and the pull request diff shows only real changes. Each held
  * driver's upstream entries, however many, become Houston's entries for it from
@@ -213,6 +230,7 @@ export function translateUpstreamText(text, currentText) {
         : `${output.slice(0, spans[anchor][1])}${separator}${kept}${output.slice(spans[anchor][1])}`;
     expected.compatibility.splice(anchor + 1, 0, ...keptEntries.map((entry) => JSON.parse(entry)));
   }
+  if (currentText !== undefined) requireCodexMinVersions(JSON.parse(currentText), expected);
   if (JSON.stringify(JSON.parse(output)) !== JSON.stringify(expected)) {
     throw new Error(
       'Renaming "t3CodeRange" in the upstream text changed more than the compatibility entries; expected the key only there',
