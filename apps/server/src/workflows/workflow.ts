@@ -1107,9 +1107,9 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
       readonly mergeQueue?: "enqueue" | ReadonlyArray<"enqueue">;
     };
     /**
-     * What a trigger does when it fires while a run is still going: `queue` starts it anyway and
-     * lets `concurrency` hold it (the default), `skip` records a skipped run and starts nothing,
-     * `allow` starts it with no limit even where `concurrency` is set.
+     * What a scheduled trigger does when it fires while its earlier run still goes: `queue` holds
+     * up to 10 times for it to end, then records skipped runs (the default); `skip` records a
+     * skipped run instead; `allow` starts it. Whichever it is, a run that starts is held by `concurrency`.
      */
     readonly overlap?: Overlap;
     /** The most model tokens the whole run may use, over all its agent steps. */
