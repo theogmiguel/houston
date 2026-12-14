@@ -228,8 +228,11 @@ export class WorkflowApprovals extends Context.Service<
       hash: string,
       code: string | undefined,
     ) => Effect.Effect<SpentRequest | null, HoustonWorkflowApprovalError>;
-    /** A person's refusal: the request for `name` is dropped. True when there was one. */
-    readonly deny: (name: string) => Effect.Effect<boolean>;
+    /**
+     * A person's refusal: the request for `name` is dropped. True when there was one. With
+     * `code`, only that request is dropped: a newer one the file has since gained stays.
+     */
+    readonly deny: (name: string, code?: string) => Effect.Effect<boolean>;
     /** Switch a file off or on. Its approval is not touched. */
     readonly setEnabled: (name: string, enabled: boolean) => Effect.Effect<void>;
     /** One event whenever a request, an approval or a switch changes what a client lists. */
@@ -595,11 +598,19 @@ export const layer = Layer.effect(
       }
       return found;
     });
-    /** Takes `name`'s request away, whoever asked; gives it, or null when there was none. */
-    const withdraw = (name: string) =>
+    /**
+     * Takes `name`'s request away, whoever asked; gives it, or null when there was none. With
+     * `code`, it takes the request only while that is still the one waiting.
+     */
+    const withdraw = (name: string, code?: string) =>
       Ref.modify(pending, (current) => {
         const found = current.get(keyOf(name)) ?? null;
-        if (found === null) return [null, current] as const;
+        if (
+          found === null ||
+          (code !== undefined && normalizeCode(found.code) !== normalizeCode(code))
+        ) {
+          return [null, current] as const;
+        }
         const next = new Map(current);
         next.delete(keyOf(name));
         return [found, next] as const;
@@ -862,7 +873,7 @@ export const layer = Layer.effect(
             );
           }
           if (waiting.attempts >= MAX_CONFIRM_ATTEMPTS) {
-            const dropped = yield* withdraw(name);
+            const dropped = yield* withdraw(name, waiting.code);
             if (dropped !== null) yield* endRequest(dropped, "withdrawn");
             yield* announce;
             return yield* fail(
@@ -890,9 +901,16 @@ export const layer = Layer.effect(
         }
         // Spent before it is written, so a second confirmation of the same request finds none. A
         // request for another bundle of the file stays: what a person read is not what it covers.
-        const covered = waiting !== null && waiting.hash === hash ? waiting : null;
+        // Only the request that was read is taken: one that replaced it while the file was being
+        // read stays, and a confirmation whose request was already spent writes nothing.
+        const covered =
+          waiting !== null && waiting.hash === hash ? yield* withdraw(name, waiting.code) : null;
+        if (code !== undefined && covered === null) {
+          return yield* fail(
+            `The request for ${name} with code ${code} was spent or replaced while it was being confirmed. Read the request that is waiting now.`,
+          );
+        }
         const spent = code === undefined ? null : covered;
-        if (covered !== null) yield* withdraw(name);
         const at = DateTime.formatIso(yield* DateTime.now);
         const stored = yield* encodeBundle(current.bundle.files).pipe(Effect.orDie);
         const nonce = Base64Url.encode(yield* random.randomBytes(16).pipe(Effect.orDie));
@@ -924,8 +942,8 @@ export const layer = Layer.effect(
         yield* announce;
         return spent === null ? null : { requestedBy: spent.requestedBy, thenStart: spent.start };
       }),
-      deny: Effect.fn("WorkflowApprovals.deny")(function* (name) {
-        const withdrawn = yield* withdraw(name);
+      deny: Effect.fn("WorkflowApprovals.deny")(function* (name, code) {
+        const withdrawn = yield* withdraw(name, code);
         if (withdrawn === null) return false;
         yield* endRequest(withdrawn, "denied");
         yield* announce;

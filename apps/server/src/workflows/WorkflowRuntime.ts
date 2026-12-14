@@ -130,8 +130,11 @@ export class WorkflowDefinitions extends Context.Service<
       HoustonWorkflowApprovalResult & { readonly spent: Approvals.SpentRequest | null },
       HoustonWorkflowApprovalError
     >;
-    /** Drop the request for `name`; the file keeps whatever approval it had. */
-    readonly deny: (name: string) => Effect.Effect<HoustonWorkflowApprovalResult>;
+    /**
+     * Drop the request for `name`; the file keeps whatever approval it had. With `code`, only
+     * that request: a newer one for the file stays.
+     */
+    readonly deny: (name: string, code?: string) => Effect.Effect<HoustonWorkflowApprovalResult>;
     /** Switch a file off or on without touching its approval. Off, nothing of it loads or starts. */
     readonly setEnabled: (
       name: string,
@@ -1133,8 +1136,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           const outcome = yield* lock.withPermits(1)(taken(name));
           return { changed: true, problems: outcome.problems, spent };
         }),
-        deny: Effect.fn("WorkflowDefinitions.deny")(function* (name) {
-          const had = yield* approvals.deny(name);
+        deny: Effect.fn("WorkflowDefinitions.deny")(function* (name, code) {
+          const had = yield* approvals.deny(name, code);
           return { changed: had, problems: [] };
         }),
         setEnabled: Effect.fn("WorkflowDefinitions.setEnabled")(function* (name, enabled) {
@@ -1354,8 +1357,8 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
           approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash, code) {
             return yield* (yield* definitions).approve(name, hash, code);
           }),
-          deny: Effect.fn("WorkflowDefinitions.deny")(function* (name) {
-            return yield* (yield* definitions).deny(name);
+          deny: Effect.fn("WorkflowDefinitions.deny")(function* (name, code) {
+            return yield* (yield* definitions).deny(name, code);
           }),
           setEnabled: Effect.fn("WorkflowDefinitions.setEnabled")(function* (name, enabled) {
             return yield* (yield* definitions).setEnabled(name, enabled);

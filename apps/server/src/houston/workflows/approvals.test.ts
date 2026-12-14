@@ -899,3 +899,76 @@ it.effect("a request, an approval and a switch each announce themselves to a wat
     assert.equal(seen.length, 3);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect("two confirmations of one request approve it once and spend it once", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const { request } = yield* approvals.request(directory, "flow.ts", hash, {
+      requestedBy: "thread-1",
+      thenStart: { workflow: "flow", input: { a: 1 }, idempotencyKey: "k1" },
+    });
+    // Two windows click Approve on the same card: both read the request before either reads the file.
+    const outcomes = yield* Effect.all(
+      [
+        Effect.exit(approvals.approve(directory, "flow.ts", hash, request.code)),
+        Effect.exit(approvals.approve(directory, "flow.ts", hash, request.code)),
+      ],
+      { concurrency: 2 },
+    );
+    const spent = outcomes.filter((exit) => exit._tag === "Success");
+    assert.equal(spent.length, 1);
+    assert.equal(outcomes.length - spent.length, 1);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a confirmation in the app leaves a request that replaced the one it covered", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const heard: Array<Approvals.EndedRequest> = [];
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    const first = yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    // The agent asks again while the settings dialog is still reading the file to confirm.
+    const [second] = yield* Effect.all(
+      [
+        approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" }),
+        approvals.approve(directory, "flow.ts", hash, undefined),
+      ],
+      { concurrency: 2 },
+    );
+    const after = (yield* approvals.inspect(directory, "flow.ts")).pendingRequest;
+    assert.equal(after?.code, second.request.code);
+    assert.notEqual(second.request.code, first.request.code);
+    assert.isFalse(heard.some((ended) => ended.outcome === "denied"));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a denial with a code drops only the request that code names", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const heard: Array<Approvals.EndedRequest> = [];
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    const first = yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    const second = yield* approvals.request(directory, "flow.ts", hash, {
+      requestedBy: "thread-1",
+    });
+    // A Deny on the card for the first request arrives after the agent asked again.
+    assert.isFalse(yield* approvals.deny("flow.ts", first.request.code));
+    assert.equal(
+      (yield* approvals.inspect(directory, "flow.ts")).pendingRequest?.code,
+      second.request.code,
+    );
+    yield* Effect.yieldNow;
+    assert.deepStrictEqual(heard, []);
+    assert.isTrue(yield* approvals.deny("flow.ts", second.request.code.toLowerCase()));
+    assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);

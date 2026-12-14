@@ -161,8 +161,14 @@ export const HoustonWorkflowApproveInput = Schema.Struct({
   code: Schema.optional(Schema.String),
 });
 export const HoustonWorkflowRevokeInput = Schema.Struct({ name: Schema.String });
-/** A person's refusal of a pending request; the file keeps whatever approval it had. */
-export const HoustonWorkflowDenyInput = Schema.Struct({ name: Schema.String });
+/**
+ * A person's refusal of a pending request; the file keeps whatever approval it had. With `code`,
+ * it refuses the request that code names and leaves a newer one for the file alone.
+ */
+export const HoustonWorkflowDenyInput = Schema.Struct({
+  name: Schema.String,
+  code: Schema.optional(Schema.String),
+});
 export const HoustonWorkflowSetEnabledInput = Schema.Struct({
   name: Schema.String,
   enabled: Schema.Boolean,

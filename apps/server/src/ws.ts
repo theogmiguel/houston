@@ -3093,7 +3093,8 @@ export const layerWsRpc = (
         [WS_METHODS.houstonWorkflowApprove]: (input) =>
           approveAndStart(workflowDefinitions, workflows, input, tellRequester),
         [WS_METHODS.houstonWorkflowRevoke]: (input) => workflowDefinitions.revoke(input.name),
-        [WS_METHODS.houstonWorkflowDeny]: (input) => workflowDefinitions.deny(input.name),
+        [WS_METHODS.houstonWorkflowDeny]: (input) =>
+          workflowDefinitions.deny(input.name, input.code),
         [WS_METHODS.houstonWorkflowSetEnabled]: (input) =>
           workflowDefinitions.setEnabled(input.name, input.enabled),
         [WS_METHODS.houstonWorkflowApprovalsSubscribe]: (_input) =>
