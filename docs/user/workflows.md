@@ -273,7 +273,7 @@ later; it is never lost and never fires twice.
 
 `cron("30 9 * * 1-5", { timezone: "Europe/Lisbon" })` runs at the times a five-field expression
 names (minute, hour, day of month, month, day of week; names, lists, ranges and steps work, and
-a day of month and a day of week together match either), in the IANA time zone given or the
+a day of month and a day of week both written without a leading `*` match either; if one starts with `*`, as in `*/2`, both must match), in the IANA time zone given or the
 server's own. A time the clocks skip does not run that day; one they repeat runs once. A time
 missed by more than ten minutes, because the server was off, is skipped, as for `daily`.
 
