@@ -122,6 +122,7 @@ function cancelledWorkSummary(
     server_restart: "Houston restarted",
     provider_exit: "the agent process exited",
     idle_release: "Houston released the idle session",
+    runtime_error: "the agent runtime failed",
   } as const;
   const joined = joinCancelledWorkCauses(
     cancelledWorkCauses(work).map((cause) => subjects[cause]),

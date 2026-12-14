@@ -54,6 +54,7 @@ import {
   type MessageId,
   type OrchestrationV2CompactionReason,
   type OrchestrationV2IdleCompaction,
+  type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2TurnItem,
   type WorktreeSetupSnapshot,
   type OrchestrationV2ProjectedTurnItem,
@@ -620,6 +621,14 @@ type MessagesTimelineRowContent =
       expanded: boolean;
     }
   | {
+      kind: "background-work-cancelled";
+      id: string;
+      createdAt: string;
+      runId: RunId;
+      /** Work the run's release stopped, awaited or not; absent cause means a server restart. */
+      work: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
+    }
+  | {
       kind: "attempt-fold";
       deferredWorkItemIds?: ReadonlyArray<string>;
       id: string;
@@ -807,6 +816,30 @@ function deriveTerminalAssistantMessageIds(timelineEntries: ReadonlyArray<Timeli
   }
 
   return new Set(lastAssistantMessageIdByResponseKey.values());
+}
+
+/**
+ * The cause sentence for a run's cancelled background work, in the same fixed order and wording
+ * as the server restart note, capitalized to open the row's sentence.
+ */
+export function cancelledBackgroundWorkPhrase(
+  work: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>,
+): string {
+  const phrases = {
+    server_restart: "the Houston server restarted",
+    provider_exit: "your agent process exited",
+    idle_release: "Houston released your idle agent session",
+    runtime_error: "your agent runtime failed",
+  } as const;
+  const present = new Set(work.map((entry) => entry.cause ?? "server_restart"));
+  const ordered = (["server_restart", "provider_exit", "idle_release", "runtime_error"] as const)
+    .filter((cause) => present.has(cause))
+    .map((cause) => phrases[cause]);
+  const joined =
+    ordered.length <= 1
+      ? (ordered[0] ?? phrases.server_restart)
+      : `${ordered.slice(0, -1).join(", ")} or ${ordered.at(-1)}`;
+  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}`;
 }
 
 /** The restart a turn resumed from, with every restart the thread went through, oldest first. */
@@ -1801,6 +1834,8 @@ export function deriveMessagesTimelineRows(input: {
   worktreeSetup?: WorktreeSetupSnapshot | null;
   toolCallVisibility?: ToolCallVisibility;
   revealedMessageId?: MessageId | null;
+  /** Runs by id, for the cancelled-work record each run carries. */
+  runs?: ReadonlyArray<HandoffTimelineRun>;
 }): MessagesTimelineRow[] {
   const timelineEntries = timelineRowEntries(input);
   const isPendingApproval = (entry: WorkLogEntry) => {
@@ -2696,8 +2731,9 @@ export function deriveMessagesTimelineRows(input: {
       lastAnswerMessageId = row.message.id;
     }
   }
-  return decorated.map((row, index) => {
-    const leadsToTurn = !startsTurn(row) && startsTurn(decorated[index + 1]);
+  const withCancelledWork = attachCancelledBackgroundWorkRows(decorated, input.runs);
+  return withCancelledWork.map((row, index) => {
+    const leadsToTurn = !startsTurn(row) && startsTurn(withCancelledWork[index + 1]);
     if (row.kind === "message" && row.message.id === lastAnswerMessageId) {
       return {
         ...row,
@@ -2782,6 +2818,77 @@ function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {
       row.kind === "work-live" ||
       row.kind === "thinking")
   );
+}
+
+/**
+ * Each run's cancelled-work record rides directly after that run's own rows: after its terminal
+ * answer when it has one, else after its turn fold, else after its last row in this window. A
+ * run with no rows here (outside the loaded history) shows nothing rather than misplacing it.
+ */
+function attachCancelledBackgroundWorkRows(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  runs: ReadonlyArray<HandoffTimelineRun> | undefined,
+): MessagesTimelineRow[] {
+  if (runs === undefined || runs.length === 0) return [...rows];
+  const insertions = new Map<number, MessagesTimelineRow[]>();
+  for (const run of runs) {
+    const work = run.restartCancelledBackgroundWork;
+    if (work === undefined || work.length === 0) continue;
+    let anchor = -1;
+    let anchorCreatedAt: string | null = null;
+    for (let index = rows.length - 1; index >= 0 && anchor < 0; index -= 1) {
+      const row = rows[index]!;
+      if (row.kind === "message" && row.showAssistantMeta && row.message.runId === run.id) {
+        anchor = index;
+        anchorCreatedAt = row.createdAt;
+      }
+    }
+    for (let index = rows.length - 1; index >= 0 && anchor < 0; index -= 1) {
+      const row = rows[index]!;
+      if (row.kind === "turn-fold" && row.runId === run.id) {
+        anchor = index;
+        anchorCreatedAt = row.createdAt;
+      }
+    }
+    for (let index = rows.length - 1; index >= 0 && anchor < 0; index -= 1) {
+      const row = rows[index]!;
+      const rowRunId =
+        row.kind === "message"
+          ? row.message.runId
+          : row.kind === "work-toggle"
+            ? row.runId
+            : row.kind === "work"
+              ? (row.groupedEntries.find((entry) => entry.runId)?.runId ?? null)
+              : row.kind === "work-live"
+                ? (row.entry.runId ??
+                  row.groupedEntries.find((entry) => entry.runId)?.runId ??
+                  null)
+                : row.kind === "event"
+                  ? row.projectedItem.item.runId
+                  : row.kind === "attempt-fold" || row.kind === "background-work-cancelled"
+                    ? row.runId
+                    : null;
+      if (rowRunId === run.id && row.createdAt !== null) {
+        anchor = index;
+        anchorCreatedAt = row.createdAt;
+      }
+    }
+    // Anchors are the run's own rows, which always carry a timestamp; the null-createdAt kinds
+    // (working, worktree setup) never anchor, so a missing stamp means no anchor row matched.
+    if (anchor < 0 || anchorCreatedAt === null) continue;
+    const inserted: MessagesTimelineRow = {
+      kind: "background-work-cancelled",
+      id: `background-work-cancelled:${run.id}`,
+      createdAt: anchorCreatedAt,
+      runId: run.id,
+      work,
+    };
+    const atAnchor = insertions.get(anchor) ?? [];
+    atAnchor.push(inserted);
+    insertions.set(anchor, atAnchor);
+  }
+  if (insertions.size === 0) return [...rows];
+  return rows.flatMap((row, index) => [row, ...(insertions.get(index) ?? [])]);
 }
 
 function attachCreatedThreadSummaries(
@@ -3063,6 +3170,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
     }
 
+    case "background-work-cancelled": {
+      const bw = b as typeof a;
+      return a.createdAt === bw.createdAt && a.runId === bw.runId && Equal.equals(a.work, bw.work);
+    }
+
     case "proposed-plan":
       return a.proposedPlan === (b as typeof a).proposedPlan;
 
@@ -3181,7 +3293,7 @@ export function handoffRunsSignature(runs: ReadonlyArray<HandoffTimelineRun>): s
   return runs
     .map(
       (run) =>
-        `${run.id}\0${run.providerInstanceId}\0${run.ordinal}\0${run.modelSelection.instanceId}\0${run.modelSelection.model}`,
+        `${run.id}\0${run.providerInstanceId}\0${run.ordinal}\0${run.modelSelection.instanceId}\0${run.modelSelection.model}\0${JSON.stringify(run.restartCancelledBackgroundWork ?? [])}`,
     )
     .join("\n");
 }

@@ -1506,7 +1506,9 @@ export const layerWithOptions = (
               ),
             ),
             // Record first: a crash between the writes must not leave a cleared roster with no record.
-            input.reason === "idle_timeout"
+            // An idle release and a runtime failure both stop the process-bound roster; the
+            // unverified and running-command records below stay idle-release (pin-ceiling) only.
+            input.reason === "idle_timeout" || input.reason === "runtime_error"
               ? Effect.exit(
                   Effect.gen(function* () {
                     yield* Effect.forEach(
@@ -1528,7 +1530,8 @@ export const layerWithOptions = (
                             threadId: released.threadId,
                             providerThreadId: released.providerThreadId,
                             tasks: released.tasks,
-                            cause: "idle_release",
+                            cause:
+                              input.reason === "runtime_error" ? "runtime_error" : "idle_release",
                             // A run the user started while the release was being written is not the run
                             // that lost this work.
                             notAfter: input.releasedAt,
@@ -1536,7 +1539,10 @@ export const layerWithOptions = (
                         ),
                       { discard: true },
                     );
-                    if (input.recordUnverifiedBackgroundWork === true) {
+                    if (
+                      input.reason === "idle_timeout" &&
+                      input.recordUnverifiedBackgroundWork === true
+                    ) {
                       // A thread whose roster was recorded above needs no unverified entry.
                       const recordedProviderThreadIds = new Set(
                         input.releasedBackgroundTasks.map((released) =>
@@ -1581,7 +1587,10 @@ export const layerWithOptions = (
                         );
                       }
                     }
-                    if (input.recordRunningCommandWork === true) {
+                    if (
+                      input.reason === "idle_timeout" &&
+                      input.recordRunningCommandWork === true
+                    ) {
                       // A provider thread whose roster was recorded above needs no command entry.
                       const recordedProviderThreadIds = new Set(
                         input.releasedBackgroundTasks.map((released) =>

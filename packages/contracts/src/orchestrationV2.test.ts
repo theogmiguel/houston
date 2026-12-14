@@ -42,6 +42,25 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("decodes runtime-error cancelled background work, keeping earlier causes valid", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2RestartCancelledBackgroundWork);
+    expect(
+      decode({
+        kind: "subagent",
+        label: "Background subagent test",
+        cause: "runtime_error",
+      }),
+    ).toEqual({
+      kind: "subagent",
+      label: "Background subagent test",
+      cause: "runtime_error",
+    });
+    for (const cause of ["provider_exit", "idle_release"] as const) {
+      expect(decode({ kind: "shell", label: "sleep 300", cause }).cause).toBe(cause);
+    }
+    expect(decode({ kind: "shell", label: "sleep 300" }).cause).toBeUndefined();
+  });
+
   it("decodes unverified cancelled background work", () => {
     const decode = Schema.decodeUnknownSync(OrchestrationV2RestartCancelledBackgroundWork);
     expect(

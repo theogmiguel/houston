@@ -303,6 +303,56 @@ it.effect("names an idle release in the continuation summary", () =>
   }),
 );
 
+it.effect("names a runtime failure in the continuation summary", () =>
+  Effect.gen(function* () {
+    const base = makeProjection();
+    const commands: Parameters<
+      ThreadManagementService.ThreadManagementService["Service"]["dispatch"]
+    >[0][] = [];
+    const projection = {
+      ...base,
+      runs: [
+        {
+          ...base.runs[0]!,
+          status: "waiting" as const,
+          restartCancelledBackgroundWork: [
+            { kind: "subagent", label: "Background subagent test", cause: "runtime_error" },
+          ],
+        },
+      ],
+      providerTurns: [{ ...base.providerTurns[0]!, status: "completed" as const }],
+    } as unknown as OrchestrationV2ThreadProjection;
+    yield* continueRestartedRun({ threadId, sourceRunId: runId }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () => Effect.succeed(projection),
+            recoverDelegatedTask: () => Effect.void,
+            dispatch: (command) => {
+              commands.push(command);
+              return Effect.succeed({} as never);
+            },
+          }),
+          ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+        ),
+      ),
+    );
+    assert.lengthOf(commands, 1);
+    const command = commands[0]!;
+    assert.equal(command.type, "message.dispatch");
+    if (command.type === "message.dispatch") {
+      assert.equal(
+        command.notification?.summary,
+        "The agent runtime failed and stopped background work",
+      );
+      assert.include(command.text, "your agent runtime failed");
+      assert.notInclude(command.text, "restarted");
+      assert.notInclude(command.text, "exited");
+      assert.notInclude(command.text, "idle agent session");
+    }
+  }),
+);
+
 it.effect.each([
   [false, undefined],
   [true, undefined],

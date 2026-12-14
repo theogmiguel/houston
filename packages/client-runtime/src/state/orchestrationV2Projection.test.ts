@@ -219,6 +219,36 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     ]);
   });
 
+  it("carries runtime-error cancelled background work onto the run", () => {
+    const projection = { ...emptyProjection, runs: [run] };
+    const event = {
+      id: EventId.make("event-background-work-cancelled-runtime-error"),
+      type: "run.background-work-cancelled",
+      threadId,
+      occurredAt: now,
+      payload: {
+        runId,
+        restartCancelledBackgroundWork: [
+          {
+            kind: "subagent",
+            label: "Background subagent test",
+            cause: "runtime_error" as const,
+          },
+        ],
+      },
+    } as OrchestrationV2DomainEvent;
+
+    const next = applyOrchestrationV2ProjectionEvent(projection, event);
+
+    expect(next?.runs[0]?.restartCancelledBackgroundWork).toEqual([
+      {
+        kind: "subagent",
+        label: "Background subagent test",
+        cause: "runtime_error",
+      },
+    ]);
+  });
+
   it("preserves visible row identity when run updates do not change membership", () => {
     const item = commandItem("item-stable");
     const visibleTurnItems = [

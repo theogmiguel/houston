@@ -30,6 +30,7 @@ export function useStableHandoffRuns(
           ordinal: run.ordinal,
           providerInstanceId: run.providerInstanceId,
           modelSelection: run.modelSelection,
+          restartCancelledBackgroundWork: run.restartCancelledBackgroundWork,
         }));
   setState({ source: runs, signature, value });
   return value;

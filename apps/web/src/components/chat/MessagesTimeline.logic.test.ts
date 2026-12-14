@@ -24,6 +24,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, MessageId, RunId } from "@houston-app/contracts";
 import { serializeAssistantCitation } from "@houston-app/shared/assistantCitations";
 import {
+  cancelledBackgroundWorkPhrase,
   computeStableMessagesTimelineRows,
   deriveMessagesTimelineRows,
   timelineTurnFoldRunIdsByEntryId,
@@ -53,6 +54,24 @@ describe("resolveAssistantMessageCopyState", () => {
       text: "Created [report.xlsx](<outputs/report.xlsx>).\n\nHello World (Document template)",
       visible: true,
     });
+  });
+});
+
+describe("cancelledBackgroundWorkPhrase", () => {
+  it("names every cause present in the fixed order, after idle_release for a runtime failure", () => {
+    expect(cancelledBackgroundWorkPhrase([{ kind: "shell", label: "sleep 300" }])).toBe(
+      "The Houston server restarted",
+    );
+    expect(
+      cancelledBackgroundWorkPhrase([
+        { kind: "shell", label: "runtime", cause: "runtime_error" },
+        { kind: "shell", label: "idle", cause: "idle_release" },
+        { kind: "shell", label: "legacy" },
+        { kind: "shell", label: "exit", cause: "provider_exit" },
+      ]),
+    ).toBe(
+      "The Houston server restarted, your agent process exited, Houston released your idle agent session or your agent runtime failed",
+    );
   });
 });
 

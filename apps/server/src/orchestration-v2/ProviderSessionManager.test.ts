@@ -3684,6 +3684,92 @@ it.effect(
 );
 
 it.effect(
+  "ProviderSessionManagerV2 records awaited work a runtime-error release clears, with the runtime_error cause",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const eventStore = yield* EventStore.EventStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-runtime-error-release-records");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+          pendingBackgroundTasks: [
+            { taskId: "awaited-sleep", kind: "command", description: "sleep 300", awaited: true },
+          ],
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        yield* manager.release({ providerSessionId, reason: "runtime_error" });
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs
+            .find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork?.map((work) => [work.id, work.awaited, work.cause]),
+          [["awaited-sleep", true, "runtime_error"]],
+          "the run records the released task with the runtime-error cause, not a silent clear",
+        );
+        assert.equal(
+          projection.providerThreads[0]?.pendingBackgroundTasks?.length ?? 0,
+          0,
+          "the roster is cleared after the record",
+        );
+        const stored = [...(yield* eventStore.read({ threadId }).pipe(Stream.runCollect))];
+        const cancelledSequence = stored.find(
+          ({ event }) => event.type === "run.background-work-cancelled",
+        )?.sequence;
+        const clearedSequence = stored.find(
+          ({ event }) =>
+            event.type === "provider-thread.updated" &&
+            (event.payload.pendingBackgroundTasks?.length ?? 0) === 0,
+        )?.sequence;
+        assert.isDefined(cancelledSequence);
+        assert.isDefined(clearedSequence);
+        assert.isBelow(
+          cancelledSequence!,
+          clearedSequence!,
+          "the record is committed before the roster clear, so a crash between them loses nothing",
+        );
+        const captured = yield* Ref.get(effects);
+        assert.lengthOf(captured, 1, "exactly one continuation is queued for the awaited work");
+        assert.equal(captured[0]?.commandId, `command:provider-exit-continuation:${run.id}`);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
   "ProviderSessionManagerV2 records idle-released work on the run current at the release, not a later one",
   () =>
     Effect.gen(function* () {

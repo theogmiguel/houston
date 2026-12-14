@@ -3354,3 +3354,82 @@ describe("MessagesTimeline language", () => {
     }
   });
 });
+
+describe("MessagesTimeline cancelled background work", () => {
+  const instanceId = ProviderInstanceId.make("claude");
+  const runWithWork = (
+    runId: RunId,
+    work: NonNullable<TimelineProps["runs"][number]["restartCancelledBackgroundWork"]>,
+  ): TimelineProps["runs"][number] =>
+    ({
+      id: runId,
+      ordinal: 1,
+      providerInstanceId: instanceId,
+      modelSelection: { instanceId, model: "claude-sonnet-5-5" },
+      restartCancelledBackgroundWork: work,
+    }) as TimelineProps["runs"][number];
+  const entriesFor = (runId: RunId): Entry[] => [
+    message("Question", { runId }, "cancelled-work-user"),
+    message("Done", { role: "assistant", runId }, "cancelled-work-final"),
+  ];
+
+  it("shows the cause and each entry on the run that lost the work, capped at 10", async () => {
+    setup();
+    const runId = RunId.make("run-runtime-error-work");
+    const work = Array.from({ length: 12 }, (_, index) => ({
+      kind: index === 0 ? ("subagent" as const) : ("shell" as const),
+      label: `Work item ${String(index + 1).padStart(2, "0")}`,
+      cause: "runtime_error" as const,
+    }));
+    await using screen = await renderTimeline(entriesFor(runId), {
+      runs: [runWithWork(runId, work)],
+    });
+    const text = screen.text();
+    expect(text).toContain("Your agent runtime failed");
+    expect(text).toContain("subagent: Work item 01");
+    expect(text).toContain("shell: Work item 10");
+    expect(text).toContain("and 2 more");
+    expect(text).not.toContain("Work item 11");
+    expect(text.indexOf("Done")).toBeLessThan(text.indexOf("Your agent runtime failed"));
+  });
+
+  it.each([
+    ["runtime_error", "Your agent runtime failed"],
+    ["idle_release", "Houston released your idle agent session"],
+    ["provider_exit", "Your agent process exited"],
+    [undefined, "The Houston server restarted"],
+  ] as const)("names the %s cause for unawaited work on the run", async (cause, phrase) => {
+    setup();
+    const runId = RunId.make(`run-cause-${cause ?? "server-restart"}`);
+    await using screen = await renderTimeline(entriesFor(runId), {
+      runs: [
+        runWithWork(runId, [
+          {
+            kind: "shell",
+            label: "sleep 300",
+            ...(cause === undefined ? {} : { cause }),
+          },
+        ]),
+      ],
+    });
+    expect(screen.text()).toContain(phrase);
+    expect(screen.text()).toContain("shell: sleep 300");
+  });
+
+  it("shows no cancelled-work record for a run released by a user stop", async () => {
+    setup();
+    const runId = RunId.make("run-manual-shutdown");
+    await using screen = await renderTimeline(entriesFor(runId), {
+      runs: [
+        {
+          id: runId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          modelSelection: { instanceId, model: "claude-sonnet-5-5" },
+        } as TimelineProps["runs"][number],
+      ],
+    });
+    expect(screen.text()).not.toContain("background work was cancelled");
+    expect(screen.container.querySelector("[data-cancelled-background-work]")).toBeNull();
+  });
+});
