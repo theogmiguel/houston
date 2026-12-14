@@ -726,10 +726,10 @@ export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
   /** The agent was waiting on this work, so its restart note wakes the agent even for a shell. */
   awaited: Schema.optional(Schema.Literal(true)),
   /**
-   * Why Houston knows the work was lost: the provider process exited, or Houston released an
-   * idle agent session. Absent means a server restart.
+   * Why Houston knows the work was lost: the provider process exited, Houston released an
+   * idle agent session, or the agent runtime failed. Absent means a server restart.
    */
-  cause: Schema.optional(Schema.Literals(["provider_exit", "idle_release"])),
+  cause: Schema.optional(Schema.Literals(["provider_exit", "idle_release", "runtime_error"])),
 });
 export type OrchestrationV2RestartCancelledBackgroundWork =
   typeof OrchestrationV2RestartCancelledBackgroundWork.Type;

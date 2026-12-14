@@ -173,6 +173,36 @@ it("names each cause in the cancelled-work note", () => {
   const restartAndIdleNote = restartCancelledBackgroundWorkNote(restartAndIdle);
   assert.include(restartAndIdleNote, "the Houston server restarted");
   assert.include(restartAndIdleNote, "Houston released your idle agent session");
+
+  const runtimeError = [
+    {
+      kind: "subagent" as const,
+      label: "Background subagent test",
+      cause: "runtime_error" as const,
+    },
+  ];
+  const runtimeErrorNote = restartCancelledBackgroundWorkNote(runtimeError);
+  assert.include(runtimeErrorNote, "your agent runtime failed");
+  assert.notInclude(runtimeErrorNote, "restarted");
+  assert.notInclude(runtimeErrorNote, "exited");
+  assert.notInclude(runtimeErrorNote, "idle agent session");
+
+  const idleAndRuntimeError = [
+    { kind: "shell" as const, label: "sleep 300", cause: "idle_release" as const },
+    {
+      kind: "subagent" as const,
+      label: "Background subagent test",
+      cause: "runtime_error" as const,
+    },
+  ];
+  const idleAndRuntimeErrorNote = restartCancelledBackgroundWorkNote(idleAndRuntimeError);
+  assert.include(idleAndRuntimeErrorNote, "Houston released your idle agent session");
+  assert.include(idleAndRuntimeErrorNote, "your agent runtime failed");
+  assert.isBelow(
+    idleAndRuntimeErrorNote.indexOf("Houston released your idle agent session"),
+    idleAndRuntimeErrorNote.indexOf("your agent runtime failed"),
+    "runtime_error is named after idle_release in the fixed cause order",
+  );
 });
 
 it("treats unverified work as unawaited and carries its note to the next user message once", () => {
@@ -208,11 +238,12 @@ it("treats unverified work as unawaited and carries its note to the next user me
 it("lists the causes present in one fixed order for the note and the summary", () => {
   assert.deepEqual(
     cancelledWorkCauses([
+      { kind: "shell", label: "runtime", cause: "runtime_error" },
       { kind: "shell", label: "idle", cause: "idle_release" },
       { kind: "shell", label: "legacy" },
       { kind: "shell", label: "exit", cause: "provider_exit" },
     ]),
-    ["server_restart", "provider_exit", "idle_release"],
+    ["server_restart", "provider_exit", "idle_release", "runtime_error"],
   );
   assert.deepEqual(cancelledWorkCauses([]), []);
 });

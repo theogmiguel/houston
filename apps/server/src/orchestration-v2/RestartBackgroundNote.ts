@@ -127,13 +127,13 @@ export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTa
 
 const MAX_NOTE_ENTRIES = 10;
 
-type CancelledWorkCause = "server_restart" | "provider_exit" | "idle_release";
+type CancelledWorkCause = "server_restart" | "provider_exit" | "idle_release" | "runtime_error";
 
 /** The causes present in the work, in one fixed order shared by the note and the summary. */
 export function cancelledWorkCauses(work: ReadonlyArray<Work>): ReadonlyArray<CancelledWorkCause> {
   const causes = new Set(work.map((entry) => entry.cause ?? "server_restart"));
-  return (["server_restart", "provider_exit", "idle_release"] as const).filter((cause) =>
-    causes.has(cause),
+  return (["server_restart", "provider_exit", "idle_release", "runtime_error"] as const).filter(
+    (cause) => causes.has(cause),
   );
 }
 
@@ -149,6 +149,7 @@ function restartCancelledBackgroundWorkReason(work: ReadonlyArray<Work>): string
     server_restart: "the Houston server restarted",
     provider_exit: "your agent process exited",
     idle_release: "Houston released your idle agent session",
+    runtime_error: "your agent runtime failed",
   } as const;
   return joinCancelledWorkCauses(
     cancelledWorkCauses(work).map((cause) => phrases[cause]),

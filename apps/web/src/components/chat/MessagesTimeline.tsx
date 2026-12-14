@@ -66,7 +66,6 @@ import type { CodexArtifactTemplate } from "@houston-app/shared/codexArtifactTem
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import {
   ArrowRightIcon,
-  BotIcon,
   CircleAlertIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
@@ -111,6 +110,7 @@ import { type TimestampFormat } from "@houston-app/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import type { ThreadStatusPill } from "../Sidebar.logic";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
+import { TimelineCancelledBackgroundWorkRow } from "./TimelineCancelledBackgroundWorkRow";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
@@ -725,8 +725,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
+  // Run status/timestamps change per stream event; keep them out of shared row context.
+  const runs = useStableHandoffRuns(runsProp);
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
+    runs,
     pendingApprovalRequestIds,
     latestRun,
     runningRunId,
@@ -758,8 +761,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     (approval) =>
       isVisiblePendingApproval(approval) && !matchedApprovalRequestIds.has(approval.requestId),
   );
-  // Run status/timestamps change per stream event; keep them out of shared row context.
-  const runs = useStableHandoffRuns(runsProp);
   const minimapItems = deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
   const restoreRowIndex =
@@ -1591,6 +1592,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         </WorkLogBlock>
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
+      {row.kind === "background-work-cancelled" ? (
+        <TimelineCancelledBackgroundWorkRow row={row} />
+      ) : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}

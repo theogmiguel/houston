@@ -36,7 +36,7 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
     readonly tasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
     /** Pre-shaped cancelled work, such as an unverified entry for a runtime with no probe. */
     readonly cancelledWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
-    /** Why the work is lost: a process exit, or Houston releasing an idle session. */
+    /** Why the work is lost: a process exit, an idle release, or a runtime failure. */
     readonly cause: NonNullable<OrchestrationV2RestartCancelledBackgroundWork["cause"]>;
     /** The release time: a run requested later belongs to a message the user sent afterwards. */
     readonly notAfter?: DateTime.Utc;
@@ -70,6 +70,14 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
       : runs.find((candidate) => candidate.id === run.restartContinuationOfRunId);
   const releasedBefore =
     source?.restartCancelledBackgroundWork?.some((work) => work.cause === "idle_release") === true;
+  // A runtime-error loss wakes the agent once per user message, like an idle release: a failed
+  // run never continues, and a continuation of a run already released for a runtime error must
+  // not wake again when its own runtime fails the same way.
+  const runtimeErrorSuppressed =
+    input.cause === "runtime_error" &&
+    (run.status === "failed" ||
+      source?.restartCancelledBackgroundWork?.some((work) => work.cause === "runtime_error") ===
+        true);
   // On an idle release, a run that is still starting or running already has a live turn; a
   // continuation for it would race the work it is doing. A process exit keeps the earlier
   // behaviour: its run can still read running before finalization is projected.
@@ -94,7 +102,7 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
     ],
     // Unawaited work waits for the next user message; queueing nothing keeps the shared id free.
     effects:
-      lost.some(isAwaitedWork) && !releasedBefore && !runActive
+      lost.some(isAwaitedWork) && !releasedBefore && !runActive && !runtimeErrorSuppressed
         ? [
             {
               id: `effect:restart-continuation:${run.id}`,

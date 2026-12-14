@@ -27,6 +27,8 @@ function run(input: {
   readonly ordinal: number;
   readonly status: OrchestrationV2Run["status"];
   readonly requestedAt: DateTime.Utc;
+  readonly restartContinuationOfRunId?: RunId;
+  readonly restartCancelledBackgroundWork?: OrchestrationV2Run["restartCancelledBackgroundWork"];
 }): OrchestrationV2Run {
   return {
     id: RunId.make(input.id),
@@ -44,6 +46,12 @@ function run(input: {
     completedAt: null,
     checkpointId: null,
     contextHandoffId: null,
+    ...(input.restartContinuationOfRunId === undefined
+      ? {}
+      : { restartContinuationOfRunId: input.restartContinuationOfRunId }),
+    ...(input.restartCancelledBackgroundWork === undefined
+      ? {}
+      : { restartCancelledBackgroundWork: input.restartCancelledBackgroundWork }),
   };
 }
 
@@ -52,7 +60,7 @@ const awaitedTask = { taskId: "awaited-sleep", kind: "command" as const, awaited
 const writeLoss = (input: {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly notAfter?: DateTime.Utc;
-  readonly cause?: "idle_release" | "provider_exit";
+  readonly cause?: "idle_release" | "provider_exit" | "runtime_error";
   readonly cancelledWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
 }) => {
   const writes: Array<Parameters<EventSink.EventSinkV2Shape["writeWithEffects"]>[0]> = [];
@@ -170,6 +178,76 @@ it.effect("records unverified work with no continuation", () =>
     );
     assert.deepEqual(writes[0]?.effects, [], "unverified work never wakes the agent");
   }),
+);
+
+it.effect("records a runtime-error loss and queues one continuation for an idle run", () =>
+  Effect.gen(function* () {
+    const idle = run({ id: "idle", ordinal: 1, status: "waiting", requestedAt: at(0) });
+    const writes = yield* writeLoss({ runs: [idle], cause: "runtime_error" });
+
+    assert.lengthOf(writes, 1);
+    assert.deepEqual(
+      writes[0]?.events[0]?.type === "run.background-work-cancelled"
+        ? writes[0].events[0].payload.restartCancelledBackgroundWork
+        : undefined,
+      [
+        {
+          kind: "shell",
+          label: "awaited-sleep",
+          id: "awaited-sleep",
+          awaited: true,
+          cause: "runtime_error",
+        },
+      ],
+    );
+    assert.deepEqual(
+      writes[0]?.effects.map((effect) => effect.commandId),
+      [`command:provider-exit-continuation:${idle.id}`],
+    );
+  }),
+);
+
+it.effect("queues no continuation for a runtime-error loss on a failed run", () =>
+  Effect.gen(function* () {
+    const failed = run({ id: "failed", ordinal: 1, status: "failed", requestedAt: at(0) });
+    const writes = yield* writeLoss({ runs: [failed], cause: "runtime_error" });
+
+    assert.lengthOf(writes, 1, "the loss is still recorded");
+    assert.deepEqual(writes[0]?.effects, [], "a failed run never wakes a continuation");
+  }),
+);
+
+it.effect(
+  "queues no second continuation when a runtime-error continuation's runtime also errors",
+  () =>
+    Effect.gen(function* () {
+      const source = run({
+        id: "source",
+        ordinal: 1,
+        status: "waiting",
+        requestedAt: at(0),
+        restartCancelledBackgroundWork: [
+          { kind: "subagent", label: "first sleeper", id: "first-sleep", cause: "runtime_error" },
+        ],
+      });
+      const continuation = run({
+        id: "continuation",
+        ordinal: 2,
+        status: "waiting",
+        requestedAt: at(10),
+        restartContinuationOfRunId: source.id,
+      });
+      const writes = yield* writeLoss({ runs: [source, continuation], cause: "runtime_error" });
+
+      assert.lengthOf(writes, 1, "the continuation's own loss is still recorded");
+      assert.equal(
+        writes[0]?.events[0]?.type === "run.background-work-cancelled"
+          ? writes[0].events[0].payload.runId
+          : undefined,
+        continuation.id,
+      );
+      assert.deepEqual(writes[0]?.effects, [], "one wake per user message");
+    }),
 );
 
 it.effect("writes nothing when every run was requested after the release", () =>
