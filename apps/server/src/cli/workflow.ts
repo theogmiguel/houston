@@ -9,7 +9,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import * as Workflows from "../workflows/Workflows.ts";
 import { WorkflowRun, WorkflowStep } from "../workflows/WorkflowStore.ts";
 import { projectLocationFlags } from "./config.ts";
-import { approvalCommands, revealHookPath } from "../houston/workflows/approvalCli.ts";
+import { approvalCommands, revealHookPaths } from "../houston/workflows/approvalCli.ts";
 import {
   jsonFlag,
   printJson,
@@ -425,11 +425,7 @@ const hooksCommand = Command.make("hooks", {
           { action: "hooks" },
           HooksResult,
         );
-        const shown = flags.reveal
-          ? yield* Effect.forEach(hooks, (hook) =>
-              Effect.map(revealHookPath(flags, hook.path), (path) => ({ ...hook, path })),
-            )
-          : hooks;
+        const shown = flags.reveal ? yield* revealHookPaths(flags, hooks) : hooks;
         if (flags.json) return yield* printJson(shown);
         for (const hook of shown) {
           yield* Console.log(`${hook.workflow}  ${hook.name}  ${hook.path}`);

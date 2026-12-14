@@ -1,6 +1,7 @@
 // These commands ask the running server and read no database or signing key. `approve` only
 // records a pending request and prints its one-time code: the server takes the confirmation
 // only from a person's own client.
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -183,18 +184,46 @@ const revokeCommand = Command.make("revoke", { ...projectLocationFlags, file: na
   ),
 );
 
-/** A hook's secret token, read from the secret store on this machine. */
-export const revealHookPath = Effect.fn("WorkflowApprovalCli.revealHookPath")(function* (
-  flags: Flags,
-  path: string,
-) {
+/**
+ * Why a hook's secret token may not be printed here, or `undefined` when it may. A token starts
+ * runs, so it is shown only to a person at their own terminal: not inside an agent's thread
+ * shell and not where no one is reading the output.
+ */
+export const revealRefusal = (
+  environment: NodeJS.ProcessEnv,
+  interactive: boolean,
+): string | undefined => {
+  const thread = environment.HOUSTON_THREAD_ID?.trim();
+  if (thread !== undefined && thread !== "") {
+    return `--reveal prints secrets that start runs, so it does not run inside an agent's thread (HOUSTON_THREAD_ID=${thread}). Run it in your own terminal: houston workflow hooks --reveal`;
+  }
+  if (!interactive) {
+    return "--reveal prints secrets that start runs, so it needs an interactive terminal (stdin is not a TTY). Run it in your own terminal: houston workflow hooks --reveal";
+  }
+  return undefined;
+};
+
+/** The hooks with each secret token read from the secret store on this machine, opened once. */
+export const revealHookPaths = Effect.fn("WorkflowApprovalCli.revealHookPaths")(function* <
+  Hook extends { readonly path: string },
+>(flags: Flags, hooks: ReadonlyArray<Hook>) {
+  const environment = yield* HostProcess.Environment;
+  const refusal = revealRefusal(environment, Boolean(process.stdin.isTTY));
+  if (refusal !== undefined) return yield* new ThreadUsageError({ detail: refusal });
+  if (hooks.length === 0) return hooks;
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel);
-  const hookId = decodeURIComponent(path.split("/").at(-2) ?? "");
   return yield* Effect.gen(function* () {
     const secrets = yield* HoustonSecrets.HoustonSecrets;
-    const kept = yield* secrets.get(yield* HookTokens.entryName(hookId));
-    return Option.isSome(kept) ? path.replace(LAST_SEGMENT, Redacted.value(kept.value)) : path;
+    return yield* Effect.forEach(hooks, (hook) =>
+      Effect.gen(function* () {
+        const hookId = decodeURIComponent(hook.path.split("/").at(-2) ?? "");
+        const kept = yield* secrets.get(yield* HookTokens.entryName(hookId));
+        return Option.isSome(kept)
+          ? { ...hook, path: hook.path.replace(LAST_SEGMENT, Redacted.value(kept.value)) }
+          : hook;
+      }),
+    );
   }).pipe(
     Effect.provide(
       HoustonSecrets.layerWithoutImport.pipe(

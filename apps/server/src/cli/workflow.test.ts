@@ -279,6 +279,72 @@ it.effect("signal needs a complete address, one way, and a value that is JSON", 
   }),
 );
 
+/** Makes stdin look like a person's terminal, or like a pipe, until the returned handle is disposed. */
+const atTerminal = (interactive: boolean) => {
+  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: interactive, configurable: true });
+  return {
+    [Symbol.dispose]: () => {
+      if (original === undefined) delete (process.stdin as { isTTY?: boolean }).isTTY;
+      else Object.defineProperty(process.stdin, "isTTY", original);
+    },
+  };
+};
+
+it.effect("hooks --reveal refuses an agent's thread and a session without a terminal", () =>
+  Effect.gen(function* () {
+    const hookId = "workflow-hook:review.inbound";
+    const withheld = `/api/hooks/${encodeURIComponent(hookId)}/withheld`;
+    const call: McpBridge.McpToolSession["call"] = () =>
+      Effect.succeed({
+        structuredContent: { hooks: [{ workflow: "review", name: "inbound", path: withheld }] },
+      });
+    const stored = (baseDir: string) =>
+      Effect.gen(function* () {
+        const config = yield* resolveCliAuthConfig(
+          { baseDir: Option.some(baseDir) },
+          Option.none(),
+        ).pipe(Effect.orDie);
+        yield* Effect.gen(function* () {
+          const secrets = yield* HoustonSecrets.HoustonSecrets;
+          yield* secrets.set(
+            yield* HookTokens.entryName(hookId),
+            Redacted.make("the-secret-token"),
+          );
+        }).pipe(
+          Effect.provide(
+            HoustonSecrets.layerWithoutImport.pipe(
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provide(ServerConfig.layer(config)),
+            ),
+          ),
+        );
+      }).pipe(Effect.orDie);
+
+    {
+      using _terminal = atTerminal(true);
+      const inThread = yield* runCli(
+        ["hooks", "--reveal"],
+        call,
+        { HOUSTON_THREAD_ID: "thread-1" },
+        stored,
+      );
+      assert.isDefined(inThread.error);
+      assert.lengthOf(inThread.logs, 0);
+      assert.include(inThread.errors.join("\n"), "HOUSTON_THREAD_ID=thread-1");
+      assert.notInclude(inThread.errors.join("\n"), "the-secret-token");
+    }
+    {
+      using _pipe = atTerminal(false);
+      const piped = yield* runCli(["hooks", "--reveal", "--json"], call, {}, stored);
+      assert.isDefined(piped.error);
+      assert.lengthOf(piped.logs, 0);
+      assert.include(piped.errors.join("\n"), "interactive terminal");
+      assert.notInclude(piped.errors.join("\n"), "the-secret-token");
+    }
+  }),
+);
+
 it.effect("hooks withholds each secret token, and --reveal reads it from the secret store", () =>
   Effect.gen(function* () {
     const hookId = "workflow-hook:review.inbound";
@@ -313,6 +379,7 @@ it.effect("hooks withholds each secret token, and --reveal reads it from the sec
           ),
         );
       }).pipe(Effect.orDie);
+    using _terminal = atTerminal(true);
     const revealed = yield* runCli(["hooks", "--reveal"], call, {}, stored);
     assert.isUndefined(revealed.error);
     assert.deepStrictEqual(revealed.logs, [
