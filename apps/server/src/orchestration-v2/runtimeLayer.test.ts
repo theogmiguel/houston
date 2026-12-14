@@ -93,6 +93,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
@@ -104,6 +105,9 @@ const layerPlatformTest = Layer.merge(
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
+).pipe(
+  // An idle release asks the host's port scanner for work outside the roster; tests track none.
+  Layer.provideMerge(PortScanner.layerTest),
 );
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {

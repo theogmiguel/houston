@@ -37,6 +37,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import type { ProviderInstance } from "@houston-app/provider-core/server/driver";
@@ -66,6 +67,9 @@ const layerPlatformTest = Layer.merge(
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
+).pipe(
+  // An idle release asks the host's port scanner for work outside the roster; tests track none.
+  Layer.provideMerge(PortScanner.layerTest),
 );
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {

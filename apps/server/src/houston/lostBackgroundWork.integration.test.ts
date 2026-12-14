@@ -9,6 +9,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type DiscoveredLocalServer,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PendingBackgroundTask,
 } from "@houston-app/contracts";
@@ -25,6 +26,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { checkpointWorkspace } from "@houston-app/provider-testing/replayWorkspace";
@@ -32,6 +34,7 @@ import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.t
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -85,6 +88,8 @@ type Scenario = {
   readonly workEndsFirst?: boolean;
   /** What the user does after the turn instead of the process being killed. */
   readonly before?: "stop" | "delete";
+  /** A dev server the agent started is listening, attributed to its thread. */
+  readonly listener?: boolean;
 };
 
 type ExitError = ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError | Cause.Done;
@@ -111,6 +116,9 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
       const processes: Array<Queue.Queue<SDKMessage, ExitError>> = [];
       const offers: SDKUserMessage[] = [];
       const calls: string[] = [];
+      // A user stop or delete ends the agent's process, and Houston must not mistake the dev
+      // server it left running for work the stop lost.
+      const listeners = yield* Ref.make<ReadonlyArray<DiscoveredLocalServer>>([]);
       // The adapter logs this as its last step with a process whose stream failed.
       const exitHandled = yield* Deferred.make<void>();
       const logger = Logger.make(({ message }) => {
@@ -266,6 +274,20 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
         yield* endTurn("waiting-on-sleep");
         const firstRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
 
+        if (scenario.listener === true) {
+          yield* Ref.set(listeners, [
+            {
+              host: "localhost",
+              port: 5173,
+              url: "http://localhost:5173",
+              processName: "node",
+              pid: 4242,
+              terminal: null,
+              agent: { threadId },
+            },
+          ]);
+        }
+
         if (scenario.before === undefined) {
           // A loss is written before the exit's roster clear is.
           const cleared =
@@ -337,6 +359,15 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
             registry,
             {
               runEffectWorker: false,
+              portDiscoveryLayer: Layer.mock(PortScanner.PortDiscovery)({
+                // The dev server dies with the agent's process, so a scan after the stop finds
+                // nothing: recording it would blame the stop for work it ended.
+                scan: () =>
+                  Ref.get(listeners).pipe(
+                    Effect.map((found) => (calls.includes("close") ? [] : found)),
+                  ),
+                trackAgent: () => () => undefined,
+              }),
             },
           ).pipe(Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: true }))),
         ),
@@ -438,7 +469,7 @@ it.effect("records nothing and wakes no one when Claude exits after its work lis
 it.effect.each(["stop", "delete"] as const)(
   "does not report a loss or wake the agent when the user's %s ends Claude's process",
   (before) =>
-    exitWhileIdle({ awaited: true, before }, (probe) =>
+    exitWhileIdle({ awaited: true, before, listener: true }, (probe) =>
       Effect.gen(function* () {
         assert.deepEqual(probe.calls, ["close"], `the ${before} ends the process`);
         const projection = yield* projectionOf(probe);

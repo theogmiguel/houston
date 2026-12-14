@@ -25,6 +25,7 @@ import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as McpProviderSessions from "@houston-app/provider-core/server/McpProviderSessions";
 import type * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import * as PortScanner from "../../preview/PortScanner.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
@@ -304,6 +305,8 @@ export function layerWithRegistry<Error>(
     readonly managedPolicy?: ManagedPolicyDocument;
     /** Server settings a scenario needs beyond the replay defaults. */
     readonly settings?: Record<string, unknown>;
+    /** Houston: the host's port scanner; the replay default tracks nothing. */
+    readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   } = {},
 ): Layer.Layer<
   | Orchestrator.OrchestratorV2
@@ -436,6 +439,7 @@ export function layerWithRegistry<Error>(
         layerReadOnlyThreads,
         layerProviderEventIngestorProvided,
         layerStores,
+        options.portDiscoveryLayer ?? PortScanner.layerTest,
       ),
     ),
   );
