@@ -1314,7 +1314,7 @@ export function ThreadSidebar({
                       },
                       onReviewApproval: (_environmentId, file) =>
                         void navigate({
-                          to: "/settings/workflows",
+                          to: "/settings/automations",
                           search: { workflowFile: file },
                         }),
                     }}

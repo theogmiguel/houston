@@ -14,6 +14,7 @@ import {
 import { ArrowUpRightIcon, PlayIcon, SquareIcon } from "lucide-react";
 import { useState } from "react";
 
+import { requestConfirmDialog } from "../../confirmDialog";
 import { useNowMinuteMs } from "../../hooks/useNowMinute";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -216,6 +217,18 @@ function RunBody({
       );
     }
   };
+  // Cancelling cannot be undone: the run ends and is not resumed.
+  const onCancel = async () => {
+    const confirmed =
+      (await requestConfirmDialog(`Cancel ${run.title}?\nThe run ends now and cannot be resumed.`, {
+        variant: "destructive",
+        confirmLabel: "Cancel run",
+      })) ?? window.confirm(`Cancel ${run.title}?`);
+    if (!confirmed) return;
+    await act("Could not cancel the run", () =>
+      cancel({ environmentId, input: { runId: run.runId } }),
+    );
+  };
   const ended = runIsEnded(run);
   const questions = detail.questions ?? [];
   return (
@@ -256,11 +269,7 @@ function RunBody({
                 size="xs"
                 variant="ghost-destructive"
                 disabled={busy}
-                onClick={() =>
-                  void act("Could not cancel the run", () =>
-                    cancel({ environmentId, input: { runId: run.runId } }),
-                  )
-                }
+                onClick={() => void onCancel()}
               >
                 <SquareIcon className="size-3.25" />
                 Cancel

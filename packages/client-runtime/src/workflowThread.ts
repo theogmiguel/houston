@@ -31,20 +31,18 @@ export interface ThreadWorkflowRun {
 export type ThreadWorkflowItem = ThreadWorkflowApproval | ThreadWorkflowRun;
 
 /**
- * Every request a person can still confirm: one that is past `expiresAt` is gone from the server's
- * point of view too, so it is not offered here while the next list is on its way.
+ * Every request the server lists. The server's clock decides when one expires and announces it,
+ * so this client's clock is not consulted: a clock that runs ahead cannot hide a live request, nor
+ * one behind it show a dead one.
  */
-export function openApprovalRequests(
-  approvals: HoustonWorkflowApprovals | null,
-  nowMs: number,
-): ReadonlyArray<{
+export function openApprovalRequests(approvals: HoustonWorkflowApprovals | null): ReadonlyArray<{
   readonly approval: HoustonWorkflowFileApproval;
   readonly request: HoustonWorkflowApprovalRequest;
 }> {
   if (approvals === null) return [];
   return approvals.files.flatMap((approval) => {
     const request = approval.pendingRequest;
-    return request !== null && Date.parse(request.expiresAt) > nowMs ? [{ approval, request }] : [];
+    return request === null ? [] : [{ approval, request }];
   });
 }
 
@@ -53,9 +51,8 @@ export function threadWorkflowItems(input: {
   readonly threadId: string;
   readonly approvals: HoustonWorkflowApprovals | null;
   readonly runs: ReadonlyArray<WorkflowRun>;
-  readonly nowMs: number;
 }): ReadonlyArray<ThreadWorkflowItem> {
-  const approvals = openApprovalRequests(input.approvals, input.nowMs)
+  const approvals = openApprovalRequests(input.approvals)
     .filter(({ request }) => request.requestedBy === input.threadId)
     .map(({ approval, request }): ThreadWorkflowItem => ({
       kind: "approval",
@@ -121,11 +118,10 @@ export type WorkflowNeed =
 export function deriveWorkflowNeeds(input: {
   readonly approvals: HoustonWorkflowApprovals | null;
   readonly snapshot: Pick<WorkflowRunsSnapshot, "runs" | "questions"> | null;
-  readonly nowMs: number;
 }): ReadonlyArray<WorkflowNeed> {
   const runs = new Map((input.snapshot?.runs ?? []).map((run) => [run.runId, run] as const));
   const dated: Array<{ readonly at: string; readonly need: WorkflowNeed }> = [];
-  for (const { approval, request } of openApprovalRequests(input.approvals, input.nowMs)) {
+  for (const { approval, request } of openApprovalRequests(input.approvals)) {
     dated.push({
       at: request.requestedAt,
       need: {

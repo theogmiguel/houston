@@ -22,11 +22,12 @@ import {
   WorkflowApprovalStart,
   WorkflowApprovalWarning,
 } from "./WorkflowApprovalReview";
-import { shortHash } from "./workflowPresentation";
+import { approvalFailureText, failureMessage, shortHash } from "./workflowPresentation";
 
 /**
  * An agent's request to run a workflow, in the thread that made it. One click approves the exact
- * file the agent read, and the run then starts as this thread's child.
+ * request on this card: it sends the request's code, so a request the agent replaced or let
+ * expire since is refused and starts nothing. The run then starts as this thread's child.
  */
 export function WorkflowApprovalCard({
   environmentId,
@@ -51,27 +52,22 @@ export function WorkflowApprovalCard({
     reportFailure: false,
   });
   const run = request.thenStart;
-  // The file changed after the agent read it: the server would refuse this approval, so the card
-  // says what to do instead of offering a button that fails.
-  const stale = detail.data !== null && detail.data.approval.hash !== request.hash;
+  // The server keeps a request the file has left and says so: it cannot be confirmed, only asked again.
+  const stale = request.stale;
   const [busy, setBusy] = useState(false);
-  const fail = (title: string, result: Parameters<typeof squashAtomCommandFailure>[0]) =>
-    toastManager.add(
-      stackedThreadToast({
-        type: "error",
-        title,
-        description: String(squashAtomCommandFailure(result)),
-      }),
-    );
+  const [error, setError] = useState<string | null>(null);
+  const failed = (result: Parameters<typeof squashAtomCommandFailure>[0]) =>
+    setError(approvalFailureText(failureMessage(squashAtomCommandFailure(result))));
   const onApprove = async () => {
     setBusy(true);
+    setError(null);
     const result = await approve({
       environmentId,
-      input: { name: approval.name, hash: request.hash },
+      input: { name: approval.name, hash: request.hash, code: request.code },
     });
     setBusy(false);
     if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) fail("Could not approve the workflow", result);
+      if (!isAtomCommandInterrupted(result)) failed(result);
       return;
     }
     const startProblem = result.value.startProblem;
@@ -87,11 +83,10 @@ export function WorkflowApprovalCard({
   };
   const onDeny = async () => {
     setBusy(true);
+    setError(null);
     const result = await deny({ environmentId, input: { name: approval.name } });
     setBusy(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      fail("Could not deny the workflow", result);
-    }
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) failed(result);
   };
   return (
     <div data-workflow-approval-card="" className={WORKFLOW_TIMELINE_CARD}>
@@ -110,28 +105,45 @@ export function WorkflowApprovalCard({
         </div>
       </div>
       <WorkflowApprovalStart request={request} />
-      <WorkflowApprovalWarning />
-      {detail.data === null ? (
-        <Text variant="callout" tone={detail.error === null ? "muted" : "danger"}>
-          {detail.error === null
-            ? "Loading the file…"
-            : `Could not read ${approval.name}: ${detail.error}`}
-        </Text>
-      ) : stale ? (
-        <Text variant="callout" tone="danger">
-          {approval.name} changed after the agent read it. Ask it to request the approval again.
-        </Text>
+      {stale ? (
+        <div className="flex min-w-0 flex-col gap-2.5">
+          <Text variant="callout" tone="danger" role="status">
+            The file changed since the agent asked. Ask it to request the approval again.
+          </Text>
+          {error === null ? null : (
+            <Text variant="callout" tone="danger" role="alert">
+              {error}
+            </Text>
+          )}
+          <div>
+            <Button variant="ghost" disabled={busy || !canApprove} onClick={() => void onDeny()}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
       ) : (
         <>
-          <WorkflowApprovalBody detail={detail.data} />
-          <WorkflowApprovalActions
-            detail={detail.data}
-            approveLabel={run === null ? "Approve" : `Approve and run ${run.workflow}`}
-            busy={busy}
-            canApprove={canApprove}
-            onApprove={() => void onApprove()}
-            onDeny={() => void onDeny()}
-          />
+          <WorkflowApprovalWarning />
+          {detail.data === null ? (
+            <Text variant="callout" tone={detail.error === null ? "muted" : "danger"}>
+              {detail.error === null
+                ? "Loading the file…"
+                : `Could not read ${approval.name}: ${detail.error}`}
+            </Text>
+          ) : (
+            <>
+              <WorkflowApprovalBody detail={detail.data} />
+              <WorkflowApprovalActions
+                detail={detail.data}
+                approveLabel={run === null ? "Approve" : `Approve and run ${run.workflow}`}
+                busy={busy}
+                canApprove={canApprove}
+                error={error}
+                onApprove={() => void onApprove()}
+                onDeny={() => void onDeny()}
+              />
+            </>
+          )}
         </>
       )}
       {detail.error !== null && detail.data !== null ? (

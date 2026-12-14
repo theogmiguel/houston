@@ -357,10 +357,11 @@ const file = (
 export const REQUEST_RELEASE = {
   name: "release.ts",
   hash: RELEASE_HASH,
-  code: "",
+  code: "WF-111",
   requestedAt: minutesAgo(4),
   expiresAt: minutesAhead(6),
   requestedBy: WORKFLOW_ORIGIN_THREAD,
+  stale: false,
   thenStart: { workflow: "release", input: { tag: "v2.13.2", notify: ["#releases"] } },
 } as const;
 
@@ -388,10 +389,11 @@ export const FILE_BABYSIT = file({
   pendingRequest: {
     name: "pr-babysit.ts",
     hash: BABYSIT_HASH,
-    code: "",
+    code: "WF-222",
     requestedAt: minutesAgo(2),
     expiresAt: minutesAhead(8),
     requestedBy: WORKFLOW_ORIGIN_THREAD,
+    stale: false,
     thenStart: { workflow: "pr-babysit", input: null },
   },
 });
@@ -407,10 +409,11 @@ export const FILE_LONG = file({
   pendingRequest: {
     name: "reconcile-lockfiles.ts",
     hash: LONG_HASH,
-    code: "",
+    code: "WF-333",
     requestedAt: minutesAgo(1),
     expiresAt: minutesAhead(9),
     requestedBy: WORKFLOW_ORIGIN_THREAD,
+    stale: false,
     thenStart: {
       workflow: "reconcile",
       input: {
@@ -423,10 +426,11 @@ export const FILE_LONG = file({
 const requestFrom = (name: string, hash: string) => ({
   name,
   hash,
-  code: "",
+  code: "WF-444",
   requestedAt: minutesAgo(1),
   expiresAt: minutesAhead(9),
   requestedBy: WORKFLOW_ORIGIN_THREAD,
+  stale: false,
   thenStart: null,
 });
 /** A request whose file the server never answers a review for: the card stays on its loading line. */

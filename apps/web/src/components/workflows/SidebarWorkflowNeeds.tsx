@@ -144,9 +144,11 @@ export function SidebarWorkflowNeeds({
                 keyLabel="Approval"
                 title={need.approval.name}
                 line={
-                  need.request.thenStart === null
-                    ? "Wants to run"
-                    : `Wants to run ${need.request.thenStart.workflow}`
+                  need.request.stale
+                    ? "The file changed since it asked"
+                    : need.request.thenStart === null
+                      ? "Wants to run"
+                      : `Wants to run ${need.request.thenStart.workflow}`
                 }
                 status="approval"
                 timestamp={need.request.requestedAt}
@@ -156,7 +158,9 @@ export function SidebarWorkflowNeeds({
               {expanded ? (
                 <div className="flex flex-col gap-1.5 ps-3 pe-2 pb-2">
                   <Text variant="callout" tone="muted">
-                    Read what it may do before it runs.
+                    {need.request.stale
+                      ? "It cannot be approved as it stands: the agent asks again, or you dismiss it."
+                      : "Read what it may do before it runs."}
                   </Text>
                   <div>
                     <Button

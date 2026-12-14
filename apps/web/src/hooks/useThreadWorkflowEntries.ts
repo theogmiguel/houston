@@ -3,7 +3,6 @@ import type { EnvironmentId } from "@houston-app/contracts";
 
 import type { TimelineEntry } from "../session-logic";
 import { useWorkflowApprovals, useWorkflowRuns } from "../state/workflows";
-import { useNowMinuteMs } from "./useNowMinute";
 
 /**
  * The workflow requests and runs of one thread as timeline entries. They come from the workflow
@@ -15,11 +14,9 @@ export function useThreadWorkflowEntries(
 ): ReadonlyArray<TimelineEntry> {
   const approvals = useWorkflowApprovals(threadId === null ? null : environmentId);
   const { snapshot } = useWorkflowRuns(threadId === null ? null : environmentId);
-  // A request that expires while the thread is open leaves within the minute.
-  const nowMs = useNowMinuteMs();
   return threadId === null
     ? EMPTY
-    : threadWorkflowItems({ threadId, approvals, runs: snapshot.runs, nowMs }).map(
+    : threadWorkflowItems({ threadId, approvals, runs: snapshot.runs }).map(
         (item): TimelineEntry => ({
           id: item.id,
           kind: "workflow",

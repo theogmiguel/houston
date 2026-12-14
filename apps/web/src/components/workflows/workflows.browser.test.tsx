@@ -8,7 +8,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { commands, page } from "vite-plus/test/browser";
+import { commands, page, userEvent } from "vite-plus/test/browser";
 import "~/fonts";
 
 import "~/index.css";
@@ -23,6 +23,7 @@ import {
   runningRun,
   threadWithHistory,
   workflowCommands,
+  failWorkflowCommand,
   type FakeDriver,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
@@ -150,6 +151,7 @@ async function open(path: string, ready: string | RegExp, options: Opened = {}) 
   await expect.element(page.getByText(ready).first(), { timeout: 8_000 }).toBeInTheDocument();
   await document.fonts.ready;
   return {
+    router,
     async [Symbol.asyncDispose]() {
       await screen[Symbol.asyncDispose]();
       environment[Symbol.dispose]();
@@ -199,7 +201,7 @@ const seen = (locator: ReturnType<typeof page.getByText>) =>
 // First in the file: the app keeps its workflow subscriptions warm between tests, so only a
 // test that runs before any other has them unanswered.
 it("says so while the workflow files load", TIMEOUT, async () => {
-  await using _app = await open("/settings/workflows", "Run workflows", { scenario: null });
+  await using _app = await open("/settings/automations", "Run workflows", { scenario: null });
   await seen(page.getByText("Loading workflow files…").first());
   await shoot("settings-loading");
 });
@@ -220,7 +222,10 @@ it("asks inside the thread, shows the change, and approves with one click", TIME
   await button("Approve and run release").click();
   await vi.waitFor(() => {
     expect(workflowCommands).toEqual([
-      { method: "approve", input: { name: "release.ts", hash: FILE_RELEASE.hash } },
+      {
+        method: "approve",
+        input: { name: "release.ts", hash: FILE_RELEASE.hash, code: REQUEST_RELEASE.code },
+      },
     ]);
   });
 });
@@ -391,19 +396,19 @@ it("shows Needs you at a narrow width", TIMEOUT, async () => {
 });
 
 it("lists the workflow files with how each stands, in Settings", TIMEOUT, async () => {
-  await using _app = await open("/settings/workflows", "Run workflows", {
+  await using _app = await open("/settings/automations", "Run workflows", {
     scenario: { files: ALL_FILES, runs: [] },
   });
   await seen(page.getByText("Changed, needs review").first());
   await seen(page.getByText("Approval revoked").first());
   await seen(page.getByText("Not approved").first());
   // The triggers come from a second query; they are part of the state being photographed.
-  await seen(page.getByText("webhook release").first());
+  await seen(page.getByText(/webhook release/).first());
   await shoot("settings-populated");
   await scrollToFiles();
   await shoot("settings-populated-files");
   await button("Revoke").click();
-  await seen(page.getByText(/It stops running until you approve it again/).first());
+  await seen(page.getByText(/Runs that already started keep going until they end/).first());
   await shoot("settings-revoke-confirm");
   await page.getByRole("button", { name: "Revoke", exact: true }).last().click();
   await vi.waitFor(() => {
@@ -417,7 +422,7 @@ it("shows Settings approval the run it starts and the whole input", TIMEOUT, asy
     ...REQUEST_RELEASE,
     thenStart: { workflow: "release", input: { notes: "x".repeat(1500), tag: marker } },
   };
-  await using _app = await open("/settings/workflows", "Run workflows", {
+  await using _app = await open("/settings/automations", "Run workflows", {
     scenario: { files: [{ ...FILE_RELEASE, pendingRequest: request }], runs: [] },
   });
   await button(/^Review/).click();
@@ -442,7 +447,7 @@ it("shows the thread card the whole input, however long", TIMEOUT, async () => {
 });
 
 it("says when there are no workflow files", TIMEOUT, async () => {
-  await using _app = await open("/settings/workflows", "Run workflows", {
+  await using _app = await open("/settings/automations", "Run workflows", {
     scenario: { files: [], runs: [] },
   });
   await seen(page.getByText(/No workflow files yet/).first());
@@ -450,7 +455,7 @@ it("says when there are no workflow files", TIMEOUT, async () => {
 });
 
 it("reviews a file from Settings and approves it", TIMEOUT, async () => {
-  await using _app = await open("/settings/workflows", "Run workflows", {
+  await using _app = await open("/settings/automations", "Run workflows", {
     scenario: { files: [FILE_BABYSIT, FILE_RELEASE], runs: [] },
   });
   await button(/^Review/).click();
@@ -461,7 +466,152 @@ it("reviews a file from Settings and approves it", TIMEOUT, async () => {
   await button("Approve and run pr-babysit", true).click();
   await vi.waitFor(() => {
     expect(workflowCommands).toEqual([
-      { method: "approve", input: { name: "pr-babysit.ts", hash: FILE_BABYSIT.hash } },
+      {
+        method: "approve",
+        input: {
+          name: "pr-babysit.ts",
+          hash: FILE_BABYSIT.hash,
+          code: FILE_BABYSIT.pendingRequest?.code,
+        },
+      },
     ]);
   });
+});
+
+const requestOf = (file: typeof FILE_RELEASE) => file.pendingRequest!;
+
+it("refuses a click on a request the agent replaced and starts nothing", TIMEOUT, async () => {
+  await using _app = await open(THREAD, "Workflow wants to run", {
+    scenario: { files: [FILE_RELEASE], runs: [] },
+  });
+  failWorkflowCommand(
+    "approve",
+    "The request for release.ts was replaced by a newer one. Ask for the approval again.",
+  );
+  await button("Approve and run release").click();
+  await seen(page.getByText(/This request expired, was replaced or was withdrawn/).first());
+  await showCardTop();
+  await shoot("thread-approval-expired");
+  expect(workflowCommands).toEqual([
+    {
+      method: "approve",
+      input: { name: "release.ts", hash: FILE_RELEASE.hash, code: requestOf(FILE_RELEASE).code },
+    },
+  ]);
+});
+
+it("offers no approval for a request whose file changed since it was asked", TIMEOUT, async () => {
+  const stale = { ...FILE_RELEASE, pendingRequest: { ...requestOf(FILE_RELEASE), stale: true } };
+  await using _app = await open(THREAD, "Workflow wants to run", {
+    scenario: { files: [stale], runs: [] },
+  });
+  await seen(page.getByText(/The file changed since the agent asked/).first());
+  expect(page.getByRole("button", { name: /^Approve/ }).elements()).toHaveLength(0);
+  await showCardTop();
+  await shoot("thread-approval-stale");
+  await button("Dismiss").click();
+  await vi.waitFor(() => {
+    expect(workflowCommands).toEqual([{ method: "deny", input: { name: "release.ts" } }]);
+  });
+});
+
+it("approves and denies from the keyboard", TIMEOUT, async () => {
+  await using _app = await open(THREAD, "Workflow wants to run", {
+    scenario: { files: [FILE_RELEASE], runs: [] },
+  });
+  const approve = button("Approve and run release");
+  await expect.element(approve).toBeEnabled();
+  (approve.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => {
+    expect(workflowCommands.map((entry) => entry.method)).toEqual(["approve"]);
+  });
+  const deny = button("Deny");
+  (deny.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => {
+    expect(workflowCommands.map((entry) => entry.method)).toEqual(["approve", "deny"]);
+  });
+});
+
+it("asks before cancelling a run, and cancels once confirmed", TIMEOUT, async () => {
+  await using _app = await open(THREAD, /Triage #815/, {
+    scenario: { files: [FILE_TRIAGE], runs: [RUN_RUNNING] },
+  });
+  (await runLink("Triage #815 · docs build fails")).click();
+  await seen(page.getByText("classify").first());
+  await button("Cancel", true).click();
+  await seen(page.getByText(/The run ends now and cannot be resumed/).first());
+  expect(workflowCommands).toEqual([]);
+  await shoot("run-cancel-confirm");
+  await button("Cancel run", true).click();
+  await vi.waitFor(() => {
+    expect(workflowCommands.map((entry) => entry.method)).toEqual(["cancel"]);
+  });
+});
+
+it(
+  "shows a switched-off file as Off and a changed one with Revoke and its switch",
+  TIMEOUT,
+  async () => {
+    await using _app = await open("/settings/automations", "Run workflows", {
+      scenario: { files: ALL_FILES, runs: [] },
+    });
+    await seen(page.getByText("Changed, needs review").first());
+    await seen(page.getByText("Off", { exact: true }).first());
+    expect(page.getByRole("switch", { name: "Run release.ts" }).elements()).toHaveLength(1);
+    expect(page.getByRole("switch", { name: "Run old-cleanup.ts" }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: /^Review/ }).elements().length).toBeGreaterThan(0);
+  },
+);
+
+it("reaches a run from its file in Settings and puts it in the address", TIMEOUT, async () => {
+  await using app = await open("/settings/automations", "Run workflows", {
+    scenario: { files: [FILE_TRIAGE], runs: [RUN_COMPLETED] },
+  });
+  await button(/Triage #809/).click();
+  await vi.waitFor(() => {
+    expect(app.router.state.location.search).toMatchObject({ workflowRun: RUN_COMPLETED.runId });
+  });
+  await seen(page.getByText("label").first());
+  await shoot("settings-run-dialog");
+  await page.getByRole("button", { name: /close/i }).first().click();
+  await vi.waitFor(() => {
+    expect(app.router.state.location.search).not.toHaveProperty("workflowRun");
+  });
+});
+
+it("keeps the file under review in the address and clears it on close", TIMEOUT, async () => {
+  await using app = await open("/settings/automations", "Run workflows", {
+    scenario: { files: [FILE_BABYSIT], runs: [] },
+  });
+  await button(/^Review/).click();
+  await vi.waitFor(() => {
+    expect(app.router.state.location.search).toMatchObject({ workflowFile: "pr-babysit.ts" });
+  });
+  await page
+    .getByRole("button", { name: /close|cancel/i })
+    .first()
+    .click();
+  await vi.waitFor(() => {
+    expect(app.router.state.location.search).not.toHaveProperty("workflowFile");
+  });
+});
+
+it("opens a run from a link to the thread", TIMEOUT, async () => {
+  await using _app = await open(`${THREAD}?workflowRun=${RUN_RUNNING.runId}`, /Triage #815/, {
+    scenario: { files: [FILE_TRIAGE], runs: [RUN_RUNNING] },
+  });
+  await seen(page.getByText("classify").first());
+});
+
+it.each([
+  ["/settings/scheduled-tasks?taskId=task-1", { taskId: "task-1" }],
+  ["/settings/workflows?workflowFile=release.ts", { workflowFile: "release.ts" }],
+])("sends the old address %s to Automations with its search", TIMEOUT, async (path, search) => {
+  await using app = await open(path, "Run workflows", {
+    scenario: { files: [FILE_RELEASE], runs: [] },
+  });
+  expect(app.router.state.location.pathname).toBe("/settings/automations");
+  expect(app.router.state.location.search).toMatchObject(search);
 });

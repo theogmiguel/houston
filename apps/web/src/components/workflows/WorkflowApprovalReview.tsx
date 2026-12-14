@@ -1,6 +1,6 @@
 import { parseDiffFromFile, type FileDiffMetadata } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { TriangleAlertIcon } from "lucide-react";
 import type {
   HoustonWorkflowApprovalDetail,
@@ -30,6 +30,7 @@ import {
   describeOffMachine,
   describePermission,
   describeRuntimeMode,
+  NO_APPROVE_SCOPE_REASON,
   shortHash,
 } from "./workflowPresentation";
 
@@ -200,7 +201,9 @@ export function WorkflowApprovalBody({
         </Text>
         {approved === null ? null : (
           <Text variant="caption" tone="muted">
-            Until you approve it, the version you approved keeps running.
+            {approval.enabled
+              ? "Until you approve it, the version you approved keeps running."
+              : "It is switched off, so none of it runs until you switch it on."}
           </Text>
         )}
       </div>
@@ -259,6 +262,8 @@ export function WorkflowApprovalActions({
   canApprove,
   onApprove,
   onDeny,
+  error,
+  denyLabel = "Deny",
 }: {
   readonly detail: HoustonWorkflowApprovalDetail;
   readonly approveLabel: string;
@@ -267,35 +272,58 @@ export function WorkflowApprovalActions({
   readonly onApprove: () => void;
   /** Absent when the request is not one to refuse, such as a file reviewed from the settings. */
   readonly onDeny?: (() => void) | undefined;
+  /** What the server said when the last decision failed. */
+  readonly error?: string | null | undefined;
+  /** The deny button's words; a request the file has left is dismissed rather than denied. */
+  readonly denyLabel?: string | undefined;
 }) {
+  const acknowledgeId = useId();
+  const scopeId = useId();
+  const scopeProps = canApprove ? {} : { "aria-describedby": scopeId };
   const [acknowledged, setAcknowledged] = useState(false);
-  const flagged = detail.warnings.length > 0;
+  // Only a source that holds hidden characters asks for the acknowledgement: another warning,
+  // such as a file that does not parse, has nothing highlighted to read.
+  const flagged = [...detail.current, ...(detail.approved ?? [])].some(
+    (file) => file.flags.length > 0,
+  );
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       {flagged ? (
         <div className="flex items-center gap-2">
           <Checkbox
-            id="workflow-acknowledge-hidden"
+            id={acknowledgeId}
             checked={acknowledged}
             onCheckedChange={(next) => setAcknowledged(next === true)}
           />
-          <Label htmlFor="workflow-acknowledge-hidden">I read the highlighted characters</Label>
+          <Label htmlFor={acknowledgeId}>I read the highlighted characters</Label>
         </div>
       ) : null}
+      {error === null || error === undefined ? null : (
+        <Alert variant="error" role="alert">
+          <TriangleAlertIcon aria-hidden />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Button
           variant="primary"
           disabled={busy || !canApprove || (flagged && !acknowledged)}
           onClick={onApprove}
+          {...scopeProps}
         >
           {approveLabel}
         </Button>
         {onDeny === undefined ? null : (
-          <Button variant="ghost" disabled={busy || !canApprove} onClick={onDeny}>
-            Deny
+          <Button variant="ghost" disabled={busy || !canApprove} onClick={onDeny} {...scopeProps}>
+            {denyLabel}
           </Button>
         )}
       </div>
+      {canApprove ? null : (
+        <Text variant="caption" tone="muted" id={scopeId}>
+          {NO_APPROVE_SCOPE_REASON}
+        </Text>
+      )}
     </div>
   );
 }

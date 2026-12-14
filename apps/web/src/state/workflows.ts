@@ -20,7 +20,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
-import { useNowMinuteMs } from "../hooks/useNowMinute";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { useEnvironmentQuery } from "./query";
 
@@ -180,12 +179,12 @@ export function useWorkflowNeeds(
   environmentIds: ReadonlyArray<EnvironmentId>,
 ): ReadonlyArray<EnvironmentWorkflowNeed> {
   const states = useAtomValue(workflowStateAtom(environmentIdsKey(environmentIds)));
-  const nowMs = useNowMinuteMs();
   return states
     .flatMap((state) =>
-      deriveWorkflowNeeds({ approvals: state.approvals, snapshot: state.snapshot, nowMs }).map(
-        (need) => ({ environmentId: state.environmentId, need }),
-      ),
+      deriveWorkflowNeeds({ approvals: state.approvals, snapshot: state.snapshot }).map((need) => ({
+        environmentId: state.environmentId,
+        need,
+      })),
     )
     .toSorted((a, b) => needTime(a.need).localeCompare(needTime(b.need)));
 }

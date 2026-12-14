@@ -670,8 +670,17 @@ export function publishWorkflowApprovals(approvals: HoustonWorkflowApprovals): v
   for (const queue of workflowApprovalSubscribers) Effect.runSync(Queue.offer(queue, approvals));
 }
 
+/** A workflow call the fake refuses, the way the server refuses a request that is gone. */
+let workflowFailure: { readonly method: string; readonly message: string } | null = null;
+export function failWorkflowCommand(method: string, message: string): void {
+  workflowFailure = { method, message };
+}
+
 const workflowCommand = (method: string) => (input: never) => {
   workflowCommands.push({ method, input });
+  if (workflowFailure?.method === method) {
+    return Effect.fail(new FakeWorkflowFileError({ message: workflowFailure.message }));
+  }
   return Effect.succeed({ changed: true, problems: [] });
 };
 
@@ -1094,6 +1103,7 @@ export function installFakeEnvironment(
   usageFixture = options.usage ?? null;
   workflowsFixture = options.workflows ?? null;
   workflowCommands.length = 0;
+  workflowFailure = null;
   if (workflowsFixture !== null) {
     for (const queue of workflowRunSubscribers) {
       Effect.runSync(Queue.offer(queue, workflowsFixture.snapshot));
@@ -1163,6 +1173,7 @@ export function installFakeEnvironment(
       usageFixture = null;
       workflowsFixture = null;
       workflowCommands.length = 0;
+      workflowFailure = null;
       gitActionRequests.length = 0;
       mutableProvider.models = [...defaultProviderModels];
     },

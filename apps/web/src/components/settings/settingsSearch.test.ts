@@ -446,6 +446,9 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/storage", "")).toBe("/settings/maintenance");
     expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/devices");
     expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/labs");
+    // Scheduled tasks and workflows share one page, whichever old address a link has.
+    expect(movedSettingsPath("/settings/scheduled-tasks", "")).toBe("/settings/automations");
+    expect(movedSettingsPath("/settings/workflows", "")).toBe("/settings/automations");
   });
 
   it("leaves current pages alone", () => {

@@ -14,11 +14,9 @@ import {
   workflowRunAgentsSummary,
 } from "./workflowThread.ts";
 
-const NOW = Date.parse("2026-12-14T10:00:00Z");
-
 const approval = (
   name: string,
-  request: { requestedBy: string | null; expiresAt: string } | null,
+  request: { requestedBy: string | null; expiresAt: string; stale?: boolean } | null,
 ): HoustonWorkflowFileApproval => ({
   name,
   state: "pending",
@@ -41,6 +39,7 @@ const approval = (
           expiresAt: request.expiresAt,
           requestedBy: request.requestedBy,
           thenStart: null,
+          stale: request.stale ?? false,
         },
 });
 
@@ -72,17 +71,22 @@ const FUTURE = "2026-12-14T10:08:00Z";
 const PAST = "2026-12-14T09:59:59Z";
 
 describe("openApprovalRequests", () => {
-  it("lists the requests a person can still confirm and drops expired ones", () => {
+  it("lists what the server lists, whatever this clock says, stale requests included", () => {
     const listed = openApprovalRequests(
       approvals([
         approval("a.ts", { requestedBy: "t1", expiresAt: FUTURE }),
+        // The server's clock ends a request and announces it; this client does not second-guess it.
         approval("b.ts", { requestedBy: "t1", expiresAt: PAST }),
         approval("c.ts", null),
+        approval("d.ts", { requestedBy: "t1", expiresAt: FUTURE, stale: true }),
       ]),
-      NOW,
     );
-    expect(listed.map((entry) => entry.approval.name)).toEqual(["a.ts"]);
-    expect(openApprovalRequests(null, NOW)).toEqual([]);
+    expect(listed.map((entry) => [entry.approval.name, entry.request.stale])).toEqual([
+      ["a.ts", false],
+      ["b.ts", false],
+      ["d.ts", true],
+    ]);
+    expect(openApprovalRequests(null)).toEqual([]);
   });
 });
 
@@ -100,7 +104,6 @@ describe("threadWorkflowItems", () => {
         run("r2", { originThreadId: "t2" }),
         run("r3"),
       ],
-      nowMs: NOW,
     });
     expect(items.map((item) => item.id)).toEqual([
       "workflow-run:r1",
@@ -178,7 +181,6 @@ describe("deriveWorkflowNeeds", () => {
         ],
         questions: [question()],
       },
-      nowMs: NOW,
     });
     expect(needs.map((need) => [need.key, need.threadId])).toEqual([
       ["paused:r2", "t2"],
@@ -188,6 +190,6 @@ describe("deriveWorkflowNeeds", () => {
   });
 
   it("is empty while nothing has loaded", () => {
-    expect(deriveWorkflowNeeds({ approvals: null, snapshot: null, nowMs: NOW })).toEqual([]);
+    expect(deriveWorkflowNeeds({ approvals: null, snapshot: null })).toEqual([]);
   });
 });

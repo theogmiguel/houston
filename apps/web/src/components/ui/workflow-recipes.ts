@@ -70,3 +70,7 @@ export function workflowRailRowCls(): string {
     sameHeight: false,
   })} ${SIDEBAR_THREAD_ROW_INDENT_CLS}`;
 }
+
+/** A recent run listed under its file in Settings: one line that opens the run. */
+export const WORKFLOW_RECENT_RUN =
+  "flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-md px-1 py-0.5 text-start hover:bg-hover focus-visible:outline-2";

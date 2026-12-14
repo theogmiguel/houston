@@ -144,3 +144,33 @@ export function describeOffMachine(item: string): string {
       return item;
   }
 }
+
+/** A failure's own message when it has one; a tagged error prints its tag before it otherwise. */
+export function failureMessage(error: unknown): string {
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const { message } = error;
+    if (typeof message === "string" && message.length > 0) return message;
+  }
+  return String(error);
+}
+
+const REQUEST_GONE = /No approval of .* is waiting|replaced by a newer|was withdrawn/;
+const FILE_MOVED_ON = /changed since it was asked for|is now [0-9a-f]+, not the/;
+
+/**
+ * What a person reads when approving fails. A request that is gone, replaced or outdated is the
+ * agent's to ask again; the server's own wording for it points at a terminal command.
+ */
+export function approvalFailureText(message: string): string {
+  if (REQUEST_GONE.test(message)) {
+    return "This request expired, was replaced or was withdrawn. Ask the agent to request the approval again.";
+  }
+  if (FILE_MOVED_ON.test(message)) {
+    return "The file changed since the agent asked. Ask it to request the approval again.";
+  }
+  return message;
+}
+
+/** Why the approve and deny buttons are off for a session without the terminal scope. */
+export const NO_APPROVE_SCOPE_REASON =
+  "This session cannot approve or deny workflows: that needs terminal access, which it does not have. Use the Houston app on the machine itself.";

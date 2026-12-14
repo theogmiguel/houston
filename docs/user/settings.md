@@ -6,7 +6,7 @@ the settings sidebar finds a page, a section or a single setting by name.
 | Group       | Pages                                                                           |
 | ----------- | ------------------------------------------------------------------------------- |
 | —           | General, Appearance, Chat, Voice, Diffs & pull requests, Keybindings, SnapShots |
-| Agents      | Providers, Tools, Inference, Usage, Threads, Browser, Devices, Scheduled tasks  |
+| Agents      | Providers, Tools, Inference, Usage, Threads, Browser, Devices, Automations      |
 | Code        | Projects, Source control, Worktrees                                             |
 | Connections | Environments, Task sources, Sharing & access, Secrets                           |
 | —           | Maintenance, Labs, About, Archive                                               |
@@ -206,10 +206,13 @@ Device sources, whether agents may use devices, and device hub settings. Platfor
 limits are named on the page. SSH device hosts currently need macOS or Linux; to use devices
 on a Windows machine, run Houston there and connect to its environment.
 
-## Scheduled tasks
+## Automations
 
-Prompts that run on a schedule or a webhook, with their project, provider, model, next run
-and delivery history. See [Tasks](tasks.md#scheduled-tasks).
+Two sections. **Scheduled tasks** holds prompts that run on a schedule or a webhook, with their
+project, provider, model, next run and delivery history; see [Tasks](tasks.md#scheduled-tasks).
+**Workflows** holds the workflow switches and the approved workflow files; see
+[Workflows](workflows.md#turn-workflows-on). The earlier Scheduled tasks and Workflows addresses
+open this page.
 
 ## Projects
 

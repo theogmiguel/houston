@@ -31,8 +31,7 @@ export type SettingsPath =
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
-  | "/settings/scheduled-tasks"
-  | "/settings/workflows"
+  | "/settings/automations"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -103,8 +102,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/threads": "Threads",
   "/settings/browser": "Browser",
   "/settings/devices": "Devices",
-  "/settings/scheduled-tasks": "Scheduled tasks",
-  "/settings/workflows": "Workflows",
+  "/settings/automations": "Automations",
   "/settings/source-control": "Source control",
   "/settings/worktrees": "Worktrees",
   "/settings/connections": "Environments",
@@ -135,8 +133,7 @@ export const SETTINGS_SECTION_DESCRIPTIONS: Readonly<Record<SettingsPath, string
   "/settings/threads": "Default model, permissions and what happens when limits hit.",
   "/settings/browser": "Agent browser access, profiles and recording.",
   "/settings/devices": "Devices that agents can drive.",
-  "/settings/scheduled-tasks": "Prompts that run on a schedule.",
-  "/settings/workflows": "Scripts that run agents, and which of them you approved.",
+  "/settings/automations": "Scheduled tasks, and the workflow scripts you approved.",
   "/settings/source-control": "Pull, merge and writing defaults for source control.",
   "/settings/worktrees": "Where worktrees live and when they are cleaned up.",
   "/settings/connections": "Linked environments and how work is balanced across them.",
@@ -176,7 +173,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
-      "/settings/scheduled-tasks",
+      "/settings/automations",
     ],
   },
   {
@@ -1495,8 +1492,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/task-sources": "connections",
   "/settings/access": "connections",
   "/settings/secrets": null,
-  "/settings/scheduled-tasks": null,
-  "/settings/workflows": null,
+  "/settings/automations": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
@@ -1507,6 +1503,8 @@ const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
   "/settings/integrations": "/settings/browser",
   "/settings/storage": "/settings/maintenance",
   "/settings/beta": "/settings/labs",
+  "/settings/scheduled-tasks": "/settings/automations",
+  "/settings/workflows": "/settings/automations",
 };
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/general",

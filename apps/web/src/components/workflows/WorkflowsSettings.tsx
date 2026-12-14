@@ -8,7 +8,9 @@ import type {
   HoustonWorkflowApprovalRequest,
   HoustonWorkflowFileApproval,
   RuntimeMode,
+  WorkflowRun,
 } from "@houston-app/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -16,8 +18,10 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowApprovals, useWorkflowRuns, workflowEnvironment } from "../../state/workflows";
 import { useSettingsScope } from "../settings/SettingsScopeContext";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "../settings/settingsLayout";
+import { SettingsRow, SettingsSection } from "../settings/settingsLayout";
 import { useScopedSettings, useUpdateScopedSettings } from "../settings/useScopedSettings";
+import { RelativeTime } from "../RelativeTime";
+import { Alert, AlertDescription } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -25,18 +29,27 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Text } from "../ui/text";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { WORKFLOW_RECENT_RUN } from "../ui/workflow-recipes";
 import {
   WorkflowApprovalActions,
   WorkflowApprovalBody,
   WorkflowApprovalStart,
   WorkflowApprovalWarning,
 } from "./WorkflowApprovalReview";
-import { describeRuntimeMode } from "./workflowPresentation";
+import { WorkflowRunDialog } from "./WorkflowRunDialog";
 import {
+  approvalFailureText,
+  describeRuntimeMode,
+  failureMessage,
+  runStatusWord,
+} from "./workflowPresentation";
+import {
+  fileBadge,
+  fileDescription,
   fileTriggers,
+  hasApproval,
   needsReview,
-  WORKFLOW_FILE_STATE_LABEL,
-  type WorkflowFileState,
+  recentRunsOfFile,
   type WorkflowsSettingsSearch,
 } from "./workflowsSettings.logic";
 
@@ -46,22 +59,17 @@ const MODES: ReadonlyArray<RuntimeMode> = [
   "auto",
   "full-access",
 ];
-/** The select's value for "no ceiling": a workflow's agents run in whatever mode their step asks for. */
+/** The select's value for no raise: a workflow's agents are held to each project's own default mode. */
 const NO_CEILING = "none";
+/** Runs listed under a file: enough to find the last one, few enough to keep the row a row. */
+const RECENT_RUNS_PER_FILE = 3;
 
-const STATE_VARIANT: Record<WorkflowFileState, "success" | "warning" | "outline" | "error"> = {
-  approved: "success",
-  changed: "warning",
-  pending: "outline",
-  revoked: "error",
-};
-
-function GlobalSwitches() {
+function WorkflowSwitches() {
   const settings = useScopedSettings();
   const update = useUpdateScopedSettings();
   const ceiling = settings.workflowMaxRuntimeMode;
   return (
-    <SettingsSection title="Workflows" variant="plain">
+    <>
       <SettingsRow
         title="Run workflows"
         description="Approved workflow files start on their triggers."
@@ -103,7 +111,7 @@ function GlobalSwitches() {
       />
       <SettingsRow
         title="Highest agent mode"
-        description="Agents a workflow starts never run above this, whatever its file asks for."
+        description="Agents a workflow starts run in their project's default mode. This raises the most a workflow may ask for above it. A mode below a project's default changes nothing for that project."
         settingKeys={["workflowMaxRuntimeMode"]}
         serverScoped
         control={
@@ -117,11 +125,11 @@ function GlobalSwitches() {
           >
             <SelectTrigger aria-label="Highest agent mode" className="w-52">
               <SelectValue>
-                {ceiling === null ? "No limit" : describeRuntimeMode(ceiling)}
+                {ceiling === null ? "Project default" : describeRuntimeMode(ceiling)}
               </SelectValue>
             </SelectTrigger>
             <SelectPopup>
-              <SelectItem value={NO_CEILING}>No limit</SelectItem>
+              <SelectItem value={NO_CEILING}>Project default</SelectItem>
               {MODES.map((mode) => (
                 <SelectItem key={mode} value={mode}>
                   {describeRuntimeMode(mode)}
@@ -131,7 +139,7 @@ function GlobalSwitches() {
           </Select>
         }
       />
-    </SettingsSection>
+    </>
   );
 }
 
@@ -160,42 +168,59 @@ function ReviewDialog({
     reportFailure: false,
   });
   const [busy, setBusy] = useState(false);
-  const fail = (title: string, result: Parameters<typeof squashAtomCommandFailure>[0]) =>
-    toastManager.add(
-      stackedThreadToast({
-        type: "error",
-        title,
-        description: String(squashAtomCommandFailure(result)),
-      }),
-    );
+  const [error, setError] = useState<string | null>(null);
+  // A request the file has left asks for a version that is gone: approving the file as it is now
+  // starts nothing, and the dialog says so.
+  const live = request !== null && !request.stale ? request : null;
   const decide = async (kind: "approve" | "deny") => {
     if (name === null || detail.data === null) return;
     setBusy(true);
+    setError(null);
     const result =
       kind === "approve"
-        ? await approve({ environmentId, input: { name, hash: detail.data.approval.hash } })
+        ? await approve({
+            environmentId,
+            // The request this dialog showed: one that was replaced meanwhile is refused.
+            input: {
+              name,
+              hash: detail.data.approval.hash,
+              ...(live === null ? {} : { code: live.code }),
+            },
+          })
         : await deny({ environmentId, input: { name } });
     setBusy(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        fail(
-          kind === "approve" ? "Could not approve the workflow" : "Could not deny the workflow",
-          result,
-        );
+        setError(approvalFailureText(failureMessage(squashAtomCommandFailure(result))));
       }
       return;
     }
     onClose();
   };
   return (
-    <Dialog open={name !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
+    <Dialog
+      open={name !== null}
+      onOpenChange={(open) => {
+        if (open) return;
+        setError(null);
+        onClose();
+      }}
+    >
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>Review {name}</DialogTitle>
         </DialogHeader>
         <DialogPanel>
           <div className="flex min-w-0 flex-col gap-3">
-            {request === null ? null : <WorkflowApprovalStart request={request} />}
+            {live === null ? null : <WorkflowApprovalStart request={live} />}
+            {request?.stale === true ? (
+              <Alert variant="warning">
+                <AlertDescription>
+                  An agent asked for an earlier version of this file. Approving it as it is now does
+                  not start that agent's run.
+                </AlertDescription>
+              </Alert>
+            ) : null}
             <WorkflowApprovalWarning />
             {detail.data === null ? (
               <Text variant="callout" tone={detail.error === null ? "muted" : "danger"}>
@@ -209,12 +234,14 @@ function ReviewDialog({
                 <WorkflowApprovalActions
                   detail={detail.data}
                   approveLabel={
-                    request?.thenStart ? `Approve and run ${request.thenStart.workflow}` : "Approve"
+                    live?.thenStart ? `Approve and run ${live.thenStart.workflow}` : "Approve"
                   }
                   busy={busy}
                   canApprove={canApprove}
+                  error={error}
                   onApprove={() => void decide("approve")}
                   onDeny={request !== null ? () => void decide("deny") : undefined}
+                  denyLabel={request?.stale === true ? "Dismiss the request" : "Deny"}
                 />
               </>
             )}
@@ -229,12 +256,16 @@ function FileRow({
   environmentId,
   file,
   triggers,
+  recentRuns,
   onReview,
+  onOpenRun,
 }: {
   readonly environmentId: EnvironmentId;
   readonly file: HoustonWorkflowFileApproval;
   readonly triggers: ReadonlyArray<string>;
+  readonly recentRuns: ReadonlyArray<WorkflowRun>;
   readonly onReview: () => void;
+  readonly onOpenRun: (runId: string) => void;
 }) {
   const revoke = useAtomCommand(workflowEnvironment.revoke, {
     label: "workflow revoke",
@@ -244,20 +275,21 @@ function FileRow({
     label: "workflow set enabled",
     reportFailure: false,
   });
+  const canChange = useAtomValue(workflowEnvironment.revoke.permissionAtom(environmentId));
   const report = (title: string, result: Parameters<typeof isAtomCommandInterrupted>[0]) => {
     if (isAtomCommandInterrupted(result) || result._tag !== "Failure") return;
     toastManager.add(
       stackedThreadToast({
         type: "error",
         title,
-        description: String(squashAtomCommandFailure(result)),
+        description: failureMessage(squashAtomCommandFailure(result)),
       }),
     );
   };
   const onRevoke = async () => {
     const confirmed =
       (await requestConfirmDialog(
-        `Revoke approval of ${file.name}?\nIt stops running until you approve it again.`,
+        `Revoke approval of ${file.name}?\nRuns that already started keep going until they end. No new run or trigger starts until you approve it again.`,
         { variant: "destructive", confirmLabel: "Revoke" },
       )) ?? window.confirm(`Revoke approval of ${file.name}?`);
     if (!confirmed) return;
@@ -268,6 +300,7 @@ function FileRow({
     const result = await setEnabled({ environmentId, input: { name: file.name, enabled } });
     if (result._tag === "Failure") report("Could not change the workflow", result);
   };
+  const badge = fileBadge(file);
   return (
     <SettingsRow
       title={
@@ -275,59 +308,100 @@ function FileRow({
           <Text as="span" variant="body" mono truncate>
             {file.name}
           </Text>
-          <Badge variant={STATE_VARIANT[file.state]}>{WORKFLOW_FILE_STATE_LABEL[file.state]}</Badge>
+          <Badge variant={badge.variant}>{badge.label}</Badge>
         </span>
       }
-      description={triggers.length === 0 ? "Started by hand or by an agent." : triggers.join(" · ")}
+      description={fileDescription(file, triggers)}
       control={
         <div className="flex items-center gap-2">
           {needsReview(file.state) ? (
             <Button size="sm" variant="primary" onClick={onReview}>
               Review…
             </Button>
-          ) : (
+          ) : null}
+          {hasApproval(file.state) ? (
             <>
-              <Button size="sm" variant="ghost" onClick={() => void onRevoke()}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!canChange}
+                onClick={() => void onRevoke()}
+              >
                 Revoke
               </Button>
               <Switch
                 checked={file.enabled}
+                disabled={!canChange}
                 onCheckedChange={(checked) => void onToggle(checked)}
                 aria-label={`Run ${file.name}`}
               />
             </>
-          )}
+          ) : null}
         </div>
       }
-    />
+    >
+      {recentRuns.length === 0 ? null : (
+        <ul aria-label={`Recent runs of ${file.name}`} className="flex flex-col gap-0.5 pt-1">
+          {recentRuns.map((run) => (
+            <li key={run.runId} className="min-w-0">
+              <button
+                type="button"
+                onClick={() => onOpenRun(run.runId)}
+                className={WORKFLOW_RECENT_RUN}
+              >
+                <Text as="span" variant="callout" truncate className="min-w-0">
+                  {run.title}
+                </Text>
+                <Text as="span" variant="caption" tone="muted" className="shrink-0">
+                  {runStatusWord(run)} · <RelativeTime timestamp={run.startedAt} />
+                </Text>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </SettingsRow>
   );
 }
 
-function FileList({
+function WorkflowFiles({
   environmentId,
   review,
+  openRun,
 }: {
   readonly environmentId: EnvironmentId;
   readonly review: string | undefined;
+  readonly openRun: string | undefined;
 }) {
   const approvals = useWorkflowApprovals(environmentId);
   const { snapshot } = useWorkflowRuns(environmentId);
   const definition = useEnvironmentQuery(
     workflowEnvironment.definition({ environmentId, input: {} }),
   );
-  // A link's file opens once; a dialog closed by hand stays closed until the link changes.
-  const [chosen, setChosen] = useState<{
-    readonly link: string | undefined;
-    readonly name: string | null;
-  }>({
-    link: review,
-    name: review ?? null,
-  });
-  const reviewing = chosen.link === review ? chosen.name : (review ?? null);
-  const setReviewing = (name: string | null) => setChosen({ link: review, name });
+  const navigate = useNavigate({ from: "/settings/automations" });
+  // Both dialogs live in the address, so a reload or a shared link opens the same one.
+  const setSearch = (patch: {
+    workflowFile?: string | undefined;
+    workflowRun?: string | undefined;
+  }) =>
+    void navigate({
+      to: "/settings/automations",
+      search: (previous) => {
+        const { workflowFile, workflowRun, ...rest } = previous;
+        const next = { workflowFile, workflowRun, ...patch };
+        return {
+          ...rest,
+          ...(next.workflowFile === undefined ? {} : { workflowFile: next.workflowFile }),
+          ...(next.workflowRun === undefined ? {} : { workflowRun: next.workflowRun }),
+        };
+      },
+      replace: true,
+    });
   const files = approvals?.files ?? null;
+  const definedBy = (name: string) =>
+    definition.data?.files.find((entry) => entry.name === name)?.workflows ?? [];
   return (
-    <SettingsSection title="Workflow files" variant="plain">
+    <>
       {files === null ? (
         <div className="px-4 py-3">
           <Text variant="callout" tone="muted">
@@ -350,34 +424,41 @@ function FileList({
             key={file.name}
             environmentId={environmentId}
             file={file}
-            triggers={fileTriggers(
-              definition.data?.files.find((entry) => entry.name === file.name)?.workflows ?? [],
-              snapshot.workflows,
-            )}
-            onReview={() => setReviewing(file.name)}
+            triggers={fileTriggers(definedBy(file.name), snapshot.workflows)}
+            recentRuns={recentRunsOfFile(definedBy(file.name), snapshot.runs, RECENT_RUNS_PER_FILE)}
+            onReview={() => setSearch({ workflowFile: file.name })}
+            onOpenRun={(runId) => setSearch({ workflowRun: runId })}
           />
         ))
       )}
       <ReviewDialog
         environmentId={environmentId}
-        name={reviewing}
-        request={files?.find((file) => file.name === reviewing)?.pendingRequest ?? null}
-        onClose={() => setReviewing(null)}
+        name={review ?? null}
+        request={files?.find((file) => file.name === review)?.pendingRequest ?? null}
+        onClose={() => setSearch({ workflowFile: undefined })}
       />
-    </SettingsSection>
+      <WorkflowRunDialog
+        environmentId={environmentId}
+        runId={openRun ?? null}
+        onClose={() => setSearch({ workflowRun: undefined })}
+      />
+    </>
   );
 }
 
-/** Settings → Workflows: what workflows may do on this machine, and the files that define them. */
-export function WorkflowsSettings({ workflowFile }: WorkflowsSettingsSearch) {
+/**
+ * The Workflows section of Settings → Automations: what workflows may do on this machine, and the
+ * files that define them with the state each is in.
+ */
+export function WorkflowsSection({ workflowFile, workflowRun }: WorkflowsSettingsSearch) {
   const { environment, connectedEnvironments } = useSettingsScope();
   const environmentId = (environment ?? connectedEnvironments[0])?.environmentId ?? null;
   return (
-    <SettingsPageContainer>
-      <GlobalSwitches />
+    <SettingsSection title="Workflows" variant="plain">
+      <WorkflowSwitches />
       {environmentId === null ? null : (
-        <FileList environmentId={environmentId} review={workflowFile} />
+        <WorkflowFiles environmentId={environmentId} review={workflowFile} openRun={workflowRun} />
       )}
-    </SettingsPageContainer>
+    </SettingsSection>
   );
 }
