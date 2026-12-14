@@ -83,6 +83,13 @@ SERVER_ARCHIVE = re.compile(
 # electron-updater's own feed files ride along in the same release; they carry
 # sha512 rather than Minisign signatures and are not part of latest.json.
 ELECTRON_UPDATER_METADATA = re.compile(r"^latest(?:-[A-Za-z0-9]+)*\.ya?ml$")
+# A Developer ID macOS build ships the zip electron-updater installs and one feed per
+# arch, which the publish job merges into latest-mac.yml before this script runs.
+MACOS_UPDATER_ZIP = re.compile(
+    rf"^Houston-(?P<version>{VERSION_PATTERN})-(?P<arch>x64|arm64)\.zip(?P<blockmap>\.blockmap)?$"
+)
+MACOS_FEED = "latest-mac.yml"
+UNMERGED_MACOS_FEED = re.compile(r"^latest-mac-(?:x64|arm64)\.partial\.yml$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$")
 REPOSITORY_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
 TAG_RE = re.compile(r"^[0-9A-Za-z._+-]+$")
@@ -184,6 +191,8 @@ def collect(
     linux: dict[str, dict[str, Bundle]] = {}
     windows: dict[str, Bundle] = {}
     darwin: dict[str, dict[str, Bundle]] = {}
+    darwin_zips: dict[str, str] = {}
+    has_macos_feed = False
     sig_names: set[str] = set()
 
     for path in sorted(artifacts.iterdir()):
@@ -198,7 +207,23 @@ def collect(
         # Minisign-signed bundles installed Tauri copies consume.
         if path.name == "SHA256SUMS":
             continue
+        if UNMERGED_MACOS_FEED.match(path.name):
+            raise Refused(
+                f"{path.name} is a per-architecture macOS feed; run scripts/merge-update-manifests.mjs "
+                f"on the artifacts directory first so electron-updater finds {MACOS_FEED}"
+            )
         if ELECTRON_UPDATER_METADATA.match(path.name):
+            has_macos_feed = has_macos_feed or path.name == MACOS_FEED
+            continue
+        macos_zip = MACOS_UPDATER_ZIP.match(path.name)
+        if macos_zip:
+            if macos_zip.group("version") != artifact_version:
+                raise Refused(
+                    f"{path.name} carries version {macos_zip.group('version')}, but this release is {version}"
+                )
+            # The block map lets electron-updater download only the changed blocks.
+            if macos_zip.group("blockmap") is None:
+                darwin_zips[ARCHES[macos_zip.group("arch")]] = path.name
             continue
         server_archive = SERVER_ARCHIVE.match(path.name)
         if server_archive:
@@ -217,6 +242,7 @@ def collect(
                 f"unrecognised artifact {path.name}; expected only Houston-<arch>.AppImage, "
                 f"Houston-<version>-<arch>.deb, Houston-<version>-<arch>-setup.exe, "
                 f"Houston-<version>-<arch>.app.tar.gz, Houston-<version>-<arch>.dmg, their .sig files, "
+                f"Houston-<version>-<arch>.zip and its .blockmap, "
                 f"and electron-updater's latest*.yml"
             )
         kind, file_version, arch = found
@@ -288,7 +314,16 @@ def collect(
                 problems.append(f"missing the macOS updater .app.tar.gz for {arch}")
             if "dmg" not in by_kind:
                 problems.append(f"missing the macOS .dmg for {arch}")
-    elif darwin:
+        # The zips and their feed come as a set: a Developer ID build ships both arches'
+        # zips and the merged feed, an unsigned one ships neither.
+        if darwin_zips or has_macos_feed:
+            for arch in sorted(EXPECTED_MACOS_ARCHES - darwin_zips.keys()):
+                problems.append(f"missing the macOS updater .zip for {arch} that {MACOS_FEED} needs")
+            if not has_macos_feed:
+                problems.append(
+                    f"macOS updater zips ({', '.join(sorted(darwin_zips.values()))}) arrived without {MACOS_FEED}"
+                )
+    elif darwin or darwin_zips:
         problems.append("macOS artifacts were provided for a release that excludes macOS")
     unexpected_linux = sorted(linux.keys() - EXPECTED_LINUX_ARCHES)
     unexpected_windows = sorted(windows.keys() - EXPECTED_WINDOWS_ARCHES)

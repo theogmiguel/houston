@@ -83,6 +83,9 @@ const DownloadProgressInfo = Schema.Struct({
   percent: Schema.Number,
 });
 export const DESKTOP_UPDATE_INSTALL_RECORD_FILE = "desktop-update-install.json";
+/** Written by scripts/build-desktop-artifact.ts into a macOS package's resources. */
+export const MAC_SIGNING_MARKER = "macos-signing";
+const MAC_DEVELOPER_ID_SIGNING = "developer-id";
 const DesktopUpdateInstallRecord = Schema.fromJsonString(
   Schema.Struct({ fromVersion: Schema.String, targetVersion: Schema.String }),
 );
@@ -346,6 +349,7 @@ function getAutoUpdateDisabledReason(args: {
   platform: NodeJS.Platform;
   appImage?: string | undefined;
   isDebPackage: boolean;
+  macSigning: string | null;
   disabledByEnv: boolean;
   hasUpdateFeedConfig: boolean;
 }): string | null {
@@ -363,6 +367,10 @@ function getAutoUpdateDisabledReason(args: {
   }
   if (args.platform === "linux" && !args.appImage && !args.isDebPackage) {
     return "Automatic updates on Linux require the AppImage or the .deb package.";
+  }
+  // Squirrel.Mac refuses an update whose code signature does not match the running app's.
+  if (args.platform === "darwin" && args.macSigning !== MAC_DEVELOPER_ID_SIGNING) {
+    return "Automatic updates on macOS need a signed build. Download new versions from GitHub Releases.";
   }
   return null;
 }
@@ -494,6 +502,17 @@ export const make = Effect.gen(function* () {
           )
       : false;
 
+  // The packaging script writes this marker; a build without it predates signing.
+  const macSigning =
+    environment.platform === "darwin" && environment.isPackaged
+      ? yield* fileSystem
+          .readFileString(environment.path.join(environment.resourcesPath, MAC_SIGNING_MARKER))
+          .pipe(
+            Effect.map((marker) => marker.trim()),
+            Effect.orElseSucceed(() => null),
+          )
+      : null;
+
   const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
     Effect.map(
       (appUpdateYmlConfig) =>
@@ -511,6 +530,7 @@ export const make = Effect.gen(function* () {
         platform: environment.platform,
         appImage: Option.getOrUndefined(config.appImagePath),
         isDebPackage,
+        macSigning,
         disabledByEnv: config.disableAutoUpdate,
         hasUpdateFeedConfig: hasFeedConfig,
       }),

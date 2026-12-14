@@ -36,6 +36,8 @@ export interface UpdatesHarnessOptions {
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
   readonly packageType?: string | undefined;
+  /** The macOS signing marker; a Developer ID build unless a test says otherwise. */
+  readonly macSigning?: string | null;
   readonly installRecord?: string | undefined;
   readonly policy?: DesktopUpdatePolicy.UpdatePolicy;
   readonly appVersion?: string;
@@ -252,6 +254,13 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
         ? (installRecords.get(path) ?? previousInstallRecord)
         : undefined;
       if (installRecord !== undefined) return Effect.succeed(installRecord);
+      const macSigning = options.macSigning === undefined ? "developer-id\n" : options.macSigning;
+      if (
+        path === `/missing/resources/${DesktopUpdates.MAC_SIGNING_MARKER}` &&
+        macSigning !== null
+      ) {
+        return Effect.succeed(macSigning);
+      }
       return path === "/missing/resources/package-type" && options.packageType !== undefined
         ? Effect.succeed(options.packageType)
         : Effect.fail(

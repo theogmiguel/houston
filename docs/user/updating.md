@@ -29,6 +29,11 @@ The sidebar's update popover keeps the app's own action separate from **Update e
 which also updates agent providers and connected servers. Restarting the app never waits for a
 remote server to finish its update; that update continues on its own machine.
 
+On macOS, Houston installs an update itself only when the running app is notarized, because
+macOS refuses an update whose signature does not match. A build that is not notarized says
+**Automatic updates on macOS need a signed build**; download the new `.dmg` from the release
+and drag Houston to Applications again. Your data stays in `~/.houston/v2`.
+
 On Linux, the AppImage keeps the name `Houston-<arch>.AppImage`, so an update replaces the file
 in place and launchers that point at it keep working. An install from an earlier build with the
 version in its file name moves to that name once, on its next update.

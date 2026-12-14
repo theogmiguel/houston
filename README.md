@@ -49,13 +49,16 @@ Download the current release from [GitHub Releases](https://github.com/theogmigu
 | Linux x86_64   | AppImage, `.deb`   | glibc 2.35 or newer |
 | Linux ARM64    | AppImage, `.deb`   | glibc 2.35 or newer |
 | Windows x86_64 | NSIS `.exe`        | Windows 10 or 11    |
+| macOS ARM64    | `.dmg`             | macOS 12 or newer   |
+| macOS x86_64   | `.dmg`             | macOS 12 or newer   |
 
-Linux and Windows receive official release packages. macOS and Windows ARM64 do not have
-official builds yet. Alpine, NixOS, BSD and other
+Windows ARM64 does not have an official build yet. Alpine, NixOS, BSD and other
 non-glibc environments do not receive official packages; community or source builds are
 best effort.
 
 The Windows installer is not Authenticode-signed, so SmartScreen may warn on first launch.
+The macOS app is not notarized, so its first launch needs **Open Anyway** and its updates
+are manual; see the [installation guide](docs/user/install.md#macos).
 Updates are verified against the release's checksums before installation.
 Some features have platform-specific limits; see the
 [installation guide](docs/user/install.md#platform-differences) for the supported paths.

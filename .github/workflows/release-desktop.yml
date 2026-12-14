@@ -1,0 +1,623 @@
+name: Build desktop package (internal)
+
+# One desktop target per call, one call per row of .github/release-targets.json:
+# Cut release and Build installers read that list, so a new target is a row
+# there, not a new workflow.
+on:
+  workflow_call:
+    inputs:
+      platform:
+        description: "Packaging platform: linux, win or mac"
+        type: string
+        required: true
+      arch:
+        description: "Packaging architecture: x64 or arm64"
+        type: string
+        required: true
+      runner:
+        description: "Runner label that builds this target natively"
+        type: string
+        required: true
+      target:
+        description: "electron-builder target: AppImage (also writes the deb), nsis or dmg (also writes the zip)"
+        type: string
+        required: true
+      version:
+        description: "Manifest version from the version-guard job: names the uploaded artifact and must match the checked-out tree"
+        type: string
+        required: true
+      ref:
+        description: "Commit to build; a cut passes its tag and Build installers passes a resolved SHA"
+        type: string
+        required: false
+        default: ""
+      tauri_cli_version:
+        description: "Pinned Tauri CLI version, used only for Minisign signing so installed Tauri copies can update"
+        type: string
+        required: true
+      require_signing:
+        description: "Fail when the updater signing secrets are absent; a real release passes true, a dry run false"
+        type: boolean
+        required: false
+        default: true
+    # Declared so a caller can see the contract; all are optional because a dry
+    # run passes no secrets. Callers use `secrets: inherit`.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        description: "Updater signing key. Set, every bundle ships a .sig beside it"
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        description: "Passphrase for TAURI_SIGNING_PRIVATE_KEY"
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_CLIENT_SECRET:
+        required: false
+      AZURE_TRUSTED_SIGNING_ENDPOINT:
+        required: false
+      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME:
+        required: false
+      AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME:
+        required: false
+      CSC_LINK:
+        description: "Base64 of the Developer ID Application .p12 that signs the macOS app"
+        required: false
+      CSC_KEY_PASSWORD:
+        description: "Password of the CSC_LINK .p12"
+        required: false
+      APPLE_API_KEY:
+        description: "Contents of the App Store Connect API .p8 key that notarizes the macOS app"
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: bundle (${{ inputs.platform }} ${{ inputs.arch }})
+    runs-on: ${{ inputs.runner }}
+    # Windows and notarization are the slow paths; notarytool waits on Apple.
+    timeout-minutes: ${{ inputs.platform == 'linux' && 60 || 90 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      HOUSTON_CHANNEL: dev
+      CARGO_BUILD_JOBS: 3
+      PLATFORM: ${{ inputs.platform }}
+      ARCH: ${{ inputs.arch }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Record start time
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      # Packaging fixes on the workflow branch apply when an older tag is
+      # rebuilt; the application source still comes from the tag.
+      - name: Check out packaging automation
+        if: inputs.platform == 'win'
+        uses: actions/checkout@v5
+      - name: Preserve packaging scripts when rebuilding an older tag
+        if: inputs.platform == 'win'
+        shell: pwsh
+        run: |
+          $staged = Join-Path $env:RUNNER_TEMP 'release-packaging'
+          New-Item -ItemType Directory -Force $staged | Out-Null
+          Copy-Item scripts/build-desktop-artifact.ts $staged
+          Copy-Item scripts/refresh-updater-metadata.mjs $staged
+          Copy-Item -Recurse scripts/lib (Join-Path $staged 'lib')
+          New-Item -ItemType Directory -Force (Join-Path $staged 'installer') | Out-Null
+          Copy-Item apps/desktop/resources/installer.nsh (Join-Path $staged 'installer')
+
+      # A cut's default checkout is the pre-bump dispatch SHA, so it hands its
+      # new tag through here; empty means the triggering ref.
+      - name: Check out the application source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Use the workflow's packaging scripts
+        if: inputs.platform == 'win'
+        shell: pwsh
+        run: |
+          $staged = Join-Path $env:RUNNER_TEMP 'release-packaging'
+          Copy-Item (Join-Path $staged 'build-desktop-artifact.ts') scripts/ -Force
+          Copy-Item (Join-Path $staged 'refresh-updater-metadata.mjs') scripts/ -Force
+          Copy-Item (Join-Path $staged 'lib') scripts/ -Recurse -Force
+          Copy-Item (Join-Path $staged 'installer/installer.nsh') apps/desktop/resources/installer.nsh -Force
+
+      # The whole tree must be the release commit, not just the file a bundle
+      # filename reads: every manifest reports its own version at runtime, and a
+      # checkout from the wrong ref is refused here, before anything is built.
+      - name: Require the checked-out tree to carry the release version
+        run: |
+          set -euo pipefail
+          base="${VERSION%%+*}"
+          [ -n "$base" ] || { echo "::error::version input '$VERSION' has no base before its + build metadata"; exit 1; }
+          ./scripts/set-version.sh --check "$base"
+
+      # Electron's AppImage runtime mounts through FUSE 2, and xz packs the deb.
+      - name: Install Linux packaging dependencies
+        if: inputs.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 xz-utils binutils
+
+      # A runner boots systemd as PID 1 but the `runner` user has no logind
+      # session, so there is no user bus and `systemd-run --user` fails.
+      # enable-linger starts user@$UID without a login, unblocking the shield.
+      - name: Give the runner a systemd user session (oom-shield needs one)
+        if: inputs.platform == 'linux'
+        run: |
+          set -euo pipefail
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+
+      - name: Smoke-test the shield before paying for the build
+        if: inputs.platform == 'linux'
+        run: ./scripts/oom-shield.sh true
+
+      - uses: dtolnay/rust-toolchain@stable
+      # The packaging script builds the Houston 1 cleanup helper with Cargo.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/native/houston-v1-cleanup
+          key: release-${{ inputs.platform }}-${{ inputs.arch }}
+          cache-on-failure: true
+
+      # Secrets cannot be used in an `if:`, so each decision travels on as a step
+      # output. Updater signing is required by input; Authenticode and Apple
+      # signing are all-or-none, and a partial set fails here.
+      - name: Decide which signing paths this run takes
+        id: signing
+        env:
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          # Exit 0: all set. Exit 1: none set. Exit 2: partially set, reported.
+          all_or_none() {
+            local label=$1
+            shift
+            local present=0
+            local missing=""
+            for name in "$@"; do
+              if [ -n "${!name:-}" ]; then present=$((present + 1)); else missing="$missing $name"; fi
+            done
+            if [ "$present" -eq "$#" ]; then return 0; fi
+            if [ "$present" -eq 0 ]; then return 1; fi
+            echo "::error::$label is partially configured; missing:$missing. Set all of $* to sign, or none to ship unsigned."
+            return 2
+          }
+
+          updater=false
+          if [ "$REQUIRE_SIGNING" = "true" ]; then
+            missing=""
+            [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || missing="$missing TAURI_SIGNING_PRIVATE_KEY"
+            [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || missing="$missing TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+            if [ -n "$missing" ]; then
+              echo "::error::this release is signed and the updater secrets are missing:$missing. Set them under Settings -> Secrets and variables -> Actions; latest.json cannot carry a verifiable signature without them."
+              exit 1
+            fi
+            updater=true
+          elif [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            updater=true
+          fi
+          echo "updater=$updater" >> "$GITHUB_OUTPUT"
+          if [ "$updater" = "true" ]; then
+            {
+              echo "TAURI_SIGNING_PRIVATE_KEY<<HOUSTON_SIGNING_KEY_EOF"
+              printf '%s\n' "$TAURI_SIGNING_PRIVATE_KEY"
+              echo "HOUSTON_SIGNING_KEY_EOF"
+            } >> "$GITHUB_ENV"
+            if [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+              {
+                echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD<<HOUSTON_SIGNING_PASSWORD_EOF"
+                printf '%s\n' "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+                echo "HOUSTON_SIGNING_PASSWORD_EOF"
+              } >> "$GITHUB_ENV"
+            fi
+          fi
+
+          azure=false
+          if [ "$PLATFORM" = "win" ]; then
+            if all_or_none "Azure Trusted Signing" AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET \
+              AZURE_TRUSTED_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_ACCOUNT_NAME \
+              AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME; then
+              azure=true
+            elif [ "$?" -eq 2 ]; then
+              exit 1
+            fi
+          fi
+          echo "azure=$azure" >> "$GITHUB_OUTPUT"
+
+          # electron-builder imports the certificate from CSC_LINK and hands
+          # notarytool the .p8 by path, so the key is written to a file here.
+          apple=false
+          if [ "$PLATFORM" = "mac" ]; then
+            if all_or_none "Apple Developer ID signing" CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY \
+              APPLE_API_KEY_ID APPLE_API_ISSUER; then
+              apple=true
+              key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+              (umask 077 && printf '%s\n' "$APPLE_API_KEY" > "$key_path")
+              echo "apple_api_key_path=$key_path" >> "$GITHUB_OUTPUT"
+            elif [ "$?" -eq 2 ]; then
+              exit 1
+            fi
+          fi
+          echo "apple=$apple" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the pinned Tauri CLI
+        if: steps.signing.outputs.updater == 'true'
+        id: tauri-cli-cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ inputs.platform == 'win' && '~/.cargo/bin/cargo-tauri.exe' || '~/.cargo/bin/cargo-tauri' }}
+          key: cargo-tauri-${{ inputs.tauri_cli_version }}-${{ inputs.runner }}-${{ inputs.arch }}
+      - name: Install the pinned Tauri CLI for Minisign signing
+        if: steps.signing.outputs.updater == 'true' && steps.tauri-cli-cache.outputs.cache-hit != 'true' && inputs.platform != 'win'
+        run: cargo install tauri-cli --version ${{ inputs.tauri_cli_version }} --locked
+      # Windows takes the published binary, checked against its release digest,
+      # instead of a twenty-minute MSVC compile.
+      - name: Install the pinned Tauri CLI on Windows
+        if: steps.signing.outputs.updater == 'true' && steps.tauri-cli-cache.outputs.cache-hit != 'true' && inputs.platform == 'win'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAURI_CLI_VERSION: ${{ inputs.tauri_cli_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = gh api "repos/tauri-apps/tauri/releases/tags/tauri-cli-v$env:TAURI_CLI_VERSION" | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Unable to read the pinned Tauri CLI release' }
+          $assets = @($release.assets | Where-Object name -EQ 'cargo-tauri-x86_64-pc-windows-msvc.zip')
+          if ($assets.Count -ne 1 -or $assets[0].digest -notmatch '^sha256:[a-f0-9]{64}$') {
+            throw "Expected one Windows Tauri CLI asset with a SHA-256 digest for $env:TAURI_CLI_VERSION"
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'cargo-tauri.zip'
+          Invoke-WebRequest $assets[0].browser_download_url -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ("sha256:$actual" -ne $assets[0].digest) { throw 'Tauri CLI archive checksum mismatch' }
+          $expanded = Join-Path $env:RUNNER_TEMP 'cargo-tauri'
+          Expand-Archive -LiteralPath $archive -DestinationPath $expanded -Force
+          Copy-Item -LiteralPath (Join-Path $expanded 'cargo-tauri.exe') -Destination "$HOME/.cargo/bin/cargo-tauri.exe" -Force
+      - name: Verify the pinned Tauri CLI
+        if: steps.signing.outputs.updater == 'true'
+        env:
+          TAURI_CLI_VERSION: ${{ inputs.tauri_cli_version }}
+        run: |
+          set -euo pipefail
+          # Git Bash keeps the carriage return a Windows executable prints.
+          actual=$(cargo tauri --version | tr -d '\r')
+          [ "$actual" = "tauri-cli $TAURI_CLI_VERSION" ] || { echo "::error::expected tauri-cli $TAURI_CLI_VERSION, got '$actual'"; exit 1; }
+
+      # The desktop and server bundles use the Node version the workspace pins
+      # in package.json engines.node, not the runner's default.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.14.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - name: Install the workspace
+        run: pnpm install --frozen-lockfile
+
+      # Only a Developer ID build receives the Apple secrets; the packaging
+      # script refuses a partial set, and treats an empty value as unset.
+      - name: Build the ${{ inputs.target }} package
+        env:
+          TARGET: ${{ inputs.target }}
+          CSC_LINK: ${{ steps.signing.outputs.apple == 'true' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ steps.signing.outputs.apple == 'true' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_API_KEY: ${{ steps.signing.outputs.apple_api_key_path }}
+          APPLE_API_KEY_ID: ${{ steps.signing.outputs.apple == 'true' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ steps.signing.outputs.apple == 'true' && secrets.APPLE_API_ISSUER || '' }}
+        run: |
+          set -euo pipefail
+          # A restored cache must not contribute an older artifact or .sig.
+          rm -rf release dist
+          base="${VERSION%%+*}"
+          if [ "$PLATFORM" = "linux" ]; then
+            ./scripts/oom-shield.sh node scripts/build-desktop-artifact.ts \
+              --platform "$PLATFORM" --target "$TARGET" --arch "$ARCH" \
+              --version "$base" --output-dir release --verbose
+          else
+            node scripts/build-desktop-artifact.ts \
+              --platform "$PLATFORM" --target "$TARGET" --arch "$ARCH" \
+              --version "$base" --output-dir release --verbose
+          fi
+
+      # The bundles are checked to CONTAIN the application rather than assumed
+      # to. A macOS build ships its zip and electron-updater feed only when it
+      # is Developer ID signed: Squirrel.Mac refuses an unsigned update.
+      - name: Collect the packages and their electron-updater feed
+        env:
+          APPLE_SIGNED: ${{ steps.signing.outputs.apple }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p dist
+          base="${VERSION%%+*}"
+          expect_one() {
+            local description=$1
+            shift
+            if [ "$#" -ne 1 ]; then
+              echo "::error::expected exactly one $description, found $#: $*"
+              exit 1
+            fi
+          }
+          case "$PLATFORM" in
+            linux)
+              appimages=(release/*.AppImage)
+              debs=(release/*.deb)
+              expect_one "AppImage in release" "${appimages[@]}"
+              expect_one "deb in release" "${debs[@]}"
+              cp "${appimages[0]}" "${debs[0]}" release/latest-linux*.yml dist/
+              package_root=$(mktemp -d)
+              trap 'rm -rf "$package_root"' EXIT
+              dpkg-deb -x "${debs[0]}" "$package_root/deb"
+              [ -x "$package_root/deb/opt/Houston/houston" ] || { echo "::error::${debs[0]} does not contain /opt/Houston/houston"; exit 1; }
+              appimage_path=$(realpath "${appimages[0]}")
+              mkdir "$package_root/appimage"
+              (cd "$package_root/appimage" && "$appimage_path" --appimage-extract >/dev/null)
+              [ -x "$package_root/appimage/squashfs-root/houston" ] || { echo "::error::${appimages[0]} does not contain the houston executable"; exit 1; }
+              ;;
+            win)
+              installers=(release/*-setup.exe)
+              expect_one "NSIS installer in release" "${installers[@]}"
+              [ -f release/latest.yml ] || { echo "::error::release/latest.yml missing: electron-builder did not write the Windows update feed"; exit 1; }
+              cp "${installers[0]}" release/latest.yml dist/
+              ;;
+            mac)
+              unpacked="release/mac"
+              [ "$ARCH" = "arm64" ] && unpacked="release/mac-arm64"
+              [ -d "$unpacked/Houston.app" ] || { echo "::error::expected $unpacked/Houston.app after the desktop build"; exit 1; }
+              dmg="release/Houston-${base}-${ARCH}.dmg"
+              [ -f "$dmg" ] || { echo "::error::expected $dmg after the desktop build; found: $(ls release)"; exit 1; }
+              cp "$dmg" dist/
+              # Installed Tauri copies update from this archive through latest.json.
+              tar -czf "dist/Houston-${base}-${ARCH}.app.tar.gz" -C "$unpacked" Houston.app
+              if [ "$APPLE_SIGNED" = "true" ]; then
+                for file in "release/Houston-${base}-${ARCH}.zip" "release/Houston-${base}-${ARCH}.zip.blockmap" release/latest-mac.yml; do
+                  [ -f "$file" ] || { echo "::error::expected $file from a signed macOS build; found: $(ls release)"; exit 1; }
+                  cp "$file" dist/
+                done
+              fi
+              ;;
+            *)
+              echo "::error::unknown platform '$PLATFORM'; expected linux, win or mac"
+              exit 1
+              ;;
+          esac
+          ls -lh dist
+
+      - name: Sign the NSIS installer with Azure Trusted Signing
+        if: steps.signing.outputs.azure == 'true'
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
+          files-folder: dist
+          files-folder-filter: exe
+
+      # Minisign signatures are the update bridge: an installed Tauri copy
+      # verifies the Electron bundle against the public key it already trusts.
+      # Authenticode rewrites the installer, so this runs after it.
+      - name: Sign the bundles for the updater bridge
+        if: steps.signing.outputs.updater == 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          artifacts=(dist/*.AppImage dist/*.deb dist/*-setup.exe dist/*.dmg dist/*.app.tar.gz)
+          [ "${#artifacts[@]}" -gt 0 ] || { echo "::error::no bundle in dist to sign"; exit 1; }
+          for artifact in "${artifacts[@]}"; do
+            rm -f "$artifact.sig"
+            cargo tauri signer sign "$artifact"
+            [ -s "$artifact.sig" ] || { echo "::error::$artifact has no .sig after signing, but this run has TAURI_SIGNING_PRIVATE_KEY; latest.json cannot be built"; exit 1; }
+          done
+          printf 'updater signature: %s.sig\n' "${artifacts[@]}"
+
+      # electron-updater reads the same release; its hashes must describe the
+      # bytes that are uploaded. Authenticode changed the Windows installer.
+      - name: Refresh the Windows feed after Authenticode
+        if: inputs.platform == 'win'
+        run: node scripts/refresh-updater-metadata.mjs dist
+      - name: Check the electron-updater metadata
+        run: node scripts/refresh-updater-metadata.mjs dist --check
+
+      # Both macOS arches write latest-mac.yml; the publish job merges them.
+      - name: Name the macOS feed for its architecture
+        if: inputs.platform == 'mac' && steps.signing.outputs.apple == 'true'
+        run: mv dist/latest-mac.yml "dist/latest-mac-${ARCH}.partial.yml"
+
+      # The deb is the shape a user installs, so that is what is read: the
+      # binary must be this architecture and ask glibc for nothing above
+      # jammy's 2.35, or "built on 22.04" is not the promise it says.
+      - name: Gate the deb against the 22.04 glibc floor and this architecture
+        if: inputs.platform == 'linux'
+        run: |
+          set -euo pipefail
+          deb=$(find dist -name '*.deb' -print -quit)
+          abi_arch=x86_64
+          [ "$ARCH" = "arm64" ] && abi_arch=aarch64
+          ./scripts/check-linux-abi.sh "$deb" "$abi_arch"
+
+      # The host binary is a prebuilt runtime that user-mode emulation cannot
+      # boot. The helper is what this job compiles, so it is what can pick up
+      # instructions a baseline CPU lacks.
+      - name: Run the packaged native helper on a baseline x86_64 CPU
+        if: inputs.platform == 'linux' && inputs.arch == 'x64'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          package_root=$(mktemp -d)
+          empty_home=$(mktemp -d)
+          trap 'rm -rf "$package_root" "$empty_home"' EXIT
+          deb=$(find dist -name '*.deb' -print -quit)
+          dpkg-deb -x "$deb" "$package_root"
+          helper="$package_root/opt/Houston/resources/houston-v1-cleanup"
+          [ -x "$helper" ] || { echo "::error::expected an executable at opt/Houston/resources/houston-v1-cleanup in $deb"; exit 1; }
+          env -u HOUSTON_CHANNEL qemu-x86_64 -cpu qemu64 "$helper" --home "$empty_home"
+
+      # --version exits before any window, channel or server. A signed app must
+      # also pass Gatekeeper's own assessment with its notarization ticket
+      # stapled, or a download from the release refuses to open.
+      - name: Boot the macOS app and check its signature
+        if: inputs.platform == 'mac'
+        env:
+          APPLE_SIGNED: ${{ steps.signing.outputs.apple }}
+        run: |
+          set -euo pipefail
+          base="${VERSION%%+*}"
+          app="release/mac/Houston.app"
+          [ "$ARCH" = "arm64" ] && app="release/mac-arm64/Houston.app"
+          out=$(env -u HOUSTON_CHANNEL "$app/Contents/MacOS/Houston" --version)
+          [ "$out" = "$base" ] || { echo "::error::$app printed '$out', expected '$base'"; exit 1; }
+          # A tag packaged before the marker existed is an unsigned build.
+          marker=none
+          if [ -f "$app/Contents/Resources/macos-signing" ]; then
+            marker=$(tr -d '[:space:]' < "$app/Contents/Resources/macos-signing")
+          fi
+          expected=none
+          [ "$APPLE_SIGNED" = "true" ] && expected=developer-id
+          [ "$marker" = "$expected" ] || { echo "::error::$app carries signing marker '$marker', expected '$expected'"; exit 1; }
+          if [ "$APPLE_SIGNED" = "true" ]; then
+            codesign --verify --deep --strict --verbose=2 "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+            xcrun stapler validate "$app"
+          fi
+
+      - name: Note what this run left unsigned
+        env:
+          UPDATER: ${{ steps.signing.outputs.updater }}
+          AZURE: ${{ steps.signing.outputs.azure }}
+          APPLE: ${{ steps.signing.outputs.apple }}
+        run: |
+          set -euo pipefail
+          {
+            if [ "$UPDATER" != "true" ]; then
+              echo "- $PLATFORM $ARCH: no updater Minisign signatures; this run did not require them and TAURI_SIGNING_PRIVATE_KEY is not set."
+            fi
+            if [ "$PLATFORM" = "win" ] && [ "$AZURE" != "true" ]; then
+              echo "- Windows: the NSIS installer is not Authenticode-signed, so SmartScreen warns on first run. Set the six AZURE_* secrets to sign it."
+            fi
+            if [ "$PLATFORM" = "mac" ] && [ "$APPLE" != "true" ]; then
+              echo "- macOS $ARCH: not Developer ID signed or notarized, so Gatekeeper blocks the download and the app cannot update itself. Set CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER to sign it."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: houston-${{ inputs.version }}-${{ inputs.platform }}-${{ inputs.arch }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Record job timing
+        if: always()
+        continue-on-error: true
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START ))
+          {
+            echo "| Job | Elapsed (s) |"
+            echo "|---|---|"
+            echo "| bundle ($PLATFORM $ARCH) | $elapsed |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The automated half of the smoke-test promise: the built x86_64 AppImage must
+  # load and answer --version on every distribution the docs claim, with only
+  # the libraries a desktop has. The graphical run stays manual (no display).
+  appimage-smoke:
+    needs: bundle
+    if: inputs.platform == 'linux' && inputs.arch == 'x64'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:22.04
+            packages: libgtk-3-0 libgl1 libegl1 libgbm1 libfribidi0 libnss3 libxss1 libasound2 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 libatspi2.0-0 libsecret-1-0
+            installer: apt
+          - image: ubuntu:24.04
+            packages: libgtk-3-0t64 libgl1 libegl1 libgbm1 libfribidi0 libnss3 libxss1 libasound2t64 libatk-bridge2.0-0t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 libatspi2.0-0t64 libsecret-1-0
+            installer: apt
+          - image: debian:12
+            packages: libgtk-3-0 libgl1 libegl1 libgbm1 libfribidi0 libnss3 libxss1 libasound2 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 libatspi2.0-0 libsecret-1-0
+            installer: apt
+          - image: fedora:latest
+            packages: gtk3 mesa-libGL mesa-libEGL mesa-libgbm fribidi nss libXScrnSaver alsa-lib at-spi2-atk at-spi2-core libdrm libxkbcommon libXcomposite libXdamage libXfixes libXrandr pango cairo libsecret
+            installer: dnf
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record start time
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: houston-${{ inputs.version }}-linux-x64
+          path: dist
+
+      - name: Install the runtime libraries a desktop provides
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.installer }}" = "dnf" ]; then
+            dnf install -y -q ${{ matrix.packages }}
+          else
+            apt-get update -qq
+            apt-get install -y -qq ${{ matrix.packages }}
+          fi
+
+      # --version exits before any window, channel or server, so it proves the
+      # full dynamic dependency chain loads on this distribution headlessly.
+      - name: Boot the AppImage headless
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          appimage=$(find dist -name '*.AppImage' -print -quit)
+          [ -n "$appimage" ] || { echo "::error::no .AppImage in houston-$VERSION-linux-x64"; exit 1; }
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract >/dev/null
+          out=$(./squashfs-root/AppRun --version --no-sandbox)
+          printf '%s\n' "$out"
+          base="${VERSION%%+*}"
+          if [ "$out" != "$base" ]; then
+            echo "::error::${{ matrix.image }} printed '$out', expected '$base'"
+            exit 1
+          fi
+
+      - name: Record job timing
+        if: always()
+        continue-on-error: true
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START ))
+          {
+            echo "| Job | Elapsed (s) |"
+            echo "|---|---|"
+            echo "| appimage-smoke (${{ matrix.image }}) | $elapsed |"
+          } >> "$GITHUB_STEP_SUMMARY"

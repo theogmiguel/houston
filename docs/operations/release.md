@@ -15,6 +15,15 @@
 
 A manually pushed `v*` tag starts no workflow.
 
+## Desktop targets
+
+`.github/release-targets.json` lists every desktop package a release builds: a platform, an
+architecture, the runner that builds it natively and the electron-builder target. **Cut
+release** and **Build installers** call `.github/workflows/release-desktop.yml` once per row,
+so a new target is a row there. `include_windows` and the **Build installers** `platform`
+choice filter the list; both read it from the workflow branch, so a resumed older tag builds
+today's targets.
+
 ## Recover a failed attempt
 
 - A bundle job failed after `prepare` succeeded: **Re-run failed jobs**. Avoid **Re-run all
@@ -51,6 +60,27 @@ signature a fresh Windows install trusts (an EV certificate costs several times 
 organisation and arrives on a hardware token a CI runner cannot hold), and it is billed monthly
 whether or not a release is cut. Turning it on is setting the six `AZURE_*` secrets; no file
 changes. The unsigned installer is the state in force.
+
+## macOS signing
+
+Developer ID signing and notarization are optional, like Authenticode: with all five secrets
+set, the macOS packages are signed, notarized and stapled, and each architecture also ships the
+zip and `latest-mac-<arch>.partial.yml` electron-updater installs from. The publish job merges
+those into `latest-mac.yml` with `scripts/merge-update-manifests.mjs`. With none set, the
+release ships each `.dmg` and `.app.tar.gz` unsigned and no feed, and the app reports that
+updates need a signed build. A partial set fails the build and names what is missing. The
+unsigned build is the state in force.
+
+Turning it on needs an Apple Developer Program membership, then these Actions secrets:
+
+1. `CSC_LINK`: the base64 of a **Developer ID Application** certificate exported as `.p12`
+   (`base64 -i cert.p12 | pbcopy`), and `CSC_KEY_PASSWORD`, its export password.
+2. `APPLE_API_KEY`: the contents of an App Store Connect API key (`AuthKey_<id>.p8`) with the
+   Developer role, `APPLE_API_KEY_ID`, its key ID, and `APPLE_API_ISSUER`, the issuer ID shown
+   above the key list.
+
+The first signed release cannot update an earlier unsigned install, because macOS refuses an
+update whose signature differs; those installs move to it by downloading the `.dmg`.
 
 ## Update bridge
 
@@ -123,8 +153,11 @@ The build host's distro is the artifact's glibc floor: building on Ubuntu 24.04 
 newer, AppImage included, which breaks the 22.04 promise. Build on 22.04 (or the
 `LINUX_VM_DISTRO=Ubuntu-22.04` testbed) and run `./scripts/check-linux-abi.sh <deb> x86_64`.
 
-On macOS (unsigned internal build), repack `release/mac-arm64/Houston.app` as
-`Houston-<version>-arm64.app.tar.gz` for the Tauri bridge, as `release-macos.yml` does.
+On macOS, repack `release/mac-arm64/Houston.app` as `Houston-<version>-arm64.app.tar.gz` for the
+Tauri bridge, as `release-desktop.yml` does. With the five signing variables of
+[macOS signing](#macos-signing) in the environment (`APPLE_API_KEY` as the `.p8` path), the build
+signs and notarizes; publish its zip, `.zip.blockmap` and `latest-mac.yml` too, merging the two
+architectures' feeds with `scripts/merge-update-manifests.mjs`.
 
 Without `TAURI_SIGNING_PRIVATE_KEY` the build works, but no installed copy can verify its
 artifacts.
