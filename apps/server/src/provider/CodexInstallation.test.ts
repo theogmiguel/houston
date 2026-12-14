@@ -270,7 +270,11 @@ it.effect("recognizes an installed Codex after a temporary local probe failure c
       source: "local",
       version: "0.156.1",
     });
-    expect(path.resolve(recovered!.executablePath)).toBe(path.resolve(h.localBinaryPath));
+    const normalizePath = (p: string) =>
+      platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+    expect(normalizePath(yield* h.fs.realPath(recovered!.executablePath))).toBe(
+      normalizePath(yield* h.fs.realPath(h.localBinaryPath)),
+    );
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
