@@ -3350,7 +3350,7 @@ it.effect(
         });
         const cronEntry = (nextFireAt: string) => ({
           taskId: "claude-cron:job-1",
-          kind: "background_task" as const,
+          kind: "monitor" as const,
           description: `Cron at ${nextFireAt}: Check the deploy`,
         });
         yield* seedAttachedProviderThread({

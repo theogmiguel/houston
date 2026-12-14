@@ -3560,13 +3560,20 @@ type ClaudeScheduleWakeupCall = {
   readonly stop: boolean;
 };
 
-/** A session cron job Houston knows about; known next fire is what makes it pending. */
+/**
+ * A session cron job Houston knows about; known next fire is what makes it pending.
+ * A durable job is never stored here: it persists outside the session, so Houston
+ * neither pins the session for it nor records it as lost session work.
+ */
 type ClaudeCronJob = {
   readonly jobId: string;
   readonly cron: string | undefined;
   readonly prompt: string | undefined;
   readonly recurring: boolean;
+  readonly durable: boolean;
   readonly nextFireAt: number | undefined;
+  /** When Houston first created/saw the job; Claude auto-expires recurring jobs ~7 days after creation. */
+  readonly firstKnownAt: number;
 };
 
 /** A CronCreate/CronList/CronDelete call in flight, named by its input. */
@@ -3577,6 +3584,7 @@ type ClaudeCronToolCall =
       readonly cron: string | undefined;
       readonly prompt: string | undefined;
       readonly recurring: boolean;
+      readonly durable: boolean;
     }
   | { readonly kind: "delete"; readonly nativeThreadId: string; readonly id: string | undefined }
   | { readonly kind: "list"; readonly nativeThreadId: string };
@@ -3634,6 +3642,13 @@ function claudeCronTaskId(jobId: string): string {
 
 function isClaudeCronTaskId(taskId: string): boolean {
   return taskId.startsWith(CLAUDE_CRON_TASK_ID_PREFIX);
+}
+
+/** Claude Code auto-expires a recurring cron job about seven days after it is created. */
+const CLAUDE_CRON_RECURRING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function claudeCronJobExpiredAt(job: ClaudeCronJob, nowMs: number): boolean {
+  return job.recurring && nowMs - job.firstKnownAt >= CLAUDE_CRON_RECURRING_MAX_AGE_MS;
 }
 
 /** The roster label names when the job next fires, then the prompt it will submit. */
@@ -6482,7 +6497,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const clearPendingBackgroundTasksForNativeThread =
           /* Provider events include streaming deltas; avoid a span for each update. */
-          Effect.fnUntraced(function* (nativeThreadId: string) {
+          Effect.fnUntraced(function* (
+            nativeThreadId: string,
+            options?: { readonly retainRestorableCronJobs?: boolean },
+          ) {
             yield* Ref.update(pendingBackgroundTasksByNativeThread, (current) => {
               if (!current.has(nativeThreadId)) {
                 return current;
@@ -6505,11 +6523,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 scheduleWakeupCallsByToolUseId.delete(toolUseId);
               }
             }
-            // A session cron also runs inside the process, so it dies with that roster.
+            // One-shot session cron jobs die with the process. A recurring session cron
+            // job is restored by Claude Code when the session resumes, so retain its
+            // small state (never durable or aged-out jobs) for the next process open
+            // on this native thread; the roster entry itself still clears here.
+            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
             yield* Ref.update(cronJobsByNativeThread, (current) => {
-              if (!current.has(nativeThreadId)) return current;
+              const jobs = current.get(nativeThreadId);
+              if (jobs === undefined) return current;
               const updated = new Map(current);
-              updated.delete(nativeThreadId);
+              if (options?.retainRestorableCronJobs === false) {
+                updated.delete(nativeThreadId);
+                return updated;
+              }
+              const retained = new Map(
+                [...jobs].filter(
+                  ([, job]) => job.recurring && !job.durable && !claudeCronJobExpiredAt(job, nowMs),
+                ),
+              );
+              if (retained.size === 0) updated.delete(nativeThreadId);
+              else updated.set(nativeThreadId, retained);
               return updated;
             });
             for (const [toolUseId, call] of cronCallsByToolUseId) {
@@ -6559,6 +6592,33 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           yield* Ref.update(absorbedWakes, (current) => new Set(current).add(nativeThreadId));
         });
 
+        /** Retained recurring session cron jobs Claude Code restores when this thread resumes. */
+        const restorableClaudeCronJobs = Effect.fnUntraced(function* (nativeThreadId: string) {
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          return [
+            ...((yield* Ref.get(cronJobsByNativeThread)).get(nativeThreadId)?.values() ?? []),
+          ].filter((job) => job.recurring && !job.durable && !claudeCronJobExpiredAt(job, nowMs));
+        });
+
+        const seedRestorableClaudeCronJobs = Effect.fnUntraced(function* (nativeThreadId: string) {
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const restoredJobs = (yield* restorableClaudeCronJobs(nativeThreadId)).filter(
+            (job) => job.nextFireAt !== undefined,
+          );
+          for (const job of restoredJobs) {
+            yield* upsertPendingBackgroundTask(nativeThreadId, {
+              taskId: claudeCronTaskId(job.jobId),
+              kind: "monitor",
+              description: claudeCronJobDescription({
+                firesAt: job.nextFireAt ?? nowMs,
+                prompt: job.prompt,
+                cron: job.cron,
+              }),
+            });
+          }
+          return restoredJobs.length;
+        });
+
         // The SDK emits no initial roster; reset roster and wake eligibility when opening a live query.
         const resetBackgroundTaskStateForNativeThreadProcess = Effect.fnUntraced(function* (
           nativeThreadId: string,
@@ -6566,6 +6626,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             readonly status?: OrchestrationV2ProviderThread["status"];
             /** The process exited on its own, taking its unfinished background tasks with it. */
             readonly exitedUnexpectedly?: boolean;
+            /** A process just opened for this thread: re-seed restored recurring cron jobs. */
+            readonly restoreCronJobs?: boolean;
+            /** The native thread is gone for good: drop even restorable cron state. */
+            readonly discardCronJobs?: boolean;
           },
         ) {
           const roster = rosterForNativeThread(
@@ -6573,6 +6637,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             nativeThreadId,
           );
           const hadRoster = roster.size > 0;
+          // A recurring session cron job survives a process exit (Claude Code restores
+          // it on resume), so it is never lost work; one-shot cron jobs still record.
+          const restorableCronTaskIds = new Set(
+            [...((yield* Ref.get(cronJobsByNativeThread)).get(nativeThreadId)?.values() ?? [])]
+              .filter((job) => job.recurring && !job.durable)
+              .map((job) => claudeCronTaskId(job.jobId)),
+          );
           const lostBackgroundTasks =
             options?.exitedUnexpectedly === true && hadRoster
               ? claudePendingBackgroundTasksFromRoster(
@@ -6581,7 +6652,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     yield* Ref.get(awaitedBackgroundTasksByNativeThread),
                     nativeThreadId,
                   ),
-                )
+                ).filter((task) => !restorableCronTaskIds.has(task.taskId))
               : [];
           const remembered = (yield* Ref.get(lastProviderThreadByNativeThread)).get(nativeThreadId);
           const hadPersistedRoster = (remembered?.pendingBackgroundTasks?.length ?? 0) > 0;
@@ -6601,7 +6672,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const preservedOpaqueTombstones = [...priorOpaqueTombstones].filter((taskId) =>
             bufferedTaskNotificationIds.has(taskId),
           );
-          yield* clearPendingBackgroundTasksForNativeThread(nativeThreadId);
+          yield* clearPendingBackgroundTasksForNativeThread(nativeThreadId, {
+            retainRestorableCronJobs: options?.discardCronJobs !== true,
+          });
+          // On a fresh process open, Claude Code has restored this thread's recurring
+          // session cron jobs; seed their roster entries back before the emit below.
+          let restoredCronJobCount = 0;
+          if (options?.restoreCronJobs === true) {
+            restoredCronJobCount = yield* seedRestorableClaudeCronJobs(nativeThreadId);
+          }
           yield* clearNativeThreadTaskIdSet(
             wakeEligibleBackgroundTasksByNativeThread,
             nativeThreadId,
@@ -6626,7 +6705,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               tasks: lostBackgroundTasks,
             });
           }
-          if (!hadRoster && !hadPersistedRoster) {
+          if (!hadRoster && !hadPersistedRoster && restoredCronJobCount === 0) {
             return;
           }
           if (remembered === undefined) {
@@ -9349,9 +9428,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }),
             });
           } else {
-            yield* resetBackgroundTaskStateForNativeThreadProcess(closedQuery.nativeThreadId, {
-              exitedUnexpectedly: !interrupted,
-            });
+            // A replacement query for this thread already owns the roster; resetting
+            // here would clear the entries its open just restored.
+            const liveQuery = yield* Ref.get(queryContext);
+            const replaced =
+              liveQuery !== null &&
+              liveQuery.query !== closedQuery.query &&
+              liveQuery.nativeThreadId === closedQuery.nativeThreadId;
+            if (!replaced) {
+              yield* resetBackgroundTaskStateForNativeThreadProcess(closedQuery.nativeThreadId, {
+                exitedUnexpectedly: !interrupted,
+              });
+            }
           }
           // Preserve buffered outcomes before Stop clears the wake buffer.
           yield* endSubagentsOfClosedQuery({
@@ -9769,12 +9857,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return removedFromState || removedFromRoster;
         });
 
-        // A job with no known next fire is paused or unknown, so it holds no roster entry;
-        // it is never marked awaited, because a recurring job is not a wait.
+        // A job with no known next fire is paused or unknown, so it holds no roster entry.
+        // The entry is kind monitor and never marked awaited: a cron job is not a wait,
+        // and monitor is the roster kind whose loss queues no continuation wake. A
+        // durable job lives outside the session, so it is never stored or rostered.
         const upsertClaudeCronJob = Effect.fnUntraced(function* (
           nativeThreadId: string,
           job: ClaudeCronJob,
         ) {
+          if (job.durable) {
+            return yield* clearClaudeCronJob(nativeThreadId, job.jobId);
+          }
           const previous = (yield* Ref.get(cronJobsByNativeThread))
             .get(nativeThreadId)
             ?.get(job.jobId);
@@ -9797,7 +9890,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           } else {
             yield* upsertPendingBackgroundTask(nativeThreadId, {
               taskId: claudeCronTaskId(job.jobId),
-              kind: "background_task",
+              kind: "monitor",
               description: claudeCronJobDescription({
                 firesAt: job.nextFireAt,
                 prompt: job.prompt,
@@ -9825,12 +9918,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const jobId = cronJobIdFrom(Reflect.get(structured, "id"));
           if (jobId === undefined) return false;
           const recurring = Reflect.get(structured, "recurring");
+          // A durable job persists outside the session; never track it as session work.
+          const durable = Reflect.get(structured, "durable") === true || input.call.durable;
+          if (durable) {
+            return yield* clearClaudeCronJob(input.nativeThreadId, jobId);
+          }
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          // The expression makes the next fire computable when the result omits it,
+          // the same fallback the ScheduleWakeup path applies to its delay.
+          const nextFireAt =
+            finiteCronNextFireAt(Reflect.get(structured, "nextFireAt")) ??
+            (input.call.cron === undefined
+              ? undefined
+              : nextClaudeCronFireAt(input.call.cron, nowMs));
           return yield* upsertClaudeCronJob(input.nativeThreadId, {
             jobId,
             cron: input.call.cron,
             prompt: input.call.prompt,
             recurring: typeof recurring === "boolean" ? recurring : input.call.recurring,
-            nextFireAt: finiteCronNextFireAt(Reflect.get(structured, "nextFireAt")),
+            durable: false,
+            nextFireAt,
+            firstKnownAt: nowMs,
           });
         });
 
@@ -9860,9 +9968,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const previous =
             (yield* Ref.get(cronJobsByNativeThread)).get(input.nativeThreadId) ??
             new Map<string, ClaudeCronJob>();
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
           const nextJobs = new Map<string, ClaudeCronJob>();
           for (const entry of jobsValue) {
             if (entry === null || typeof entry !== "object") continue;
+            // A durable job persists outside the session; skipping it also clears any
+            // session entry mistakenly held for the same id via the absence sweep below.
+            if (Reflect.get(entry, "durable") === true) continue;
             const jobId = cronJobIdFrom(Reflect.get(entry, "id"));
             if (jobId === undefined) continue;
             const known = previous.get(jobId);
@@ -9881,7 +9993,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ) ?? known?.prompt,
               recurring:
                 typeof recurringValue === "boolean" ? recurringValue : (known?.recurring ?? true),
+              durable: false,
+              // No computed fallback here: a listed job with no next fire is paused.
               nextFireAt: finiteCronNextFireAt(Reflect.get(entry, "nextFireAt")),
+              firstKnownAt: known?.firstKnownAt ?? nowMs,
             });
           }
           let rosterChanged = false;
@@ -9913,6 +10028,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 prompt: claudeScheduleWakeupPrompt(firstStringInputField(toolInput, ["prompt"])),
                 // The SDK default is recurring; only an explicit false is one-shot.
                 recurring: inputRecordValue(toolInput, "recurring") !== false,
+                durable: inputRecordValue(toolInput, "durable") === true,
               });
             } else if (toolUse.name === "CronDelete") {
               cronCallsByToolUseId.set(toolUse.id, {
@@ -9957,9 +10073,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           yield* emitRosterUpdate(input.nativeThreadId, input.activeContext);
         });
 
-        // A firing submits the stored prompt as its user turn. A recurring job renews to
-        // the first fire after both that scheduled fire and now, so a late turn cannot
-        // resurrect a past next fire; a one-shot job is spent.
+        // One turn fires at most one job: exact match, then due, then longest prompt.
+        // Recurring renews past both the scheduled fire and now; one-shot is spent;
+        // past the ~7-day expiry the final fire removes the job instead of renewing.
         const trackClaudeCronTurn = Effect.fnUntraced(function* (input: {
           readonly nativeThreadId: string;
           readonly message: SDKMessage;
@@ -9968,32 +10084,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (input.message.type !== "user") return;
           const content = input.message.message.content;
           if (typeof content !== "string") return;
+          const turnText = claudeScheduleWakeupPrompt(content);
+          if (turnText === undefined) return;
           const jobs = (yield* Ref.get(cronJobsByNativeThread)).get(input.nativeThreadId);
           if (jobs === undefined) return;
-          const firing = [...jobs.values()].filter(
-            (job) =>
-              job.nextFireAt !== undefined &&
-              job.prompt !== undefined &&
-              claudeScheduleWakeupTurnMatches(content, job.prompt),
-          );
-          if (firing.length === 0) return;
           const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const candidates = [...jobs.values()]
+            .filter(
+              (job) =>
+                job.nextFireAt !== undefined &&
+                job.prompt !== undefined &&
+                claudeScheduleWakeupTurnMatches(turnText, job.prompt),
+            )
+            .sort(
+              (left, right) =>
+                Number(right.prompt === turnText) - Number(left.prompt === turnText) ||
+                Number((right.nextFireAt ?? 0) <= nowMs) -
+                  Number((left.nextFireAt ?? 0) <= nowMs) ||
+                (right.prompt?.length ?? 0) - (left.prompt?.length ?? 0) ||
+                (left.nextFireAt ?? 0) - (right.nextFireAt ?? 0) ||
+                left.jobId.localeCompare(right.jobId),
+            );
+          const job = candidates[0];
+          if (job === undefined) return;
           let rosterChanged = false;
-          for (const job of firing) {
-            if (!job.recurring) {
-              rosterChanged =
-                (yield* clearClaudeCronJob(input.nativeThreadId, job.jobId)) || rosterChanged;
-              continue;
-            }
+          if (!job.recurring || claudeCronJobExpiredAt(job, nowMs)) {
+            rosterChanged = yield* clearClaudeCronJob(input.nativeThreadId, job.jobId);
+          } else {
             const renewed = nextClaudeCronFireAt(
               job.cron ?? "",
               Math.max(job.nextFireAt ?? 0, nowMs),
             );
-            rosterChanged =
-              (yield* upsertClaudeCronJob(input.nativeThreadId, {
-                ...job,
-                nextFireAt: renewed,
-              })) || rosterChanged;
+            rosterChanged = yield* upsertClaudeCronJob(input.nativeThreadId, {
+              ...job,
+              nextFireAt: renewed,
+            });
           }
           if (!rosterChanged) return;
           yield* emitRosterUpdate(input.nativeThreadId, input.activeContext);
@@ -12505,6 +12630,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* clearWakeStateForNativeThread(existing.nativeThreadId);
               yield* resetBackgroundTaskStateForNativeThreadProcess(existing.nativeThreadId, {
                 status: "idle",
+                discardCronJobs: true,
               });
             }
           }
@@ -12616,6 +12742,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           });
           yield* resetBackgroundTaskStateForNativeThreadProcess(nativeThreadId, {
             status: "active",
+            restoreCronJobs: true,
           });
           const closed = yield* Deferred.make<void, never>();
           const context: ClaudeLiveQueryContext = {
@@ -12660,6 +12787,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return context;
           });
+          // The replaced process's exit can race the open-path reset above; now that
+          // this query owns the thread, re-seed restored cron entries in the roster
+          // map (the turn lifecycle emits them; emitting here would flip status).
+          yield* seedRestorableClaudeCronJobs(nativeThreadId);
           const requestSilenceExceeded = yield* Deferred.make<
             never,
             ClaudeAgentSdkQueryRunnerError

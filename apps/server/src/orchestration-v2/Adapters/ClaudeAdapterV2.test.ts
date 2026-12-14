@@ -13245,7 +13245,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           [
             {
               taskId: cronTaskIdFor("job-1"),
-              kind: "background_task",
+              kind: "monitor",
               description: `Cron at ${isoEpochMs(firstFire)}: ${prompt}`,
             },
           ],
@@ -13539,6 +13539,442 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
         assert.deepEqual(rosterOfLatestProviderThread(harness), []);
         assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("does not track a durable cron job as session work", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const prompt = "Check the deploy and report whether it finished.";
+        const firstFire = localEpochMs(2030, 0, 15, 18, 32);
+        const durableCreated = cronToolFrames({
+          toolUseId: "toolu_cron_create_durable",
+          uuid: "00000000-0000-4000-8000-000000000641",
+          toolName: "CronCreate",
+          toolInput: { cron: "32 18 * * *", prompt, recurring: true, durable: true },
+          toolOutput: {
+            id: "job-durable",
+            humanSchedule: "At 18:32 every day",
+            recurring: true,
+            durable: true,
+            nextFireAt: firstFire,
+          },
+        });
+        const sessionCreated = cronToolFrames({
+          toolUseId: "toolu_cron_create_session",
+          uuid: "00000000-0000-4000-8000-000000000642",
+          toolName: "CronCreate",
+          toolInput: { cron: "32 18 * * *", prompt, recurring: true },
+          toolOutput: {
+            id: "job-session",
+            humanSchedule: "At 18:32 every day",
+            recurring: true,
+            nextFireAt: firstFire,
+          },
+        });
+        const listed = cronToolFrames({
+          toolUseId: "toolu_cron_list_durable",
+          uuid: "00000000-0000-4000-8000-000000000643",
+          toolName: "CronList",
+          toolInput: {},
+          toolOutput: {
+            jobs: [
+              {
+                id: "job-durable",
+                cron: "32 18 * * *",
+                prompt,
+                recurring: true,
+                durable: true,
+                nextFireAt: firstFire,
+              },
+              {
+                id: "job-session",
+                cron: "32 18 * * *",
+                prompt,
+                recurring: true,
+                nextFireAt: firstFire,
+              },
+            ],
+          },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-cron-durable"),
+            text: "Check the deploy every day.",
+            attachments: [],
+          }),
+        );
+        for (const frames of [durableCreated, sessionCreated, listed]) {
+          yield* Queue.offer(harness.sdkMessages, frames.call);
+          yield* Queue.offer(harness.sdkMessages, frames.result);
+        }
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [
+            {
+              taskId: cronTaskIdFor("job-session"),
+              kind: "monitor",
+              description: `Cron at ${isoEpochMs(firstFire)}: ${prompt}`,
+            },
+          ],
+          "a durable job holds no session roster entry, from create or from CronList",
+        );
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("computes a created cron job's next fire when the result omits it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const prompt = "Check the deploy and report whether it finished.";
+        const beforeMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const created = cronToolFrames({
+          toolUseId: "toolu_cron_create_fallback",
+          uuid: "00000000-0000-4000-8000-000000000651",
+          toolName: "CronCreate",
+          toolInput: { cron: "32 18 * * *", prompt, recurring: true },
+          toolOutput: { id: "job-fallback", humanSchedule: "At 18:32 every day", recurring: true },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-cron-fallback"),
+            text: "Check the deploy every day.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, created.call);
+        yield* Queue.offer(harness.sdkMessages, created.result);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+        const afterMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const candidates = [
+          ClaudeAdapterV2.nextClaudeCronFireAt("32 18 * * *", beforeMs),
+          ClaudeAdapterV2.nextClaudeCronFireAt("32 18 * * *", afterMs),
+        ];
+        const roster = rosterOfLatestProviderThread(harness);
+        assert.lengthOf(
+          roster,
+          1,
+          "the created job holds a roster entry without a reported next fire",
+        );
+        assert.equal(roster[0]?.kind, "monitor");
+        assert.isTrue(
+          candidates.some(
+            (candidate) =>
+              candidate !== undefined &&
+              roster[0]?.description === `Cron at ${isoEpochMs(candidate)}: ${prompt}`,
+          ),
+          "the entry names the next fire computed from the cron expression",
+        );
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("fires only the exact longest-matching cron job for a turn", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const shortPrompt = "Check the deploy.";
+        const longPrompt = "Check the deploy and report whether it finished.";
+        const firstFire = localEpochMs(2030, 0, 15, 18, 32);
+        const renewedFire = localEpochMs(2030, 0, 16, 18, 32);
+        const shortCreated = cronToolFrames({
+          toolUseId: "toolu_cron_create_short",
+          uuid: "00000000-0000-4000-8000-000000000661",
+          toolName: "CronCreate",
+          toolInput: { cron: "32 18 * * *", prompt: shortPrompt, recurring: true },
+          toolOutput: {
+            id: "job-short",
+            humanSchedule: "At 18:32 every day",
+            recurring: true,
+            nextFireAt: firstFire,
+          },
+        });
+        const longCreated = cronToolFrames({
+          toolUseId: "toolu_cron_create_long",
+          uuid: "00000000-0000-4000-8000-000000000662",
+          toolName: "CronCreate",
+          toolInput: { cron: "32 18 15 1 *", prompt: longPrompt, recurring: false },
+          toolOutput: {
+            id: "job-long",
+            humanSchedule: "Once at 18:32 on Jan 15",
+            recurring: false,
+            nextFireAt: firstFire,
+          },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-cron-ambiguous"),
+            text: "Check the deploy.",
+            attachments: [],
+          }),
+        );
+        for (const frames of [shortCreated, longCreated]) {
+          yield* Queue.offer(harness.sdkMessages, frames.call);
+          yield* Queue.offer(harness.sdkMessages, frames.result);
+        }
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+        assert.lengthOf(rosterOfLatestProviderThread(harness), 2);
+
+        // The long prompt is also a turn the short prompt prefixes; only the exact
+        // one-shot job may be spent, and the recurring job must not renew.
+        yield* Queue.offer(
+          harness.sdkMessages,
+          claudeSdkFrame({
+            type: "user",
+            message: { role: "user", content: longPrompt },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000663",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.until(() =>
+          rosterOfLatestProviderThread(harness).every(
+            (task) => task.taskId !== cronTaskIdFor("job-long"),
+          ),
+        );
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [
+            {
+              taskId: cronTaskIdFor("job-short"),
+              kind: "monitor",
+              description: `Cron at ${isoEpochMs(firstFire)}: ${shortPrompt}`,
+            },
+          ],
+          "the prefix job is neither renewed nor spent by the other job's turn",
+        );
+
+        // The surviving job still fires on its own prompt and renews.
+        yield* Queue.offer(
+          harness.sdkMessages,
+          claudeSdkFrame({
+            type: "user",
+            message: { role: "user", content: shortPrompt },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000664",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.until(() =>
+          rosterOfLatestProviderThread(harness).some(
+            (task) =>
+              task.taskId === cronTaskIdFor("job-short") &&
+              task.description === `Cron at ${isoEpochMs(renewedFire)}: ${shortPrompt}`,
+          ),
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("removes a recurring cron job past its ~7 day expiry instead of renewing it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const prompt = "Check the deploy and report whether it finished.";
+        const firstFire = localEpochMs(2030, 0, 15, 18, 32);
+        const created = cronToolFrames({
+          toolUseId: "toolu_cron_create_aged",
+          uuid: "00000000-0000-4000-8000-000000000671",
+          toolName: "CronCreate",
+          toolInput: { cron: "32 18 * * *", prompt, recurring: true },
+          toolOutput: {
+            id: "job-aged",
+            humanSchedule: "At 18:32 every day",
+            recurring: true,
+            nextFireAt: firstFire,
+          },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-cron-aged"),
+            text: "Check the deploy every day.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, created.call);
+        yield* Queue.offer(harness.sdkMessages, created.result);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness).map((task) => task.taskId),
+          [cronTaskIdFor("job-aged")],
+        );
+
+        // Eight days later Claude auto-expires the job: its final fire removes the
+        // entry instead of renewing it to a fire that will never come.
+        yield* TestClock.adjust(Duration.days(8));
+        yield* Queue.offer(
+          harness.sdkMessages,
+          claudeSdkFrame({
+            type: "user",
+            message: { role: "user", content: prompt },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000672",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.until(() => rosterOfLatestProviderThread(harness).length === 0);
+        assert.deepEqual(rosterOfLatestProviderThread(harness), []);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("restores a recurring cron job on the resumed process without recording it lost", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          freshQueueOnReopen: true,
+          close: (messages) => Queue.shutdown(messages),
+        });
+        const prompt = "Check the deploy and report whether it finished.";
+        const firstFire = localEpochMs(2030, 0, 15, 18, 32);
+        const turnInput = {
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attachments: [],
+        };
+        const created = cronToolFrames({
+          toolUseId: "toolu_cron_create_resumed",
+          uuid: "00000000-0000-4000-8000-000000000681",
+          toolName: "CronCreate",
+          toolInput: { cron: "32 18 * * *", prompt, recurring: true },
+          toolOutput: {
+            id: "job-resumed",
+            humanSchedule: "At 18:32 every day",
+            recurring: true,
+            nextFireAt: firstFire,
+          },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            ...turnInput,
+            attemptId: RunAttemptId.make("attempt-claude-cron-relaunch-1"),
+            text: "Check the deploy every day.",
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, created.call);
+        yield* Queue.offer(harness.sdkMessages, created.result);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness).map((task) => task.taskId),
+          [cronTaskIdFor("job-resumed")],
+        );
+
+        // The process ends between turns and the next turn resumes the same session;
+        // Claude Code restores its recurring cron tasks on resume.
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId: harness.terminalEvents()[0]!.providerTurnId,
+          requestRuntimeRestart: true,
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            ...turnInput,
+            attemptId: RunAttemptId.make("attempt-claude-cron-relaunch-2"),
+            providerTurnOrdinal: 2,
+            text: "Continue.",
+          }),
+        );
+        assert.equal(harness.getOpenedOptions()?.resume, WAKE_NATIVE_SESSION);
+        yield* harness.until(() =>
+          rosterOfLatestProviderThread(harness).some(
+            (task) => task.taskId === cronTaskIdFor("job-resumed"),
+          ),
+        );
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [
+            {
+              taskId: cronTaskIdFor("job-resumed"),
+              kind: "monitor",
+              description: `Cron at ${isoEpochMs(firstFire)}: ${prompt}`,
+            },
+          ],
+          "the restored job's roster entry is back on the resumed process",
+        );
+        const lostCronEntries = harness.events.flatMap((event) =>
+          event.type === "background_work.lost"
+            ? event.tasks.filter((task) => task.taskId === cronTaskIdFor("job-resumed"))
+            : [],
+        );
+        assert.lengthOf(lostCronEntries, 0, "a restorable recurring job is never recorded lost");
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000682",
+            result: "Continuing.",
+          }),
+        );
+        yield* harness.awaitTerminal(2);
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
