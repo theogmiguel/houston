@@ -59,6 +59,8 @@ export interface SettingsSearchItem {
   readonly searchTerms?: ReadonlyArray<string>;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
+  /** Needs a desktop host new enough to open the custom frontend picker. */
+  readonly customFrontendOnly?: boolean;
   readonly macOnly?: boolean;
   readonly windowsOnly?: boolean;
   readonly environmentOnly?: boolean;
@@ -473,6 +475,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "Animations",
     to: "/settings/appearance",
     searchTerms: ["motion reduce transitions menus dialogs panels"],
+  },
+  {
+    id: "custom-frontend",
+    title: "Custom frontend",
+    to: "/settings/appearance",
+    searchTerms: ["fork vite dev server build folder hot reload interface ui bundled"],
+    desktopOnly: true,
+    customFrontendOnly: true,
   },
   {
     id: "environment-identification",
@@ -1596,6 +1606,11 @@ export function searchableSetting(id: SettingsSearchItemId): {
   return { id: anchorId, title };
 }
 
+/** An older desktop host has no picker to open, so its Settings row is absent too. */
+export function canChooseCustomFrontend(): boolean {
+  return typeof window !== "undefined" && window.hostBridge?.chooseCustomFrontend !== undefined;
+}
+
 export function filterAvailableSettingsSearchItems(
   availability: SettingsSearchAvailability,
 ): ReadonlyArray<SettingsSearchItem> {
@@ -1621,6 +1636,7 @@ export function settingsForThisPlatform(
   return items.filter(
     (item) =>
       (isDesktopHost || item.desktopOnly !== true) &&
+      (!item.customFrontendOnly || canChooseCustomFrontend()) &&
       (!item.macOnly || isMacPlatform(platform)) &&
       (!item.windowsOnly || isWindowsPlatform(platform)),
   );

@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -14,6 +14,23 @@ import { render } from "../../../test/render";
 import { AppearanceSettingsPanel } from "./AppearanceSettingsPanel";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 import { validateSettingsScopeSearch } from "./settingsScope";
+
+function installBridge(bridge: unknown) {
+  const target: { hostBridge?: unknown } = window;
+  const original = target.hostBridge;
+  target.hostBridge = bridge;
+  return {
+    [Symbol.dispose]() {
+      if (original === undefined) delete target.hostBridge;
+      else target.hostBridge = original;
+    },
+  };
+}
+
+const buttonNamed = (container: HTMLElement, name: string) =>
+  [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent?.trim() === name,
+  );
 
 async function mountAppearance() {
   const route = createRootRoute({
@@ -76,5 +93,50 @@ describe("AppearanceSettingsPanel", () => {
       expect(style.fontFamily).toBe(sans);
       expect(style.fontVariantNumeric).toContain("tabular-nums");
     }
+  });
+
+  describe("custom frontend row", () => {
+    it("offers Choose… alone on the bundled frontend", async () => {
+      await page.viewport(1440, 900);
+      const chooseCustomFrontend = vi.fn(() => Promise.resolve());
+      using _bridge = installBridge({
+        isCustomFrontend: () => false,
+        chooseCustomFrontend,
+        restoreBundledFrontend: () => Promise.resolve(),
+      });
+      await using screen = await mountAppearance();
+
+      await expect.element(page.getByText("Custom frontend")).toBeInTheDocument();
+      expect(buttonNamed(screen.container, "Use bundled")).toBeUndefined();
+      buttonNamed(screen.container, "Choose…")!.click();
+      await vi.waitFor(() => expect(chooseCustomFrontend).toHaveBeenCalledTimes(1));
+    });
+
+    it("adds Use bundled while a custom frontend runs", async () => {
+      await page.viewport(1440, 900);
+      const restoreBundledFrontend = vi.fn(() => Promise.resolve());
+      using _bridge = installBridge({
+        isCustomFrontend: () => true,
+        chooseCustomFrontend: () => Promise.resolve(),
+        restoreBundledFrontend,
+      });
+      await using screen = await mountAppearance();
+
+      await expect.element(page.getByText("Custom frontend")).toBeInTheDocument();
+      expect(buttonNamed(screen.container, "Choose…")).toBeDefined();
+      buttonNamed(screen.container, "Use bundled")!.click();
+      await vi.waitFor(() => expect(restoreBundledFrontend).toHaveBeenCalledTimes(1));
+    });
+
+    it("hides the row when the host has no picker", async () => {
+      await page.viewport(1440, 900);
+      using _bridge = installBridge({ isCustomFrontend: () => false });
+      await using screen = await mountAppearance();
+
+      // The Color scheme label proves the panel rendered before the row's absence means anything.
+      await expect.element(page.getByText("Color scheme").first()).toBeInTheDocument();
+      expect(screen.container.textContent).not.toContain("Custom frontend");
+      expect(buttonNamed(screen.container, "Choose…")).toBeUndefined();
+    });
   });
 });
