@@ -283,7 +283,10 @@ describe("CursorAdapterV2", () => {
   // The idle release asks the runtime whether a Cursor subagent still
   // runs. The fake runner starts a task during send and holds the run open
   // on a gate the test releases, so the probe can be sampled mid-turn.
-  const openBackgroundProbeSession = (prefix: string) =>
+  const openBackgroundProbeSession = (
+    prefix: string,
+    options?: { readonly backgroundTask?: boolean },
+  ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const workspace = yield* fileSystem.makeTempDirectoryScoped({
@@ -310,6 +313,7 @@ describe("CursorAdapterV2", () => {
       const taskUpdate = (
         type: "tool-call-started" | "tool-call-completed",
         callId: string,
+        isBackground = false,
       ): InteractionUpdate => ({
         type,
         modelCallId: "model-call",
@@ -328,7 +332,7 @@ describe("CursorAdapterV2", () => {
                 result: {
                   status: "success" as const,
                   value: {
-                    isBackground: false,
+                    isBackground,
                     backgroundReason: "unspecified" as const,
                     resultSuffix: "Review done.",
                   },
@@ -365,15 +369,21 @@ describe("CursorAdapterV2", () => {
                     runId: "native-cursor-probe-run",
                     wait: Effect.gen(function* () {
                       yield* Deferred.await(completeTaskGate);
-                      yield* input.onDelta!(taskUpdate("tool-call-completed", "task-call")).pipe(
-                        Effect.orDie,
-                      );
-                      yield* Deferred.succeed(taskCompleted, undefined);
-                      yield* Deferred.await(secondTaskGate);
                       yield* input.onDelta!(
-                        taskUpdate("tool-call-started", "second-task-call"),
+                        taskUpdate(
+                          "tool-call-completed",
+                          "task-call",
+                          options?.backgroundTask === true,
+                        ),
                       ).pipe(Effect.orDie);
-                      yield* Deferred.succeed(secondTaskStarted, undefined);
+                      yield* Deferred.succeed(taskCompleted, undefined);
+                      if (options?.backgroundTask !== true) {
+                        yield* Deferred.await(secondTaskGate);
+                        yield* input.onDelta!(
+                          taskUpdate("tool-call-started", "second-task-call"),
+                        ).pipe(Effect.orDie);
+                        yield* Deferred.succeed(secondTaskStarted, undefined);
+                      }
                       yield* Deferred.await(finishGate);
                       return finishedRun;
                     }),
@@ -485,6 +495,35 @@ describe("CursorAdapterV2", () => {
         Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
       ),
     ),
+  );
+
+  it.effect(
+    "reports a backgrounded Cursor subagent as pending until the turn finishes (#1018)",
+    () =>
+      Effect.gen(function* () {
+        const session = yield* openBackgroundProbeSession("probe-background", {
+          backgroundTask: true,
+        });
+        assert.isFalse(yield* session.hasPendingBackgroundWork);
+        yield* session.startTurn;
+        assert.isTrue(yield* session.hasPendingBackgroundWork);
+        yield* session.completeTask;
+        yield* session.taskCompleted;
+        assert.isTrue(yield* session.hasPendingBackgroundWork);
+        yield* session.finishRun;
+        yield* session.runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        );
+        assert.isFalse(yield* session.hasPendingBackgroundWork);
+        yield* Scope.close(session.scope, Exit.void);
+        assert.isFalse(yield* session.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        ),
+      ),
   );
 
   it.effect("reports no pending background work after the Cursor session closes (#1018)", () =>

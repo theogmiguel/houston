@@ -2641,6 +2641,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               if (isOrchestrationV2WorkActive(subagent.task.status)) {
                 return true;
               }
+              const result = subagent.toolCall.result;
+              if (result?.status === "success" && result.value.isBackground === true) {
+                return true;
+              }
             }
             return false;
           }),
