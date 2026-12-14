@@ -148,34 +148,53 @@ const nearestFolder = Effect.fnUntraced(function* (path: string) {
   }
 });
 
+/** What `fileStates` leans on, so a test can stand in for the native watcher. */
+export interface FileSource {
+  readonly watch?: typeof NodeFS.watch;
+}
+
 /**
  * The file's state now, then again after each burst of changes beside it. The folder watched is
  * the file's own, or the closest one that exists while the file's folder does not, and watching
  * moves down as the missing folders appear. The watcher is opened before the file is looked at,
- * so a change in between is not lost.
+ * so a change in between is not lost. A watcher that reports an error is closed and opened again
+ * at the next look, even when the folder is the same, and a failure to open one (the system's
+ * limit of watchers, a folder that went away) fails the stream with the reason.
  */
 // oxlint-disable-next-line houston/require-traced-definition -- it returns a stream fed by the native watcher; there is no single operation to span
-export const fileStates = (path: string): Stream.Stream<FileState, WorkflowHoustonError> =>
+export const fileStates = (
+  path: string,
+  source: FileSource = {},
+): Stream.Stream<FileState, WorkflowHoustonError> =>
   Stream.callback<FileState, WorkflowHoustonError>((queue) =>
     Effect.gen(function* () {
+      const watchFolder = source.watch ?? NodeFS.watch;
       const pokes = yield* Queue.unbounded<void>();
       let anchor = "";
       let watcher: NodeFS.FSWatcher | undefined;
+      // Set by a watcher's own error: whatever it was watching is no longer reported.
+      let dead = false;
       const open = Effect.fnUntraced(function* () {
         const next = yield* nearestFolder(NodePath.dirname(path));
-        if (next === anchor && watcher !== undefined) return;
+        if (next === anchor && watcher !== undefined && !dead) return;
         watcher?.close();
+        watcher = undefined;
+        dead = false;
         anchor = next;
         yield* Effect.try({
           try: () => {
-            watcher = NodeFS.watch(anchor, { persistent: false }, () => {
+            const opened = watchFolder(anchor, { persistent: false }, () => {
               Queue.offerUnsafe(pokes, undefined);
             });
-            watcher.on("error", () => Queue.offerUnsafe(pokes, undefined));
+            opened.on("error", () => {
+              dead = true;
+              Queue.offerUnsafe(pokes, undefined);
+            });
+            watcher = opened;
           },
           catch: (cause) =>
             new WorkflowHoustonError({
-              reason: `Could not watch ${anchor} for ${path}: ${String(cause)}`,
+              reason: `Could not watch ${anchor} for ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
             }),
         });
       });
@@ -190,6 +209,6 @@ export const fileStates = (path: string): Stream.Stream<FileState, WorkflowHoust
           yield* open();
           yield* Queue.offer(queue, yield* stateOf(path));
         }),
-      ).pipe(Effect.forkScoped);
+      ).pipe(Effect.catch((error) => Queue.fail(queue, error)), Effect.forkScoped);
     }),
   );

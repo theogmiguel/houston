@@ -82,11 +82,15 @@ import { withUntrusted } from "../houston/workflows/untrusted.ts";
 import { WorkflowHookTokens } from "../houston/workflows/hookTokens.ts";
 import { issueReached, issueStandingOf, type IssueWatch } from "../houston/workflows/issueWatch.ts";
 import { WorkflowHouston } from "../houston/workflows/houstonServices.ts";
+import { shareThreadStates } from "../houston/workflows/sharedStates.ts";
 import { isEventWatch, watchByEvents } from "../houston/workflows/watches.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@houston-app/shared/observability";
 
 const SWEEP_EVERY = Duration.seconds(15);
+// A wait on Houston state whose source fails this many times in a row (the sweep looks again every
+// SWEEP_EVERY, so about a minute and a quarter) is a source that is gone, not one that restarted.
+const EVENT_WATCH_MAX_FAILURES = 5;
 const STOP_RETRY_EVERY = Duration.seconds(30);
 // A remote peer may need time both to answer its probe and to start an MCP session.
 const STOP_TIMEOUT = Duration.seconds(30);
@@ -230,6 +234,32 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (row === undefined) return yield* new WorkflowRunNotFoundError({ runId });
     return row;
   });
+  // Waits ended by Houston's own events, by run and wait. As with turns, the fibers live in the
+  // engine's scope and the next engine starts them again from the open waits. The fibers are kept
+  // so a wait that ended some other way, or a run that did, stops its watcher.
+  const watchingEvents = new Set<string>();
+  const eventFibers = new Map<string, Fiber.Fiber<void>>();
+  // Sources that failed since they last reported, by run and wait.
+  const eventFailures = new Map<string, number>();
+  const sharedStates = houston === undefined ? undefined : yield* shareThreadStates(houston);
+  const sharedHouston =
+    houston === undefined || sharedStates === undefined
+      ? undefined
+      : WorkflowHouston.of({
+          ...houston,
+          threads: { ...houston.threads, states: sharedStates.states },
+        });
+  /** Stops the watcher of one wait, or of every wait of a run. */
+  const stopEvents = Effect.fnUntraced(function* (runId: string, name?: string) {
+    for (const [id, fiber] of [...eventFibers]) {
+      const mine = name === undefined ? id.startsWith(`${runId}/`) : id === `${runId}/${name}`;
+      if (!mine) continue;
+      eventFibers.delete(id);
+      yield* Fiber.interrupt(fiber);
+    }
+    if (name !== undefined) eventFailures.delete(`${runId}/${name}`);
+    else for (const id of [...eventFailures.keys()]) if (id.startsWith(`${runId}/`)) eventFailures.delete(id);
+  });
   const send = (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) =>
     withEngine(
       DurableDeferred.succeed(wakeOf(wait.name), {
@@ -241,11 +271,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const resuming = new Set<string>();
   // The engine would replay a paused run for the wake and run its failed step again unasked. The
   // claim keeps the value, and the resume sends it.
-  const wake = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
+  const wakeRun = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
     if (resuming.has(wait.run_id) || (yield* store.run(wait.run_id))?.status === "paused") return;
     // Resumed, but held back until it has its places again: the resume sends the wake.
     if (yield* store.placesReturning(wait.run_id)) return;
     yield* send(wait, value);
+  });
+  // However the wait ended, nothing is left to watch for it. A watcher that ended its own wait
+  // calls `wakeRun`: it is not stopped from inside, it returns and its fiber ends with it.
+  const wake = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
+    yield* stopEvents(wait.run_id, wait.name);
+    yield* wakeRun(wait, value);
   });
 
   // Agent turns being watched now, by run and wait. The fibers live in the engine's scope, so a
@@ -286,9 +322,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.forkIn(scope),
     );
   });
-  // Waits ended by Houston's own events, by run and wait. As with turns, the fibers live in the
-  // engine's scope and the next engine starts them again from the open waits.
-  const watchingEvents = new Set<string>();
   const seeEvents = Effect.fn("WorkflowEngine.seeEvents")(function* (
     wait: WorkflowStore.WaitRow,
     watch: unknown,
@@ -296,29 +329,59 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const id = `${wait.run_id}/${wait.name}`;
     if (watchingEvents.has(id)) return;
     watchingEvents.add(id);
-    yield* watchByEvents(
+    // A source that keeps failing ends the wait as a failed step, with the reason on the run.
+    const failed = Effect.fn("WorkflowEngine.eventWatchFailed")(function* (reason: string) {
+      const failures = (eventFailures.get(id) ?? 0) + 1;
+      eventFailures.set(id, failures);
+      if (failures < EVENT_WATCH_MAX_FAILURES) return;
+      eventFailures.delete(id);
+      const woke = {
+        expired: false,
+        value: null,
+        lost: `The wait's source failed ${failures} times in a row (limit ${EVENT_WATCH_MAX_FAILURES}); the last failure: ${reason}`,
+      };
+      if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wakeRun(wait, woke);
+    });
+    const fiber = yield* watchByEvents(
       watch,
-      houston,
+      sharedHouston,
       (value) => {
         const woke = { expired: false, value };
+        eventFailures.delete(id);
         return Effect.flatMap(store.waitSignalled(wait.run_id, wait.name, woke), (claimed) =>
-          claimed ? wake(wait, woke) : Effect.void,
+          claimed ? wakeRun(wait, woke) : Effect.void,
         );
       },
       Date.parse(wait.opened_at),
+      Effect.sync(() => eventFailures.delete(id)),
     ).pipe(
       Effect.provideService(SqlClient.SafeIntegers, false),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+        const reason = Cause.pretty(cause);
+        return Effect.logWarning("A workflow could not see a wait on Houston state through", {
+          wait: id,
+          cause: reason,
+        }).pipe(Effect.andThen(failed(text(Cause.squash(cause)))));
+      }),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
-          : Effect.logWarning("A workflow could not see a wait on Houston state through", {
+          : Effect.logWarning("A workflow could not record the failure of a wait's source", {
               wait: id,
               cause: Cause.pretty(cause),
             }),
       ),
-      Effect.ensuring(Effect.sync(() => watchingEvents.delete(id))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          watchingEvents.delete(id);
+          eventFibers.delete(id);
+        }),
+      ),
       Effect.forkIn(scope),
     );
+    // A fiber that is already over has taken itself out; it is not put back.
+    if (watchingEvents.has(id)) eventFibers.set(id, fiber);
   });
   const watchTurn = Effect.fn("WorkflowEngine.watchTurn")(function* (runId: string, name: string) {
     const wait = yield* store.waitAt({ runId, wait: name });
@@ -1584,6 +1647,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   /** Tell the run that invoked this one, if one did, how it ended. */
   const ended = Effect.fn("WorkflowEngine.ended")(function* (runId: string) {
+    // A run that ended has no wait left to see through.
+    yield* stopEvents(runId);
     const row = yield* store.run(runId);
     if (row === undefined || row.parent_run_id === null || row.parent_wait === null) return;
     if (row.ended_at === null) return;

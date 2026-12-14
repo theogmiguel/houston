@@ -68,6 +68,8 @@ export const fakeHouston = Effect.gen(function* () {
   const keyOf = (pr: HoustonPullRequestAddress) => `${pr.project}/${pr.repository}#${pr.number}`;
   const enqueued: Array<HoustonPullRequestAddress> = [];
   const queueRefusal: { reason?: string } = {};
+  // While a reason is set the source fails with it when subscribed to, as a store that cannot be read does.
+  const failures: { thread?: string; file?: string; queue?: string } = {};
   const positionOf = (pr: HoustonPullRequestAddress) => queue.get(keyOf(pr)) ?? "removed";
   const service = WorkflowHouston.of({
     threads: {
@@ -75,6 +77,9 @@ export const fakeHouston = Effect.gen(function* () {
       states: (threadId) =>
         Stream.unwrap(
           Effect.gen(function* () {
+            if (failures.thread !== undefined) {
+              return Stream.fail(new WorkflowHoustonError({ reason: failures.thread }));
+            }
             // Subscribed before the first look, as the real source does, so no change is missed.
             const events = yield* PubSub.subscribe(threadChanges);
             counts.subscriptions++;
@@ -104,6 +109,9 @@ export const fakeHouston = Effect.gen(function* () {
       states: (path) =>
         Stream.unwrap(
           Effect.gen(function* () {
+            if (failures.file !== undefined) {
+              return Stream.fail(new WorkflowHoustonError({ reason: failures.file }));
+            }
             const events = yield* PubSub.subscribe(fileChanges);
             counts.fileSubscriptions++;
             first.fileSubscription.openUnsafe();
@@ -131,6 +139,9 @@ export const fakeHouston = Effect.gen(function* () {
       positions: (pr) =>
         Stream.unwrap(
           Effect.map(PubSub.subscribe(queueChanges), (events) => {
+            if (failures.queue !== undefined) {
+              return Stream.fail(new WorkflowHoustonError({ reason: failures.queue }));
+            }
             counts.queueSubscriptions++;
             first.queueSubscription.openUnsafe();
             return Stream.concat(
@@ -185,6 +196,8 @@ export const fakeHouston = Effect.gen(function* () {
     enqueued,
     /** While `reason` is set the queue refuses every pull request with it. */
     queueRefusal,
+    /** While one is set, subscribing to that source fails with it: its store cannot be read. */
+    failures,
     /** Moves a pull request in the queue, as the queue's events would report it. */
     setQueue: (pr: HoustonPullRequestAddress, position: MergeQueuePosition): Effect.Effect<void> =>
       Effect.gen(function* () {

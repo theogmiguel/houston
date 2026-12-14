@@ -414,6 +414,11 @@ export const sleep = Effect.fn("workflow.sleep")(function* (
 export const Woke = Schema.Struct({
   expired: Schema.Boolean,
   value: Schema.Json,
+  /**
+   * The engine could not see the wait through, and says why. The step fails with it, which pauses
+   * the run; resuming the run opens the wait again.
+   */
+  lost: Schema.optional(Schema.String),
   /** Ended unanswered from outside the run, which reads it as a timeout. */
   withdrawn: Schema.optional(
     Schema.Struct({ by: Schema.String, reason: Schema.NullOr(Schema.String) }),
@@ -647,25 +652,53 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       if (options.pool === undefined) yield* deliverEarly(first, firstToken);
     }),
   });
-  // A value that fit the wait's JSON Schema can still fail its codec. It was not for this wait,
-  // so the wait opens again under a fresh wake instead of breaking the run on every replay.
   let wake = first;
+  // Opens the wait again under a fresh wake; `restart` also starts the step and its look over.
+  const reopen = Effect.fnUntraced(function* (again: number, problem: string, restart: boolean) {
+    wake = wakeOf(`${name}/again/${again}`);
+    const token = yield* DurableDeferred.token(wake);
+    const next = wake;
+    yield* Activity.make({
+      name: `wait/${name}/again/${again}`,
+      execute: Effect.gen(function* () {
+        yield* run.store.waitReopened(run.runId, name, token);
+        if (restart) {
+          yield* run.store.stepStarted(run.runId, name, kind);
+          yield* run.store.runStatus(run.runId, "waiting", name);
+        }
+        yield* run.store.stepDetail(run.runId, name, WorkflowStore.detailCut(problem));
+        if (restart && options.watch !== undefined) yield* run.watchTurn(name);
+        yield* deliverEarly(next, token);
+      }),
+    });
+  });
   for (let again = 1; ; again++) {
     const woke = yield* DurableDeferred.await(wake);
+    if (woke.lost !== undefined) {
+      const lost = woke.lost;
+      // Fails the first time it is reached, which pauses the run here. Resuming the run reaches it
+      // again, and the wait opens again with a fresh look at its source.
+      yield* journaled(
+        run,
+        name,
+        `wait/${name}/lost/${again}`,
+        Schema.Void,
+        Effect.flatMap(run.store.mark(run.runId, `wait/${name}/lost/${again}`), (arrivals) =>
+          arrivals > 1 ? Effect.void : Effect.fail(lost),
+        ),
+      );
+      yield* reopen(again, `Resumed after: ${lost}`, true);
+      continue;
+    }
     const value = woke.expired ? undefined : yield* fits(woke.value);
+    // A value that fit the wait's JSON Schema can still fail its codec. It was not for this wait,
+    // so the wait opens again under a fresh wake instead of breaking the run on every replay.
     if (value !== undefined && Result.isFailure(value)) {
-      const problem = `It was signalled with a value it cannot read, and waits again: ${text(value.failure)}`;
-      wake = wakeOf(`${name}/again/${again}`);
-      const token = yield* DurableDeferred.token(wake);
-      const next = wake;
-      yield* Activity.make({
-        name: `wait/${name}/again/${again}`,
-        execute: Effect.gen(function* () {
-          yield* run.store.waitReopened(run.runId, name, token);
-          yield* run.store.stepDetail(run.runId, name, WorkflowStore.detailCut(problem));
-          yield* deliverEarly(next, token);
-        }),
-      });
+      yield* reopen(
+        again,
+        `It was signalled with a value it cannot read, and waits again: ${text(value.failure)}`,
+        false,
+      );
       continue;
     }
     yield* Activity.make({

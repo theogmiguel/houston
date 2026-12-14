@@ -39,6 +39,7 @@ const watchThreads = Effect.fn("WorkflowWatches.threads")(function* (
   watch: ThreadWatch,
   houston: WorkflowHouston["Service"],
   settle: (value: Schema.Json) => Effect.Effect<void>,
+  seen: Effect.Effect<void>,
 ) {
   const known = new Map<string, ThreadState>();
   const ended = yield* Deferred.make<void, WorkflowHoustonError>();
@@ -85,7 +86,7 @@ const watchThreads = Effect.fn("WorkflowWatches.threads")(function* (
         turn.withPermits(1)(
           Effect.suspend(() => {
             known.set(threadId, state);
-            return decide;
+            return Effect.andThen(seen, decide);
           }),
         ),
       ).pipe(
@@ -103,8 +104,10 @@ const watchFile = Effect.fn("WorkflowWatches.file")(function* (
   openedAtMs: number,
   houston: WorkflowHouston["Service"],
   settle: (value: Schema.Json) => Effect.Effect<void>,
+  seen: Effect.Effect<void>,
 ) {
   const reached = yield* houston.files.states(watch.path).pipe(
+    Stream.tap(() => seen),
     Stream.filter((state) => fileReached(watch, state, openedAtMs)),
     Stream.runHead,
   );
@@ -116,8 +119,10 @@ const watchMergeQueue = Effect.fn("WorkflowWatches.mergeQueue")(function* (
   watch: MergeQueueWatch,
   houston: WorkflowHouston["Service"],
   settle: (value: Schema.Json) => Effect.Effect<void>,
+  seen: Effect.Effect<void>,
 ) {
   const left = yield* houston.mergeQueue.positions(watch.pullRequest).pipe(
+    Stream.tap(() => seen),
     Stream.filterMap((position) => {
       const reached = mergeQueueReached(watch, position);
       return reached === undefined ? Result.failVoid : Result.succeed(reached);
@@ -131,9 +136,9 @@ const watchMergeQueue = Effect.fn("WorkflowWatches.mergeQueue")(function* (
 
 /**
  * Sees the wait `watch` through: calls `settle` with what it ends with, once, and returns. A
- * failure of the source returns too, with the reason; the engine starts the watch again on its
- * next sweep, so a source that came back is picked up and one that did not is left to the wait's
- * own timeout.
+ * failure of the source fails with the reason; the engine starts the watch again on its next
+ * sweep, so a source that came back is picked up, and one that fails too many times in a row ends
+ * the wait as a failed step.
  */
 export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
   watch: unknown,
@@ -141,6 +146,8 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
   settle: (value: Schema.Json) => Effect.Effect<void>,
   /** When the wait opened, for a condition that says "after it opened". */
   openedAtMs: number,
+  /** Called each time the source reports, so the engine can tell a source that works from one that errors. */
+  seen: Effect.Effect<void>,
 ) {
   if (houston === undefined) {
     return yield* new WorkflowHoustonError({
@@ -155,7 +162,7 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
           new WorkflowHoustonError({ reason: `A thread wait was stored unreadably: ${error}` }),
       ),
     );
-    return yield* watchThreads(decoded, houston, settle);
+    return yield* watchThreads(decoded, houston, settle, seen);
   }
   if (kind === "fs") {
     const decoded = watch as FileWatch;
@@ -167,7 +174,7 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
     // The path is held to the registered projects again on every start: a project removed since
     // the wait opened no longer lets it be watched.
     const path = yield* houston.files.resolve(decoded.path);
-    return yield* watchFile({ ...decoded, path }, openedAtMs, houston, settle);
+    return yield* watchFile({ ...decoded, path }, openedAtMs, houston, settle, seen);
   }
   if (kind === "mergeQueue") {
     const decoded = yield* decodeMergeQueueWatch(watch).pipe(
@@ -178,7 +185,7 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
           }),
       ),
     );
-    return yield* watchMergeQueue(decoded, houston, settle);
+    return yield* watchMergeQueue(decoded, houston, settle, seen);
   }
   return yield* new WorkflowHoustonError({
     reason: `The wait kind ${String(kind)} is not one the engine ends by events.`,
