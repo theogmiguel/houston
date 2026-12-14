@@ -64,6 +64,7 @@ const REGEX_AFTER_WORD = new Set([
 // Any non-ASCII character outside a string is part of an identifier or is not valid code.
 const IDENTIFIER_CHAR = /[\w$\u0080-\uffff]/;
 const CLOSES_A_KEY = /^\s*\]/;
+const WHITESPACE = /\s/;
 
 /**
  * `code` with the text of strings, template literals, regular expressions and comments blanked
@@ -106,7 +107,7 @@ export const codeWithoutText = (code: string, slashAfterCloseStartsRegex: boolea
   while (index < code.length) {
     const char = code[index]!;
     const next = code[index + 1];
-    if (/\s/.test(char)) {
+    if (WHITESPACE.test(char)) {
       index += 1;
     } else if (char === "/" && next === "/") {
       const end = code.indexOf("\n", index);
