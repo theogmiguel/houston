@@ -35,6 +35,7 @@ import {
   FILE_BROKEN,
   FILE_LONG,
   FILE_RELEASE,
+  REQUEST_RELEASE,
   FILE_TRIAGE,
   FILE_UNREAD,
   QUESTION_SHIP,
@@ -410,6 +411,36 @@ it("lists the workflow files with how each stands, in Settings", TIMEOUT, async 
   });
 });
 
+it("shows Settings approval the run it starts and the whole input", TIMEOUT, async () => {
+  const marker = "END-OF-INPUT";
+  const request = {
+    ...REQUEST_RELEASE,
+    thenStart: { workflow: "release", input: { notes: "x".repeat(1500), tag: marker } },
+  };
+  await using _app = await open("/settings/workflows", "Run workflows", {
+    scenario: { files: [{ ...FILE_RELEASE, pendingRequest: request }], runs: [] },
+  });
+  await button(/^Review/).click();
+  await seen(page.getByText(/Starts/).first());
+  await expect.element(page.getByText(new RegExp(marker))).toBeInTheDocument();
+  await button("Approve and run release", true).click();
+  await vi.waitFor(() => {
+    expect(workflowCommands.map((entry) => entry.method)).toEqual(["approve"]);
+  });
+});
+
+it("shows the thread card the whole input, however long", TIMEOUT, async () => {
+  const marker = "END-OF-INPUT";
+  const request = {
+    ...REQUEST_RELEASE,
+    thenStart: { workflow: "release", input: { notes: "x".repeat(1500), tag: marker } },
+  };
+  await using _app = await open(THREAD, "Workflow wants to run", {
+    scenario: { files: [{ ...FILE_RELEASE, pendingRequest: request }], runs: [] },
+  });
+  await expect.element(page.getByText(new RegExp(marker))).toBeInTheDocument();
+});
+
 it("says when there are no workflow files", TIMEOUT, async () => {
   await using _app = await open("/settings/workflows", "Run workflows", {
     scenario: { files: [], runs: [] },
@@ -427,7 +458,7 @@ it("reviews a file from Settings and approves it", TIMEOUT, async () => {
   await settle();
   await shoot("settings-review");
   await page.getByRole("checkbox").first().click();
-  await button("Approve", true).click();
+  await button("Approve and run pr-babysit", true).click();
   await vi.waitFor(() => {
     expect(workflowCommands).toEqual([
       { method: "approve", input: { name: "pr-babysit.ts", hash: FILE_BABYSIT.hash } },

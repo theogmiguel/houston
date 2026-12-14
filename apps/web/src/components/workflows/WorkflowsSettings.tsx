@@ -5,6 +5,7 @@ import {
 } from "@houston-app/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  HoustonWorkflowApprovalRequest,
   HoustonWorkflowFileApproval,
   RuntimeMode,
 } from "@houston-app/contracts";
@@ -27,6 +28,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   WorkflowApprovalActions,
   WorkflowApprovalBody,
+  WorkflowApprovalStart,
   WorkflowApprovalWarning,
 } from "./WorkflowApprovalReview";
 import { describeRuntimeMode } from "./workflowPresentation";
@@ -136,13 +138,13 @@ function GlobalSwitches() {
 function ReviewDialog({
   environmentId,
   name,
-  pending,
+  request,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly name: string | null;
-  /** A request is waiting on this file, so it can be refused as well as approved. */
-  readonly pending: boolean;
+  /** The request waiting on this file: it can be refused as well as approved, and approving starts its run. */
+  readonly request: HoustonWorkflowApprovalRequest | null;
   readonly onClose: () => void;
 }) {
   const detail = useEnvironmentQuery(
@@ -193,6 +195,7 @@ function ReviewDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="flex min-w-0 flex-col gap-3">
+            {request === null ? null : <WorkflowApprovalStart request={request} />}
             <WorkflowApprovalWarning />
             {detail.data === null ? (
               <Text variant="callout" tone={detail.error === null ? "muted" : "danger"}>
@@ -205,11 +208,13 @@ function ReviewDialog({
                 <WorkflowApprovalBody detail={detail.data} />
                 <WorkflowApprovalActions
                   detail={detail.data}
-                  approveLabel="Approve"
+                  approveLabel={
+                    request?.thenStart ? `Approve and run ${request.thenStart.workflow}` : "Approve"
+                  }
                   busy={busy}
                   canApprove={canApprove}
                   onApprove={() => void decide("approve")}
-                  onDeny={pending ? () => void decide("deny") : undefined}
+                  onDeny={request !== null ? () => void decide("deny") : undefined}
                 />
               </>
             )}
@@ -321,9 +326,6 @@ function FileList({
   const reviewing = chosen.link === review ? chosen.name : (review ?? null);
   const setReviewing = (name: string | null) => setChosen({ link: review, name });
   const files = approvals?.files ?? null;
-  const pending = new Set(
-    (files ?? []).filter((file) => file.pendingRequest !== null).map((file) => file.name),
-  );
   return (
     <SettingsSection title="Workflow files" variant="plain">
       {files === null ? (
@@ -359,7 +361,7 @@ function FileList({
       <ReviewDialog
         environmentId={environmentId}
         name={reviewing}
-        pending={reviewing !== null && pending.has(reviewing)}
+        request={files?.find((file) => file.name === reviewing)?.pendingRequest ?? null}
         onClose={() => setReviewing(null)}
       />
     </SettingsSection>

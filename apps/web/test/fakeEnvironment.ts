@@ -66,6 +66,7 @@ import type {
 import type { WsRpcProtocolClient } from "@houston-app/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@houston-app/shared/keybindings";
 import { APP_VERSION } from "~/branding";
+import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -84,6 +85,11 @@ import { RpcSchema } from "effect/rpc";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
+/** The failure the fake raises when a workflow file cannot be read. */
+class FakeWorkflowFileError extends Data.TaggedError("FakeWorkflowFileError")<{
+  readonly message: string;
+}> {}
+
 const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
@@ -949,7 +955,9 @@ const handlers: Record<string, (input: never) => unknown> = {
     const detail = workflowsFixture?.details[(input as { readonly name: string }).name];
     if (detail === undefined) return Effect.never;
     return detail === "unreadable"
-      ? Effect.fail(new Error("ENOENT: the file is not in the workflows folder"))
+      ? Effect.fail(
+          new FakeWorkflowFileError({ message: "ENOENT: the file is not in the workflows folder" }),
+        )
       : Effect.succeed(detail);
   },
   // Answered even before a test installs workflows: a query left pending would stay pending in

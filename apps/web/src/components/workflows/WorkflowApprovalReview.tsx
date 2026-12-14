@@ -2,7 +2,10 @@ import { parseDiffFromFile, type FileDiffMetadata } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import { useState } from "react";
 import { TriangleAlertIcon } from "lucide-react";
-import type { HoustonWorkflowApprovalDetail } from "@houston-app/contracts";
+import type {
+  HoustonWorkflowApprovalDetail,
+  HoustonWorkflowApprovalRequest,
+} from "@houston-app/contracts";
 
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { resolveDiffThemeName } from "~/lib/diffRendering";
@@ -16,6 +19,7 @@ import { Label } from "../ui/label";
 import { Text } from "../ui/text";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
+  WORKFLOW_CODE_BLOCK,
   WORKFLOW_FLAG_CHIP,
   WORKFLOW_GROUP_CARD,
   WORKFLOW_ROW_DIVIDER,
@@ -30,6 +34,34 @@ import {
 } from "./workflowPresentation";
 
 const ESCAPED_CHARACTER = /(\\u\{[0-9A-Fa-f]{1,6}\})/g;
+
+/**
+ * The run an approval starts and the whole input it starts with. The input scrolls rather than
+ * being cut: approving is consent to exactly this input.
+ */
+export function WorkflowApprovalStart({
+  request,
+}: {
+  readonly request: HoustonWorkflowApprovalRequest;
+}) {
+  const run = request.thenStart;
+  if (run === null) return null;
+  const input =
+    run.input === null || run.input === undefined ? null : JSON.stringify(run.input, null, 2);
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <Text variant="callout">
+        Starts{" "}
+        <Text as="span" variant="callout" weight="semibold">
+          {run.workflow}
+        </Text>{" "}
+        once approved
+        {input === null ? "." : ", with this input:"}
+      </Text>
+      {input === null ? null : <pre className={WORKFLOW_CODE_BLOCK}>{input}</pre>}
+    </div>
+  );
+}
 
 /** The statement the review exists for. It appears here and nowhere else. */
 export function WorkflowApprovalWarning() {
