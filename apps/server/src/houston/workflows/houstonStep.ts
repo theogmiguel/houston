@@ -96,6 +96,11 @@ export const makeHoustonStep = (input: {
           reason: `Step "${step}" of run ${runId} cannot enqueue ${pullRequest.url}: this server has no Houston services for workflows.`,
         });
       }
+      if (!permissions.mergeQueue.includes("enqueue")) {
+        return yield* new WorkflowHoustonError({
+          reason: `Step "${step}" of run ${runId} cannot enqueue ${pullRequest.url}: workflow "${workflow}" does not declare the permission. Declare it in the workflow's options, as in permissions: { mergeQueue: "enqueue" }; the file's approval then covers it, and the approval view lists it.`,
+        });
+      }
       yield* houston.mergeQueue.enqueue(pullRequest);
       return {
         number: pullRequest.number,

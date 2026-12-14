@@ -1,7 +1,6 @@
 // The merge queue behind `WorkflowHouston`: a pull request is put in line through the queue's own
 // service, and its place is read from the queue's snapshots, which the queue publishes whenever a
 // row or its log changes.
-import { type HoustonMergeQueueSnapshot } from "@houston-app/contracts/houston/mergeQueue";
 import { ProjectId } from "@houston-app/contracts";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -32,15 +31,22 @@ const sameRepository = (left: string, right: string) => left.toLowerCase() === r
 
 type Standing = "queued" | "merged" | "absent";
 
-/** Where a pull request is in one snapshot of its project's queue. */
-export const standingIn = (
-  snapshot: Pick<HoustonMergeQueueSnapshot, "entries" | "log">,
+type LogRow = { readonly kind: string; readonly number: number; readonly repository: string };
+
+/**
+ * Where a pull request is: in the snapshot's entries, or landed by the queue according to its own
+ * log rows. The snapshot carries only the newest rows of the log, so whether a pull request merged
+ * is read from the rows of that pull request, which a busy queue's newer rows never push out.
+ */
+export const standingOf = (
+  entries: ReadonlyArray<{ readonly number: number; readonly repository: string }>,
+  log: ReadonlyArray<LogRow>,
   pullRequest: Pick<HoustonPullRequestAddress, "number" | "repository">,
 ): Standing => {
   const is = (row: { readonly number: number; readonly repository: string }) =>
     row.number === pullRequest.number && sameRepository(row.repository, pullRequest.repository);
-  if (snapshot.entries.some(is)) return "queued";
-  if (snapshot.log.some((row) => row.kind === "merge" && is(row))) return "merged";
+  if (entries.some(is)) return "queued";
+  if (log.some((row) => row.kind === "merge" && is(row))) return "merged";
   return "absent";
 };
 
@@ -99,6 +105,20 @@ export const makeMergeQueue = (
     return found.value.id;
   });
 
+  const standing = Effect.fn("WorkflowHouston.mergeQueue.standing")(function* (
+    queue: HoustonMergeQueueService["Service"],
+    projectId: ProjectId,
+    pullRequest: HoustonPullRequestAddress,
+    entries: ReadonlyArray<{ readonly number: number; readonly repository: string }>,
+  ) {
+    if (standingOf(entries, [], pullRequest) === "queued") return "queued" as const;
+    return standingOf(
+      entries,
+      yield* queue.logOf({ projectId, number: pullRequest.number }),
+      pullRequest,
+    );
+  });
+
   const settled = Effect.fn("WorkflowHouston.mergeQueue.settled")(function* (
     queue: HoustonMergeQueueService["Service"],
     projectId: ProjectId,
@@ -107,8 +127,13 @@ export const makeMergeQueue = (
     const looks = Math.ceil(Duration.toMillis(MERGE_LOG_GRACE) / Duration.toMillis(MERGE_LOG_LOOK));
     for (let look = 0; look < looks; look += 1) {
       yield* Effect.sleep(MERGE_LOG_LOOK);
-      const standing = standingIn(yield* queue.get({ projectId }), pullRequest);
-      if (standing !== "absent") return standing;
+      const found = yield* standing(
+        queue,
+        projectId,
+        pullRequest,
+        (yield* queue.get({ projectId })).entries,
+      );
+      if (found !== "absent") return found;
     }
     return "removed" as const;
   });
@@ -117,8 +142,9 @@ export const makeMergeQueue = (
     enqueue: Effect.fn("WorkflowHouston.mergeQueue.enqueue")(function* (pullRequest) {
       const queue = yield* link.get;
       const projectId = yield* projectIdOf(pullRequest.project);
+      // Automated: a head that already failed in the queue is not put back in line by a workflow.
       yield* queue
-        .enqueue({ projectId, pullRequest: pullRequest.url })
+        .enqueue({ projectId, pullRequest: pullRequest.url }, undefined, { automated: true })
         .pipe(Effect.mapError(queueFailure(`The merge queue refused ${pullRequest.url}`)));
     }),
     // oxlint-disable-next-line houston/require-traced-definition -- it returns a stream of reads whose own services open the spans
@@ -129,14 +155,11 @@ export const makeMergeQueue = (
           const projectId = yield* projectIdOf(pullRequest.project);
           return queue.subscribe({ projectId }).pipe(
             Stream.mapEffect(
-              (snapshot): Effect.Effect<MergeQueuePosition, WorkflowHoustonError> => {
-                const standing = standingIn(snapshot, pullRequest);
-                return standing === "absent"
-                  ? settled(queue, projectId, pullRequest).pipe(
-                      Effect.mapError(queueFailure("Could not read the merge queue")),
-                    )
-                  : Effect.succeed(standing);
-              },
+              (snapshot): Effect.Effect<MergeQueuePosition, WorkflowHoustonError> =>
+                Effect.gen(function* () {
+                  const found = yield* standing(queue, projectId, pullRequest, snapshot.entries);
+                  return found === "absent" ? yield* settled(queue, projectId, pullRequest) : found;
+                }).pipe(Effect.mapError(queueFailure("Could not read the merge queue"))),
             ),
             Stream.changes,
             // A project the queue no longer knows has nothing in line.

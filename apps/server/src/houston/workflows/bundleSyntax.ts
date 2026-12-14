@@ -20,11 +20,11 @@ const STRIPPER_LINE = /^:(\d+)/;
 const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
 const RUNTIME_MODE = /\bruntimeMode\s*:\s*(?:(["'`])([\w-]+)\1)?/g;
-// `permissions: { threads: "send" }`: the declaration that lets a workflow act on threads.
+// `permissions: { threads: "send" }`: the declaration that lets a workflow act on threads or on the merge queue.
 const PERMISSIONS = /\bpermissions\s*:\s*(\{[^{}]*\}|[^,}\s]+)/g;
 const PERMISSIONS_WORD = /\bpermissions\b/g;
-// A `threads` entry whose value is one word or a bracketed list, nothing else inside the braces.
-const THREADS_PAIR = /\bthreads\s*:\s*(\[[^\]]*\]|[^,}\s]+)\s*,?/g;
+// A `threads` or `mergeQueue` entry whose value is one word or a bracketed list, nothing else inside the braces.
+const PERMISSION_PAIR = /\b(threads|mergeQueue)\s*:\s*(\[[^\]]*\]|[^,}\s]+)\s*,?/g;
 const QUOTED_WORD = /(["'`])([\w-]+)\1/g;
 
 export type SpecifierKind = "relative" | "builtin" | "absolute" | "package";
@@ -83,17 +83,17 @@ const permissionsOf = (code: string): ReadonlyArray<string> => {
       found.add("computed");
       continue;
     }
-    const pairs = [...body.slice(1, -1).matchAll(THREADS_PAIR)];
-    const rest = body.slice(1, -1).replace(THREADS_PAIR, "").replace(SPACE_OR_COMMA, "");
+    const pairs = [...body.slice(1, -1).matchAll(PERMISSION_PAIR)];
+    const rest = body.slice(1, -1).replace(PERMISSION_PAIR, "").replace(SPACE_OR_COMMA, "");
     if (rest !== "") {
       found.add("computed");
       continue;
     }
     for (const pair of pairs) {
-      const words = [...pair[1]!.matchAll(QUOTED_WORD)].map((word) => word[2]!);
-      const spelled = pair[1]!.replace(QUOTED_WORD, "").replace(SPACE_COMMA_OR_BRACKET, "") === "";
+      const words = [...pair[2]!.matchAll(QUOTED_WORD)].map((word) => word[2]!);
+      const spelled = pair[2]!.replace(QUOTED_WORD, "").replace(SPACE_COMMA_OR_BRACKET, "") === "";
       if (!spelled || words.length === 0) found.add("computed");
-      for (const word of words) found.add(`threads:${word}`);
+      for (const word of words) found.add(`${pair[1]!}:${word}`);
     }
   }
   return [...found].toSorted();

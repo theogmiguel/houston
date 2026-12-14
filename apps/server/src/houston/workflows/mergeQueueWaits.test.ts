@@ -33,7 +33,12 @@ const ADDRESS: HoustonPullRequestAddress = {
 const landing = (until: "merged" | "removed" = "merged") =>
   workflow(
     `land-${until}`,
-    { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+    {
+      version: 1,
+      payload: Schema.Struct({}),
+      permissions: { mergeQueue: "enqueue" },
+      returns: Schema.String,
+    },
     Effect.fn(function* () {
       const entered = yield* mergeQueue.enqueue("enqueue", PULL_REQUEST);
       const left = yield* mergeQueue.wait("landed", PULL_REQUEST, { until, timeout: "1 hour" });
@@ -198,3 +203,31 @@ it("a pull request is read from a listing row or from its address, and anything 
     /mergeQueue\.wait\("x"\) needs a pull request address.*https:\/\/github\.com\/acme\/app/,
   );
 });
+
+const unpermitted = workflow(
+  "land-without-permission",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+  Effect.fn(function* () {
+    const entered = yield* mergeQueue.enqueue("enqueue", PULL_REQUEST);
+    return String(entered.number);
+  }),
+);
+
+it.effect("an enqueue from a workflow that did not declare the permission is refused, saying what to declare", () =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const houston = yield* fakeHouston;
+      const { boot } = yield* primitivesHarness({ definitions: [unpermitted], houston });
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(unpermitted.name, {}, { idempotencyKey: "u" });
+          const paused = yield* workflows.waitFor(runId, (run) => run.status === "paused");
+          assert.include(paused.detail ?? "", 'workflow "land-without-permission" does not declare');
+          assert.include(paused.detail ?? "", 'permissions: { mergeQueue: "enqueue" }');
+          assert.lengthOf(houston.enqueued, 0, "nothing reached the queue");
+        }),
+      );
+    }),
+  ),
+);

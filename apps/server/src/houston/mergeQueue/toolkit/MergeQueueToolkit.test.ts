@@ -487,6 +487,31 @@ describe("agents enqueue into their own project's queue", () => {
     TIMEOUT,
   );
 
+  it.live(
+    "a workflow's enqueue cannot put a failed head back in line either",
+    () => {
+      const github = makeGitHub(makeRepos("houston-mq-tools-automated-", P_REPOSITORY));
+      const threads = makeThreads([thread("thread-T", "project-tools-automated")]);
+      return Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const { projectId, fixing } = yield* failedScenario(github, "tools-automated", "thread-T");
+        const refusal = yield* Effect.flip(
+          queue.enqueue({ projectId, pullRequest: 7 }, undefined, { automated: true }),
+        );
+        assert.include(refusal.message, "PR #7");
+        assert.include(refusal.message, shortSha(fixing.headSha));
+        assert.include(refusal.message, "Retry");
+        const still = entryOf(yield* queue.get({ projectId }), 7);
+        assert.strictEqual(still.status, "fixing");
+        // The user's own enqueue is not limited by it.
+        yield* queue.dequeue({ projectId, number: 7 });
+        yield* queue.enqueue({ projectId, pullRequest: 7 });
+        assert.isNull(entryOf(yield* queue.get({ projectId }), 7).failure);
+      }).pipe(Effect.provide(Layer.fresh(layerMergeQueueTest({ github, threads, loops: false }))));
+    },
+    TIMEOUT,
+  );
+
   it.effect(
     "an ended run or a linked environment changes no queue",
     () => {

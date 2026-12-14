@@ -19,7 +19,7 @@ import type {
   MergeQueuePosition,
   WorkflowHoustonError,
 } from "./houstonServices.ts";
-import { makeMergeQueue, makeMergeQueueLink, standingIn } from "./liveMergeQueue.ts";
+import { makeMergeQueue, makeMergeQueueLink, standingOf } from "./liveMergeQueue.ts";
 
 const PULL_REQUEST: HoustonPullRequestAddress = {
   project: "project-1",
@@ -40,28 +40,29 @@ const snapshot = (
 ) => ({ entries, log }) as unknown as HoustonMergeQueueSnapshot;
 
 it("a pull request is in line, landed or neither, by its number and repository only", () => {
-  assert.equal(standingIn(snapshot([entry(12)]), PULL_REQUEST), "queued");
-  assert.equal(standingIn(snapshot([], [merged(12)]), PULL_REQUEST), "merged");
-  assert.equal(standingIn(snapshot([entry(13)], [merged(14)]), PULL_REQUEST), "absent");
+  const standing = (
+    entries: ReadonlyArray<ReturnType<typeof entry>>,
+    log: ReadonlyArray<{ kind: string; number: number; repository: string }>,
+  ) => standingOf(entries, log, PULL_REQUEST);
+  assert.equal(standing([entry(12)], []), "queued");
+  assert.equal(standing([], [merged(12)]), "merged");
+  assert.equal(standing([entry(13)], [merged(14)]), "absent");
   // The same number in another repository is another pull request.
-  assert.equal(
-    standingIn(snapshot([entry(12, "other/repo")], [merged(12, "other/repo")]), PULL_REQUEST),
-    "absent",
-  );
+  assert.equal(standing([entry(12, "other/repo")], [merged(12, "other/repo")]), "absent");
   // A merge in the log of a pull request that was queued again is still in line.
-  assert.equal(standingIn(snapshot([entry(12)], [merged(12)]), PULL_REQUEST), "queued");
+  assert.equal(standing([entry(12)], [merged(12)]), "queued");
   // Only a merge is a landing: a park or a push in the log is not.
-  assert.equal(
-    standingIn(snapshot([], [{ kind: "park", number: 12, repository: "acme/app" }]), PULL_REQUEST),
-    "absent",
-  );
+  assert.equal(standing([], [{ kind: "park", number: 12, repository: "acme/app" }]), "absent");
 });
 
 /** A queue that publishes the snapshots a test puts on it, and answers `get` with the latest. */
 const fakeQueue = Effect.gen(function* () {
   const published = yield* Queue.unbounded<HoustonMergeQueueSnapshot>();
   let latest = snapshot([entry(12)]);
+  // The queue's whole log of each pull request: the snapshot carries only its newest rows.
+  let logRows: ReadonlyArray<{ kind: string; number: number; repository: string }> = [];
   const enqueued: Array<unknown> = [];
+  const enqueueOptions: Array<unknown> = [];
   const firstSnapshot = yield* Latch.make(false);
   const service = {
     subscribe: () =>
@@ -71,15 +72,24 @@ const fakeQueue = Effect.gen(function* () {
         ),
       ),
     get: () => Effect.sync(() => latest),
-    enqueue: (input: unknown) =>
+    logOf: (input: { readonly number: number }) =>
+      Effect.sync(() => logRows.filter((row) => row.number === input.number)),
+    enqueue: (input: unknown, _owner: unknown, options: unknown) =>
       Effect.sync(() => {
         enqueued.push(input);
+        enqueueOptions.push(options);
         return {} as never;
       }),
   } as unknown as HoustonMergeQueueService["Service"];
   return {
     service,
     enqueued,
+    enqueueOptions,
+    /** Rows the queue's own log holds, which the snapshots may no longer show. */
+    logged: (rows: typeof logRows) =>
+      Effect.sync(() => {
+        logRows = rows;
+      }),
     /** Resolves once a reader has taken the snapshot a subscription starts with. */
     firstSnapshot: firstSnapshot.await,
     publish: (next: HoustonMergeQueueSnapshot) =>
@@ -133,7 +143,8 @@ it.effect("positions follow the queue's snapshots, and repeat nothing", () =>
     const { fiber } = yield* collect(queue, houston.positions(PULL_REQUEST), 2);
     yield* queue.publish(snapshot([entry(12)]));
     yield* queue.publish(snapshot([entry(13), entry(12)]));
-    yield* queue.publish(snapshot([entry(13)], [merged(12)]));
+    yield* queue.logged([merged(12)]);
+    yield* queue.publish(snapshot([entry(13)]));
     assert.deepStrictEqual(yield* Fiber.join(fiber), ["queued", "merged"]);
   }),
 );
@@ -148,10 +159,24 @@ it.effect(
       // The row is gone, and the merge is written to the log only a moment later.
       yield* queue.publish(snapshot([]));
       yield* TestClock.adjust("2 seconds");
-      yield* queue.quietly(snapshot([], [merged(12)]));
+      yield* queue.logged([merged(12)]);
       yield* TestClock.adjust("2 seconds");
       assert.deepStrictEqual(yield* Fiber.join(fiber), ["queued", "merged"]);
     }),
+);
+
+it.effect("a merge the snapshot's capped log no longer shows is still a merge, with no grace", () =>
+  Effect.gen(function* () {
+    const queue = yield* fakeQueue;
+    const houston = yield* linked(queue.service);
+    // It landed while the server was down, behind more newer rows than a snapshot carries.
+    yield* queue.logged([merged(12)]);
+    yield* queue.quietly(snapshot([entry(30), entry(31)], []));
+    const { fiber, state } = yield* collect(queue, houston.positions(PULL_REQUEST), 1);
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Fiber.join(fiber), ["merged"]);
+    assert.isTrue(state.done);
+  }),
 );
 
 it.effect("a pull request out of line and never logged is removed once the grace has passed", () =>
@@ -220,6 +245,8 @@ it.effect(
         { projectId: "project-1", pullRequest: "https://github.com/Acme/App/pull/12" },
         { projectId: "project-1", pullRequest: "https://github.com/Acme/App/pull/12" },
       ]);
+      // Marked as automated, so the queue's limit on a head that failed applies to a workflow.
+      assert.deepStrictEqual(queue.enqueueOptions, [{ automated: true }, { automated: true }]);
       const unknown = yield* Effect.flip(houston.enqueue({ ...PULL_REQUEST, project: "/nowhere" }));
       assert.include(unknown.reason, "No project is registered at /nowhere");
     }),

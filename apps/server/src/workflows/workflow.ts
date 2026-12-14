@@ -1099,9 +1099,13 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     readonly concurrency?: number;
     /**
      * What it may do beyond its own run, as in `{ threads: "send" }`: message or interrupt threads
-     * that no step of the run started. The file's approval covers it, and the approval view lists it.
+     * that no step of the run started; `{ mergeQueue: "enqueue" }`: put pull requests in a
+     * project's merge queue. The file's approval covers it, and the approval view lists it.
      */
-    readonly permissions?: { readonly threads?: ThreadPermissions };
+    readonly permissions?: {
+      readonly threads?: ThreadPermissions;
+      readonly mergeQueue?: "enqueue" | ReadonlyArray<"enqueue">;
+    };
     /**
      * What a trigger does when it fires while a run is still going: `queue` starts it anyway and
      * lets `concurrency` hold it (the default), `skip` records a skipped run and starts nothing,

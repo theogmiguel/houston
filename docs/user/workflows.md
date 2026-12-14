@@ -251,10 +251,15 @@ rule sets; a thread whose turn just ended is idle but not necessarily settled, s
   a file that was already there, left as it was, does not end it.
 - **Merge queue.** `mergeQueue.enqueue(name, pullRequest)` puts a pull request in its project's
   merge queue, which lands it by the project's own rules and settings (an enqueue the queue refuses
-  pauses the run with its reason; one already in line stays). `mergeQueue.wait(name, pullRequest,
+  pauses the run with its reason; one already in line stays). It needs `permissions: {
+  mergeQueue: "enqueue" }` in the workflow's options, which the approval view lists; without it
+  the step is refused, saying what to declare. Like an agent's, a workflow's enqueue cannot put
+  back in line a head that already failed in the queue: push a new head, or retry it yourself. `mergeQueue.wait(name, pullRequest,
   { until: "merged" | "removed", timeout? })` ends when the pull request is no longer in line;
-  `outcome` says whether the queue merged it or something took it out. A pull request that is not
-  in line counts as removed, and so does one whose project is gone.
+  `outcome` says whether the queue merged it or something took it out. Whether it merged is read
+  from the queue's own record of that pull request, so a merge that happened while the server was
+  down still reads as merged. A pull request that is not in line and was not merged counts as
+  removed, and so does one whose project is gone.
 - **Anything else.** `until(name, probe, { returns, every, timeout?, maxProbes })` runs a probe
   you write between durable sleeps; the probe answers `Option.some(value)` when it found what it
   looks for. `every` is at least a second, and `maxProbes` is required, at most 10 000: a poll

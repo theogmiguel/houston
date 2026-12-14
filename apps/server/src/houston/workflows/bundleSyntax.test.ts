@@ -95,6 +95,11 @@ describe("permissions", () => {
   it("lists what a file declares by literal, and says when a declaration is not spelled out", () => {
     const one = readSyntax("flow.ts", 'workflow("a", { permissions: { threads: "send" } }, body);');
     assert.deepStrictEqual(one.permissions, ["threads:send"]);
+    const queue = readSyntax(
+      "flow.ts",
+      'workflow("a", { permissions: { threads: "send", mergeQueue: "enqueue" } }, body);',
+    );
+    assert.deepStrictEqual(queue.permissions, ["mergeQueue:enqueue", "threads:send"]);
     const several = readSyntax(
       "flow.ts",
       "workflow('a', { permissions: { threads: ['send', \"interrupt\"] } }, body);",
