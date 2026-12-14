@@ -18,6 +18,14 @@ import type { InStep } from "../../workflows/stepServices.ts";
  */
 export const MIN_PROBE_EVERY = Duration.seconds(1);
 
+/**
+ * The most probes one poll may be asked for. Each probe is one journal record of a few hundred
+ * bytes that the run keeps until it is pruned, and a replay reads them all: ten thousand keep a
+ * poll's journal near two megabytes and its replay quick, and a poll that wants more (a probe every
+ * second for three hours is already 10 800) is an event wait that has not been written yet.
+ */
+export const MAX_PROBES = 10_000;
+
 export interface UntilOptions<A, I> {
   /** What a probe that found something gives, to keep with the step. */
   readonly returns: Schema.Codec<A, I>;
@@ -25,7 +33,7 @@ export interface UntilOptions<A, I> {
   readonly every: Duration.Input;
   /** Give up with nothing after this long. Without it only `maxProbes` ends a poll that finds nothing. */
   readonly timeout?: Duration.Input;
-  /** The most probes it makes; asking for more than the timeout allows is refused at once. */
+  /** The most probes it makes, at most `MAX_PROBES`; asking for more than the timeout allows is refused at once. */
   readonly maxProbes: number;
 }
 
@@ -53,6 +61,11 @@ const bounds = (what: string, options: UntilOptions<unknown, unknown>) => {
       `${what} needs maxProbes, a whole number of at least 1 that bounds the poll; got ${String(options.maxProbes)}.`,
     );
   }
+  if (options.maxProbes > MAX_PROBES) {
+    throw new Error(
+      `${what} asks for maxProbes ${options.maxProbes}, above the ${MAX_PROBES} probes a poll may make (each one is kept in the run's journal). Ask for at most ${MAX_PROBES}, lengthen every, or wait on the thing's own events instead.`,
+    );
+  }
   const timeout =
     options.timeout === undefined ? undefined : durationOf(`${what}'s timeout`, options.timeout);
   if (timeout !== undefined) {
@@ -68,9 +81,12 @@ const bounds = (what: string, options: UntilOptions<unknown, unknown>) => {
 };
 
 /**
- * Probe until `probe`, the code of a step, gives `Some(value)`; `None` asks again after `every`.
- * Gives `Some(value)`, or `None` when `timeout` passes. Reaching `maxProbes` fails naming the limit
- * and the count. It costs no model tokens, but an event wait (`threads.wait`, `fs.wait`) is cheaper.
+ * Probe until `probe`, the code of a step, gives `Some(value)`; `None` asks again after `every`,
+ * or after what is left of `timeout` when that is less. Gives `Some(value)`, or `None` when
+ * `timeout` passes. Reaching `maxProbes` fails naming the limit and the count. A probe that fails
+ * (its effect fails or throws) is a failed step: the run pauses with the error, and resuming it
+ * makes that probe again. It costs no model tokens, but an event wait (`threads.wait`, `fs.wait`)
+ * is cheaper.
  */
 // oxlint-disable-next-line houston/require-traced-definition -- an authoring call: it checks its arguments when called and returns a journaled step, which opens its own spans
 export const until = <A, I, E>(
@@ -85,6 +101,8 @@ export const until = <A, I, E>(
   const run = Effect.fn(`until("${name}")`)(function* (context: RunContext["Service"]) {
     yield* context.store.stepStarted(context.runId, name, "step");
     let firstAt: number | undefined;
+    // What the sleeps so far add up to, recomputed on a replay from what the probes recorded.
+    let sleptMs = 0;
     for (let index = 0; ; index++) {
       const result = yield* journaled(
         context,
@@ -118,7 +136,7 @@ export const until = <A, I, E>(
       const made = index + 1;
       // The longer of what the clock says and what the sleeps add up to: a clock set back
       // cannot stretch the timeout, and one set forward ends it no later than it would be.
-      const elapsedMs = Math.max(result.at - firstAt, made * everyMs);
+      const elapsedMs = Math.max(result.at - firstAt, sleptMs);
       if (timeout !== undefined && elapsedMs >= Duration.toMillis(timeout)) {
         yield* context.store.stepEnded(context.runId, name, "completed", null);
         return Option.none<A>();
@@ -134,9 +152,14 @@ export const until = <A, I, E>(
           Effect.die(new Error(reason)),
         );
       }
+      // Never past the timeout: with an `every` longer than what is left, the last probe is made
+      // when the timeout is reached and not an `every` after it.
+      const sleepMs =
+        timeout === undefined ? everyMs : Math.min(everyMs, Duration.toMillis(timeout) - elapsedMs);
+      sleptMs += sleepMs;
       yield* DurableClock.sleep({
         name: `until/${name}/sleep/${index}`,
-        duration: every,
+        duration: Duration.millis(sleepMs),
         inMemoryThreshold: Duration.zero,
       });
     }

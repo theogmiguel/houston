@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import { type WorkflowRun } from "../../workflows/WorkflowStore.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
@@ -129,6 +130,10 @@ it.effect("a poll that cannot finish its timeout within maxProbes is refused whe
     assert.throws(call({ every: "1 minute" }), /needs maxProbes.*got undefined/);
     assert.throws(call({ every: "100 millis", maxProbes: 5 }), /at least 1s between probes/);
     assert.throws(call({ every: "1 minute", maxProbes: 0 }), /got 0/);
+    assert.throws(
+      call({ every: "1 hour", maxProbes: 10_001 }),
+      /maxProbes 10001, above the 10000 probes a poll may make/,
+    );
     assert.throws(call({ every: "1 minute", maxProbes: 5, retries: 2 }), /does not take `retries`/);
   }),
 );
@@ -166,4 +171,41 @@ it.effect(
         assert.equal(probes.calls, 4, `probes before the restart were ${before}; none repeated`);
       }),
     ),
+);
+
+it.effect("a timeout shorter than the interval ends the poll at the timeout, not an interval later", () =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const calls = { count: 0 };
+      const impatient = workflow(
+        "impatient",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        Effect.fn(function* () {
+          const found = yield* until(
+            "poll",
+            Effect.sync(() => {
+              calls.count++;
+              return Option.none<string>();
+            }),
+            { returns: Schema.String, every: "1 hour", timeout: "5 minutes", maxProbes: 3 },
+          );
+          return Option.getOrElse(found, () => "gave up");
+        }),
+      );
+      const { boot, clock } = yield* primitivesHarness({ definitions: [impatient] });
+      yield* clock.close;
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("impatient", {}, { idempotencyKey: "i" });
+          yield* workflows.waitFor(runId, () => calls.count >= 1);
+          // Five minutes and a little: far short of the hour the interval asks for.
+          yield* TestClock.adjust("301 seconds");
+          const done = yield* workflows.waitFor(runId, ended);
+          assert.equal(done.result, "gave up");
+          assert.equal(calls.count, 2, "the first probe, and one more when the timeout arrived");
+        }),
+      );
+    }),
+  ),
 );

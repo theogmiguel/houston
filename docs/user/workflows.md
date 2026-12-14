@@ -252,9 +252,12 @@ and the wait reacts to B's own events, so it reads nothing in between.
   in line counts as removed, and so does one whose project is gone.
 - **Anything else.** `until(name, probe, { returns, every, timeout?, maxProbes })` runs a probe
   you write between durable sleeps; the probe answers `Option.some(value)` when it found what it
-  looks for. `every` is at least a second, and `maxProbes` is required: a poll that makes that many
-  probes without finding anything fails naming the limit, the count and what was asked for. It
-  costs what the probe does and no model tokens, but prefer an event wait when there is one.
+  looks for. `every` is at least a second, and `maxProbes` is required, at most 10 000: a poll
+  that makes that many probes without finding anything fails naming the limit, the count and what
+  was asked for. When `timeout` is shorter than `every`, the poll sleeps only until the timeout. A
+  probe that fails (its effect fails or throws) pauses the run with the error, like any failed
+  step; resuming the run makes that probe again. It costs what the probe does and no model
+  tokens, but prefer an event wait when there is one.
 
 ```ts
 const found =
