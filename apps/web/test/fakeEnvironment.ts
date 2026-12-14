@@ -681,12 +681,24 @@ export function failWorkflowCommand(method: string, message: string): void {
   workflowFailure = { method, message };
 }
 
+/** Why the run an approval asked to start did not start, which the fake's next approve reports. */
+let workflowStartProblem: string | null = null;
+export function failWorkflowStart(message: string): void {
+  workflowStartProblem = message;
+}
+
 const workflowCommand = (method: string) => (input: never) => {
   workflowCommands.push({ method, input });
   if (workflowFailure?.method === method) {
     return Effect.fail(new FakeWorkflowFileError({ message: workflowFailure.message }));
   }
-  return Effect.succeed({ changed: true, problems: [] });
+  return Effect.succeed({
+    changed: true,
+    problems: [],
+    ...(method === "approve" && workflowStartProblem !== null
+      ? { startProblem: workflowStartProblem }
+      : {}),
+  });
 };
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -1117,6 +1129,7 @@ export function installFakeEnvironment(
   scheduledTasksFixture = options.scheduledTasks ?? null;
   workflowCommands.length = 0;
   workflowFailure = null;
+  workflowStartProblem = null;
   if (scheduledTasksFixture !== null) {
     for (const queue of scheduledTaskSubscribers) {
       Effect.runSync(Queue.offer(queue, { tasks: scheduledTasksFixture }));
@@ -1193,6 +1206,7 @@ export function installFakeEnvironment(
       scheduledTasksFixture = null;
       workflowCommands.length = 0;
       workflowFailure = null;
+      workflowStartProblem = null;
       gitActionRequests.length = 0;
       mutableProvider.models = [...defaultProviderModels];
     },

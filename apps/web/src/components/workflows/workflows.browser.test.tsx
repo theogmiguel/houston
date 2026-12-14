@@ -24,6 +24,7 @@ import {
   threadWithHistory,
   workflowCommands,
   failWorkflowCommand,
+  failWorkflowStart,
   type FakeDriver,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
@@ -35,10 +36,13 @@ import {
   FILE_BABYSIT,
   FILE_BROKEN,
   FILE_LONG,
+  FILE_MOVED,
   FILE_RELEASE,
   REQUEST_RELEASE,
   FILE_TRIAGE,
   FILE_UNREAD,
+  DETAIL_UNPARSED,
+  FILE_UNPARSED,
   QUESTION_SHIP,
   RUN_ASKING,
   RUN_COMPLETED,
@@ -250,7 +254,12 @@ it(
     await shoot("thread-approval-hidden-acknowledged");
     await button("Deny").click();
     await vi.waitFor(() => {
-      expect(workflowCommands).toEqual([{ method: "deny", input: { name: "pr-babysit.ts" } }]);
+      expect(workflowCommands).toEqual([
+        {
+          method: "deny",
+          input: { name: "pr-babysit.ts", code: requestOf(FILE_BABYSIT).code },
+        },
+      ]);
     });
   },
 );
@@ -291,6 +300,22 @@ it("says why a requested file cannot be read", TIMEOUT, async () => {
   await showCardTop();
   await shoot("thread-approval-error");
 });
+
+it(
+  "shows no file and offers no approval when the file read is not the one the request covers",
+  TIMEOUT,
+  async () => {
+    await using _app = await open(THREAD, "Workflow wants to run", {
+      scenario: { files: [FILE_MOVED], runs: [] },
+    });
+    await seen(page.getByText(/this request covers/).first());
+    expect(page.getByRole("button", { name: /^Approve/ }).elements()).toHaveLength(0);
+    expect(page.getByText(/Approving lets this file run any code/).elements()).not.toHaveLength(0);
+    expect(page.getByText("Changes").elements()).toHaveLength(0);
+    await showCardTop();
+    await shoot("thread-approval-moved");
+  },
+);
 
 it("lists the runs an agent started as children of its thread", TIMEOUT, async () => {
   await using _app = await open(THREAD, /Triage #812/, {
@@ -485,6 +510,34 @@ it("reviews a file from Settings and approves it", TIMEOUT, async () => {
 
 const requestOf = (file: typeof FILE_RELEASE) => file.pendingRequest!;
 
+it("says in Settings that the run an approval asked for did not start", TIMEOUT, async () => {
+  await using _app = await open("/settings/automations", "Run workflows", {
+    scenario: { files: [FILE_BABYSIT], runs: [] },
+  });
+  failWorkflowStart("The workflow pr-babysit is not registered.");
+  await button(/^Review/).click();
+  await seen(page.getByText(/Approving lets this file run any code/).first());
+  await page.getByRole("checkbox").first().click();
+  await button("Approve and run pr-babysit", true).click();
+  await seen(page.getByText("Approved, but the run did not start").first());
+  await seen(page.getByText("The workflow pr-babysit is not registered.").first());
+  await shoot("settings-review-start-problem");
+});
+
+it(
+  "shows what is wrong with a file that cannot be read and offers no approval",
+  TIMEOUT,
+  async () => {
+    await using _app = await open("/settings/automations", "Run workflows", {
+      scenario: { files: [FILE_UNPARSED], runs: [], details: { "unparsed.ts": DETAIL_UNPARSED } },
+    });
+    await button(/^Review/).click();
+    await seen(page.getByText(/does not parse: line 12/).first());
+    await expect.element(button(/^Approve/)).toBeDisabled();
+    await shoot("settings-review-unparsed");
+  },
+);
+
 it("refuses a click on a request the agent replaced and starts nothing", TIMEOUT, async () => {
   await using _app = await open(THREAD, "Workflow wants to run", {
     scenario: { files: [FILE_RELEASE], runs: [] },
@@ -516,7 +569,9 @@ it("offers no approval for a request whose file changed since it was asked", TIM
   await shoot("thread-approval-stale");
   await button("Dismiss").click();
   await vi.waitFor(() => {
-    expect(workflowCommands).toEqual([{ method: "deny", input: { name: "release.ts" } }]);
+    expect(workflowCommands).toEqual([
+      { method: "deny", input: { name: "release.ts", code: requestOf(FILE_RELEASE).code } },
+    ]);
   });
 });
 

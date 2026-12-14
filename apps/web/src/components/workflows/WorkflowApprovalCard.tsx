@@ -14,14 +14,15 @@ import { workflowEnvironment } from "../../state/workflows";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { Text } from "../ui/text";
-import { stackedThreadToast, toastManager } from "../ui/toast";
 import { WORKFLOW_TIMELINE_CARD } from "../ui/workflow-recipes";
 import {
   WorkflowApprovalActions,
   WorkflowApprovalBody,
   WorkflowApprovalStart,
   WorkflowApprovalWarning,
+  warnStartProblem,
 } from "./WorkflowApprovalReview";
+import { resolveApprovalDetail } from "./workflowApprovalDetail.logic";
 import { approvalFailureText, failureMessage, shortHash } from "./workflowPresentation";
 
 /**
@@ -42,6 +43,8 @@ export function WorkflowApprovalCard({
     input: { name: approval.name },
   });
   const detail = useEnvironmentQuery(detailAtom);
+  // The query keeps the file as it was last read: only the version this request covers is shown.
+  const view = resolveApprovalDetail(detail, approval.name, request.hash);
   const canApprove = useAtomValue(workflowEnvironment.approve.permissionAtom(environmentId));
   const approve = useAtomCommand(workflowEnvironment.approve, {
     label: "workflow approve",
@@ -59,32 +62,29 @@ export function WorkflowApprovalCard({
   const failed = (result: Parameters<typeof squashAtomCommandFailure>[0]) =>
     setError(approvalFailureText(failureMessage(squashAtomCommandFailure(result))));
   const onApprove = async () => {
+    if (view.kind !== "ready") return;
     setBusy(true);
     setError(null);
     const result = await approve({
       environmentId,
-      input: { name: approval.name, hash: request.hash, code: request.code },
+      // The hash of the file as the person saw it, so a file that changed since is refused.
+      input: { name: approval.name, hash: view.detail.approval.hash, code: request.code },
     });
     setBusy(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) failed(result);
       return;
     }
-    const startProblem = result.value.startProblem;
-    if (startProblem !== undefined) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: "Approved, but the run did not start",
-          description: startProblem,
-        }),
-      );
-    }
+    warnStartProblem(result.value.startProblem);
   };
   const onDeny = async () => {
     setBusy(true);
     setError(null);
-    const result = await deny({ environmentId, input: { name: approval.name } });
+    const result = await deny({
+      environmentId,
+      // This request only: a newer one the agent asked since stays.
+      input: { name: approval.name, code: request.code },
+    });
     setBusy(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) failed(result);
   };
@@ -124,17 +124,11 @@ export function WorkflowApprovalCard({
       ) : (
         <>
           <WorkflowApprovalWarning />
-          {detail.data === null ? (
-            <Text variant="callout" tone={detail.error === null ? "muted" : "danger"}>
-              {detail.error === null
-                ? "Loading the file…"
-                : `Could not read ${approval.name}: ${detail.error}`}
-            </Text>
-          ) : (
+          {view.kind === "ready" ? (
             <>
-              <WorkflowApprovalBody detail={detail.data} />
+              <WorkflowApprovalBody detail={view.detail} />
               <WorkflowApprovalActions
-                detail={detail.data}
+                detail={view.detail}
                 approveLabel={run === null ? "Approve" : `Approve and run ${run.workflow}`}
                 busy={busy}
                 canApprove={canApprove}
@@ -143,14 +137,26 @@ export function WorkflowApprovalCard({
                 onDeny={() => void onDeny()}
               />
             </>
+          ) : (
+            <>
+              <Text
+                variant="callout"
+                tone={view.kind === "loading" ? "muted" : "danger"}
+                role={view.kind === "loading" ? undefined : "alert"}
+              >
+                {view.kind === "loading" ? "Loading the file…" : view.message}
+              </Text>
+              {view.kind === "failed" ? (
+                <div>
+                  <Button size="xs" variant="ghost" onClick={detail.refresh}>
+                    Reload
+                  </Button>
+                </div>
+              ) : null}
+            </>
           )}
         </>
       )}
-      {detail.error !== null && detail.data !== null ? (
-        <Button size="xs" variant="ghost" onClick={detail.refresh}>
-          Reload
-        </Button>
-      ) : null}
     </div>
   );
 }

@@ -18,6 +18,7 @@ import { Checkbox } from "../ui/checkbox";
 import { Label } from "../ui/label";
 import { Text } from "../ui/text";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   WORKFLOW_CODE_BLOCK,
   WORKFLOW_FLAG_CHIP,
@@ -61,6 +62,18 @@ export function WorkflowApprovalStart({
       </Text>
       {input === null ? null : <pre className={WORKFLOW_CODE_BLOCK}>{input}</pre>}
     </div>
+  );
+}
+
+/** Says so when an approval was recorded but the run it asked to start did not start. */
+export function warnStartProblem(startProblem: string | undefined): void {
+  if (startProblem === undefined) return;
+  toastManager.add(
+    stackedThreadToast({
+      type: "warning",
+      title: "Approved, but the run did not start",
+      description: startProblem,
+    }),
   );
 }
 
@@ -161,6 +174,16 @@ function SourceDiff({ diff }: { readonly diff: FileDiffMetadata }) {
   );
 }
 
+function WorkflowApprovalProblems({ warnings }: { readonly warnings: ReadonlyArray<string> }) {
+  if (warnings.length === 0) return null;
+  return (
+    <Alert variant="error">
+      <TriangleAlertIcon aria-hidden />
+      <AlertDescription>{warnings.join(" ")}</AlertDescription>
+    </Alert>
+  );
+}
+
 /**
  * The review in the order of the decision: what changed, what it may do, the source. The warning
  * and the buttons are separate pieces so a card and a dialog can place them.
@@ -173,7 +196,8 @@ export function WorkflowApprovalBody({
   const { approval, current, approved, warnings } = detail;
   const [fileIndex, setFileIndex] = useState(0);
   const file = current[fileIndex] ?? current[0];
-  if (file === undefined) return null;
+  // A file that cannot be read as a workflow has no source to show: say why, in its place.
+  if (file === undefined) return <WorkflowApprovalProblems warnings={warnings} />;
   const before = approved?.find((candidate) => candidate.path === file.path) ?? null;
   const diff =
     approved === null || before === null
@@ -231,12 +255,7 @@ export function WorkflowApprovalBody({
             </ToggleGroup>
           )}
         </div>
-        {warnings.length === 0 ? null : (
-          <Alert variant="error">
-            <TriangleAlertIcon aria-hidden />
-            <AlertDescription>{warnings.join(" ")}</AlertDescription>
-          </Alert>
-        )}
+        <WorkflowApprovalProblems warnings={warnings} />
         {unchanged ? (
           <Text variant="callout" tone="muted">
             {file.path} is the same as the version you approved.
@@ -286,6 +305,8 @@ export function WorkflowApprovalActions({
   const flagged = [...detail.current, ...(detail.approved ?? [])].some(
     (file) => file.flags.length > 0,
   );
+  // Nothing to read means nothing the server will approve: the file does not parse or is over a limit.
+  const nothingToApprove = detail.current.length === 0;
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       {flagged ? (
@@ -307,7 +328,7 @@ export function WorkflowApprovalActions({
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Button
           variant="primary"
-          disabled={busy || !canApprove || (flagged && !acknowledged)}
+          disabled={busy || !canApprove || nothingToApprove || (flagged && !acknowledged)}
           onClick={onApprove}
           {...scopeProps}
         >

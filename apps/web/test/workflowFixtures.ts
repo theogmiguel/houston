@@ -456,6 +456,16 @@ export const FILE_BROKEN = file({
   pendingRequest: requestFrom("broken.ts", "b20c"),
 });
 
+/** A request for a version of the file that is not the one the server reads for the review. */
+export const FILE_MOVED = file({
+  name: "release.ts",
+  state: "pending",
+  hash: RELEASE_HASH,
+  approvedHash: null,
+  approvedAt: null,
+  pendingRequest: { ...REQUEST_RELEASE, hash: "e4e4e4e4e4e4" },
+});
+
 export const FILE_TRIAGE = file({
   name: "triage.ts",
   runtimeModes: ["approval-required"],
@@ -554,6 +564,22 @@ export const DETAIL_LONG: HoustonWorkflowApprovalDetail = {
   warnings: [],
 };
 
+/** A file that does not parse: nothing to read, and the problem as the only warning. */
+export const FILE_UNPARSED = file({
+  name: "unparsed.ts",
+  state: "pending",
+  hash: "d00dd00dd00d",
+  approvedHash: null,
+  approvedAt: null,
+  pendingRequest: requestFrom("unparsed.ts", "d00dd00dd00d"),
+});
+export const DETAIL_UNPARSED: HoustonWorkflowApprovalDetail = {
+  approval: FILE_UNPARSED,
+  current: [],
+  approved: null,
+  warnings: ["unparsed.ts does not parse: line 12, unexpected token."],
+};
+
 const DEFINITION: WorkflowDefinitionFiles = {
   directory: "/home/user/.houston/workflows",
   single: false,
@@ -572,6 +598,8 @@ export interface WorkflowScenario {
   readonly files: ReadonlyArray<HoustonWorkflowFileApproval>;
   readonly runs: ReadonlyArray<WorkflowRun>;
   readonly questions?: ReadonlyArray<WorkflowQuestion>;
+  /** Reviews to serve in place of the default ones, by file name. */
+  readonly details?: FakeWorkflows["details"];
 }
 
 /** The fake server's workflow state for one scenario. */
@@ -593,6 +621,7 @@ export function workflowFixture(scenario: WorkflowScenario): FakeWorkflows {
       "pr-babysit.ts": DETAIL_BABYSIT,
       "reconcile-lockfiles.ts": DETAIL_LONG,
       "broken.ts": "unreadable",
+      ...scenario.details,
     },
     definition: DEFINITION,
   };

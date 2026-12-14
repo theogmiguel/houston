@@ -35,7 +35,9 @@ import {
   WorkflowApprovalBody,
   WorkflowApprovalStart,
   WorkflowApprovalWarning,
+  warnStartProblem,
 } from "./WorkflowApprovalReview";
+import { resolveApprovalDetail } from "./workflowApprovalDetail.logic";
 import { WorkflowRunDialog } from "./WorkflowRunDialog";
 import {
   approvalFailureText,
@@ -172,22 +174,25 @@ function ReviewDialog({
   // A request the file has left asks for a version that is gone: approving the file as it is now
   // starts nothing, and the dialog says so.
   const live = request !== null && !request.stale ? request : null;
+  // The query keeps the file as it was last read: with a request, only the version it covers is shown.
+  const view = resolveApprovalDetail(detail, name ?? "the file", live?.hash ?? null);
   const decide = async (kind: "approve" | "deny") => {
-    if (name === null || detail.data === null) return;
+    if (name === null) return;
+    const shown = view.kind === "ready" ? view.detail.approval.hash : null;
+    if (kind === "approve" && shown === null) return;
     setBusy(true);
     setError(null);
     const result =
-      kind === "approve"
+      shown !== null && kind === "approve"
         ? await approve({
             environmentId,
-            // The request this dialog showed: one that was replaced meanwhile is refused.
-            input: {
-              name,
-              hash: detail.data.approval.hash,
-              ...(live === null ? {} : { code: live.code }),
-            },
+            // The request and file this dialog showed: one replaced or changed meanwhile is refused.
+            input: { name, hash: shown, ...(live === null ? {} : { code: live.code }) },
           })
-        : await deny({ environmentId, input: { name } });
+        : await deny({
+            environmentId,
+            input: { name, ...(request === null ? {} : { code: request.code }) },
+          });
     setBusy(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
@@ -195,6 +200,7 @@ function ReviewDialog({
       }
       return;
     }
+    if (kind === "approve") warnStartProblem(result.value.startProblem);
     onClose();
   };
   return (
@@ -222,17 +228,11 @@ function ReviewDialog({
               </Alert>
             ) : null}
             <WorkflowApprovalWarning />
-            {detail.data === null ? (
-              <Text variant="callout" tone={detail.error === null ? "muted" : "danger"}>
-                {detail.error === null
-                  ? "Loading the file…"
-                  : `Could not read ${name ?? "the file"}: ${detail.error}`}
-              </Text>
-            ) : (
+            {view.kind === "ready" ? (
               <>
-                <WorkflowApprovalBody detail={detail.data} />
+                <WorkflowApprovalBody detail={view.detail} />
                 <WorkflowApprovalActions
-                  detail={detail.data}
+                  detail={view.detail}
                   approveLabel={
                     live?.thenStart ? `Approve and run ${live.thenStart.workflow}` : "Approve"
                   }
@@ -244,6 +244,10 @@ function ReviewDialog({
                   denyLabel={request?.stale === true ? "Dismiss the request" : "Deny"}
                 />
               </>
+            ) : (
+              <Text variant="callout" tone={view.kind === "loading" ? "muted" : "danger"}>
+                {view.kind === "loading" ? "Loading the file…" : view.message}
+              </Text>
             )}
           </div>
         </DialogPanel>
