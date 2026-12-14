@@ -28,6 +28,8 @@ const developmentMacIconPngPath = NodePath.join(
   "blueprint-macos-1024.png",
 );
 const productionMacIconPngPath = NodePath.join(repoRoot, "assets", "prod", "black-macos-1024.png");
+// The 1024px brand sources are not in every checkout; the packaged app's icon still builds a bundle.
+const fallbackMacIconPngPath = NodePath.join(desktopDir, "resources", "icon.png");
 // oxlint-disable-next-line houston/no-global-process-runtime -- Standalone launcher script has no Effect runtime.
 const hostPlatform = NodeOS.platform();
 
@@ -204,9 +206,14 @@ function registerMacLauncherBundle(appBundlePath) {
 }
 
 // Bundle-internal paths are macOS paths whatever host builds them.
-function resolveMacLauncherIconPaths(runtimeDir, development = isDevelopment) {
+export function resolveMacLauncherIconPaths(
+  runtimeDir,
+  development = isDevelopment,
+  exists = NodeFS.existsSync,
+) {
+  const preferredIconPath = development ? developmentMacIconPngPath : productionMacIconPngPath;
   return {
-    sourceIconPath: development ? developmentMacIconPngPath : productionMacIconPngPath,
+    sourceIconPath: exists(preferredIconPath) ? preferredIconPath : fallbackMacIconPngPath,
     generatedIconPath: NodePath.posix.join(
       runtimeDir,
       development ? "icon-dev.icns" : "icon-prod.icns",
@@ -219,7 +226,9 @@ function ensureMacIconIcns(runtimeDir) {
   NodeFS.mkdirSync(runtimeDir, { recursive: true });
 
   if (!NodeFS.existsSync(sourceIconPath)) {
-    throw new Error(`Desktop macOS icon source is missing at ${sourceIconPath}`);
+    throw new Error(
+      `Desktop macOS icon source is missing at ${sourceIconPath}; expected the brand icon or ${fallbackMacIconPngPath}.`,
+    );
   }
 
   const sourceMtimeMs = NodeFS.statSync(sourceIconPath).mtimeMs;

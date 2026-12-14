@@ -19,6 +19,10 @@ import {
   GITHUB_PUBLISH_CONFIG,
   isExcludedPath,
   LINUX_DEB_DEPENDS,
+  MAC_ENTITLEMENTS,
+  MAC_SIGNING_ENV,
+  MAC_SIGNING_MARKER,
+  resolveMacSigning,
   asarEntryPath,
   missingPackagedResources,
   PACKAGED_RESOURCE_REQUIREMENTS,
@@ -241,6 +245,89 @@ NodeTest.test("only the Linux config runs the server compile cache hook", () => 
   );
   NodeAssert.equal(buildConfig("mac", "dmg").afterPack, undefined);
   NodeAssert.equal(buildConfig("win", "nsis").afterPack, undefined);
+});
+
+NodeTest.test("the macOS config builds a DMG and the zip electron-updater installs", () => {
+  const config = buildConfig("mac", "dmg", "arm64");
+  NodeAssert.deepEqual(resolveDesktopTargets("mac", "dmg"), ["dmg", "zip"]);
+  NodeAssert.deepEqual(config.mac.target, ["dmg", "zip"]);
+  NodeAssert.equal(config.mac.hardenedRuntime, true);
+  NodeAssert.equal(config.mac.entitlements, NodePath.join(REPO_ROOT, MAC_ENTITLEMENTS));
+  NodeAssert.equal(config.mac.entitlementsInherit, config.mac.entitlements);
+  NodeAssert.ok(NodeFS.existsSync(config.mac.entitlements), config.mac.entitlements);
+  // A packaged app receives houston:// links only when its Info.plist declares the scheme.
+  NodeAssert.deepEqual(config.mac.protocols, [{ name: "Houston", schemes: ["houston"] }]);
+  NodeAssert.match(config.mac.extendInfo.NSMicrophoneUsageDescription, /dictation/);
+});
+
+NodeTest.test("the macOS entitlements grant what the hardened runtime would deny", () => {
+  const plist = NodeFS.readFileSync(NodePath.join(REPO_ROOT, MAC_ENTITLEMENTS), "utf8");
+  for (const entitlement of [
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.device.audio-input",
+  ]) {
+    NodeAssert.match(
+      plist,
+      new RegExp(`<key>${entitlement.replaceAll(".", "\\.")}</key>\\s*<true/>`),
+    );
+  }
+});
+
+NodeTest.test("only a Developer ID macOS build is notarized", () => {
+  NodeAssert.equal(buildConfig("mac", "dmg").mac.notarize, false);
+  const signed = createBuildConfig({
+    ...BASE_INPUT,
+    platform: "mac",
+    target: "dmg",
+    arch: "x64",
+    macSigning: "developer-id",
+  });
+  NodeAssert.equal(signed.mac.notarize, true);
+});
+
+NodeTest.test("a macOS package carries the signing marker the updater reads", () => {
+  NodeAssert.ok(
+    resolveExtraResources("mac", () => false).some(
+      (resource) => resource.to === MAC_SIGNING_MARKER,
+    ),
+  );
+  NodeAssert.ok(
+    !resolveExtraResources("linux", () => false).some(
+      (resource) => resource.to === MAC_SIGNING_MARKER,
+    ),
+  );
+  NodeAssert.ok(
+    missingPackagedResources({ platform: "mac", exists: () => false }).missing.includes(
+      MAC_SIGNING_MARKER,
+    ),
+  );
+});
+
+NodeTest.test("macOS signing needs every Apple secret or none", () => {
+  const all = {
+    CSC_LINK: "base64-p12",
+    CSC_KEY_PASSWORD: "secret",
+    APPLE_API_KEY: "/keys/AuthKey_ABC.p8",
+    APPLE_API_KEY_ID: "ABC",
+    APPLE_API_ISSUER: "issuer",
+  };
+  NodeAssert.equal(resolveMacSigning({}), "none");
+  NodeAssert.equal(resolveMacSigning({ CSC_LINK: "  " }), "none");
+  NodeAssert.equal(
+    resolveMacSigning(all, (path) => path === "/keys/AuthKey_ABC.p8"),
+    "developer-id",
+  );
+  NodeAssert.throws(
+    () => resolveMacSigning({ ...all, APPLE_API_ISSUER: "" }, () => true),
+    /partially configured: CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID set, APPLE_API_ISSUER missing/,
+  );
+  NodeAssert.throws(
+    () => resolveMacSigning(all, () => false),
+    /APPLE_API_KEY must be the path of the App Store Connect \.p8 key file; "\/keys\/AuthKey_ABC\.p8" does not exist/,
+  );
+  NodeAssert.equal(MAC_SIGNING_ENV.length, 5);
 });
 
 NodeTest.test("only the Linux AppImage drops its version so updates replace it in place", () => {

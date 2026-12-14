@@ -33,7 +33,7 @@ on:
         required: false
         default: true
       include_macos:
-        description: "Require and publish the macOS .app/.dmg alongside Linux"
+        description: "Require and publish the macOS .dmg and .app.tar.gz (and a signed build's zip and feed) alongside Linux"
         type: boolean
         required: false
         default: true
@@ -63,6 +63,10 @@ jobs:
           pattern: houston-*
           path: artifacts
           merge-multiple: true
+
+      # Each macOS arch uploads its own feed; electron-updater reads one.
+      - name: Merge the per-architecture macOS feeds
+        run: node scripts/merge-update-manifests.mjs artifacts
 
       # electron-updater's feed must describe the bytes that were signed and
       # uploaded; a stale sha512 refuses the update after publication.
