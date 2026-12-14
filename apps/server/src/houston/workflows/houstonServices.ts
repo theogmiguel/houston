@@ -74,8 +74,13 @@ export class WorkflowHouston extends Context.Service<
     /** Folders of the projects the user registered in Houston. */
     readonly projectRoots: Effect.Effect<ReadonlyArray<string>, WorkflowHoustonError>;
     readonly files: {
-      /** The path to watch, or a refusal when it is outside every registered project. */
+      /**
+       * The path to watch, or a refusal when it is outside every registered project and every
+       * worktree Houston made for one.
+       */
       readonly resolve: (path: string) => Effect.Effect<string, WorkflowHoustonError>;
+      /** The file as the file system has it now: the baseline a wait for a change is measured from. */
+      readonly stat: (path: string) => Effect.Effect<FileState>;
       /** The file now, then again after each burst of changes beside it. Reads nothing in between. */
       readonly states: (path: string) => Stream.Stream<FileState, WorkflowHoustonError>;
     };

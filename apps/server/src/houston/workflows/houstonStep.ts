@@ -23,8 +23,15 @@ export class HoustonStep extends Context.Service<
     readonly interruptThread: (
       threadId: string,
     ) => Effect.Effect<"stopped" | "ended", WorkflowHoustonError>;
-    /** The path a file wait may watch, or why it may not. */
-    readonly watchablePath: (path: string) => Effect.Effect<string, WorkflowHoustonError>;
+    /** The path a file wait may watch with the file as it is now, or why it may not be watched. */
+    readonly watchablePath: (path: string) => Effect.Effect<
+      {
+        readonly path: string;
+        readonly exists: boolean;
+        readonly modifiedMs: number | null;
+      },
+      WorkflowHoustonError
+    >;
     /** Puts the pull request in its project's merge queue. */
     readonly enqueueInMergeQueue: (
       pullRequest: HoustonPullRequestAddress,
@@ -79,7 +86,9 @@ export const makeHoustonStep = (input: {
           reason: `Step "${step}" of run ${runId} cannot watch ${path}: this server has no Houston services for workflows.`,
         });
       }
-      return yield* houston.files.resolve(path);
+      const resolved = yield* houston.files.resolve(path);
+      const state = yield* houston.files.stat(resolved);
+      return { path: resolved, exists: state.exists, modifiedMs: state.modifiedMs };
     }),
     enqueueInMergeQueue: Effect.fn("HoustonStep.enqueueInMergeQueue")(function* (pullRequest) {
       if (houston === undefined) {

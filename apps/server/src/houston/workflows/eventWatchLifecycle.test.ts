@@ -383,3 +383,32 @@ it.live("a file watcher that reported an error is opened again, and one that can
     }
   }).pipe(Effect.scoped),
 );
+
+it.live("a watched path whose link was swapped for another is refused before the file is read", () =>
+  Effect.gen(function* () {
+    const base = NodeFS.mkdtempSync(NodePath.join(ROOT, "houston-fs-swap-"));
+    try {
+      const stand = standInWatch();
+      const watched = NodePath.join(base, "file.txt");
+      let resolves: string = watched;
+      const states = yield* Queue.unbounded<boolean>();
+      const failure = yield* Queue.unbounded<string>();
+      yield* Stream.runForEach(
+        fileStates(watched, { watch: stand.watch, resolve: () => Effect.succeed(resolves) }),
+        (state) => Queue.offer(states, state.exists),
+      ).pipe(
+        Effect.catch((error) => Queue.offer(failure, error.reason)),
+        Effect.forkScoped,
+      );
+      assert.isFalse(yield* Queue.take(states).pipe(Effect.timeout("5 seconds")));
+      // The link now leads somewhere else, outside what the wait was allowed.
+      resolves = "/etc/hostname";
+      stand.opened[0]!.watcher.emit("error", new Error("poke"));
+      const reason = yield* Queue.take(failure).pipe(Effect.timeout("5 seconds"));
+      assert.include(reason, watched);
+      assert.include(reason, "/etc/hostname");
+    } finally {
+      NodeFS.rmSync(base, { recursive: true, force: true });
+    }
+  }).pipe(Effect.scoped),
+);

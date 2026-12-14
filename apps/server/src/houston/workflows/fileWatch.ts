@@ -30,6 +30,8 @@ export interface FileWatch {
   readonly until: FileUntil;
   /** Absolute, with symbolic links in its existing part resolved, and inside a project. */
   readonly path: string;
+  /** The file as it was when the wait opened, read from the file system, which `changed` is measured against. */
+  readonly baseline: FileState;
 }
 
 /** A file at one moment. */
@@ -50,14 +52,14 @@ export const FileReached = Schema.Struct({
 export type FileReached = typeof FileReached.Type;
 
 /**
- * Whether the file has got where the wait wanted it. `changed` is a file written (or created)
- * after the wait opened, judged by the time the file records, so a change while the server was
- * down still counts; a file that was removed is `removed`, not `changed`.
+ * Whether the file has got where the wait wanted it. `changed` is a file written (or created) since
+ * the wait opened: its recorded time differs from the one the file had then, both read from the
+ * same file system, so a change while the server was down still counts and a clock that differs
+ * from the server's does not matter; a file that was removed is `removed`, not `changed`.
  */
 export const fileReached = (
-  watch: Pick<FileWatch, "until">,
+  watch: Pick<FileWatch, "until" | "baseline">,
   state: FileState,
-  openedAtMs: number,
 ): boolean => {
   switch (watch.until) {
     case "exists":
@@ -65,7 +67,11 @@ export const fileReached = (
     case "removed":
       return !state.exists;
     case "changed":
-      return state.exists && state.modifiedMs !== null && state.modifiedMs >= openedAtMs;
+      return (
+        state.exists &&
+        state.modifiedMs !== null &&
+        (!watch.baseline.exists || state.modifiedMs !== watch.baseline.modifiedMs)
+      );
   }
 };
 
@@ -106,12 +112,14 @@ const resolveExisting = Effect.fnUntraced(function* (path: string) {
 
 /**
  * The path a wait may watch: absolute, and after resolving `..` and symbolic links inside one of
- * the folders of the registered projects. A path anywhere else is refused, so a workflow file
+ * the folders of the registered projects or of a worktree Houston manages for one. A path anywhere else is refused, so a workflow file
  * that was approved for one project cannot be made to watch another part of the machine.
  */
 export const resolveWatchable = Effect.fn("FileWatch.resolveWatchable")(function* (
   roots: ReadonlyArray<string>,
   input: string,
+  /** Whether the target is in a checkout Houston manages for a registered project, beside its folder. */
+  inManagedCheckout?: (target: string) => Effect.Effect<boolean, WorkflowHoustonError>,
 ) {
   if (typeof input !== "string" || !NodePath.isAbsolute(input)) {
     return yield* new WorkflowHoustonError({
@@ -123,12 +131,14 @@ export const resolveWatchable = Effect.fn("FileWatch.resolveWatchable")(function
     const real = yield* resolveExisting(NodePath.resolve(root));
     if (isInside(real, target)) return target;
   }
+  if (inManagedCheckout !== undefined && (yield* inManagedCheckout(target))) return target;
   return yield* new WorkflowHoustonError({
-    reason: `A file wait cannot watch ${input}: it is outside every project registered in Houston (${roots.length === 0 ? "none is registered" : roots.join(", ")}). Watch a path inside a project.`,
+    reason: `A file wait cannot watch ${input}: it is outside every project registered in Houston (${roots.length === 0 ? "none is registered" : roots.join(", ")}) and every worktree Houston made for one. Watch a path inside a project or one of its worktrees.`,
   });
 });
 
-const stateOf = (path: string) =>
+/** The file as the file system has it now. */
+export const readFileState = (path: string) =>
   Effect.promise((): Promise<FileState> =>
     NodeFS.promises.stat(path).then(
       (stat) => ({ exists: true, modifiedMs: stat.mtimeMs }),
@@ -151,6 +161,12 @@ const nearestFolder = Effect.fnUntraced(function* (path: string) {
 /** What `fileStates` leans on, so a test can stand in for the native watcher. */
 export interface FileSource {
   readonly watch?: typeof NodeFS.watch;
+  /**
+   * The path as it resolves now, or why it may no longer be watched. Asked before every look, so a
+   * link swapped to point elsewhere, or a project that was removed, ends the stream instead of
+   * having the file outside the projects read.
+   */
+  readonly resolve?: (path: string) => Effect.Effect<string, WorkflowHoustonError>;
 }
 
 /**
@@ -169,6 +185,15 @@ export const fileStates = (
   Stream.callback<FileState, WorkflowHoustonError>((queue) =>
     Effect.gen(function* () {
       const watchFolder = source.watch ?? NodeFS.watch;
+      const confirm = Effect.fnUntraced(function* () {
+        if (source.resolve === undefined) return;
+        const now = yield* source.resolve(path);
+        if (now !== path) {
+          return yield* new WorkflowHoustonError({
+            reason: `The watched path ${path} now resolves to ${now}: a link on it changed since the wait opened. Open the wait again for the new path.`,
+          });
+        }
+      });
       const pokes = yield* Queue.unbounded<void>();
       let anchor = "";
       let watcher: NodeFS.FSWatcher | undefined;
@@ -199,15 +224,17 @@ export const fileStates = (
         });
       });
       yield* Effect.addFinalizer(() => Effect.sync(() => watcher?.close()));
+      yield* confirm();
       yield* open();
-      yield* Queue.offer(queue, yield* stateOf(path));
+      yield* Queue.offer(queue, yield* readFileState(path));
       yield* Effect.forever(
         Effect.gen(function* () {
           yield* Queue.take(pokes);
           yield* Effect.sleep(FILE_EVENT_DEBOUNCE);
           yield* Queue.clear(pokes);
+          yield* confirm();
           yield* open();
-          yield* Queue.offer(queue, yield* stateOf(path));
+          yield* Queue.offer(queue, yield* readFileState(path));
         }),
       ).pipe(Effect.catch((error) => Queue.fail(queue, error)), Effect.forkScoped);
     }),

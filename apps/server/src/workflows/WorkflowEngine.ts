@@ -352,7 +352,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           claimed ? wakeRun(wait, woke) : Effect.void,
         );
       },
-      Date.parse(wait.opened_at),
       Effect.sync(() => eventFailures.delete(id)),
     ).pipe(
       Effect.provideService(SqlClient.SafeIntegers, false),

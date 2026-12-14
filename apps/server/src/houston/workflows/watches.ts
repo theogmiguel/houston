@@ -101,14 +101,13 @@ const watchThreads = Effect.fn("WorkflowWatches.threads")(function* (
 
 const watchFile = Effect.fn("WorkflowWatches.file")(function* (
   watch: FileWatch,
-  openedAtMs: number,
   houston: WorkflowHouston["Service"],
   settle: (value: Schema.Json) => Effect.Effect<void>,
   seen: Effect.Effect<void>,
 ) {
   const reached = yield* houston.files.states(watch.path).pipe(
     Stream.tap(() => seen),
-    Stream.filter((state) => fileReached(watch, state, openedAtMs)),
+    Stream.filter((state) => fileReached(watch, state)),
     Stream.runHead,
   );
   if (Option.isNone(reached)) return yield* lost(`The watch of ${watch.path}`);
@@ -144,8 +143,6 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
   watch: unknown,
   houston: WorkflowHouston["Service"] | undefined,
   settle: (value: Schema.Json) => Effect.Effect<void>,
-  /** When the wait opened, for a condition that says "after it opened". */
-  openedAtMs: number,
   /** Called each time the source reports, so the engine can tell a source that works from one that errors. */
   seen: Effect.Effect<void>,
 ) {
@@ -166,15 +163,19 @@ export const watchByEvents = Effect.fn("WorkflowWatches.watch")(function* (
   }
   if (kind === "fs") {
     const decoded = watch as FileWatch;
-    if (typeof decoded.path !== "string" || !FILE_UNTIL.includes(decoded.until)) {
+    if (
+      typeof decoded.path !== "string" ||
+      !FILE_UNTIL.includes(decoded.until) ||
+      typeof decoded.baseline?.exists !== "boolean"
+    ) {
       return yield* new WorkflowHoustonError({
-        reason: `A file wait was stored unreadably: it needs a path and an until of ${FILE_UNTIL.join(", ")}.`,
+        reason: `A file wait was stored unreadably: it needs a path, a baseline of how the file was when it opened, and an until of ${FILE_UNTIL.join(", ")}.`,
       });
     }
     // The path is held to the registered projects again on every start: a project removed since
     // the wait opened no longer lets it be watched.
     const path = yield* houston.files.resolve(decoded.path);
-    return yield* watchFile({ ...decoded, path }, openedAtMs, houston, settle, seen);
+    return yield* watchFile({ ...decoded, path }, houston, settle, seen);
   }
   if (kind === "mergeQueue") {
     const decoded = yield* decodeMergeQueueWatch(watch).pipe(

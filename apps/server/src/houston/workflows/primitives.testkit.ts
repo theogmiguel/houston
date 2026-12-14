@@ -41,6 +41,8 @@ export const fakeHouston = Effect.gen(function* () {
   const queueChanges = yield* PubSub.unbounded<string>();
   const queue = new Map<string, MergeQueuePosition>();
   const roots: Array<string> = [];
+  // Folders of worktrees Houston made for the registered projects.
+  const worktrees: Array<string> = [];
   const sent: Array<{ threadId: string; key: string; text: string; mode: string }> = [];
   const interrupted: Array<{ threadId: string; key: string; reason: string }> = [];
   const counts = { reads: 0, subscriptions: 0, fileSubscriptions: 0, queueSubscriptions: 0 };
@@ -105,7 +107,13 @@ export const fakeHouston = Effect.gen(function* () {
     },
     projectRoots: Effect.sync(() => [...roots]),
     files: {
-      resolve: (path) => resolveWatchable(roots, path),
+      resolve: (path) =>
+        resolveWatchable(roots, path, (target) =>
+          Effect.succeed(
+            worktrees.some((folder) => target === folder || target.startsWith(`${folder}/`)),
+          ),
+        ),
+      stat: (path) => Effect.sync(() => files.get(path) ?? { exists: false, modifiedMs: null }),
       states: (path) =>
         Stream.unwrap(
           Effect.gen(function* () {
@@ -161,6 +169,8 @@ export const fakeHouston = Effect.gen(function* () {
     interrupted,
     counts,
     roots,
+    /** Worktrees Houston made for registered projects: a file inside one may be watched. */
+    worktrees,
     /** Puts a thread in a state, as the orchestration events would report it. */
     set: (
       threadId: string,

@@ -238,9 +238,12 @@ and the wait reacts to B's own events, so it reads nothing in between.
   `closed`, `approved`, `changes-requested` or `commented`. The host is asked about once a minute,
   and only while `workflowForgePollingEnabled` is on; nothing is read while it is off.
 - **Files.** `fs.wait(name, path, { until: "exists" | "removed" | "changed", timeout? })` watches
-  one absolute path inside a project registered in Houston; any other path is refused with its
-  name. `changed` means written or created after the wait began, so a file that was already there
-  does not end it.
+  one absolute path inside a project registered in Houston or inside a worktree Houston made for
+  one; any other path is refused with its name. The path is checked again at every look, so a link
+  swapped to lead elsewhere ends the wait with an error instead of reading outside. `changed`
+  means the file's modification time differs from the one it had when the wait began (both read
+  from the file system, never compared with the server's clock), or the file was created since;
+  a file that was already there, left as it was, does not end it.
 - **Merge queue.** `mergeQueue.enqueue(name, pullRequest)` puts a pull request in its project's
   merge queue, which lands it by the project's own rules and settings (an enqueue the queue refuses
   pauses the run with its reason; one already in line stays). `mergeQueue.wait(name, pullRequest,

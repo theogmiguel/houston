@@ -127,6 +127,81 @@ it.effect(
     ),
 );
 
+/** A file wait started when the server's clock is far ahead of the file system's. */
+const skewed = <A, E>(
+  until: "changed" | "exists" | "removed",
+  initial: { exists: boolean; modifiedMs: number | null },
+  body: (input: {
+    houston: Effect.Success<typeof fakeHouston>;
+    workflows: Workflows.Workflows["Service"];
+    runId: string;
+  }) => Effect.Effect<A, E, never>,
+) =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const houston = yield* fakeHouston;
+      houston.roots.push(NodePath.join(ROOT, "houston-fs-wait-project"));
+      yield* houston.setFile(FILE, initial);
+      const definition = watching(until);
+      const { boot } = yield* primitivesHarness({ definitions: [definition], houston });
+      yield* TestClock.setTime(Date.parse("2026-01-01T12:00:00Z"));
+      return yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(definition.name, {}, { idempotencyKey: "k" });
+          yield* workflows.waitFor(runId, waiting);
+          return yield* body({ houston, workflows, runId });
+        }),
+        [definition],
+      );
+    }),
+  );
+
+it.effect(
+  "a change is judged against the file's own time at open, so a file system behind the server's clock still counts",
+  () =>
+    skewed(
+      "changed",
+      { exists: true, modifiedMs: Date.parse("2025-06-01T00:00:00Z") },
+      ({ houston, workflows, runId }) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 minute");
+          assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+          // Written a minute later by the file system's clock, which is months behind the server's.
+          yield* houston.setFile(FILE, {
+            exists: true,
+            modifiedMs: Date.parse("2025-06-01T00:01:00Z"),
+          });
+          const done = yield* workflows.waitFor(runId, ended);
+          assert.equal(done.result, "changed:true");
+        }),
+    ),
+);
+
+it.effect("a file seen again with the time it had at open is not a change", () =>
+  skewed(
+    "changed",
+    { exists: true, modifiedMs: 42_000 },
+    ({ houston, workflows, runId }) =>
+      Effect.gen(function* () {
+        yield* houston.setFile(FILE, { exists: true, modifiedMs: 42_000 });
+        yield* TestClock.adjust("1 minute");
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+        yield* houston.setFile(FILE, { exists: true, modifiedMs: 43_000 });
+        assert.equal((yield* workflows.waitFor(runId, ended)).result, "changed:true");
+      }),
+  ),
+);
+
+it.effect("a file created after the wait opened is a change, whatever time it carries", () =>
+  skewed("changed", { exists: false, modifiedMs: null }, ({ houston, workflows, runId }) =>
+    Effect.gen(function* () {
+      yield* houston.setFile(FILE, { exists: true, modifiedMs: 1 });
+      assert.equal((yield* workflows.waitFor(runId, ended)).result, "changed:true");
+    }),
+  ),
+);
+
 it.effect("a wait that nothing satisfies gives nothing at its timeout", () =>
   scenario("changed", ({ workflows, runId }) =>
     Effect.gen(function* () {
@@ -182,6 +257,22 @@ it.effect("a path outside every registered project is refused, naming it", () =>
           assert.include(paused.detail ?? "", "outside every project registered in Houston");
         }),
       );
+    }),
+  ),
+);
+
+it.effect("a file in a worktree Houston made for a project may be watched, and one beside it may not", () =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const houston = yield* fakeHouston;
+      const worktree = NodePath.join(ROOT, "houston-fs-worktrees", "app", "feature-a");
+      houston.worktrees.push(worktree);
+      const inside = NodePath.join(worktree, "src", "out.txt");
+      assert.equal(yield* houston.service.files.resolve(inside), inside);
+      const beside = yield* Effect.flip(
+        houston.service.files.resolve(NodePath.join(ROOT, "houston-fs-worktrees", "app", "other")),
+      );
+      assert.include(beside.reason, "every worktree Houston made");
     }),
   ),
 );

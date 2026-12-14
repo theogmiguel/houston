@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - a worktree is found by walking up a path, folder by folder.
 // Houston's own services behind `WorkflowHouston`: thread state from the orchestration projection
 // and its event stream, messages and interrupts through thread management, the registered
 // projects' folders.
@@ -15,7 +16,9 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import { MergeQueueLink, makeMergeQueue } from "./liveMergeQueue.ts";
-import { fileStates, resolveWatchable } from "./fileWatch.ts";
+import * as NodePath from "node:path";
+
+import { fileStates, readFileState, resolveWatchable } from "./fileWatch.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import {
@@ -111,6 +114,45 @@ const make = Effect.gen(function* () {
     return shell;
   });
 
+  const listProjects = projects
+    .listShells()
+    .pipe(Effect.mapError(failure("Could not list the registered projects")));
+  /**
+   * Whether `target` is inside a worktree Houston made for a registered project. The worktree
+   * folders are not listed: each folder above the target is asked for as a thread's worktree,
+   * which is an indexed look-up and never reads the threads of every project.
+   */
+  const inManagedCheckout = Effect.fn("WorkflowHouston.inManagedCheckout")(function* (
+    target: string,
+  ) {
+    const registered = new Set((yield* listProjects).map((project) => String(project.id)));
+    for (
+      let folder = target, parent = NodePath.dirname(folder);
+      ;
+      folder = parent, parent = NodePath.dirname(folder)
+    ) {
+      const snapshot = yield* orchestrator
+        .getShellSnapshot({ worktreePath: folder })
+        .pipe(Effect.mapError(failure("Could not look up the worktrees of threads")));
+      if (
+        snapshot.threads.some(
+          (thread) => thread.deletedAt === null && registered.has(String(thread.projectId)),
+        )
+      ) {
+        return true;
+      }
+      if (parent === folder) return false;
+    }
+  });
+  const resolveFile = Effect.fn("WorkflowHouston.files.resolve")(function* (path: string) {
+    const shells = yield* listProjects;
+    return yield* resolveWatchable(
+      shells.map((project) => project.workspaceRoot),
+      path,
+      inManagedCheckout,
+    );
+  });
+
   return WorkflowHouston.of({
     threads: {
       read,
@@ -175,17 +217,10 @@ const make = Effect.gen(function* () {
       return shells.map((project) => project.workspaceRoot);
     }).pipe(Effect.mapError(failure("Could not list the registered projects"))),
     files: {
-      // oxlint-disable-next-line houston/require-traced-definition -- it forwards to a service function that opens its span
-      resolve: (path) =>
-        Effect.flatMap(
-          Effect.mapError(projects.listShells(), failure("Could not list the registered projects")),
-          (shells) =>
-            resolveWatchable(
-              shells.map((project) => project.workspaceRoot),
-              path,
-            ),
-        ),
-      states: fileStates,
+      resolve: resolveFile,
+      stat: readFileState,
+      // oxlint-disable-next-line houston/require-traced-definition -- it returns a stream fed by the native watcher, whose own service opens the spans
+      states: (path) => fileStates(path, { resolve: resolveFile }),
     },
     mergeQueue: makeMergeQueue(mergeQueueLink, projects),
   });
