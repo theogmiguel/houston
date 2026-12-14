@@ -33,6 +33,11 @@ On Linux, the AppImage keeps the name `Houston-<arch>.AppImage`, so an update re
 in place and launchers that point at it keep working. An install from an earlier build with the
 version in its file name moves to that name once, on its next update.
 
+With the `.deb` package, **Install** asks for your password in the system's authentication
+dialog and installs the package with `dpkg`; the window keeps responding meanwhile, and Houston
+restarts only after the package is installed. Dismissing the dialog cancels the install: Houston
+stays on the current version and offers **Install** again.
+
 Installing restarts Houston, which stops the server it started and ends its running agents;
 finish work you want to keep first. If a server from another build is still
 running when Houston starts, Houston attaches to it, warns that its version differs from
