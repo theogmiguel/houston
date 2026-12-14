@@ -100,7 +100,7 @@ describe("a file's badge and controls", () => {
 
   it("tells a changed file's old version is what runs, until it is reviewed", () => {
     expect(fileDescription({ state: "changed", enabled: true }, ["daily at 09:00"])).toBe(
-      "daily at 09:00 The version you approved keeps running until you review the change.",
+      "daily at 09:00. The version you approved keeps running until you review the change.",
     );
     expect(fileDescription({ state: "changed", enabled: false }, [])).toBe(
       "Started by hand or by an agent. Changed since you approved it.",

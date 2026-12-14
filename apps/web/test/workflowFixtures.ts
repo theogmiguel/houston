@@ -1,13 +1,17 @@
-import type {
-  HoustonWorkflowApprovalDetail,
-  HoustonWorkflowApprovals,
-  HoustonWorkflowFileApproval,
-  WorkflowDefinitionFiles,
-  WorkflowQuestion,
-  WorkflowRun,
-  WorkflowRunDetail,
-  WorkflowStep,
-  WorkflowSummary,
+import {
+  ProjectId,
+  ProviderInstanceId,
+  ScheduledTaskId,
+  type HoustonWorkflowApprovalDetail,
+  type HoustonWorkflowApprovals,
+  type HoustonWorkflowFileApproval,
+  type WorkflowDefinitionFiles,
+  type WorkflowQuestion,
+  type WorkflowRun,
+  type WorkflowRunDetail,
+  type WorkflowStep,
+  type WorkflowSummary,
+  type ScheduledTask,
 } from "@houston-app/contracts";
 
 import type { FakeWorkflows } from "./fakeEnvironment";
@@ -602,3 +606,29 @@ export const ALL_FILES = [
   FILE_DIGEST,
   FILE_REVOKED,
 ] as const;
+
+/** A scheduled task for the Automations page, which lists these above the workflow files. */
+export const SCHEDULED_TASKS: ReadonlyArray<ScheduledTask> = [
+  {
+    id: ScheduledTaskId.make("nightly-issues"),
+    title: "Review open issues every morning",
+    prompt: "Review the issues opened since yesterday and label them.",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 86_400_000 },
+    projectId: ProjectId.make("project-render"),
+    threadId: null,
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    createdBy: "user",
+    creationSource: "web",
+    createdAt: "2026-09-17T00:00:00.000Z",
+    updatedAt: "2026-09-17T00:00:00.000Z",
+    nextRunAt: minutesAhead(60 * 9),
+    lastRunAt: minutesAgo(60 * 15),
+    lastRunStatus: "succeeded",
+    lastRunError: null,
+    runCount: 12,
+  },
+];

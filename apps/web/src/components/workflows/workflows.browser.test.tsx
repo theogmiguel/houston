@@ -3,7 +3,7 @@
 //   HOUSTON_CAPTURE_DIR=/tmp/shots pnpm --filter @houston-app/web exec vp test run \
 //     --project browser src/components/workflows/workflows.browser.test.tsx
 import { scopeThreadRef, scopedThreadKey } from "@houston-app/client-runtime/environment";
-import { ThreadId } from "@houston-app/contracts";
+import { ThreadId, type ScheduledTask } from "@houston-app/contracts";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
@@ -47,6 +47,7 @@ import {
   RUN_RUNNING,
   RUN_TRIGGER_PAUSED,
   RUN_WAITING,
+  SCHEDULED_TASKS,
   workflowFixture,
   type WorkflowScenario,
 } from "../../../test/workflowFixtures";
@@ -116,6 +117,7 @@ async function shoot(name: string, narrow = false) {
 
 interface Opened {
   readonly narrow?: boolean;
+  readonly scheduledTasks?: ReadonlyArray<ScheduledTask>;
   readonly scenario?: WorkflowScenario | null;
 }
 
@@ -133,6 +135,7 @@ async function open(path: string, ready: string | RegExp, options: Opened = {}) 
   await page.viewport(size.width, size.height);
   const environment = installFakeEnvironment(threads(), {
     projectTitle: "houston",
+    ...(options.scheduledTasks === undefined ? {} : { scheduledTasks: options.scheduledTasks }),
     ...(options.scenario === null || options.scenario === undefined
       ? {}
       : { workflows: workflowFixture(options.scenario) }),
@@ -428,6 +431,8 @@ it("shows Settings approval the run it starts and the whole input", TIMEOUT, asy
   await button(/^Review/).click();
   await seen(page.getByText(/Starts/).first());
   await expect.element(page.getByText(new RegExp(marker))).toBeInTheDocument();
+  await settle();
+  await shoot("settings-review-starts");
   await button("Approve and run release", true).click();
   await vi.waitFor(() => {
     expect(workflowCommands.map((entry) => entry.method)).toEqual(["approve"]);
@@ -581,6 +586,34 @@ it("reaches a run from its file in Settings and puts it in the address", TIMEOUT
   });
 });
 
+it("says so while the scheduled tasks load, above the workflow files", TIMEOUT, async () => {
+  await using _app = await open("/settings/automations", "Run workflows", {
+    scenario: { files: [FILE_TRIAGE], runs: [] },
+  });
+  await seen(page.getByText(/Loading scheduled tasks/).first());
+  await seen(page.getByText("triage.ts").first());
+  await shoot("automations-tasks-loading");
+});
+
+it("lists scheduled tasks and workflow files on one page", TIMEOUT, async () => {
+  await using _app = await open("/settings/automations", "Run workflows", {
+    scheduledTasks: SCHEDULED_TASKS,
+    scenario: { files: ALL_FILES, runs: [RUN_COMPLETED] },
+  });
+  await seen(page.getByText("Review open issues every morning").first());
+  await seen(page.getByText("Changed, needs review").first());
+  await shoot("automations-both");
+});
+
+it("draws the Automations page at a narrow width", TIMEOUT, async () => {
+  await using _app = await open("/settings/automations", "Run workflows", {
+    narrow: true,
+    scenario: { files: ALL_FILES, runs: [RUN_COMPLETED] },
+  });
+  await seen(page.getByText("Changed, needs review").first());
+  await shoot("settings-populated", true);
+});
+
 it("keeps the file under review in the address and clears it on close", TIMEOUT, async () => {
   await using app = await open("/settings/automations", "Run workflows", {
     scenario: { files: [FILE_BABYSIT], runs: [] },
@@ -603,6 +636,8 @@ it("opens a run from a link to the thread", TIMEOUT, async () => {
     scenario: { files: [FILE_TRIAGE], runs: [RUN_RUNNING] },
   });
   await seen(page.getByText("classify").first());
+  await settle();
+  await shoot("run-deep-link");
 });
 
 it.each([

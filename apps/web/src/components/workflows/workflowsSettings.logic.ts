@@ -64,9 +64,10 @@ export function fileDescription(
 ): string {
   const started = triggers.length === 0 ? "Started by hand or by an agent." : triggers.join(" · ");
   if (file.state === "changed") {
+    const sentence = started.endsWith(".") ? started : `${started}.`;
     return file.enabled
-      ? `${started} The version you approved keeps running until you review the change.`
-      : `${started} Changed since you approved it.`;
+      ? `${sentence} The version you approved keeps running until you review the change.`
+      : `${sentence} Changed since you approved it.`;
   }
   return started;
 }

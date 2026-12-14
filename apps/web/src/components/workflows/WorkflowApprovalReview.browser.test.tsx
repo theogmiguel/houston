@@ -1,12 +1,29 @@
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { commands, page } from "vite-plus/test/browser";
 import "~/fonts";
 
 import "~/index.css";
 
+import { setAppearanceMode } from "~/hooks/useTheme";
+
 import { render } from "../../../test/render";
 import { DETAIL_RELEASE } from "../../../test/workflowFixtures";
 import { WorkflowApprovalActions } from "./WorkflowApprovalReview";
+
+/** Photographs the open state in both themes when HOUSTON_CAPTURE_DIR is set; otherwise does nothing. */
+async function shoot(name: string) {
+  if ((await commands.captureDirectory()) === null) return;
+  for (const theme of ["light", "dark"] as const) {
+    setAppearanceMode(theme);
+    // The theme class settles a frame after it flips, which no DOM event announces.
+    // oxlint-disable-next-line houston/no-real-time-wait-in-tests, houston/no-frame-waits-in-browser-tests -- capture settling only
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const picture = await page.screenshot({ base64: true });
+    const base64 = typeof picture === "string" ? picture : (picture as { base64: string }).base64;
+    await commands.writeCapture(`${name}-${theme}`, base64);
+  }
+  setAppearanceMode("light");
+}
 
 const actions = (canApprove: boolean) => (
   <WorkflowApprovalActions
@@ -31,6 +48,7 @@ it("says why approve and deny are off for a session without terminal access", as
     (approve.element() as HTMLElement).getAttribute("aria-describedby") ?? "",
   );
   expect(reason?.textContent).toMatch(/terminal access/);
+  await shoot("thread-approval-no-scope");
 });
 
 it("gives a session with terminal access no reason and live buttons", async () => {

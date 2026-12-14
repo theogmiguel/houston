@@ -402,6 +402,11 @@ function WorkflowFiles({
     definition.data?.files.find((entry) => entry.name === name)?.workflows ?? [];
   return (
     <>
+      <div className="px-4 pt-4 pb-1">
+        <Text as="h3" variant="callout" weight="medium">
+          Workflow files
+        </Text>
+      </div>
       {files === null ? (
         <div className="px-4 py-3">
           <Text variant="callout" tone="muted">

@@ -23,6 +23,7 @@ import {
   ProviderInstanceId,
   RunId,
   ServerConfig,
+  type ScheduledTask,
   type ServerProvider,
   ThreadId,
   TurnItemId,
@@ -657,10 +658,14 @@ export interface FakeWorkflows {
   readonly definition?: WorkflowDefinitionFiles;
 }
 let workflowsFixture: FakeWorkflows | null = null;
+let scheduledTasksFixture: ReadonlyArray<ScheduledTask> | null = null;
 // Subscriptions outlive a test, as the app keeps them warm, so a test that installs other
 // workflow state sends it down the streams that are already open.
 const workflowApprovalSubscribers = new Set<Queue.Queue<HoustonWorkflowApprovals>>();
 const workflowRunSubscribers = new Set<Queue.Queue<WorkflowRunsSnapshot>>();
+const scheduledTaskSubscribers = new Set<
+  Queue.Queue<{ readonly tasks: ReadonlyArray<ScheduledTask> }>
+>();
 /** The workflow calls a person's clicks made, in order, as `{method, input}`. */
 export const workflowCommands: Array<{ readonly method: string; readonly input: unknown }> = [];
 
@@ -946,6 +951,11 @@ const handlers: Record<string, (input: never) => unknown> = {
           }),
         }),
   [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
+  [WS_METHODS.scheduledTasksSubscribe]: () =>
+    subscribe(scheduledTasksFixture === null ? [] : [{ tasks: scheduledTasksFixture }], (queue) => {
+      scheduledTaskSubscribers.add(queue);
+      return () => scheduledTaskSubscribers.delete(queue);
+    }),
   [WS_METHODS.workflowsSubscribe]: () =>
     subscribe(workflowsFixture === null ? [] : [workflowsFixture.snapshot], (queue) => {
       workflowRunSubscribers.add(queue);
@@ -1082,6 +1092,8 @@ export function installFakeEnvironment(
     };
     /** What the workflow calls answer with. */
     readonly workflows?: FakeWorkflows;
+    /** The scheduled tasks the server lists; the call stays unanswered when omitted. */
+    readonly scheduledTasks?: ReadonlyArray<ScheduledTask>;
     /** A composed usage summary: the fake echoes the asked window around these buckets. */
     readonly usage?: {
       readonly buckets: ReadonlyArray<UsageBucket>;
@@ -1102,8 +1114,14 @@ export function installFakeEnvironment(
   pullRequestListFixture = options.pullRequests ?? null;
   usageFixture = options.usage ?? null;
   workflowsFixture = options.workflows ?? null;
+  scheduledTasksFixture = options.scheduledTasks ?? null;
   workflowCommands.length = 0;
   workflowFailure = null;
+  if (scheduledTasksFixture !== null) {
+    for (const queue of scheduledTaskSubscribers) {
+      Effect.runSync(Queue.offer(queue, { tasks: scheduledTasksFixture }));
+    }
+  }
   if (workflowsFixture !== null) {
     for (const queue of workflowRunSubscribers) {
       Effect.runSync(Queue.offer(queue, workflowsFixture.snapshot));
@@ -1172,6 +1190,7 @@ export function installFakeEnvironment(
       pullRequestListFixture = null;
       usageFixture = null;
       workflowsFixture = null;
+      scheduledTasksFixture = null;
       workflowCommands.length = 0;
       workflowFailure = null;
       gitActionRequests.length = 0;
