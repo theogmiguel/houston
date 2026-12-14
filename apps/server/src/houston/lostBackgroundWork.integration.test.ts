@@ -45,6 +45,8 @@ const modelSelection = {
 };
 const taskId = "b8sleep180";
 const exitNote = "your agent process exited";
+const scheduledWakeupTaskId = "claude-schedule-wakeup";
+const scheduledWakeupPrompt = "Check the deploy and report whether it finished.";
 
 function frame(value: unknown): SDKMessage {
   return value as SDKMessage;
@@ -57,6 +59,64 @@ const roster = (tasks: ReadonlyArray<string>, uuid: string) =>
     tasks: tasks.map((id) => ({ task_id: id, task_type: "local_bash", description: "sleep 180" })),
     uuid,
     session_id: sessionId,
+  });
+
+// The frames Claude Code sends when the agent schedules its next wake-up: the call names the
+// prompt it will submit on wake, the result names when it fires.
+const scheduledWakeupFrames = (input: {
+  readonly toolUseId: string;
+  readonly uuid: string;
+  readonly toolInput: Record<string, unknown>;
+  readonly toolOutput: Record<string, unknown>;
+}) => [
+  frame({
+    type: "assistant",
+    message: {
+      model: "claude-sonnet-4-6",
+      id: `msg_${input.uuid}`,
+      type: "message",
+      role: "assistant",
+      content: [
+        { type: "tool_use", id: input.toolUseId, name: "ScheduleWakeup", input: input.toolInput },
+      ],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+    parent_tool_use_id: null,
+    uuid: input.uuid,
+    session_id: sessionId,
+  }),
+  frame({
+    type: "user",
+    message: {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: input.toolUseId, content: "Wakeup scheduled." },
+      ],
+    },
+    parent_tool_use_id: null,
+    uuid: `${input.uuid}-result`,
+    session_id: sessionId,
+    tool_use_result: input.toolOutput,
+  }),
+];
+
+const scheduledWakeup = (uuid: string) =>
+  scheduledWakeupFrames({
+    toolUseId: "toolu_schedule_wakeup",
+    uuid,
+    toolInput: {
+      delaySeconds: 1200,
+      reason: "Waiting on the deploy",
+      prompt: scheduledWakeupPrompt,
+      noop: false,
+    },
+    toolOutput: {
+      scheduledFor: Date.UTC(2026, 11, 14, 18, 32),
+      clampedDelaySeconds: 1200,
+      wasClamped: false,
+    },
   });
 
 const result = (uuid: string) =>
@@ -81,6 +141,8 @@ const result = (uuid: string) =>
 type Scenario = {
   /** Whether the agent registered a wait on the task before ending its turn. */
   readonly awaited: boolean;
+  /** The agent also scheduled its next wake-up, which the process holds. */
+  readonly scheduleWakeup?: boolean;
   /** The CLI reports the task finished, emptying its list, before the process exits. */
   readonly workEndsFirst?: boolean;
   /** What the user does after the turn instead of the process being killed. */
@@ -96,6 +158,8 @@ type Probe = {
   readonly orchestrator: Orchestrator.OrchestratorV2Shape;
   readonly threadId: ThreadId;
   readonly firstRunId: string;
+  /** The roster the user's stop or delete ended, read just before it was dispatched. */
+  readonly rosterBeforeUserAction: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
   /** Writes the same loss again, as a repeated exit event would. */
   readonly repeatLoss: Effect.Effect<void>;
   /** Sends a user message and answers its turn. */
@@ -254,6 +318,12 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
           });
           yield* Fiber.join(awaitedRoster);
         }
+        if (scenario.scheduleWakeup === true) {
+          // Frames are read in order, so the wake-up is on the roster before the turn's result.
+          for (const wakeupFrame of scheduledWakeup("schedule-wakeup")) {
+            yield* Queue.offer(firstProcess, wakeupFrame);
+          }
+        }
         if (scenario.workEndsFirst === true) {
           const emptied = yield* watch(
             (event) =>
@@ -265,6 +335,11 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
         }
         yield* endTurn("waiting-on-sleep");
         const firstRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const rosterBeforeUserAction = yield* Effect.gen(function* () {
+          if (scenario.before === undefined) return [];
+          const records = yield* orchestrator.getThreadRecords(threadId, ["providerThreads"]);
+          return records.providerThreads[0]?.pendingBackgroundTasks ?? [];
+        });
 
         if (scenario.before === undefined) {
           // A loss is written before the exit's roster clear is.
@@ -306,6 +381,7 @@ const exitWhileIdle = (scenario: Scenario, check: (probe: Probe) => Effect.Effec
           orchestrator,
           threadId,
           firstRunId: firstRun.id,
+          rosterBeforeUserAction,
           send: (id) =>
             startTurn(id, `User message ${id}.`).pipe(
               Effect.andThen(endTurn(`result-${id}`)),
@@ -435,12 +511,54 @@ it.effect("records nothing and wakes no one when Claude exits after its work lis
   ),
 );
 
+it.effect("records a scheduled wake-up a provider exit stops and wakes the agent once", () =>
+  exitWhileIdle({ awaited: true, scheduleWakeup: true }, (probe) =>
+    Effect.gen(function* () {
+      assert.deepEqual(
+        (yield* recordedOf(probe))?.map((work) => [work.id, work.awaited, work.cause]),
+        [
+          [taskId, true, "provider_exit"],
+          [scheduledWakeupTaskId, true, "provider_exit"],
+        ],
+        "the run records the scheduled wake-up the exited process took with it",
+      );
+      const projection = yield* projectionOf(probe);
+      assert.equal(
+        projection.providerThreads[0]?.pendingBackgroundTasks?.length ?? 0,
+        0,
+        "the lost wake-up leaves the list",
+      );
+      assert.lengthOf(
+        yield* laterRunsOf(probe),
+        1,
+        "the awaited wake-up wakes the agent exactly once",
+      );
+      const wake = projection.messages.find(
+        (message) => message.id === `message:restart-continuation:${probe.firstRunId}`,
+      );
+      assert.include(
+        wake?.text ?? "",
+        scheduledWakeupPrompt,
+        "the wake names the scheduled wake-up",
+      );
+      assert.include(wake?.text ?? "", exitNote);
+      yield* probe.repeatLoss;
+      assert.lengthOf(yield* laterRunsOf(probe), 1, "a repeated loss wakes no one again");
+    }),
+  ),
+);
+
 it.effect.each(["stop", "delete"] as const)(
   "does not report a loss or wake the agent when the user's %s ends Claude's process",
   (before) =>
-    exitWhileIdle({ awaited: true, before }, (probe) =>
+    exitWhileIdle({ awaited: true, before, scheduleWakeup: true }, (probe) =>
       Effect.gen(function* () {
         assert.deepEqual(probe.calls, ["close"], `the ${before} ends the process`);
+        assert.include(
+          probe.rosterBeforeUserAction.map((task) => task.taskId),
+          scheduledWakeupTaskId,
+          `the scheduled wake-up is waiting when the ${before} ends the process`,
+        );
         const projection = yield* projectionOf(probe);
         assert.equal(
           yield* recordedOf(probe),
