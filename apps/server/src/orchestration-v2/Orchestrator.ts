@@ -2801,8 +2801,103 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             candidate.messageId === queuedRun.userMessageId,
         );
         const releasedDelivery = queuedMessage?.delivery;
+        // A fresh run may have started while this run waited held (a held queued run is not
+        // active, so it never blocks the fresh send), leaving it bound to a thread that
+        // predates the fresh-context boundary. Mirror the retarget below so preparation
+        // binds the post-boundary thread instead of the one it was queued with.
+        const boundaryActiveProviderThread = projection.providerThreads.find(
+          (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+        );
+        const isFreshContextRun = queuedRun.freshContext === true;
+        const boundaryOrdinal = isFreshContextRun
+          ? ordinal
+          : contextBoundaryOrdinal(projection.runs);
+        const followsLatestContext =
+          !isFreshContextRun &&
+          (followsCurrentConversation(queuedMessage) ||
+            providerThreadPredatesBoundary(storedProviderThread, boundaryOrdinal));
+        const targetProviderThread = followsLatestContext
+          ? boundaryActiveProviderThread?.providerInstanceId === queuedRun.providerInstanceId &&
+            !providerThreadPredatesBoundary(boundaryActiveProviderThread, boundaryOrdinal)
+            ? boundaryActiveProviderThread
+            : rootProviderThreadsForProvider(projection, queuedRun.providerInstanceId)[0]
+          : isFreshContextRun &&
+              (storedProviderThread.firstRunOrdinal !== null ||
+                storedProviderThread.nativeThreadRef !== null)
+            ? undefined
+            : storedProviderThread;
+        const resolvedProviderThread: OrchestrationV2ProviderThread = targetProviderThread ?? {
+          id: idAllocator.derive.providerThread({
+            driver: targetAdapter.driver,
+            nativeThreadId: isFreshContextRun
+              ? `pending:${queuedRun.id}:fresh`
+              : `pending:${queuedRun.id}:boundary`,
+          }),
+          driver: targetAdapter.driver,
+          providerInstanceId: queuedRun.providerInstanceId,
+          providerSessionId: yield* providerSessionIdFor({
+            adapter: targetAdapter,
+            providerInstanceId: queuedRun.providerInstanceId,
+            threadId,
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorDispatchError({
+                  commandId,
+                  commandType: "message.dispatch",
+                  cause,
+                }),
+            ),
+          ),
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "not_loaded",
+          firstRunOrdinal: ordinal,
+          lastRunOrdinal: ordinal,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const retargetedProviderThread = resolvedProviderThread.id !== storedProviderThread.id;
         yield* writeSystemEvents([
-          ...(queuedUserTurnItem === undefined || releasedDelivery === undefined
+          ...(targetProviderThread === undefined
+            ? [
+                {
+                  type: "provider-thread.updated" as const,
+                  threadId,
+                  providerInstanceId: queuedRun.providerInstanceId,
+                  occurredAt: now,
+                  payload: resolvedProviderThread,
+                },
+              ]
+            : []),
+          ...(retargetedProviderThread
+            ? [
+                {
+                  type: "run-attempt.updated" as const,
+                  threadId,
+                  runId: queuedRun.id,
+                  nodeId: queuedRun.rootNodeId,
+                  providerInstanceId: queuedRun.providerInstanceId,
+                  occurredAt: now,
+                  payload: { ...attempt, providerThreadId: resolvedProviderThread.id },
+                },
+                {
+                  type: "node.updated" as const,
+                  threadId,
+                  runId: queuedRun.id,
+                  nodeId: queuedRun.rootNodeId,
+                  providerInstanceId: queuedRun.providerInstanceId,
+                  occurredAt: now,
+                  payload: { ...rootNode, providerThreadId: resolvedProviderThread.id },
+                },
+              ]
+            : []),
+          ...(queuedUserTurnItem === undefined ||
+          (releasedDelivery === undefined && !retargetedProviderThread)
             ? []
             : [
                 {
@@ -2814,7 +2909,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   occurredAt: now,
                   payload: {
                     ...queuedUserTurnItem,
-                    delivery: withoutDeliveryHoldReason(releasedDelivery),
+                    providerThreadId: resolvedProviderThread.id,
+                    ...(releasedDelivery === undefined
+                      ? {}
+                      : { delivery: withoutDeliveryHoldReason(releasedDelivery) }),
                     updatedAt: now,
                   },
                 },
@@ -2828,6 +2926,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: {
               ...withoutQueueHoldReason(queuedRun),
+              providerThreadId: resolvedProviderThread.id,
               status: "preparing",
               queuePosition: null,
               queueHeld: false,
@@ -2851,7 +2950,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadId,
               runId: queuedRun.id,
               nodeId: queuedRun.rootNodeId,
-              providerThreadId: queuedRun.providerThreadId,
+              providerThreadId: resolvedProviderThread.id,
               providerTurnId: null,
               nativeItemRef: null,
               parentItemId: null,
@@ -12271,6 +12370,83 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const now = yield* DateTime.now;
+      // Workspace preparation took time; never start the prepared run on a thread that
+      // predates a fresh-context boundary that advanced while it prepared.
+      const boundary = contextBoundaryOrdinal(projection.runs);
+      let preparedProviderThread = state.providerThread;
+      if (providerThreadPredatesBoundary(preparedProviderThread, boundary)) {
+        const substitute = rootProviderThreadsForProvider(
+          projection,
+          state.run.providerInstanceId,
+        )[0];
+        if (substitute !== undefined) {
+          preparedProviderThread = substitute;
+        } else {
+          const adapter = yield* providerAdapters
+            .get(state.run.providerInstanceId)
+            .pipe(mapDispatchError(command));
+          preparedProviderThread = {
+            id: idAllocator.derive.providerThread({
+              driver: adapter.driver,
+              nativeThreadId: `pending:${state.run.id}:boundary`,
+            }),
+            driver: adapter.driver,
+            providerInstanceId: state.run.providerInstanceId,
+            providerSessionId:
+              state.providerThread.providerSessionId ??
+              (yield* providerSessionIdFor({
+                adapter,
+                providerInstanceId: state.run.providerInstanceId,
+                threadId: command.threadId,
+              }).pipe(mapDispatchError(command))),
+            appThreadId: command.threadId,
+            ownerNodeId: null,
+            nativeThreadRef: null,
+            nativeConversationHeadRef: null,
+            status: "not_loaded",
+            firstRunOrdinal: Math.max(boundary, state.run.ordinal),
+            lastRunOrdinal: state.run.ordinal,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "provider-thread.updated",
+            threadId: command.threadId,
+            providerInstanceId: state.run.providerInstanceId,
+            occurredAt: now,
+            payload: preparedProviderThread,
+          });
+        }
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "run-attempt.updated",
+          threadId: command.threadId,
+          runId: state.run.id,
+          nodeId: state.rootNode.id,
+          providerInstanceId: state.run.providerInstanceId,
+          occurredAt: now,
+          payload: { ...state.attempt, providerThreadId: preparedProviderThread.id },
+        });
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "node.updated",
+          threadId: command.threadId,
+          runId: state.run.id,
+          nodeId: state.rootNode.id,
+          providerInstanceId: state.run.providerInstanceId,
+          occurredAt: now,
+          payload: { ...state.rootNode, providerThreadId: preparedProviderThread.id },
+        });
+      }
       const origin: RunStartOrigin =
         state.run.delegatedTaskId !== undefined ||
         projection.thread.lineage.relationshipToParent === "subagent"
@@ -12331,6 +12507,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: {
             ...state.run,
+            providerThreadId: preparedProviderThread.id,
             status: "queued",
             queuePosition: nextQueuePosition(projection),
             queueHeld: true,
@@ -12347,7 +12524,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           runId: state.run.id,
           rootNodeId: state.rootNode.id,
-          providerThreadId: state.providerThread.id,
+          providerThreadId: preparedProviderThread.id,
           cwd: resolvedRuntimePolicy.cwd ?? projection.thread.worktreePath ?? process.cwd(),
           createdAt: now,
         })
@@ -12369,7 +12546,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: state.rootNode.id,
         providerInstanceId: state.run.providerInstanceId,
         occurredAt: now,
-        payload: { ...state.rootNode, checkpointScopeId: checkpointScope.id },
+        payload: {
+          ...state.rootNode,
+          providerThreadId: preparedProviderThread.id,
+          checkpointScopeId: checkpointScope.id,
+        },
       });
       yield* emitEvent({
         type: "turn-item.updated",
@@ -12380,6 +12561,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: {
           ...state.preparationItem,
+          providerThreadId: preparedProviderThread.id,
           status: "completed",
           title: "Workspace ready",
           output: "Workspace preparation completed.",
@@ -12395,7 +12577,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: state.rootNode.id,
         providerInstanceId: state.run.providerInstanceId,
         occurredAt: now,
-        payload: { ...state.run, status: "starting" },
+        payload: {
+          ...state.run,
+          providerThreadId: preparedProviderThread.id,
+          status: "starting",
+        },
       });
       yield* Ref.update(effects, (existing) => [
         ...existing,

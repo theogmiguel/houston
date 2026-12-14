@@ -1137,6 +1137,97 @@ it.effect("a held deferred child records its worktree and prepares it once on re
   }).pipe(Effect.provide(harness.layer));
 });
 
+// Criterion 12 (S2b workspace branch): a held deferred run overtaken by a
+// fresh user send must prepare and start on the fresh provider thread, not
+// on the pre-boundary thread it was queued with.
+it.effect("a held deferred run overtaken by a fresh send prepares on the fresh thread", () => {
+  const harness = makeHarness({
+    serverSettings: { snoozeLimitedThreads: true, holdUnlimitedThreads: true },
+  });
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const registry = yield* LimitWindowRegistry.LimitWindowRegistry;
+    const threadId = ThreadId.make("thread:held-child:fresh-overtake");
+    yield* createHeldDeferredChild({ threads, registry, threadId });
+
+    const held = yield* threads.getThreadProjection(threadId);
+    const heldRun = held.runs[0]!;
+    assert.equal(heldRun.status, "queued");
+    assert.isTrue(heldRun.queueHeld);
+    const originalThreadId = heldRun.providerThreadId;
+    assert.isNotNull(originalThreadId);
+
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:held-child:fresh-overtake"),
+      threadId,
+      messageId: MessageId.make("message:held-child:fresh-overtake"),
+      text: "Start over",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      deliveryIntent: "auto",
+      freshContext: true,
+      modelSelection,
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+    const overtaken = yield* threads.getThreadProjection(threadId);
+    const freshRun = overtaken.runs.find((run) => run.freshContext === true)!;
+    assert.equal(freshRun.status, "starting");
+    const freshThreadId = freshRun.providerThreadId;
+    assert.isNotNull(freshThreadId);
+    assert.notEqual(freshThreadId, originalThreadId);
+    const freshThread = overtaken.providerThreads.find(
+      (candidate) => candidate.id === freshThreadId,
+    )!;
+    assert.isTrue((freshThread.firstRunOrdinal ?? 0) >= freshRun.ordinal);
+    assert.equal(overtaken.runs.find((run) => run.id === heldRun.id)?.status, "queued");
+
+    yield* threads.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("interrupt:held-child:fresh-overtake"),
+      threadId,
+      runId: freshRun.id,
+    });
+    assert.equal(
+      (yield* threads.getThreadProjection(threadId)).runs.find((run) => run.id === heldRun.id)
+        ?.status,
+      "queued",
+    );
+
+    yield* threads.dispatch({
+      type: "queued-run.start",
+      commandId: CommandId.make(`begin:${threadId}:fresh-overtake`),
+      threadId,
+      runId: heldRun.id,
+    });
+
+    const started = yield* preparationSettled(threadId);
+    const startedHeld = started.runs.find((run) => run.id === heldRun.id)!;
+    assert.equal(startedHeld.status, "starting");
+    assert.equal(startedHeld.providerThreadId, freshThreadId);
+    const heldThread = started.providerThreads.find(
+      (candidate) => candidate.id === startedHeld.providerThreadId,
+    )!;
+    assert.isTrue((heldThread.firstRunOrdinal ?? 0) >= freshRun.ordinal);
+    assert.equal(started.thread.activeProviderThreadId, freshThreadId);
+    const scope = started.checkpointScopes.find((candidate) => candidate.runId === heldRun.id);
+    assert.equal(scope?.providerThreadId, freshThreadId);
+    const preparation = started.turnItems.find(
+      (item) =>
+        item.runId === heldRun.id &&
+        item.type === "command_execution" &&
+        item.input === "Preparing workspace",
+    )!;
+    assert.equal(preparation.providerThreadId, freshThreadId);
+    const userItem = started.turnItems.find(
+      (item) => item.runId === heldRun.id && item.type === "user_message",
+    )!;
+    assert.equal(userItem.providerThreadId, freshThreadId);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("a discarded held child never prepares a workspace", () => {
   const harness = makeHarness({
     serverSettings: { snoozeLimitedThreads: true, holdUnlimitedThreads: true },
