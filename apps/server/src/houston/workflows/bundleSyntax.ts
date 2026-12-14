@@ -20,9 +20,6 @@ const STRIPPER_LINE = /^:(\d+)/;
 const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
 const RUNTIME_MODE = /\bruntimeMode\s*:\s*(?:(["'`])([\w-]+)\1)?/g;
-// The workflow function or `invoke` or `start` imported under another name, which no call pattern follows.
-const RENAMED_IMPORT = /\b(?:workflow|invoke|start)\s+as\b/;
-
 export type SpecifierKind = "relative" | "builtin" | "absolute" | "package";
 
 /** How a specifier names its file: by a path in the bundle, a Node built-in, or something else. */
@@ -100,23 +97,12 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
   }
   const problems: Array<string> = [];
   const specifiers = new Set<string>();
-  // The static imports, blanked before the code is read for its calls: what they name is read
-  // as imports, and a renamed import hides a call from the reading.
-  let withoutImports = code;
-  let renamed = false;
   try {
     const [imports] = parse(code);
     for (const found of imports) {
       const text = code.slice(found.ss, found.se);
       const at = `${file} line ${lineOf(code, found.ss)}`;
       if (found.t === 3) continue;
-      if (found.t === 1) {
-        if (RENAMED_IMPORT.test(text)) renamed = true;
-        withoutImports =
-          withoutImports.slice(0, found.ss) +
-          text.replace(/[^\n]/g, " ") +
-          withoutImports.slice(found.se);
-      }
       if (found.t !== 1 && found.t !== 2) {
         problems.push(`${at} uses a source-phase or deferred import (${text}), which is not read.`);
         continue;
@@ -158,14 +144,14 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     if (match[2] === undefined) runtimeModeComputed = true;
     else runtimeModes.add(match[2]);
   }
-  const calls = readWorkflowCalls(withoutImports);
+  const calls = readWorkflowCalls(code);
   return {
     specifiers: [...specifiers],
     problems,
     runtimeModes: [...runtimeModes].toSorted(),
     runtimeModeComputed,
-    permissions: renamed ? ["computed"] : calls.permissions,
-    startsWorkflows: renamed ? ["computed"] : calls.starts,
+    permissions: calls.permissions,
+    startsWorkflows: calls.starts,
     workflowNames: calls.defines,
   };
 };

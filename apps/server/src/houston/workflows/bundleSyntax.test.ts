@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import { readSyntax, specifierKind } from "./bundleSyntax.ts";
+import { readWorkflowCalls } from "./workflowCalls.ts";
 
 describe("readSyntax", () => {
   it("finds every import form a TypeScript workflow can use, and not what only looks like one", () => {
@@ -155,13 +156,43 @@ describe("permissions read from the call, not from the word", () => {
     }
   });
 
+  it("is not misled by escapes, by what a slash starts, or by code it cannot parse", () => {
+    for (const source of [
+      // The same words spelled with escapes, which a text search would not match.
+      'workflow("a", { "perm\\u0069ssions": { threads: "send" } }, body);',
+      // A division and a pattern in front of the call, which decide how a slash is read.
+      'const half = total / 2; const re = /"/g; workflow("a", { ["perm" + "issions"]: { threads: "send" } }, body);',
+      'const ratio = a / b / c; const q = `${x / y}`; workflow("a", { [`perm${"issions"}`]: { threads: "send" } }, body);',
+      // Code built from text, and a file the parser cannot read.
+      'workflow("a", JSON.parse(text), body);',
+      'eval("workflow(\'a\', { permissions: { threads: \'send\' } }, body)");',
+      'new Function("return 1")();',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
+    }
+    // An escape in a name or a value is read as what it spells.
+    for (const source of [
+      'workflow("a", { \\u0070ermissions: { threads: "send" } }, body);',
+      'workflow("a", { permissions: { threads: "s\\u0065nd" } }, body);',
+      '\\u0077orkflow("a", { permissions: { threads: "send" } }, body);',
+    ]) {
+      assert.deepStrictEqual(readSyntax("flow.ts", source).permissions, ["threads:send"], source);
+    }
+  });
+
+  it("reports code it cannot parse as computed throughout", () => {
+    const calls = readWorkflowCalls("workflow('a', { permissions: { threads: 'send' } ");
+    assert.deepStrictEqual(calls.permissions, ["computed"]);
+    assert.deepStrictEqual(calls.starts, ["computed"]);
+  });
+
   it("still lists a plain declaration beside comments, strings and regular expressions that look like code", () => {
     const syntax = readSyntax(
       "flow.ts",
       `
       // workflow("x", { permissions: { threads: "interrupt" } }, body)
       const text = 'workflow("y", { [key]: 1 }, body)';
-      const pattern = /workflow\("z"/g;
+      const pattern = /workflow\\("z"/g;
       const shown = \`a \${1 + 1} workflow(\`;
       export default workflow("a", {
         version: 1,

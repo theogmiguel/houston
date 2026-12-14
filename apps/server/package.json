@@ -65,6 +65,7 @@
     "@houston-app/source-control-gitlab": "workspace:*",
     "@muse-code/sdk": "1.4.6",
     "@napi-rs/keyring": "^1.3.0",
+    "acorn": "8.16.0",
     "character-entities": "2.0.2",
     "diff": "8.0.3",
     "effect": "catalog:",

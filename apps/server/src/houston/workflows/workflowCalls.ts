@@ -1,40 +1,8 @@
-// What a workflow file's `workflow(...)` calls declare, read from the code's tokens without running
-// it. The approval view lists what comes out, so every spelling this reader does not recognise
-// exactly is reported as `computed`, never as the narrower literal it resembles.
-
-type TokenKind = "id" | "str" | "num" | "punct" | "template";
-
-interface Token {
-  readonly kind: TokenKind;
-  /** The text of an identifier or punctuation mark, the value of a string. */
-  readonly text: string;
-  /** A template piece that ends where a substitution opens. */
-  readonly opens?: boolean;
-  /** A template piece that starts where a substitution closes. */
-  readonly continues?: boolean;
-}
-
-const IDENTIFIER_START = /[A-Za-z_$\u0080-￿]/;
-const IDENTIFIER_PART = /[\w$\u0080-￿]/;
-const DIGIT = /[0-9]/;
-const NUMBER_PART = /[\w.]/;
-// After these a `/` starts a regular expression, after any other word it divides.
-const REGEX_AFTER_WORD = new Set([
-  "return",
-  "typeof",
-  "instanceof",
-  "in",
-  "of",
-  "new",
-  "delete",
-  "void",
-  "throw",
-  "case",
-  "do",
-  "else",
-  "yield",
-  "await",
-]);
+// What a workflow file's `workflow(...)` calls declare, read from the code's syntax tree without
+// running it. The approval view lists what comes out, so every spelling this reader does not
+// recognise exactly is reported as `computed`, never as the narrower literal it resembles, and a
+// file the parser cannot read at all is `computed` throughout.
+import * as Acorn from "acorn";
 
 /** The ways the code spells what a `workflow(...)` call declares, by what the approval view reports. */
 export interface WorkflowCalls {
@@ -49,339 +17,280 @@ export interface WorkflowCalls {
   readonly defines: ReadonlyArray<readonly [string, string]>;
 }
 
-/**
- * Splits `code` into tokens, leaving comments out. A template's text is one `template` token per
- * piece, and what its substitutions hold is tokenized like any other code.
- */
-const tokenize = (code: string): ReadonlyArray<Token> => {
-  const tokens: Array<Token> = [];
-  // `true` for a `${` that opened a substitution, `false` for any other `{`.
-  const braces: Array<boolean> = [];
-  let at = 0;
-  const readString = (quote: string) => {
-    let value = "";
-    at += 1;
-    while (at < code.length && code[at] !== quote) {
-      if (code[at] === "\\") {
-        value += code[at + 1] ?? "";
-        at += 2;
-      } else {
-        value += code[at];
-        at += 1;
-      }
-    }
-    at += 1;
-    tokens.push({ kind: "str", text: value });
-  };
-  // Reads a template's text from just after the opening backtick or the closing `}` of a
-  // substitution, to the next `${` or the closing backtick. A template with no substitution is
-  // a plain string.
-  const readTemplate = (opening: boolean) => {
-    let value = "";
-    while (at < code.length) {
-      const char = code[at]!;
-      if (char === "\\") {
-        value += code[at + 1] ?? "";
-        at += 2;
-      } else if (char === "`") {
-        at += 1;
-        tokens.push(
-          opening
-            ? { kind: "str", text: value }
-            : { kind: "template", text: value, continues: true },
-        );
-        return;
-      } else if (char === "$" && code[at + 1] === "{") {
-        at += 2;
-        braces.push(true);
-        tokens.push({
-          kind: "template",
-          text: value,
-          opens: true,
-          ...(opening ? {} : { continues: true }),
-        });
-        return;
-      } else {
-        value += char;
-        at += 1;
-      }
-    }
-  };
-  const regexAllowed = () => {
-    const last = tokens.at(-1);
-    if (last === undefined) return true;
-    if (last.kind === "str" || last.kind === "num") return false;
-    if (last.kind === "template") return true;
-    if (last.kind === "id") return REGEX_AFTER_WORD.has(last.text);
-    return ![")", "]", "}"].includes(last.text);
-  };
-  while (at < code.length) {
-    const char = code[at]!;
-    const next = code[at + 1];
-    if (/\s/.test(char)) {
-      at += 1;
-    } else if (char === "/" && next === "/") {
-      while (at < code.length && code[at] !== "\n") at += 1;
-    } else if (char === "/" && next === "*") {
-      const end = code.indexOf("*/", at + 2);
-      at = end === -1 ? code.length : end + 2;
-    } else if (char === '"' || char === "'") {
-      readString(char);
-    } else if (char === "`") {
-      at += 1;
-      readTemplate(true);
-    } else if (char === "}" && braces.at(-1) === true) {
-      braces.pop();
-      at += 1;
-      readTemplate(false);
-    } else if (char === "/" && regexAllowed()) {
-      at += 1;
-      let inClass = false;
-      while (at < code.length && (inClass || code[at] !== "/") && code[at] !== "\n") {
-        if (code[at] === "\\") at += 1;
-        else if (code[at] === "[") inClass = true;
-        else if (code[at] === "]") inClass = false;
-        at += 1;
-      }
-      at += 1;
-      while (at < code.length && IDENTIFIER_PART.test(code[at]!)) at += 1;
-      tokens.push({ kind: "num", text: "regex" });
-    } else if (IDENTIFIER_START.test(char)) {
-      const start = at;
-      while (at < code.length && IDENTIFIER_PART.test(code[at]!)) at += 1;
-      tokens.push({ kind: "id", text: code.slice(start, at) });
-    } else if (DIGIT.test(char)) {
-      const start = at;
-      while (at < code.length && NUMBER_PART.test(code[at]!)) at += 1;
-      tokens.push({ kind: "num", text: code.slice(start, at) });
-    } else if (char === "." && code.startsWith("...", at)) {
-      at += 3;
-      tokens.push({ kind: "punct", text: "..." });
-    } else if (char === "{") {
-      braces.push(false);
-      at += 1;
-      tokens.push({ kind: "punct", text: "{" });
-    } else if (char === "}") {
-      braces.pop();
-      at += 1;
-      tokens.push({ kind: "punct", text: "}" });
-    } else {
-      at += 1;
-      tokens.push({ kind: "punct", text: char });
-    }
-  }
-  return tokens;
-};
+const COMPUTED: WorkflowCalls = { permissions: ["computed"], starts: ["computed"], defines: [] };
 
-const OPENERS: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
-const isPunct = (token: Token | undefined, text: string) =>
-  token !== undefined && token.kind === "punct" && token.text === text;
-const isWord = (token: Token | undefined, text: string) =>
-  token !== undefined && token.kind === "id" && token.text === text;
+/** The names of the functions that make or start workflows; no other use of them is followed. */
+const WORKFLOW_FUNCTIONS = new Set(["workflow", "invoke", "start"]);
+/** Reached by any other spelling, these build code from text, which nothing here can read. */
+const CODE_FROM_TEXT = new Set(["eval", "Function"]);
 
-/** The index of the bracket that closes the one at `open`, or -1 when the code never closes it. */
-const closing = (tokens: ReadonlyArray<Token>, open: number): number => {
-  const stack: Array<string> = [];
-  for (let index = open; index < tokens.length; index++) {
-    const token = tokens[index]!;
-    if (token.kind === "template") continue;
-    if (token.kind !== "punct") continue;
-    const closer = OPENERS[token.text];
-    if (closer !== undefined) stack.push(closer);
-    else if (token.text === ")" || token.text === "]" || token.text === "}") {
-      if (stack.pop() !== token.text) return -1;
-      if (stack.length === 0) return index;
-    }
-  }
-  return -1;
-};
+type Node = Acorn.Node & { readonly [key: string]: any };
 
-/**
- * Splits `tokens[from, to)` at the commas that are not inside a bracket or a template
- * substitution. A trailing comma adds no empty piece.
- */
-const splitTopLevel = (
-  tokens: ReadonlyArray<Token>,
-  from: number,
-  to: number,
-): ReadonlyArray<ReadonlyArray<Token>> => {
-  const pieces: Array<Array<Token>> = [[]];
-  let depth = 0;
-  let substitutions = 0;
-  for (let index = from; index < to; index++) {
-    const token = tokens[index]!;
-    if (token.kind === "template") {
-      substitutions += (token.opens === true ? 1 : 0) - (token.continues === true ? 1 : 0);
-    } else if (token.kind === "punct" && OPENERS[token.text] !== undefined) {
-      depth += 1;
-    } else if (
-      token.kind === "punct" &&
-      (token.text === ")" || token.text === "]" || token.text === "}")
-    ) {
-      depth -= 1;
-    } else if (token.kind === "punct" && token.text === "," && depth === 0 && substitutions === 0) {
-      pieces.push([]);
-      continue;
-    }
-    pieces.at(-1)!.push(token);
+const isNode = (value: unknown): value is Node =>
+  typeof value === "object" && value !== null && typeof (value as Node).type === "string";
+
+/** The string a literal or a template with no substitution spells, or undefined for anything else. */
+const stringOf = (node: Node | null | undefined): string | undefined => {
+  if (node === null || node === undefined) return undefined;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked ?? undefined;
   }
-  if (pieces.at(-1)!.length === 0) pieces.pop();
-  return pieces;
+  return undefined;
 };
 
 /** The words of a `threads` or `mergeQueue` value spelled as one string or a list of strings. */
-const wordsOf = (value: ReadonlyArray<Token>): ReadonlyArray<string> | undefined => {
-  if (value.length === 1 && value[0]!.kind === "str") return [value[0]!.text];
-  if (value.length < 2 || !isPunct(value[0], "[") || !isPunct(value.at(-1), "]")) return undefined;
+const wordsOf = (value: Node): ReadonlyArray<string> | undefined => {
+  const one = stringOf(value);
+  if (one !== undefined) return [one];
+  if (value.type !== "ArrayExpression" || value.elements.length === 0) return undefined;
   const words: Array<string> = [];
-  for (const item of splitTopLevel(value, 1, value.length - 1)) {
-    if (item.length !== 1 || item[0]!.kind !== "str") return undefined;
-    words.push(item[0]!.text);
+  for (const element of value.elements as Array<Node | null>) {
+    const word = stringOf(element);
+    if (word === undefined) return undefined;
+    words.push(word);
   }
-  return words.length === 0 ? undefined : words;
+  return words;
 };
 
+/** A property that is a plain `key: value`, not computed, shorthand, a method or an accessor. */
+const isPlainProperty = (property: Node) =>
+  property.type === "Property" &&
+  !property.computed &&
+  !property.shorthand &&
+  !property.method &&
+  property.kind === "init";
+
 /** The permissions an object literal spells as `{ threads: "send", mergeQueue: ["enqueue"] }`. */
-const permissionsOfObject = (value: ReadonlyArray<Token>): ReadonlyArray<string> => {
-  if (value.length < 2 || !isPunct(value[0], "{") || closing(value, 0) !== value.length - 1) {
-    return ["computed"];
-  }
+const permissionsOfObject = (value: Node): ReadonlyArray<string> => {
+  if (value.type !== "ObjectExpression") return ["computed"];
   const found: Array<string> = [];
-  for (const entry of splitTopLevel(value, 1, value.length - 1)) {
-    const key = entry[0];
-    const words = wordsOf(entry.slice(2));
-    if (
-      key === undefined ||
-      key.kind !== "id" ||
-      (key.text !== "threads" && key.text !== "mergeQueue") ||
-      !isPunct(entry[1], ":") ||
-      words === undefined
-    ) {
-      return ["computed"];
-    }
-    for (const word of words) found.push(`${key.text}:${word}`);
+  for (const property of value.properties as Array<Node>) {
+    if (!isPlainProperty(property) || property.key.type !== "Identifier") return ["computed"];
+    const name: string = property.key.name;
+    const words = wordsOf(property.value);
+    if ((name !== "threads" && name !== "mergeQueue") || words === undefined) return ["computed"];
+    for (const word of words) found.push(`${name}:${word}`);
   }
   return found;
 };
 
-/** The permissions a `workflow` call's options declare, from its tokens. */
-const permissionsOfOptions = (options: ReadonlyArray<Token> | undefined): ReadonlyArray<string> => {
+/** The permissions a `workflow` call's options declare. */
+const permissionsOfOptions = (options: Node | undefined): ReadonlyArray<string> => {
   if (options === undefined) return [];
-  if (
-    options.length < 2 ||
-    !isPunct(options[0], "{") ||
-    closing(options, 0) !== options.length - 1
-  ) {
-    return ["computed"];
-  }
+  if (options.type !== "ObjectExpression") return ["computed"];
   const declared: Array<ReadonlyArray<string>> = [];
-  for (const entry of splitTopLevel(options, 1, options.length - 1)) {
-    const first = entry[0]!;
-    if (isPunct(first, "[") || isPunct(first, "...") || first.kind === "template")
-      return ["computed"];
-    if (first.kind === "str") {
-      // A quoted `permissions` key is a declaration the plain reading would not see.
-      if (first.text === "permissions") return ["computed"];
+  for (const property of options.properties as Array<Node>) {
+    if (property.type !== "Property") return ["computed"];
+    // A key that is computed, or that is spelled as a string, is a declaration the plain reading
+    // would not see, whatever the string says.
+    if (property.computed) return ["computed"];
+    const key = property.key as Node;
+    if (key.type === "Literal") {
+      if (String(key.value) === "permissions") return ["computed"];
       continue;
     }
-    if (isWord(first, "permissions")) {
-      if (!isPunct(entry[1], ":")) return ["computed"];
-      declared.push(permissionsOfObject(entry.slice(2)));
-      continue;
-    }
-    // `get permissions() {…}`, `async permissions() {…}`: the key is not the first word.
-    if (entry.slice(0, 3).some((token) => isWord(token, "permissions"))) return ["computed"];
+    if (key.type !== "Identifier" || key.name !== "permissions") continue;
+    if (!isPlainProperty(property)) return ["computed"];
+    declared.push(permissionsOfObject(property.value));
   }
   // A second declaration overrides the first, and which one wins is not for this reading to say.
   if (declared.length > 1) return ["computed"];
   return declared[0] ?? [];
 };
 
-/** The tokens of each argument of the call whose `(` is at `open`; undefined when it never closes. */
-const argumentsOf = (tokens: ReadonlyArray<Token>, open: number) => {
-  const end = closing(tokens, open);
-  return end === -1 ? undefined : splitTopLevel(tokens, open + 1, end);
+/** The name a callee goes by when it is `name(…)` or `anything.name(…)`, or undefined. */
+const calleeName = (callee: Node): string | undefined => {
+  if (callee.type === "Identifier") return callee.name;
+  if (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.property.type === "Identifier"
+  ) {
+    return callee.property.name;
+  }
+  return undefined;
 };
 
 /** What a call's argument names when it is one plain identifier, as `computed` otherwise. */
-const identifierOf = (argument: ReadonlyArray<Token> | undefined): string =>
-  argument !== undefined && argument.length === 1 && argument[0]!.kind === "id"
-    ? argument[0]!.text
-    : "computed";
-
-const WORKFLOW_VERBS = new Set(["workflow", "invoke"]);
+const identifierOf = (argument: Node | undefined): string =>
+  argument?.type === "Identifier" ? argument.name : "computed";
 
 /**
- * Reads `code`, JavaScript with its imports blanked out, for what its `workflow(...)` calls
- * declare and which other workflows it may start. Spellings it cannot follow, such as the
- * workflow function renamed, reached by a computed key or passed around as a value, are reported
- * as `computed`.
+ * Whether the identifier is handed on as a value, which is how a function is renamed or passed to
+ * code this reading does not follow: assigned, returned, listed, spread or given as an argument.
+ * `start` is also a common name for a time, so a plain read of it is not one.
+ */
+const passedOn = (node: Node, parent: Node | undefined): boolean => {
+  switch (parent?.type) {
+    case "VariableDeclarator":
+      return parent.init === node;
+    case "AssignmentExpression":
+      return parent.right === node;
+    case "Property":
+      return parent.value === node;
+    case "CallExpression":
+    case "NewExpression":
+      return parent.callee !== node;
+    case "MemberExpression":
+      return parent.property === node && !parent.computed;
+    case "ArrayExpression":
+    case "SpreadElement":
+    case "ReturnStatement":
+    case "ExportSpecifier":
+    case "ExportDefaultDeclaration":
+    case "ConditionalExpression":
+    case "LogicalExpression":
+    case "ArrowFunctionExpression":
+      return true;
+    default:
+      return false;
+  }
+};
+
+const parse = (code: string): Node | undefined => {
+  try {
+    return Acorn.parse(code, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      allowHashBang: true,
+      allowAwaitOutsideFunction: true,
+      allowReturnOutsideFunction: true,
+    }) as Node;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Reads `code`, JavaScript, for what its `workflow(...)` calls declare and which other workflows
+ * it may start. It does not run it. Spellings it cannot follow, such as the workflow function
+ * renamed, passed around as a value or reached by a computed key, are reported as `computed`.
  */
 export const readWorkflowCalls = (code: string): WorkflowCalls => {
-  const tokens = tokenize(code);
+  const tree = parse(code);
+  if (tree === undefined) return COMPUTED;
   const permissions = new Set<string>();
   const starts = new Set<string>();
   const defines: Array<readonly [string, string]> = [];
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index]!;
-    const next = tokens[index + 1];
-    if (
-      (token.kind === "str" && WORKFLOW_VERBS.has(token.text)) ||
-      (token.kind === "str" && token.text === "start")
-    ) {
-      // `Houston["workflow"](…)` reaches the same function by a spelling no call pattern sees.
-      if (isPunct(tokens[index - 1], "[") && isPunct(next, "]")) {
-        permissions.add("computed");
-        starts.add("computed");
+  const unreadable = () => {
+    permissions.add("computed");
+    starts.add("computed");
+  };
+  // The callee names and the options objects the reading has accounted for; any other appearance
+  // of a workflow function, or of a `permissions` key, is one it did not see.
+  const followed = new Set<Node>();
+  const visit = (node: Node, parent: Node | undefined): void => {
+    if (node.type === "ImportDeclaration") {
+      // `import { workflow as make }`: calls of `make` are not followed.
+      for (const specifier of node.specifiers as Array<Node>) {
+        if (
+          specifier.type === "ImportSpecifier" &&
+          WORKFLOW_FUNCTIONS.has(specifier.imported.name ?? specifier.imported.value) &&
+          specifier.local.name !== (specifier.imported.name ?? specifier.imported.value)
+        ) {
+          unreadable();
+        }
       }
-      continue;
+      return;
     }
-    if (token.kind !== "id") continue;
-    if (token.text === "workflow") {
-      if (!isPunct(next, "(")) {
-        // \`const make = workflow\`, \`{ workflow: make }\`: the function under another name.
-        permissions.add("computed");
-        starts.add("computed");
-        continue;
-      }
-      const call = argumentsOf(tokens, index + 1);
-      if (call === undefined) {
-        permissions.add("computed");
-        continue;
-      }
-      for (const word of permissionsOfOptions(call[1])) permissions.add(word);
-      const name = call[0];
-      // `const X = workflow("name", …)` and `const X = Houston.workflow("name", …)`.
-      let before = index - 1;
-      while (isPunct(tokens[before], ".") && tokens[before - 1]?.kind === "id") before -= 2;
-      const bound = tokens[before - 1];
-      if (
-        isPunct(tokens[before], "=") &&
-        bound?.kind === "id" &&
-        name !== undefined &&
-        name.length === 1 &&
-        name[0]!.kind === "str"
+    if (node.type === "CallExpression" || node.type === "NewExpression") {
+      const callee = node.callee as Node;
+      const name = calleeName(callee);
+      const args = node.arguments as Array<Node>;
+      if (name !== undefined && CODE_FROM_TEXT.has(name)) unreadable();
+      if (node.type === "CallExpression" && name !== undefined && WORKFLOW_FUNCTIONS.has(name)) {
+        followed.add(callee.type === "Identifier" ? callee : callee.property);
+        if (args.some((argument) => argument.type === "SpreadElement")) {
+          unreadable();
+        } else if (name === "workflow") {
+          for (const word of permissionsOfOptions(args[1])) permissions.add(word);
+          const title = stringOf(args[0]);
+          // `const X = workflow("name", …)`: the name the rest of the bundle can start by `X`.
+          if (
+            title !== undefined &&
+            parent?.type === "VariableDeclarator" &&
+            parent.init === node &&
+            parent.id.type === "Identifier"
+          ) {
+            defines.push([parent.id.name, title]);
+          }
+        } else if (name === "invoke") {
+          // `invoke(name, definition, payload)`.
+          starts.add(identifierOf(args[1]));
+        } else if (args.length >= 2) {
+          // `start(definition, payload, options)`; another `start`, a timer's, has fewer arguments.
+          starts.add(identifierOf(args[0]));
+        }
+      } else if (
+        callee.type === "MemberExpression" &&
+        callee.computed &&
+        stringOf(callee.property) === undefined
       ) {
-        defines.push([bound.text, name[0]!.text]);
+        // `Houston[name](…)` may be any of them.
+        unreadable();
       }
-      continue;
+    } else if (node.type === "ObjectPattern") {
+      // `const { workflow: make } = Houston` takes the function under another name.
+      for (const property of node.properties as Array<Node>) {
+        const key = property.type === "Property" ? (property.key as Node) : undefined;
+        if (key !== undefined && WORKFLOW_FUNCTIONS.has(key.name ?? String(key.value))) {
+          unreadable();
+        }
+      }
+    } else if (node.type === "Identifier" && !followed.has(node)) {
+      const objectKey =
+        parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand;
+      // The function under another name, or passed around as a value: `const make = workflow`.
+      if ((node.name === "workflow" || node.name === "invoke") && !objectKey) {
+        unreadable();
+      } else if (node.name === "start" && !objectKey && passedOn(node, parent)) {
+        unreadable();
+      }
+    } else if (node.type === "MemberExpression" && node.computed) {
+      // `Houston["workflow"]`: the same function by a spelling no call pattern sees.
+      const word = stringOf(node.property);
+      if (word !== undefined && WORKFLOW_FUNCTIONS.has(word)) unreadable();
+    } else if (node.type === "Property" && !optionsOf.has(parent as Node)) {
+      // An object that spells `permissions` anywhere but in a workflow call's options.
+      const key = node.key as Node;
+      const spelled = node.computed
+        ? stringOf(key)
+        : key.type === "Identifier"
+          ? key.name
+          : String(key.value);
+      if (spelled === "permissions") permissions.add("computed");
     }
-    if (token.text === "invoke" || (token.text === "start" && isPunct(next, "("))) {
-      if (!isPunct(next, "(")) {
-        starts.add("computed");
-        continue;
+    for (const key of Object.keys(node)) {
+      if (key === "type" || key === "start" || key === "end") continue;
+      const child = node[key];
+      if (Array.isArray(child)) {
+        for (const item of child) if (isNode(item)) visit(item, node);
+      } else if (isNode(child)) {
+        visit(child, node);
       }
-      const call = argumentsOf(tokens, index + 1);
-      if (call === undefined) {
-        starts.add("computed");
-        continue;
-      }
-      // `invoke(name, definition, payload)` and `start(definition, payload, options)`; a call
-      // of another `start`, such as a timer's, has fewer arguments than these.
-      if (token.text === "start" && call.length < 2) continue;
-      starts.add(identifierOf(call[token.text === "invoke" ? 1 : 0]));
     }
-  }
+  };
+  // The options of every `workflow(…)` call are read by `permissionsOfOptions`, which judges their
+  // keys itself, so their direct properties are not read again here.
+  const optionsOf = new Set<Node>();
+  const collect = (node: Node): void => {
+    if (node.type === "CallExpression" && calleeName(node.callee as Node) === "workflow") {
+      const options = (node.arguments as Array<Node>)[1];
+      if (options?.type === "ObjectExpression") optionsOf.add(options);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === "type" || key === "start" || key === "end") continue;
+      const child = node[key];
+      if (Array.isArray(child)) {
+        for (const item of child) if (isNode(item)) collect(item);
+      } else if (isNode(child)) {
+        collect(child);
+      }
+    }
+  };
+  collect(tree);
+  visit(tree, undefined);
   return {
     permissions: [...permissions].toSorted(),
     starts: [...starts].toSorted(),
