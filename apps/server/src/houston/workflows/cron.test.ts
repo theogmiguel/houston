@@ -24,6 +24,13 @@ describe("cron expressions", () => {
       "2026-12-14T12:00:00.000Z",
     );
     assert.equal(next("0 8 * * 7", "UTC", "2026-12-11T00:00:00Z"), "2026-12-13T08:00:00.000Z");
+    // A step from one day runs to Saturday, as `*/2` does: it does not reach 7, which is Sunday.
+    assert.deepStrictEqual([...parseCron("0 9 * * 1/2").daysOfWeek].toSorted(), [1, 3, 5]);
+    assert.deepStrictEqual([...parseCron("0 9 * * 0/3").daysOfWeek].toSorted(), [0, 3, 6]);
+    assert.deepStrictEqual([...parseCron("0 9 * * 7/2").daysOfWeek].toSorted(), [0]);
+    // A range written up to 7 does include Sunday.
+    assert.deepStrictEqual([...parseCron("0 9 * * 1-7/2").daysOfWeek].toSorted(), [0, 1, 3, 5]);
+    assert.deepStrictEqual([...parseCron("0 9 * * 5-7").daysOfWeek].toSorted(), [0, 5, 6]);
     assert.equal(next("5-10/5 3 * * *", "UTC", "2026-12-11T03:05:00Z"), "2026-12-11T03:10:00.000Z");
   });
 
