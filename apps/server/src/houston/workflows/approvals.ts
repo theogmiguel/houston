@@ -572,13 +572,23 @@ export const layer = Layer.effect(
             `${name} is now ${current.bundle.hash}, not the ${hash} that was reviewed. Read it again and ask for the hash it has now.`,
           );
         }
-        const held = yield* Ref.get(pending);
+        const now = yield* DateTime.now;
+        // Requests nobody confirmed stop counting once they expire, whichever file they name.
+        const held = yield* Ref.modify(pending, (map) => {
+          const live = new Map(
+            [...map].filter(
+              ([, waiting]) =>
+                DateTime.toEpochMillis(DateTime.makeUnsafe(waiting.expiresAt)) >
+                DateTime.toEpochMillis(now),
+            ),
+          );
+          return [live, live] as const;
+        });
         if (!held.has(keyOf(name)) && held.size >= MAX_PENDING_APPROVALS) {
           return yield* fail(
             `${held.size} approvals are already waiting for confirmation, the most that can (${MAX_PENDING_APPROVALS}). Confirm or let some expire (${APPROVAL_REQUEST_TTL_MINUTES} minutes) before asking for ${name}.`,
           );
         }
-        const now = yield* DateTime.now;
         const request = {
           name,
           hash,

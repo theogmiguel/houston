@@ -191,6 +191,22 @@ it.effect("requests are capped, and the cap names itself and what was asked for"
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("requests that expired no longer count against the cap, whatever file they named", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    for (let index = 0; index < Approvals.MAX_PENDING_APPROVALS; index++) {
+      yield* write(`f${index}.ts`, `export default [];\n// ${index}\n`);
+      const hash = yield* hashOf(approvals, directory, `f${index}.ts`);
+      yield* approvals.request(directory, `f${index}.ts`, hash);
+    }
+    yield* TestClock.adjust(`${Approvals.APPROVAL_REQUEST_TTL_MINUTES + 1} minutes`);
+    yield* write("extra.ts", "export default [];\n");
+    const hash = yield* hashOf(approvals, directory, "extra.ts");
+    const asked = yield* approvals.request(directory, "extra.ts", hash);
+    assert.equal(asked.request.name, "extra.ts");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("what the approved bundle runs from is memory: no copy is written beside the state", () =>
   Effect.gen(function* () {
     const { approvals, directory, home, fileSystem, path } = yield* setup();
