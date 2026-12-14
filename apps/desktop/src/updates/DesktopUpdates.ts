@@ -913,6 +913,9 @@ export const make = Effect.gen(function* () {
           yield* electronUpdater.quitAndInstall({
             isSilent: true,
             isForceRunAfter: true,
+            // A .deb install waits on the polkit prompt, which can outlast the marker's freshness
+            // window; the relaunched app only retries the instance lock behind a fresh marker.
+            beforeQuit: writeUpdateRestartMarker,
           });
           return { accepted: true, completed: false, failed: false };
         }).pipe(

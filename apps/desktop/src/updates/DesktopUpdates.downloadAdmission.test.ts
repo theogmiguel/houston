@@ -194,4 +194,27 @@ describe("DesktopUpdates install admission", () => {
         );
       }),
   );
+
+  it.effect("refreshes the restart marker after the package installs, right before quitting", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      yield* withUpdates(
+        harness,
+        Effect.gen(function* () {
+          const updates = yield* configureAttached;
+          yield* downloaded(harness);
+
+          const result = yield* updates.install;
+
+          assert.isTrue(result.accepted);
+          // A .deb install can wait minutes on polkit; the relaunched app trusts only a fresh marker.
+          assert.deepStrictEqual(harness.installSteps.slice(-2), [
+            "quitAndInstall",
+            "writeRestartMarker",
+          ]);
+          assert.strictEqual(harness.updateRestartMarkers.size, 1);
+        }),
+      );
+    }),
+  );
 });

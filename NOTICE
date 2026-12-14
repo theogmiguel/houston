@@ -59,7 +59,8 @@ untracked scan from pull requests 38707 and 36870 at d06eaff2f and 3cbc0a4f6; th
 local-status config handoff from pull request 40533 at 6247463bd; the missing pull
 request sync hold from pull request 17800 at 0dda98931; custom frontends from pull
 requests 51214, 51848 and 52471 at 0a3a3976b; their Appearance settings row and
-command palette entries from pull requests 51426 and 51722, the latter at 74e789756). MIT asks
+command palette entries from pull requests 51426 and 51722, the latter at 74e789756; the
+non-blocking .deb update install from pull request 46949 at f039a7b9be). MIT asks
 that a copy of the software carry this notice, so here it is in full:
 
   MIT License
