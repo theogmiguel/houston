@@ -255,6 +255,12 @@ it.effect("recognizes an installed Codex after a temporary local probe failure c
       platform,
       spawner,
     });
+    if (platform === "win32") {
+      yield* h.fs.writeFileString(
+        path.join(path.dirname(h.localBinaryPath), "codex-code-mode-host.exe"),
+        "stub",
+      );
+    }
     expect(Option.isNone(yield* h.installation.resolve().pipe(Effect.option))).toBe(true);
 
     available = true;
