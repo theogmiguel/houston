@@ -7740,7 +7740,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
       const targetProviderThread = freshContext
         ? undefined
-        : modelSelection.instanceId === queueProviderThread.providerInstanceId
+        : modelSelection.instanceId === queueProviderThread.providerInstanceId &&
+            !providerThreadPredatesBoundary(
+              queueProviderThread,
+              contextBoundaryOrdinal(projection.runs),
+            )
           ? queueProviderThread
           : rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0];
       const queuedAdapter = yield* providerAdapters
@@ -8273,7 +8277,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       pendingMergeBackTransfer === undefined &&
       (!isProviderSwitch || freshContext)
     ) {
-      const reusableProviderThread = freshContext ? undefined : activeProviderThread;
+      const reusableProviderThread = freshContext
+        ? undefined
+        : activeProviderThread !== undefined &&
+            !providerThreadPredatesBoundary(activeProviderThread, contextBoundary)
+          ? activeProviderThread
+          : activeProviderThread === undefined
+            ? undefined
+            : rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0];
       const adapter = yield* providerAdapters.get(modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -8729,7 +8740,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const targetProviderThread =
       isProviderSwitch && !canResumeAcrossInstances
         ? rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0]
-        : activeProviderThread;
+        : activeProviderThread !== undefined &&
+            providerThreadPredatesBoundary(activeProviderThread, contextBoundary)
+          ? rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0]
+          : activeProviderThread;
     const providerSessionId =
       (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
       (yield* mapDispatchError(command)(
