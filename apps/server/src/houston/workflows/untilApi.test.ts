@@ -127,6 +127,13 @@ it.effect("a poll that cannot finish its timeout within maxProbes is refused whe
       call({ every: "1 minute", timeout: "1 hour", maxProbes: 10 }),
       /up to 61 probes, but maxProbes allows 10/,
     );
+    // Probes at 0, 3, 6 and 9 seconds, and one more when the 10 seconds arrive.
+    assert.throws(
+      call({ every: "3 seconds", timeout: "10 seconds", maxProbes: 4 }),
+      /up to 5 probes, but maxProbes allows 4/,
+    );
+    assert.doesNotThrow(call({ every: "3 seconds", timeout: "10 seconds", maxProbes: 5 }));
+    assert.doesNotThrow(call({ every: "3 seconds", timeout: "9 seconds", maxProbes: 4 }));
     assert.throws(call({ every: "1 minute" }), /needs maxProbes.*got undefined/);
     assert.throws(call({ every: "100 millis", maxProbes: 5 }), /at least 1s between probes/);
     assert.throws(call({ every: "1 minute", maxProbes: 0 }), /got 0/);
@@ -136,6 +143,44 @@ it.effect("a poll that cannot finish its timeout within maxProbes is refused whe
     );
     assert.throws(call({ every: "1 minute", maxProbes: 5, retries: 2 }), /does not take `retries`/);
   }),
+);
+
+it.effect("a probe that finds null has found something, and ends the poll", () =>
+  inEnvironment(
+    Effect.gen(function* () {
+      const calls = { count: 0 };
+      const nullable = workflow(
+        "nullable",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        Effect.fn(function* () {
+          const found = yield* until(
+            "poll",
+            Effect.sync(() => {
+              calls.count++;
+              return Option.some<string | null>(null);
+            }),
+            {
+              returns: Schema.NullOr(Schema.String),
+              every: "1 minute",
+              timeout: "10 minutes",
+              maxProbes: 20,
+            },
+          );
+          return Option.isSome(found) ? `found ${String(found.value)}` : "gave up";
+        }),
+      );
+      const { boot } = yield* primitivesHarness({ definitions: [nullable] });
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("nullable", {}, { idempotencyKey: "n" });
+          const done = yield* workflows.waitFor(runId, ended);
+          assert.equal(done.result, "found null");
+          assert.equal(calls.count, 1);
+        }),
+      );
+    }),
+  ),
 );
 
 it.effect(

@@ -70,7 +70,9 @@ const bounds = (what: string, options: UntilOptions<unknown, unknown>) => {
     options.timeout === undefined ? undefined : durationOf(`${what}'s timeout`, options.timeout);
   if (timeout !== undefined) {
     if (!Duration.isFinite(timeout)) throw new Error(`${what}'s timeout needs a finite duration.`);
-    const allowed = Math.floor(Duration.toMillis(timeout) / Duration.toMillis(every)) + 1;
+    // The last sleep is cut to what is left, so a timeout that is not a whole number of intervals
+    // still gets a probe when it arrives: one past the whole intervals it holds.
+    const allowed = Math.ceil(Duration.toMillis(timeout) / Duration.toMillis(every)) + 1;
     if (allowed > options.maxProbes) {
       throw new Error(
         `${what} asks for a probe every ${Duration.format(every)} for ${Duration.format(timeout)}, which is up to ${allowed} probes, but maxProbes allows ${options.maxProbes}. Raise maxProbes, lengthen every, or shorten timeout.`,
@@ -114,8 +116,8 @@ export const until = <A, I, E>(
             Effect.orDie,
           );
           const at = DateTime.toEpochMillis(yield* DateTime.now);
-          const value = Option.getOrNull(found);
-          if (value === null) {
+          const value = Option.isSome(found) ? found.value : null;
+          if (Option.isNone(found)) {
             yield* context.store.stepDetail(
               context.runId,
               name,
@@ -123,7 +125,7 @@ export const until = <A, I, E>(
             );
             yield* context.store.runStatus(context.runId, "waiting", `until ${name}`);
           }
-          return { at, found: value !== null, value };
+          return { at, found: Option.isSome(found), value };
         }),
       );
       firstAt ??= result.at;
