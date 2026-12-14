@@ -135,6 +135,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
+import { approveAndStart } from "./houston/workflows/approveAndStart.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as ProjectRequests from "./houston/projects/ProjectRequests.ts";
@@ -3076,8 +3077,13 @@ export const layerWsRpc = (
         [WS_METHODS.houstonWorkflowRequestApproval]: (input) =>
           workflowDefinitions.requestApproval(input.name, input.hash),
         [WS_METHODS.houstonWorkflowApprove]: (input) =>
-          workflowDefinitions.approve(input.name, input.hash, input.code),
+          approveAndStart(workflowDefinitions, workflows, input),
         [WS_METHODS.houstonWorkflowRevoke]: (input) => workflowDefinitions.revoke(input.name),
+        [WS_METHODS.houstonWorkflowDeny]: (input) => workflowDefinitions.deny(input.name),
+        [WS_METHODS.houstonWorkflowSetEnabled]: (input) =>
+          workflowDefinitions.setEnabled(input.name, input.enabled),
+        [WS_METHODS.houstonWorkflowApprovalsSubscribe]: (_input) =>
+          workflowDefinitions.approvalsWatch,
         [WS_METHODS.houstonTerminalShells]: Effect.fn("ws.houstonTerminalShells")(function* () {
           return yield* HoustonTerminalShells.detectTerminalShells({
             fs: yield* FileSystem.FileSystem,

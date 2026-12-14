@@ -5,10 +5,16 @@ import { WorkflowDefinitionProblem } from "../workflow.ts";
 
 /**
  * Where a workflow file stands with the person who owns this machine. A file runs only as the
- * exact content they approved: `pending` never ran, and `changed` keeps running the version they
- * approved until they approve the new one.
+ * exact content they approved: `pending` never ran, `changed` keeps running the version they
+ * approved until they approve the new one, and `revoked` was approved once and no longer runs
+ * until they approve it again.
  */
-export const HoustonWorkflowApprovalState = Schema.Literals(["approved", "pending", "changed"]);
+export const HoustonWorkflowApprovalState = Schema.Literals([
+  "approved",
+  "pending",
+  "changed",
+  "revoked",
+]);
 export type HoustonWorkflowApprovalState = typeof HoustonWorkflowApprovalState.Type;
 
 /**
@@ -23,6 +29,12 @@ export const HoustonWorkflowApprovalRequest = Schema.Struct({
   code: Schema.String,
   requestedAt: Schema.String,
   expiresAt: Schema.String,
+  /** The thread whose MCP credential asked, where the app shows the request; null from the CLI. */
+  requestedBy: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** The workflow the server starts, from `requestedBy`, once a person approves. */
+  thenStart: Schema.NullOr(Schema.Struct({ workflow: Schema.String })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type HoustonWorkflowApprovalRequest = typeof HoustonWorkflowApprovalRequest.Type;
 
@@ -46,6 +58,15 @@ export const HoustonWorkflowFileApproval = Schema.Struct({
    * with its own approved permissions. Approving the file approves these.
    */
   permissions: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
+   * What approving the file lets it do off this machine, read from its text: `webhook` (it serves
+   * a URL anything can post to), `github:write` (it comments on, creates or changes issues and
+   * pull requests), `mergeQueue` (it puts pull requests in line to land), and `computed` when a
+   * spelling cannot be read.
+   */
+  offMachine: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** A person can switch a file off without taking its approval away. */
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** An approval someone asked for that waits on a person to confirm it. */
   pendingRequest: Schema.NullOr(HoustonWorkflowApprovalRequest).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -96,31 +117,54 @@ export type HoustonWorkflowApprovalDetail = typeof HoustonWorkflowApprovalDetail
 export const HoustonWorkflowRequestApprovalInput = Schema.Struct({
   name: Schema.String,
   hash: Schema.String,
+  /** Where the request is shown, and from where `thenStart` runs. */
+  requestedBy: Schema.optional(Schema.String),
+  /** Start this workflow when a person approves; the key makes a retried start one run. */
+  thenStart: Schema.optional(
+    Schema.Struct({
+      workflow: Schema.String,
+      input: Schema.optional(Schema.Json),
+      idempotencyKey: Schema.String,
+    }),
+  ),
 });
 export const HoustonWorkflowApprovalRequested = Schema.Struct({
   request: HoustonWorkflowApprovalRequest,
   files: Schema.Array(Schema.String),
   runtimeModes: Schema.Array(Schema.String),
   permissions: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  offMachine: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   warnings: Schema.Array(Schema.String),
 });
 export type HoustonWorkflowApprovalRequested = typeof HoustonWorkflowApprovalRequested.Type;
 
 /**
- * A person's confirmation of a pending request. `hash` and `code` are the request's: a file that
- * changed since, a code that was not issued for it or one that was spent or expired is refused.
+ * A person's confirmation. `hash` is the bundle they read: a file that changed since is refused.
+ * With the `code` a requester printed, it confirms that request, which a terminal-scope client
+ * can do for a request made from a terminal. Without a `code`, the person is confirming in the
+ * app what they read there, so a request is not needed; a request for the file is spent.
  */
 export const HoustonWorkflowApproveInput = Schema.Struct({
   name: Schema.String,
   hash: Schema.String,
-  code: Schema.String,
+  code: Schema.optional(Schema.String),
 });
 export const HoustonWorkflowRevokeInput = Schema.Struct({ name: Schema.String });
+/** A person's refusal of a pending request; the file keeps whatever approval it had. */
+export const HoustonWorkflowDenyInput = Schema.Struct({ name: Schema.String });
+export const HoustonWorkflowSetEnabledInput = Schema.Struct({
+  name: Schema.String,
+  enabled: Schema.Boolean,
+});
 export const HoustonWorkflowApprovalResult = Schema.Struct({
   /** The approval was recorded or removed. */
   changed: Schema.Boolean,
   /** Why the file does not run yet, once the change is made. Empty when it runs. */
   problems: Schema.Array(WorkflowDefinitionProblem),
+  /** The run the approved request asked to start, when it started. */
+  started: Schema.optional(Schema.Struct({ runId: Schema.String })),
+  /** Why the run the request asked to start did not start. */
+  startProblem: Schema.optional(Schema.String),
 });
 export type HoustonWorkflowApprovalResult = typeof HoustonWorkflowApprovalResult.Type;
 

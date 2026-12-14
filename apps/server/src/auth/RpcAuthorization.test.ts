@@ -60,6 +60,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.houstonWorkflowRequestApproval,
       WS_METHODS.houstonWorkflowApprove,
       WS_METHODS.houstonWorkflowRevoke,
+      WS_METHODS.houstonWorkflowSetEnabled,
       WS_METHODS.workflowsSaveDefinition,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);

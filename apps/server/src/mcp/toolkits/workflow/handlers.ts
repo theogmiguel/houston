@@ -21,6 +21,30 @@ export const withholdToken = (path: string) => path.replace(LAST_SEGMENT, TOKEN_
 const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number] =>
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
 
+/**
+ * What an agent in a thread may do with the tool: write and run a workflow it asks a person to
+ * approve, and follow its own runs. Hooks (secret URLs), the store, signals and withdrawals reach
+ * other workflows' runs, and revoking an approval is a person's.
+ */
+const THREAD_ACTIONS: ReadonlySet<string> = new Set([
+  ...WORKFLOW_READ_ACTIONS,
+  "start",
+  "request_approval",
+  "resume",
+  "cancel",
+]);
+const THREAD_RUN_ACTIONS: ReadonlySet<string> = new Set(["resume", "cancel"]);
+
+/** The thread an MCP call acts as, when it comes from one. */
+const callerThread = Effect.map(
+  McpInvocationContext.McpInvocationContext,
+  (scope) => scope.thread?.threadId,
+);
+
+/** Where a refused start of an unknown workflow points an agent, which cannot see the file list. */
+const NOT_REGISTERED_HINT =
+  " If you wrote its file, read it with action `approval` and ask for it with `request_approval`, passing the `hash` it printed and `workflow`, `input` and `idempotencyKey` to start it once a person approves.";
+
 export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
   houston_workflow_run: McpToolAccess.either(
     (input) => isRead(input.action),
@@ -73,6 +97,23 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
     McpToolAccess.writesOwnerWork("start or change workflow runs, or list their hooks", (input) =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
+        const thread = yield* callerThread;
+        if (thread !== undefined) {
+          if (!THREAD_ACTIONS.has(input.action)) {
+            return yield* invalid(
+              `An agent in a thread cannot use \`${input.action}\` on workflows. Ask the person, or have them use the Houston app or the \`houston workflow\` command.`,
+            );
+          }
+          if (THREAD_RUN_ACTIONS.has(input.action)) {
+            const runId = yield* required(input.runId, "runId");
+            const run = yield* workflows.get(runId).pipe(Effect.mapError(refused));
+            if (run.run.originThreadId !== thread) {
+              return yield* invalid(
+                `Run ${runId} was not started from this thread, so this thread cannot ${input.action} it.`,
+              );
+            }
+          }
+        }
         if (input.action === "request_approval" || input.action === "revoke_approval") {
           const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
           const file = yield* required(input.file, "file");
@@ -80,9 +121,46 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             return { approvalRevoked: yield* definitions.revoke(file) };
           }
           const hash = yield* required(input.hash, "hash");
+          const starting =
+            input.workflow === undefined
+              ? undefined
+              : {
+                  workflow: input.workflow,
+                  input: input.input,
+                  idempotencyKey: yield* required(
+                    input.idempotencyKey,
+                    "idempotencyKey (with `workflow`, it names the run that starts once a person approves)",
+                  ),
+                };
+          // The same approved content asks nothing: with a workflow to start, it just starts.
+          const standing = (yield* definitions.approvals).files.find(
+            (candidate) => candidate.name === file,
+          );
+          if (standing?.state === "approved" && standing.hash === hash) {
+            if (!standing.enabled) {
+              return yield* invalid(
+                `${file} is approved but switched off. A person switches it on in Settings → Workflows.`,
+              );
+            }
+            if (starting === undefined) {
+              return yield* invalid(
+                `${file} is already approved at ${hash}; nothing to ask. Run it with action \`start\`.`,
+              );
+            }
+            const { runId } = yield* workflows
+              .start(starting.workflow, starting.input ?? {}, {
+                idempotencyKey: starting.idempotencyKey,
+                ...(thread === undefined ? {} : { originThreadId: thread }),
+              })
+              .pipe(Effect.mapError(refused));
+            return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+          }
           return {
             approvalRequest: yield* definitions
-              .requestApproval(file, hash)
+              .requestApproval(file, hash, {
+                ...(thread === undefined ? {} : { requestedBy: thread }),
+                ...(starting === undefined ? {} : { thenStart: starting }),
+              })
               .pipe(Effect.mapError((error) => invalid(error.message))),
           };
         }
@@ -95,8 +173,19 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           const name = yield* required(input.workflow, "workflow");
           const idempotencyKey = yield* required(input.idempotencyKey, "idempotencyKey");
           const { runId } = yield* workflows
-            .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
-            .pipe(Effect.mapError(refused));
+            .start(name, input.input === undefined ? {} : input.input, {
+              idempotencyKey,
+              ...(thread === undefined ? {} : { originThreadId: thread }),
+            })
+            .pipe(
+              Effect.mapError((error) =>
+                invalid(
+                  thread !== undefined && error._tag === "WorkflowNotRegisteredError"
+                    ? `${error.message}${NOT_REGISTERED_HINT}`
+                    : error.message,
+                ),
+              ),
+            );
           return yield* workflows.get(runId).pipe(Effect.mapError(refused));
         }
         if (input.action === "signal") {

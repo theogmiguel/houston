@@ -15,9 +15,24 @@ export interface WorkflowCalls {
   readonly starts: ReadonlyArray<string>;
   /** The name each `const X = workflow("name", …)` gives its identifier. */
   readonly defines: ReadonlyArray<readonly [string, string]>;
+  /**
+   * What the code does that reaches off this machine, as the approval view lists it: `webhook`
+   * for a trigger anything can post to, `github:write` for a comment, a new item or a state
+   * change on an issue or pull request, and `computed` when a spelling cannot be followed.
+   */
+  readonly offMachine: ReadonlyArray<string>;
 }
 
-const COMPUTED: WorkflowCalls = { permissions: ["computed"], starts: ["computed"], defines: [] };
+const COMPUTED: WorkflowCalls = {
+  permissions: ["computed"],
+  starts: ["computed"],
+  defines: [],
+  offMachine: ["computed"],
+};
+
+/** The forge APIs whose calls with these names change something on the host. */
+const FORGE_OBJECTS = new Set(["issues", "pullRequests"]);
+const FORGE_WRITES = new Set(["comment", "setState", "create", "act"]);
 
 /** The names of the functions that make or start workflows; no other use of them is followed. */
 const WORKFLOW_FUNCTIONS = new Set(["workflow", "invoke", "start"]);
@@ -188,9 +203,11 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
   const permissions = new Set<string>();
   const starts = new Set<string>();
   const defines: Array<readonly [string, string]> = [];
+  const offMachine = new Set<string>();
   const unreadable = () => {
     permissions.add("computed");
     starts.add("computed");
+    offMachine.add("computed");
   };
   // The callee names and the options objects the reading has accounted for; any other appearance
   // of a workflow function, or of a `permissions` key, is one it did not see.
@@ -219,6 +236,16 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
       const name = calleeName(callee);
       const args = node.arguments as Array<Node>;
       if (name !== undefined && CODE_FROM_TEXT.has(name)) unreadable();
+      if (node.type === "CallExpression" && name === "webhook") offMachine.add("webhook");
+      if (
+        node.type === "CallExpression" &&
+        name !== undefined &&
+        FORGE_WRITES.has(name) &&
+        callee.type === "MemberExpression" &&
+        FORGE_OBJECTS.has(calleeName(callee.object as Node) ?? "")
+      ) {
+        offMachine.add("github:write");
+      }
       if (node.type === "CallExpression" && name !== undefined && WORKFLOW_FUNCTIONS.has(name)) {
         followed.add(callee.type === "Identifier" ? callee : callee.property);
         if (args.some((argument) => argument.type === "SpreadElement")) {
@@ -337,5 +364,6 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
     permissions: [...permissions].toSorted(),
     starts: [...starts].toSorted(),
     defines,
+    offMachine: [...offMachine].toSorted(),
   };
 };

@@ -7,6 +7,7 @@ import {
   WorkflowRunStatus,
   type WorkflowRunSubject,
   WorkflowStep,
+  type WorkflowWaitKind,
 } from "@houston-app/contracts";
 import { splitsSurrogatePair } from "@houston-app/shared/assistantCitations";
 import * as Context from "effect/Context";
@@ -53,6 +54,8 @@ export interface RunSummaryRow {
   readonly tags_json: string;
   /** What the run is about, as a `WorkflowRunSubject` in JSON; null when it declared nothing. */
   readonly subject_json: string | null;
+  /** The thread whose MCP credential started the run; null for a trigger, the CLI or another run. */
+  readonly origin_thread_id: string | null;
   readonly status: WorkflowRunStatus;
   readonly detail: string | null;
   readonly result_json: string | null;
@@ -93,6 +96,8 @@ export interface StepRow {
   readonly ended_at: string | null;
   /** For a step queued for a place, how many asked for one in its pool before it. */
   readonly ahead: number | bigint | null;
+  /** What a wait step waits on; null for a step that is not a wait. */
+  readonly wait_kind: string | null;
 }
 export interface WaitRow {
   readonly run_id: string;
@@ -246,6 +251,8 @@ export class WorkflowStore extends Context.Service<
       readonly idempotencyKey: string;
       readonly input: Schema.Json;
       readonly parent?: RunParent | undefined;
+      /** The thread whose MCP credential started the run. */
+      readonly originThreadId?: string | undefined;
     }) => Effect.Effect<void>;
     readonly runStatus: (
       runId: string,
@@ -288,6 +295,8 @@ export class WorkflowStore extends Context.Service<
       runId: string,
       name: string,
       kind: WorkflowStep["kind"],
+      /** For a step that waits: on what, as `WorkflowWaitKind` names it. */
+      waitKind?: WorkflowWaitKind,
     ) => Effect.Effect<number>;
     readonly stepEnded: (
       runId: string,
@@ -595,7 +604,7 @@ export const make = Effect.gen(function* () {
           SELECT run_id FROM workflow_run_references
           WHERE ${sql.in("kind", touchedKinds)} AND kind = ${subject.kind} AND key = ${subject.key}
         ))`;
-  const runColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, title, status, detail, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, started_at, updated_at, ended_at`;
+  const runColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, title, status, detail, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, origin_thread_id, started_at, updated_at, ended_at`;
   const summaryColumns = sql`${runColumns}, result_json`;
   const previewColumns = sql`${runColumns}, COALESCE(
     (SELECT preview_json FROM workflow_run_result_previews WHERE run_id = workflow_runs.run_id),
@@ -836,12 +845,12 @@ export const make = Effect.gen(function* () {
       const inserted = yield* sql`
           INSERT INTO workflow_runs (
             run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
-            parent_run_id, parent_wait, started_at, updated_at
+            parent_run_id, parent_wait, origin_thread_id, started_at, updated_at
           ) VALUES (
             ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
             ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
             ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
-            ${at}, ${at}
+            ${run.originThreadId ?? null}, ${at}, ${at}
           )
           ON CONFLICT DO NOTHING
           RETURNING run_id
@@ -1012,14 +1021,14 @@ export const make = Effect.gen(function* () {
       );
     }),
     // Progress is cached by watchers. Once a step write commits, its notification must go out.
-    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind) {
+    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind, waitKind) {
       const at = yield* now;
       const rows = yield* sql<{ attempts: number | bigint }>`
-        INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
-        VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at})
+        INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at, wait_kind)
+        VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at}, ${waitKind ?? null})
         ON CONFLICT (run_id, name) DO UPDATE
         SET status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL,
-            started_at = excluded.started_at
+            started_at = excluded.started_at, wait_kind = excluded.wait_kind
         RETURNING attempts
       `.pipe(
         Effect.orDie,
@@ -1818,7 +1827,7 @@ export const make = Effect.gen(function* () {
       return yield* sql<StepRow>`
         SELECT s.name, s.kind,
                CASE WHEN back.seq IS NULL THEN s.status ELSE 'running' END AS status,
-               s.attempts, s.detail, s.thread_id, s.environment_id, s.result_json, s.said,
+               s.attempts, s.detail, s.thread_id, s.environment_id, s.result_json, s.said, s.wait_kind,
                s.started_at, CASE WHEN back.seq IS NULL THEN s.ended_at END AS ended_at,
                CASE WHEN s.kind = 'queue' AND (s.status = 'running' OR back.seq IS NOT NULL) THEN (
                  SELECT COUNT(*) FROM workflow_pool_places me

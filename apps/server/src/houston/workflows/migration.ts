@@ -6,6 +6,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 // A webhook's secret is kept in the secret store, so no table here holds one.
 export const createWorkflowTables = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  /** Adds a column a table made by an earlier build of this branch does not have yet. */
+  const ensureColumn = Effect.fn("workflows.ensureColumn")(function* (
+    table: string,
+    column: string,
+    definition: string,
+  ) {
+    const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info(${table})`;
+    if (columns.some((existing) => existing.name === column)) return;
+    yield* sql.unsafe(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  });
   yield* sql`
     CREATE TABLE IF NOT EXISTS workflow_runs (
       run_id TEXT PRIMARY KEY,
@@ -37,9 +47,12 @@ export const createWorkflowTables = Effect.gen(function* () {
       subject_kind TEXT,
       subject_key TEXT,
       subject_url TEXT,
-      subject_json TEXT
+      subject_json TEXT,
+      -- The thread whose MCP credential started the run, which shows it as its child.
+      origin_thread_id TEXT
     )
   `;
+  yield* ensureColumn("workflow_runs", "origin_thread_id", "TEXT");
   yield* sql`CREATE INDEX IF NOT EXISTS workflow_runs_parent ON workflow_runs (parent_run_id)`;
   // A key names one run of a workflow whatever its version: the row that takes it is that run.
   yield* sql`
@@ -102,9 +115,12 @@ export const createWorkflowTables = Effect.gen(function* () {
       said TEXT,
       -- The agent step's own turn, so cancelling its run stops that turn and not the whole thread.
       turn_id TEXT,
+      -- What a wait step waits on (thread, issue, pullRequest, fs, mergeQueue, until, signal).
+      wait_kind TEXT,
       PRIMARY KEY (run_id, name)
     )
   `;
+  yield* ensureColumn("workflow_steps", "wait_kind", "TEXT");
   yield* sql`
     CREATE TABLE IF NOT EXISTS workflow_waits (
       run_id TEXT NOT NULL,
@@ -238,6 +254,20 @@ export const createWorkflowTables = Effect.gen(function* () {
     CREATE TABLE IF NOT EXISTS workflow_run_result_previews (
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES workflow_runs(run_id) ON DELETE CASCADE,
       preview_json TEXT NOT NULL
+    ) WITHOUT ROWID
+  `;
+  // A file whose approval a person took away, kept apart from a file never approved so a client
+  // can say which it is. Approving the file again removes the row.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS houston_workflow_revoked (
+      file_name TEXT PRIMARY KEY,
+      revoked_at TEXT NOT NULL
+    ) WITHOUT ROWID
+  `;
+  // A file a person switched off: its approval stays, and nothing of it loads or starts.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS houston_workflow_disabled (
+      file_name TEXT PRIMARY KEY
     ) WITHOUT ROWID
   `;
   // The exact content a person approved for each workflow file: the file and the helper files it

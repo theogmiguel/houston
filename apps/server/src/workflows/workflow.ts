@@ -43,6 +43,7 @@ import {
 import { subjectSet } from "./runReferences.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { withoutRoutineSpans } from "@houston-app/shared/observability";
+import type { WorkflowWaitKind } from "@houston-app/contracts";
 
 /** A step that could not be completed. Its run is paused until someone resumes it. */
 export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
@@ -512,6 +513,8 @@ interface WaitOptions<A, I> {
   readonly request?: Schema.Json | undefined;
   /** What the engine looks at to end the wait by itself. */
   readonly watch?: Schema.Json | undefined;
+  /** What the step reads as when a person looks at the run; a wait with a `watch` reads as its source. */
+  readonly waitKind?: WorkflowWaitKind | undefined;
   /** The pool a `queue` waits for a place in. */
   readonly pool?: { readonly name: string; readonly size: number } | undefined;
 }
@@ -552,6 +555,33 @@ const sameAddress = (left: WorkflowStore.SignalAddress, right: WorkflowStore.Sig
   "runId" in left
     ? "runId" in right && left.runId === right.runId && left.wait === right.wait
     : "channel" in right && left.workflow === right.workflow && left.channel === right.channel;
+
+/**
+ * What a `wait` step waits on, for a person reading the run: what it says itself (`invoke` waits
+ * on a workflow), else the `kind` of what it watches; a wait nothing watches takes a signal. A
+ * question or a place in a pool is its own kind of step.
+ */
+const waitKindOf = (
+  kind: "wait" | "ask" | "queue",
+  options: {
+    readonly watch?: Schema.Json | undefined;
+    readonly waitKind?: WorkflowWaitKind | undefined;
+  },
+): WorkflowWaitKind | undefined => {
+  if (kind !== "wait") return undefined;
+  if (options.waitKind !== undefined) return options.waitKind;
+  const watched =
+    typeof options.watch === "object" && options.watch !== null && !Array.isArray(options.watch)
+      ? (options.watch as Schema.JsonObject).kind
+      : undefined;
+  return watched === "thread" ||
+    watched === "issue" ||
+    watched === "pullRequest" ||
+    watched === "fs" ||
+    watched === "mergeQueue"
+    ? watched
+    : "signal";
+};
 
 const waitClaimed = Effect.fnUntraced(function* <A, I>(
   run: RunContext["Service"],
@@ -625,7 +655,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         timeout === undefined || !Duration.isFinite(timeout)
           ? null
           : DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, timeout));
-      yield* run.store.stepStarted(run.runId, name, kind);
+      yield* run.store.stepStarted(run.runId, name, kind, waitKindOf(kind, options));
       yield* run.store.waitOpened({
         runId: run.runId,
         name,
@@ -663,7 +693,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       execute: Effect.gen(function* () {
         yield* run.store.waitReopened(run.runId, name, token);
         if (restart) {
-          yield* run.store.stepStarted(run.runId, name, kind);
+          yield* run.store.stepStarted(run.runId, name, kind, waitKindOf(kind, options));
           yield* run.store.runStatus(run.runId, "waiting", name);
         }
         yield* run.store.stepDetail(run.runId, name, WorkflowStore.detailCut(problem));
@@ -1046,7 +1076,10 @@ const invokeAs = Effect.fn("workflow.invoke")(function* <P, A>(
       }),
     ).pipe(Effect.map((started) => started.runId)),
   );
-  const ended = yield* waitClaimed(run, "wait", name, { returns: ChildEnd });
+  const ended = yield* waitClaimed(run, "wait", name, {
+    returns: ChildEnd,
+    waitKind: "workflow",
+  });
   if (Option.isNone(ended)) {
     return yield* new StepFailed({ step: name, reason: "the wait ended without an outcome" });
   }

@@ -45,6 +45,8 @@ export interface FileSyntax {
   readonly runtimeModeComputed: boolean;
   /** What the file declares it may do, as `threads:send`, and `computed` for what it does not spell out. */
   readonly permissions: ReadonlyArray<string>;
+  /** What it does off this machine (`webhook`, `github:write`), and `computed` when unreadable. */
+  readonly offMachine: ReadonlyArray<string>;
   /** The identifiers its `invoke` and `start` calls pass as the workflow, or `computed`. */
   readonly startsWorkflows: ReadonlyArray<string>;
   /** The name each `const X = workflow("name", …)` gives `X`, so a start can be named. */
@@ -71,6 +73,7 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       runtimeModes: [],
       runtimeModeComputed: false,
       permissions: [],
+      offMachine: [],
       startsWorkflows: [],
       workflowNames: [],
     };
@@ -91,6 +94,7 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       runtimeModes: [],
       runtimeModeComputed: false,
       permissions: [],
+      offMachine: [],
       startsWorkflows: [],
       workflowNames: [],
     };
@@ -151,6 +155,7 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     runtimeModes: [...runtimeModes].toSorted(),
     runtimeModeComputed,
     permissions: calls.permissions,
+    offMachine: calls.offMachine,
     startsWorkflows: calls.starts,
     workflowNames: calls.defines,
   };

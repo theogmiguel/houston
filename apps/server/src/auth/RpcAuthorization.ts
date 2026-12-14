@@ -97,6 +97,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
   [WS_METHODS.houstonWorkflowApprovals]: AuthFilesystemReadScope,
   [WS_METHODS.houstonWorkflowApprovalDetail]: AuthFilesystemReadScope,
+  [WS_METHODS.houstonWorkflowApprovalsSubscribe]: AuthFilesystemReadScope,
   // An answer, a resume and a cancel each decide what a run's agents do next.
   [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsResume]: AuthOrchestrationOperateScope,
@@ -108,6 +109,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.houstonWorkflowRequestApproval]: AuthTerminalOperateScope,
   [WS_METHODS.houstonWorkflowApprove]: AuthTerminalOperateScope,
   [WS_METHODS.houstonWorkflowRevoke]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowSetEnabled]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowDeny]: AuthOrchestrationOperateScope,
   [WS_METHODS.houstonTerminalShells]: AuthOrchestrationReadScope,
   // Reads the user's own provider configs and plugin records; never writes them.
   [WS_METHODS.houstonAgentToolsDiscoverNative]: AuthOrchestrationReadScope,

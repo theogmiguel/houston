@@ -24,8 +24,10 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as PayloadSigner from "../../auth/PayloadSigner.ts";
@@ -58,6 +60,7 @@ const HashedJson = Schema.fromJsonString(
   Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
 );
 const encodeSigned = Schema.encodeEffect(SignedJson);
+const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 const encodeHashed = Schema.encodeSync(HashedJson);
 const encodeBundle = Schema.encodeEffect(BundleJson);
 const decodeBundle = Schema.decodeEffect(BundleJson);
@@ -67,6 +70,8 @@ const decodeBundle = Schema.decodeEffect(BundleJson);
 export const APPROVAL_REQUEST_TTL_MINUTES = 10;
 // One request per file; this bounds how many files can hold one, so asking cannot grow memory.
 export const MAX_PENDING_APPROVALS = 64;
+// What a request keeps of the input a requester wants the run to start with, until a person approves.
+export const MAX_START_INPUT_BYTES = 65_536;
 // A person types a code at most a few times by mistake; past this the request is withdrawn.
 export const MAX_CONFIRM_ATTEMPTS = 5;
 const CODE_GROUP = 4;
@@ -149,8 +154,30 @@ export interface Inspection {
    * so what the reading missed cannot be granted.
    */
   readonly approvedPermissions: ReadonlyArray<string> | null;
+  /** What the bundle on disk does off this machine, and `computed` for what it does not spell out. */
+  readonly offMachine: ReadonlyArray<string>;
+  /** A person has not switched the file off. A disabled file loads nothing, whatever it is approved as. */
+  readonly enabled: boolean;
   /** An approval asked for and not yet confirmed by a person. */
   readonly pendingRequest: HoustonWorkflowApprovalRequest | null;
+}
+
+/** Asked with a request: where it is shown, and the run to start once a person approves. */
+export interface RequestOrigin {
+  readonly requestedBy?: string | undefined;
+  readonly thenStart?:
+    | {
+        readonly workflow: string;
+        readonly input?: Schema.Json | undefined;
+        readonly idempotencyKey: string;
+      }
+    | undefined;
+}
+
+/** The request a confirmation spent, with the run it asked to start. */
+export interface SpentRequest {
+  readonly requestedBy: string | null;
+  readonly thenStart: NonNullable<RequestOrigin["thenStart"]> | null;
 }
 
 export class WorkflowApprovals extends Context.Service<
@@ -170,21 +197,35 @@ export class WorkflowApprovals extends Context.Service<
       directory: string,
       name: string,
       hash: string,
+      origin?: RequestOrigin,
     ) => Effect.Effect<HoustonWorkflowApprovalRequested, HoustonWorkflowApprovalError>;
     /**
-     * A person's confirmation of the pending request for `name`: `hash` and `code` must be the
-     * request's, and the file must still be that bundle. Spends the request.
+     * A person's confirmation: the file must still be the bundle `hash` names. With `code`, it is
+     * the pending request's, which must be live. Without one, the person confirmed in the app what
+     * they read there, and a request for the file is spent if there is one. Gives the spent request.
      */
     readonly approve: (
       directory: string,
       name: string,
       hash: string,
-      code: string,
-    ) => Effect.Effect<void, HoustonWorkflowApprovalError>;
+      code: string | undefined,
+    ) => Effect.Effect<SpentRequest | null, HoustonWorkflowApprovalError>;
+    /** A person's refusal: the request for `name` is dropped. True when there was one. */
+    readonly deny: (name: string) => Effect.Effect<boolean>;
+    /** Switch a file off or on. Its approval is not touched. */
+    readonly setEnabled: (name: string, enabled: boolean) => Effect.Effect<void>;
+    /** One event whenever a request, an approval or a switch changes what a client lists. */
+    readonly changes: Stream.Stream<void>;
     /** Where approved copies are registered. Code loaded from there may import only its own copy. */
     readonly bundlesDirectory: string;
-    /** Take the approval, and any request for one, away; true when there was either. */
-    readonly revoke: (name: string) => Effect.Effect<boolean>;
+    /**
+     * Take the approval, and any request for one, away; true when there was either. With
+     * `record`, the file reads as revoked until approved again; without it, as never approved.
+     */
+    readonly revoke: (
+      name: string,
+      options?: { readonly record: boolean },
+    ) => Effect.Effect<boolean>;
   }
 >()("@houston-app/cli/houston/workflows/approvals/WorkflowApprovals") {}
 
@@ -198,6 +239,7 @@ interface ApprovalRow {
 
 interface PendingRequest extends HoustonWorkflowApprovalRequest {
   attempts: number;
+  start: NonNullable<RequestOrigin["thenStart"]> | null;
 }
 
 const fail = (message: string) => new HoustonWorkflowApprovalError({ message });
@@ -240,6 +282,19 @@ const permissionsOfBundle = (syntaxes: ReadonlyArray<ReturnType<typeof readSynta
   ].toSorted();
 };
 
+/** What approving the files lets them do off this machine: their own reading, and a queue to land pull requests. */
+const offMachineOfBundle = (
+  syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>,
+  permissions: ReadonlyArray<string>,
+) =>
+  [
+    ...new Set([
+      ...syntaxes.flatMap((syntax) => syntax.offMachine),
+      ...(permissions.some((entry) => entry.startsWith("mergeQueue:")) ? ["mergeQueue"] : []),
+      ...(permissions.includes("computed") ? ["computed"] : []),
+    ]),
+  ].toSorted();
+
 export const layer = Layer.effect(
   WorkflowApprovals,
   Effect.gen(function* () {
@@ -253,6 +308,10 @@ export const layer = Layer.effect(
     const keyOf = (name: string) => approvalKey(name, platform);
     const signer = yield* PayloadSigner.make(SIGNING_KEY);
     const pending = yield* Ref.make(new Map<string, PendingRequest>());
+    // A client lists what this holds, so a change to any of it is one event; a client that missed
+    // some reads the list again, so a small buffer that drops the oldest is enough.
+    const changed = yield* PubSub.sliding<void>(16);
+    const announce = PubSub.publish(changed, undefined);
     const macPayload = (name: string, hash: string, json: string, nonce: string) =>
       encodeSigned([name, hash, json, nonce]).pipe(Effect.orDie);
 
@@ -373,8 +432,20 @@ export const layer = Layer.effect(
         bundle: { files, hash: yield* hashOf(files) } satisfies Bundle,
         runtimeModes: modesOf(syntaxes),
         permissions: permissionsOfBundle(syntaxes),
+        offMachine: offMachineOfBundle(syntaxes, permissionsOfBundle(syntaxes)),
       } as const;
     });
+
+    const wasRevoked = (name: string) =>
+      sql`SELECT 1 AS found FROM houston_workflow_revoked WHERE file_name = ${keyOf(name)}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      );
+    const isDisabled = (name: string) =>
+      sql`SELECT 1 AS found FROM houston_workflow_disabled WHERE file_name = ${keyOf(name)}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      );
 
     const row = (name: string) =>
       sql<ApprovalRow>`
@@ -505,9 +576,12 @@ export const layer = Layer.effect(
       const problemLine = ("problem" in current && current.problemLine) || null;
       const runtimeModes = ("bundle" in current && current.runtimeModes) || [];
       const permissions = ("bundle" in current && current.permissions) || [];
+      const offMachine = ("bundle" in current && current.offMachine) || [];
+      const enabled = !(yield* isDisabled(name));
       const waiting = yield* livePending(name);
+      // A request for a bundle the file has since left cannot be confirmed; it is not shown.
       const pendingRequest =
-        waiting === null
+        waiting === null || waiting.hash !== hash
           ? null
           : {
               name: waiting.name,
@@ -515,6 +589,8 @@ export const layer = Layer.effect(
               code: waiting.code,
               requestedAt: waiting.requestedAt,
               expiresAt: waiting.expiresAt,
+              requestedBy: waiting.requestedBy,
+              thenStart: waiting.thenStart,
             };
       // The approved copy is served from memory under its hash; no disk copy is read or written.
       const copy = approved === null ? null : yield* trustedCopy(approved);
@@ -522,7 +598,7 @@ export const layer = Layer.effect(
       if (approved === null) {
         verified.delete(name);
         return {
-          state: "pending",
+          state: (yield* wasRevoked(name)) ? "revoked" : "pending",
           hash,
           files,
           approvedHash: null,
@@ -532,6 +608,8 @@ export const layer = Layer.effect(
           problemLine,
           runtimeModes,
           permissions,
+          offMachine,
+          enabled,
           approvedPermissions: null,
           pendingRequest,
         } satisfies Inspection;
@@ -553,6 +631,8 @@ export const layer = Layer.effect(
         problemLine,
         runtimeModes,
         permissions,
+        offMachine,
+        enabled,
         approvedPermissions:
           trusted && copy !== null
             ? permissionsOfBundle(copy.files.map((file) => readSyntax(file.path, file.source)))
@@ -595,6 +675,8 @@ export const layer = Layer.effect(
             approvedAt: state.approvedAt,
             runtimeModes: state.runtimeModes,
             permissions: state.permissions,
+            offMachine: state.offMachine,
+            enabled: state.enabled,
             pendingRequest: state.pendingRequest,
           },
           current: currentFiles,
@@ -608,13 +690,22 @@ export const layer = Layer.effect(
           ],
         };
       }),
-      request: Effect.fn("WorkflowApprovals.request")(function* (directory, name, hash) {
+      request: Effect.fn("WorkflowApprovals.request")(function* (directory, name, hash, origin) {
         const current = yield* collect(directory, name);
         if (!("bundle" in current)) return yield* fail(current.problem);
         if (current.bundle.hash !== hash) {
           return yield* fail(
             `${name} is now ${current.bundle.hash}, not the ${hash} that was reviewed. Read it again and ask for the hash it has now.`,
           );
+        }
+        const start = origin?.thenStart ?? null;
+        if (start !== null) {
+          const bytes = new TextEncoder().encode(encodeJsonText(start.input ?? null)).length;
+          if (bytes > MAX_START_INPUT_BYTES) {
+            return yield* fail(
+              `The input to start ${start.workflow} with is ${bytes} bytes, more than the ${MAX_START_INPUT_BYTES} a request keeps until a person approves. Pass a smaller input, or start the run after the approval.`,
+            );
+          }
         }
         const held = yield* Ref.get(pending);
         if (!held.has(keyOf(name)) && held.size >= MAX_PENDING_APPROVALS) {
@@ -631,17 +722,21 @@ export const layer = Layer.effect(
           expiresAt: DateTime.formatIso(
             DateTime.add(now, { minutes: APPROVAL_REQUEST_TTL_MINUTES }),
           ),
+          requestedBy: origin?.requestedBy ?? null,
+          thenStart: start === null ? null : { workflow: start.workflow },
         } satisfies HoustonWorkflowApprovalRequest;
         // A new request replaces the last one for the file, so only the newest code is good.
         yield* Ref.update(pending, (map) =>
-          new Map(map).set(keyOf(name), { ...request, attempts: 0 }),
+          new Map(map).set(keyOf(name), { ...request, attempts: 0, start }),
         );
+        yield* announce;
         const review = reviewFiles(current.bundle.files);
         return {
           request,
           files: current.bundle.files.map((file) => file.path),
           runtimeModes: current.runtimeModes ?? [],
           permissions: current.permissions ?? [],
+          offMachine: current.offMachine ?? [],
           warnings: review
             .filter((file) => file.flags.length > 0)
             .map((file) => `${file.path} holds ${file.flags.join(", ")}.`),
@@ -649,27 +744,30 @@ export const layer = Layer.effect(
       }),
       approve: Effect.fn("WorkflowApprovals.approve")(function* (directory, name, hash, code) {
         const waiting = yield* livePending(name);
-        if (waiting === null) {
-          return yield* fail(
-            `No approval of ${name} is waiting for confirmation: none was asked for, it expired after ${APPROVAL_REQUEST_TTL_MINUTES} minutes, or it was spent. Ask again with: houston workflow approve ${name} --hash ${hash}`,
-          );
-        }
-        if (waiting.attempts >= MAX_CONFIRM_ATTEMPTS) {
-          yield* withdraw(name);
-          return yield* fail(
-            `The request for ${name} was withdrawn after ${MAX_CONFIRM_ATTEMPTS} wrong codes. Ask again.`,
-          );
-        }
-        if (normalizeCode(code) !== normalizeCode(waiting.code)) {
-          waiting.attempts += 1;
-          return yield* fail(
-            `"${code}" is not the code of the request for ${name} (expected the form XXXX-XXXX the requester printed). ${MAX_CONFIRM_ATTEMPTS - waiting.attempts} tries left.`,
-          );
-        }
-        if (waiting.hash !== hash) {
-          return yield* fail(
-            `The request for ${name} covers ${waiting.hash}, not the ${hash} you are confirming.`,
-          );
+        if (code !== undefined) {
+          if (waiting === null) {
+            return yield* fail(
+              `No approval of ${name} is waiting for confirmation: none was asked for, it expired after ${APPROVAL_REQUEST_TTL_MINUTES} minutes, or it was spent. Ask again with: houston workflow approve ${name} --hash ${hash}`,
+            );
+          }
+          if (waiting.attempts >= MAX_CONFIRM_ATTEMPTS) {
+            yield* withdraw(name);
+            yield* announce;
+            return yield* fail(
+              `The request for ${name} was withdrawn after ${MAX_CONFIRM_ATTEMPTS} wrong codes. Ask again.`,
+            );
+          }
+          if (normalizeCode(code) !== normalizeCode(waiting.code)) {
+            waiting.attempts += 1;
+            return yield* fail(
+              `"${code}" is not the code of the request for ${name} (expected the form XXXX-XXXX the requester printed). ${MAX_CONFIRM_ATTEMPTS - waiting.attempts} tries left.`,
+            );
+          }
+          if (waiting.hash !== hash) {
+            return yield* fail(
+              `The request for ${name} covers ${waiting.hash}, not the ${hash} you are confirming.`,
+            );
+          }
         }
         const current = yield* collect(directory, name);
         if (!("bundle" in current)) return yield* fail(current.problem);
@@ -678,8 +776,10 @@ export const layer = Layer.effect(
             `${name} is now ${current.bundle.hash}, not the ${hash} that was reviewed. Read it again and approve the hash it has now.`,
           );
         }
-        // Spent before it is written, so a second confirmation of the same request finds none.
-        yield* withdraw(name);
+        // Spent before it is written, so a second confirmation of the same request finds none. A
+        // request for another bundle of the file stays: what a person read is not what it covers.
+        const spent = waiting !== null && waiting.hash === hash ? waiting : null;
+        if (spent !== null) yield* withdraw(name);
         const at = DateTime.formatIso(yield* DateTime.now);
         const stored = yield* encodeBundle(current.bundle.files).pipe(Effect.orDie);
         const nonce = Base64Url.encode(yield* random.randomBytes(16).pipe(Effect.orDie));
@@ -702,13 +802,48 @@ export const layer = Layer.effect(
             bundle_mac = excluded.bundle_mac,
             approved_at = excluded.approved_at
         `.pipe(Effect.orDie);
+        yield* sql`DELETE FROM houston_workflow_revoked WHERE file_name = ${keyOf(name)}`.pipe(
+          Effect.orDie,
+        );
+        yield* announce;
+        return spent === null ? null : { requestedBy: spent.requestedBy, thenStart: spent.start };
       }),
-      revoke: Effect.fn("WorkflowApprovals.revoke")(function* (name) {
+      deny: Effect.fn("WorkflowApprovals.deny")(function* (name) {
+        const withdrawn = yield* withdraw(name);
+        if (withdrawn) yield* announce;
+        return withdrawn;
+      }),
+      setEnabled: Effect.fn("WorkflowApprovals.setEnabled")(function* (name, enabled) {
+        yield* (
+          enabled
+            ? sql`DELETE FROM houston_workflow_disabled WHERE file_name = ${keyOf(name)}`
+            : sql`INSERT OR IGNORE INTO houston_workflow_disabled (file_name) VALUES (${keyOf(name)})`
+        ).pipe(Effect.orDie);
+        yield* announce;
+      }),
+      changes: Stream.fromPubSub(changed),
+      revoke: Effect.fn("WorkflowApprovals.revoke")(function* (name, options) {
         const withdrawn = yield* withdraw(name);
         const rows = yield* sql`
           DELETE FROM houston_workflow_approvals WHERE file_name = ${keyOf(name)} RETURNING file_name
         `.pipe(Effect.orDie);
-        return rows.length > 0 || withdrawn;
+        const had = rows.length > 0 || withdrawn;
+        if (options?.record === true && rows.length > 0) {
+          yield* sql`
+            INSERT OR REPLACE INTO houston_workflow_revoked (file_name, revoked_at)
+            VALUES (${keyOf(name)}, ${DateTime.formatIso(yield* DateTime.now)})
+          `.pipe(Effect.orDie);
+        } else if (options?.record !== true) {
+          // A file made again under this name is not one that was approved or revoked.
+          yield* sql`DELETE FROM houston_workflow_revoked WHERE file_name = ${keyOf(name)}`.pipe(
+            Effect.orDie,
+          );
+          yield* sql`DELETE FROM houston_workflow_disabled WHERE file_name = ${keyOf(name)}`.pipe(
+            Effect.orDie,
+          );
+        }
+        if (had) yield* announce;
+        return had;
       }),
     });
   }),
