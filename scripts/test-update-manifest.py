@@ -504,10 +504,65 @@ class AssembleTests(unittest.TestCase):
         self.release.add_file("latest.yml", "version: 1.2.3\n")
         self.release.add_file("latest-linux.yml", "version: 1.2.3\n")
         self.release.add_file("latest-linux-arm64.yml", "version: 1.2.3\n")
-        self.release.add_file("latest-mac.yml", "version: 1.2.3\n")
+        self.add_macos_updater()
 
         built = self.release.generate()
         self.assertEqual(built["version"], "1.2.3")
+
+
+    def add_macos_updater(self):
+        for arch in ("x64", "arm64"):
+            self.release.add_file(f"Houston-1.2.3-{arch}.zip", "zip")
+            self.release.add_file(f"Houston-1.2.3-{arch}.zip.blockmap", "blockmap")
+        self.release.add_file("latest-mac.yml", "version: 1.2.3\n")
+
+    def test_a_signed_macos_build_ships_its_zips_and_feed_outside_latest_json(self):
+        self.release.add_all_bundles()
+        self.add_macos_updater()
+        with patch.object(manifest, "verify_signatures", return_value=None):
+            built = self.release.generate()
+
+        urls = [entry["url"] for entry in built["platforms"].values()]
+        self.assertFalse(any(url.endswith(".zip") for url in urls), urls)
+        self.assertTrue(built["platforms"]["darwin-aarch64"]["url"].endswith("arm64.app.tar.gz"))
+
+    def test_a_macos_feed_missing_one_architecture_zip_is_refused(self):
+        self.release.add_all_bundles()
+        self.add_macos_updater()
+        (self.release.artifacts / "Houston-1.2.3-arm64.zip").unlink()
+
+        message = self.refuse()
+        self.assertIn("missing the macOS updater .zip for aarch64 that latest-mac.yml needs", message)
+
+    def test_macos_zips_without_their_feed_are_refused(self):
+        self.release.add_all_bundles()
+        self.add_macos_updater()
+        (self.release.artifacts / "latest-mac.yml").unlink()
+
+        message = self.refuse()
+        self.assertIn("arrived without latest-mac.yml", message)
+
+    def test_an_unmerged_macos_feed_is_refused(self):
+        self.release.add_all_bundles()
+        self.release.add_file("latest-mac-arm64.partial.yml", "version: 1.2.3\n")
+
+        message = self.refuse()
+        self.assertIn("scripts/merge-update-manifests.mjs", message)
+
+    def test_a_macos_zip_from_another_version_is_refused(self):
+        self.release.add_all_bundles()
+        self.release.add_file("Houston-9.9.9-x64.zip", "zip")
+
+        message = self.refuse()
+        self.assertIn("Houston-9.9.9-x64.zip carries version 9.9.9", message)
+
+    def test_macos_zips_are_refused_when_macos_is_excluded(self):
+        self.release.add_linux_bundles()
+        self.release.add_bundle("Houston-1.2.3-x64-setup.exe")
+        self.add_macos_updater()
+
+        message = self.refuse(include_windows=True, include_macos=False)
+        self.assertIn("macOS artifacts", message)
 
 
 class CommandLineTests(unittest.TestCase):

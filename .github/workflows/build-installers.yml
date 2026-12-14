@@ -12,7 +12,7 @@ on:
         default: ""
         required: false
       platform:
-        description: "Installer platforms to validate; windows also builds the Linux bundles"
+        description: "Installer platforms to validate, from .github/release-targets.json"
         type: choice
         options: [all, linux, windows, macos]
         default: all
@@ -34,11 +34,36 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       source_sha: ${{ steps.check.outputs.source_sha }}
       tauri_cli_version: ${{ steps.pin.outputs.tauri_cli_version }}
+      targets: ${{ steps.targets.outputs.targets }}
     steps:
       - name: Record start time
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - id: pin
         run: echo "tauri_cli_version=$TAURI_CLI_VERSION" >> "$GITHUB_OUTPUT"
+
+      # The target list comes from the workflow branch, so an older ref builds
+      # today's targets.
+      - uses: actions/checkout@v5
+        with:
+          path: workflow-ref
+          sparse-checkout: .github
+      - name: Select the desktop targets
+        id: targets
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            all) wanted="" ;;
+            linux) wanted=linux ;;
+            windows) wanted=win ;;
+            macos) wanted=mac ;;
+            *) echo "::error::unknown platform '$PLATFORM'; expected all, linux, windows or macos"; exit 1 ;;
+          esac
+          targets=$(jq -c --arg wanted "$wanted" \
+            'map(select($wanted == "" or .platform == $wanted) | del(.why))' \
+            workflow-ref/.github/release-targets.json)
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v5
         with:
@@ -64,39 +89,22 @@ jobs:
             echo "| version-guard | $elapsed |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Runs for every platform choice; the Windows packaging job waits for it.
-  linux-bundle:
+  desktop:
     needs: version-guard
-    uses: ./.github/workflows/release-linux.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.version-guard.outputs.targets) }}
+    uses: ./.github/workflows/release-desktop.yml
     with:
+      platform: ${{ matrix.platform }}
+      arch: ${{ matrix.arch }}
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
       ref: ${{ needs.version-guard.outputs.source_sha }}
       version: ${{ needs.version-guard.outputs.version }}
       tauri_cli_version: ${{ needs.version-guard.outputs.tauri_cli_version }}
       # This workflow files nothing, so signing is never required; the bundle
-      # workflow still signs when the updater key happens to be present.
-      require_signing: false
-    secrets: inherit
-
-  macos-bundle:
-    needs: version-guard
-    if: inputs.platform == 'all' || inputs.platform == 'macos'
-    uses: ./.github/workflows/release-macos.yml
-    with:
-      ref: ${{ needs.version-guard.outputs.source_sha }}
-      version: ${{ needs.version-guard.outputs.version }}
-      tauri_cli_version: ${{ needs.version-guard.outputs.tauri_cli_version }}
-      # This workflow files nothing, so signing is never required; the bundle
-      # still signs when the updater/Apple secrets happen to be present.
-      require_signing: false
-    secrets: inherit
-
-  windows-bundle:
-    needs: version-guard
-    if: inputs.platform == 'all' || inputs.platform == 'windows'
-    uses: ./.github/workflows/release-windows.yml
-    with:
-      ref: ${{ needs.version-guard.outputs.source_sha }}
-      version: ${{ needs.version-guard.outputs.version }}
-      tauri_cli_version: ${{ needs.version-guard.outputs.tauri_cli_version }}
+      # still signs when the updater, Azure or Apple secrets are present.
       require_signing: false
     secrets: inherit
