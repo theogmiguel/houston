@@ -92,17 +92,24 @@ export const makeMergeQueue = (
   link: MergeQueueLink["Service"],
   projects: ProjectService.ProjectService["Service"],
 ): WorkflowHouston["Service"]["mergeQueue"] => {
-  const projectIdOf = Effect.fn("WorkflowHouston.mergeQueue.projectIdOf")(function* (
+  /** The project's id, or none when it is addressed by a folder no registered project has. */
+  const findProjectId = Effect.fn("WorkflowHouston.mergeQueue.findProjectId")(function* (
     project: string,
   ) {
-    if (!isProjectPath(project)) return ProjectId.make(project);
+    if (!isProjectPath(project)) return Option.some(ProjectId.make(project));
     const found = yield* projects
       .getByWorkspaceRoot(project)
       .pipe(Effect.mapError(queueFailure("Could not read the project")));
+    return Option.map(found, (registered) => registered.id);
+  });
+  const projectIdOf = Effect.fn("WorkflowHouston.mergeQueue.projectIdOf")(function* (
+    project: string,
+  ) {
+    const found = yield* findProjectId(project);
     if (Option.isNone(found)) {
       return yield* new WorkflowHoustonError({ reason: `No project is registered at ${project}.` });
     }
-    return found.value.id;
+    return found.value;
   });
 
   const standing = Effect.fn("WorkflowHouston.mergeQueue.standing")(function* (
@@ -152,12 +159,22 @@ export const makeMergeQueue = (
       Stream.unwrap(
         Effect.gen(function* () {
           const queue = yield* link.get;
-          const projectId = yield* projectIdOf(pullRequest.project);
-          return queue.subscribe({ projectId }).pipe(
+          const projectId = yield* findProjectId(pullRequest.project);
+          // A project that is not registered any more has nothing in line, as one the queue does
+          // not know has.
+          if (Option.isNone(projectId)) return Stream.succeed<MergeQueuePosition>("removed");
+          return queue.subscribe({ projectId: projectId.value }).pipe(
             Stream.mapEffect((snapshot): Effect.Effect<MergeQueuePosition, WorkflowHoustonError> =>
               Effect.gen(function* () {
-                const found = yield* standing(queue, projectId, pullRequest, snapshot.entries);
-                return found === "absent" ? yield* settled(queue, projectId, pullRequest) : found;
+                const found = yield* standing(
+                  queue,
+                  projectId.value,
+                  pullRequest,
+                  snapshot.entries,
+                );
+                return found === "absent"
+                  ? yield* settled(queue, projectId.value, pullRequest)
+                  : found;
               }).pipe(Effect.mapError(queueFailure("Could not read the merge queue"))),
             ),
             Stream.changes,
