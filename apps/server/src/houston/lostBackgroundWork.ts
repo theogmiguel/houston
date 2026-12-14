@@ -38,6 +38,8 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
     readonly cause: NonNullable<OrchestrationV2RestartCancelledBackgroundWork["cause"]>;
     /** The release time: a run requested later belongs to a message the user sent afterwards. */
     readonly notAfter?: DateTime.Utc;
+    /** Queue the awaited-work wake. A run nothing will resume records its loss without waking. */
+    readonly queueWake?: boolean;
   },
 ) {
   if (input.tasks.length === 0) return;
@@ -88,7 +90,7 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
     ],
     // Unawaited work waits for the next user message; queueing nothing keeps the shared id free.
     effects:
-      lost.some(isAwaitedWork) && !releasedBefore && !runActive
+      lost.some(isAwaitedWork) && input.queueWake !== false && !releasedBefore && !runActive
         ? [
             {
               id: `effect:restart-continuation:${run.id}`,
