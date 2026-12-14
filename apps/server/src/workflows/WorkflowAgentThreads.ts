@@ -523,9 +523,28 @@ const make = Effect.gen(function* () {
         }
         yield* noteLinked(threadId, turn.startedAt);
         if (run.status !== "completed") {
-          // Interrupted or cancelled is someone stopping it; the rest is the turn dying.
+          // Interrupted or cancelled is someone stopping it; the rest is the turn dying. Its
+          // tokens were spent all the same, so a budget counts what the attempt reported.
           const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
-          return { ending, detail: run.status, reply: "" };
+          const spent =
+            run.activeAttemptId === null
+              ? undefined
+              : yield* threads
+                  .getThreadRecords(threadId, ["providerTurns"], {
+                    providerTurnAttemptIds: [run.activeAttemptId],
+                  })
+                  .pipe(
+                    Effect.map((records) =>
+                      usageOfAttempt(records.providerTurns, run.activeAttemptId),
+                    ),
+                    Effect.mapError(failed("Could not read the turn's usage")),
+                  );
+          return {
+            ending,
+            detail: run.status,
+            reply: "",
+            ...(spent === undefined ? {} : { usage: spent }),
+          };
         }
         const records = yield* threads
           .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {

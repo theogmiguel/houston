@@ -121,6 +121,8 @@ const server = (input: {
     }
   >;
   readonly shell?: Record<string, unknown> | null;
+  /** The provider turns the thread's records hold. */
+  readonly providerTurns?: ReadonlyArray<unknown>;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly launch?: Effect.Effect<never, ThreadLaunch.ThreadLaunchError>;
   readonly sql?: SqlClient.SqlClient;
@@ -143,7 +145,11 @@ const server = (input: {
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: () => Effect.succeed(shell as never),
           getThreadRecords: () =>
-            Effect.succeed({ messages: [], turnItems: [], providerTurns: [] } as never),
+            Effect.succeed({
+              messages: [],
+              turnItems: [],
+              providerTurns: input.providerTurns ?? [],
+            } as never),
           sendToThread: (message: unknown) =>
             Effect.sync(() => {
               sent.push(message);
@@ -228,6 +234,29 @@ it.effect(
         assert.isTrue(there.waited[1]?.untilOutput === true);
       }
     }),
+);
+
+it.effect("a turn that failed or was stopped still reports the tokens its attempt spent", () =>
+  Effect.gen(function* () {
+    for (const status of ["failed", "interrupted"] as const) {
+      const there = server({
+        waits: [{ run: runOf({ status, activeAttemptId: "attempt-1" as never }) }],
+        providerTurns: [
+          {
+            runAttemptId: "attempt-1",
+            turnTokenUsage: { usageStatus: "complete", inputTokens: 24_000, outputTokens: 1_000 },
+          },
+          {
+            runAttemptId: "attempt-0",
+            turnTokenUsage: { usageStatus: "complete", inputTokens: 5 },
+          },
+        ],
+      });
+      const result = yield* withAgents(there, (agents) => agents.result(turn));
+      assert.strictEqual(result.ending, status === "failed" ? "failed" : "stopped");
+      assert.strictEqual(result.usage?.totalTokens, 25_000);
+    }
+  }),
 );
 
 it.effect("a result submitted by a re-prompt is read from the run that holds it", () =>

@@ -337,6 +337,20 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         return null;
       }),
     ).pipe(Effect.map((verdict) => verdict ?? undefined));
+  /**
+   * Keeps what a turn that did not complete cost, when it says: a turn that died or was stopped
+   * spent its tokens all the same, and a retry or a later step must count them.
+   */
+  const spentWithoutFinishing = (turnKey: string, usage: AgentUsage | undefined) =>
+    journaled(
+      run,
+      name,
+      `agent/${name}/${turnKey}/spent`,
+      Schema.Void,
+      budgeted && usage !== undefined && usage.status !== "unavailable"
+        ? run.store.usageNote(run.runId, name, turnKey, usage.totalTokens)
+        : Effect.void,
+    );
   const begin = (key: string, prompt: string, thread: AgentThread | undefined) =>
     Effect.andThen(
       budgetLeft,
@@ -498,6 +512,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         stopped = result.ending === "stopped";
         died = result.ending === "failed";
         problem = `the agent's turn was ${stopped ? "stopped" : "cut short"}: ${result.detail}`;
+        yield* spentWithoutFinishing(`${round}/${correction}`, result.usage);
         break;
       }
       const breach = yield* budgetBreach(`${round}/${correction}`, result.usage);

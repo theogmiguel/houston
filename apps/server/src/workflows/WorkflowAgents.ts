@@ -92,7 +92,7 @@ export const AgentResult = Schema.Struct({
    * the tool. Absent when there is a result or none was asked for.
    */
   outputError: Schema.optional(Schema.String),
-  /** What the turn cost; absent for a turn that did not complete, or on a machine that cannot say. */
+  /** What the turn cost, even for one that did not complete; absent when the machine cannot say. */
   usage: Schema.optional(AgentUsage),
 });
 export type AgentResult = typeof AgentResult.Type;
