@@ -1289,6 +1289,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
                 service: houston,
                 workflow: definition.name,
                 permissions: definition.permissions,
+                budget: definition.budget,
               }),
             houston,
             permissions: definition.permissions,

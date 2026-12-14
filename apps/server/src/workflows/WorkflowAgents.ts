@@ -62,8 +62,19 @@ export const AgentUsage = Schema.Struct({
 });
 export type AgentUsage = typeof AgentUsage.Type;
 
-/** The drivers whose adapters report per-turn token usage. Others report none, so a budget cannot hold on them. */
-export const USAGE_REPORTING_DRIVERS: ReadonlyArray<string> = ["codex", "claudeAgent"];
+/**
+ * The drivers whose adapters record `turnTokenUsage` on a provider turn, so a budget can be
+ * counted. Others record none, so a budget cannot hold on them: cursor, grok, kiro, fx and pi
+ * report no per-turn figures, and an ACP registry agent reports them only when it is the one that
+ * does (a turn of any other ends the step with the usage it lacked).
+ */
+export const USAGE_REPORTING_DRIVERS: ReadonlyArray<string> = [
+  "codex",
+  "claudeAgent",
+  "opencode",
+  "muse",
+  "antigravity",
+];
 
 export const AgentResult = Schema.Struct({
   /**

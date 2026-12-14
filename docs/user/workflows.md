@@ -92,6 +92,14 @@ file asks agent steps for, and show control characters, carriage returns, ANSI s
 bidirectional or invisible characters as visible `\u{…}` escapes with a warning, so a file cannot
 hide code from you in what you read.
 
+The same view lists the `permissions` a file declares and the workflows it may start. Houston
+reads them from the options of each `workflow(…)` call, without running the file, and only a
+plain spelling is listed as such: `permissions: { threads: "send" }` with literal values. Anything
+else, such as a computed or quoted `permissions` key, a spread, options held in a variable, the
+`workflow` function under another name, or an `invoke` or `start` of a workflow that is not
+defined by name in the same files, is listed as `computed`, because the file may then ask for more
+than the view can show. A workflow it starts runs with its own approved permissions.
+
 Saving a file from Houston writes it and nothing more. An agent can write files into the folder,
 but nothing an agent or an MCP client can call approves one. Revoking a file with unfinished runs
 takes effect when those runs end; cancel them to stop it now.
@@ -139,7 +147,10 @@ helpers in a subfolder. Keep an older `version` defined while it has unfinished 
   Do not nest it on the same pool name.
 - `threads`, `issues.wait`, `pullRequests.wait`, `fs.wait`, `until` and `mergeQueue` wait on state
   without spending model tokens; see [Waits that cost no tokens](#waits-that-cost-no-tokens).
-- `invoke` starts another workflow and waits for it.
+- `invoke` starts another workflow and waits for it. The workflow it starts runs with its own
+  approved permissions, not the caller's, so the approval view lists the workflows a file may
+  start (`May start workflows: …`, or `computed` when a call does not name a workflow defined in
+  the same files).
 - `agent` runs a thread. It accepts `workspace`, `runtimeMode`, `interactionMode`, `title`,
   `returns` (a schema the answer is checked against) and
   `model: { instanceId, model, options }` to pick any configured provider. A provider that is not
@@ -301,11 +312,26 @@ nothing; `"allow"` starts it at once.
 ### Budgets and read-only agents
 
 `budget: { tokens }` in a workflow's options limits the model tokens of the whole run, and in an
-`agent` step the tokens of that step. Tokens are counted from what each turn reports, so a turn
-that ends over the limit fails the step with the limit and the count, and no further agent starts
-for a run that has spent its budget; the tokens of that turn are already spent. Only providers that
-report usage (Codex and Claude) can be budgeted; any other provider, and any linked environment, is
-refused at the start naming it. `agent(...)` gives `{ value, thread, usage }`.
+`agent` step the tokens of that step. A budget is enforced when a turn ends, never in the middle
+of one: a turn that ends over the limit fails the step with the limit and the count, and the
+tokens of that turn are already spent. Before another turn starts, a first one, a correction of
+the result or a retry, the step and the run are checked, and none starts for a step or a run that
+has spent its whole budget.
+
+What counts: the input and output tokens of every provider turn an agent attempt makes, added up
+(a turn that continues after a tool call counts as well). The helpers an agent starts have turns
+of their own that are not counted, and an attempt that has helpers or a turn that reported
+nothing is `partial`: the count is then a floor, and the real spend can be higher. A message the
+workflow sends with `threads.send` to a thread one of its own steps started counts too: the step
+waits for the turn it starts to end, adds its tokens, and a send is refused once the run has
+spent its budget. A message to any other thread starts a turn that belongs to someone else and
+is not counted.
+
+A step's verdict is kept with the step, so resuming a run does not fail an earlier step for
+tokens a later one spent. Only providers whose adapters record a turn's usage can be budgeted:
+Codex, Claude, OpenCode, Muse and Antigravity. Any other provider, and any linked environment, is
+refused at the start naming it, and an ACP registry agent that reports no usage ends its step with
+the reason. `agent(...)` gives `{ value, thread, usage }`.
 
 `agent("look", { readOnly: true, … })` starts the thread in the provider's read-only sandbox with
 no user MCP servers: it can read the project and report back, and cannot change files. A provider

@@ -6,6 +6,7 @@ import {
   CommandId,
   MessageId,
   type OrchestrationV2ThreadShell,
+  type RunId,
   ThreadId,
 } from "@houston-app/contracts";
 import * as Digest from "effect/crypto/Digest";
@@ -18,6 +19,7 @@ import * as Stream from "effect/Stream";
 import { MergeQueueLink, makeMergeQueue } from "./liveMergeQueue.ts";
 import * as NodePath from "node:path";
 
+import { usageOfAttempt } from "../../workflows/WorkflowAgentThreads.ts";
 import { fileStates, readFileState, resolveWatchable } from "./fileWatch.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import { makeIsManagedWorktreePath } from "../../worktreesDirectory.ts";
@@ -153,6 +155,9 @@ export const inCheckoutOf = Effect.fn("WorkflowHouston.inCheckoutOf")(function* 
   }
 });
 
+// How long one wait for a turn lasts before it asks again; the wait itself ends with the turn.
+const TURN_WAIT_SLICE_MS = 30_000;
+
 const failure = (what: string) => (cause: unknown) =>
   new WorkflowHoustonError({
     reason: `${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -265,6 +270,32 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(failure(`Could not send to thread ${input.threadId}`)));
         return { runId: sent.run.id };
+      }),
+      turnUsage: Effect.fn("WorkflowHouston.turnUsage")(function* (input) {
+        const shell = yield* shellOf(input.threadId);
+        const threadId = ThreadId.make(input.threadId);
+        // The turn may still be running, or queued behind another: wait in slices until it ends.
+        while (true) {
+          const waited = yield* threadManagement
+            .waitForThread({
+              projectId: shell.projectId,
+              threadId,
+              runId: input.runId as RunId,
+              timeoutMs: TURN_WAIT_SLICE_MS,
+            })
+            .pipe(Effect.mapError(failure(`Could not wait for the turn of thread ${input.threadId}`)));
+          const run = waited.run;
+          if (waited.timedOut || run === null) continue;
+          if (run.status !== "completed") {
+            return { status: "unavailable" as const, totalTokens: 0 };
+          }
+          const records = yield* threadManagement
+            .getThreadRecords(threadId, ["providerTurns"], {
+              providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
+            })
+            .pipe(Effect.mapError(failure(`Could not read the usage of thread ${input.threadId}`)));
+          return usageOfAttempt(records.providerTurns, run.activeAttemptId);
+        }
       }),
       interrupt: Effect.fn("WorkflowHouston.interrupt")(function* (input) {
         const shell = yield* shellOf(input.threadId);

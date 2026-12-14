@@ -286,41 +286,57 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   const stepBudget = options.budget?.tokens;
   const runBudget = run.budget?.tokens;
   const budgeted = stepBudget !== undefined || runBudget !== undefined;
-  /** Refuses to start a turn for a run that has already spent its budget. */
+  /**
+   * Refuses to start a turn, a first one or a correction or retry, for a step or a run that has
+   * already spent its budget: a turn is only counted when it ends, so this is where another one
+   * is stopped.
+   */
   const budgetLeft = Effect.gen(function* () {
-    if (runBudget === undefined) return;
-    const spent = (yield* run.store.usageOf(run.runId, name)).run;
-    if (spent >= runBudget) {
+    if (!budgeted) return;
+    const spent = yield* run.store.usageOf(run.runId, name);
+    if (runBudget !== undefined && spent.run >= runBudget) {
       return yield* new WorkflowAgentError({
-        reason: `Step "${name}" cannot start an agent: run ${run.runId} of workflow "${run.workflow}" has used ${spent} tokens, which is its whole budget of ${runBudget} (workflow budget: { tokens: ${runBudget} }).`,
+        reason: `Step "${name}" cannot start an agent: run ${run.runId} of workflow "${run.workflow}" has used ${spent.run} tokens, which is its whole budget of ${runBudget} (workflow budget: { tokens: ${runBudget} }).`,
+        final: true,
+      });
+    }
+    if (stepBudget !== undefined && spent.step >= stepBudget) {
+      return yield* new WorkflowAgentError({
+        reason: `Step "${name}" cannot start another turn: its turns have used ${spent.step} tokens, which is its whole budget of ${stepBudget} (agent("${name}", { budget: { tokens: ${stepBudget} } })).`,
         final: true,
       });
     }
   });
   /**
    * What the budgets say of a turn that completed, as the reason the step fails, or undefined.
-   * What the turn cost is kept first, so a later step of the run counts it.
+   * What the turn cost is kept first, so a later step of the run counts it. The verdict is
+   * journaled with the turn: a replay, as when the run resumes after a later step went over,
+   * reads what was said then and does not judge this turn by tokens that were spent after it.
    */
-  const budgetBreach = Effect.fnUntraced(function* (
-    turnKey: string,
-    usage: AgentUsage | undefined,
-  ) {
-    if (!budgeted) return undefined;
-    if (usage === undefined || usage.status === "unavailable") {
-      return `its turn reported no token usage, so the budget (${stepBudget !== undefined ? `step: ${stepBudget} tokens` : `workflow: ${runBudget} tokens`}) could not be counted. Drop the budget or use a provider that reports usage (${USAGE_REPORTING_DRIVERS.join(", ")})`;
-    }
-    yield* run.store.usageNote(run.runId, name, turnKey, usage.totalTokens);
-    const spent = yield* run.store.usageOf(run.runId, name);
-    const note =
-      "the tokens were spent before the budget could stop it, so it stops what comes next";
-    if (stepBudget !== undefined && spent.step > stepBudget) {
-      return `its turns used ${spent.step} tokens, over this step's budget of ${stepBudget} (agent("${name}", { budget: { tokens: ${stepBudget} } })); ${note}`;
-    }
-    if (runBudget !== undefined && spent.run > runBudget) {
-      return `the run's agent steps have used ${spent.run} tokens, over the workflow's budget of ${runBudget} (workflow("${run.workflow}", { budget: { tokens: ${runBudget} } })); ${note}`;
-    }
-    return undefined;
-  });
+  const budgetBreach = (turnKey: string, usage: AgentUsage | undefined) =>
+    journaled(
+      run,
+      name,
+      `agent/${name}/${turnKey}/budget`,
+      Schema.NullOr(Schema.String),
+      Effect.gen(function* () {
+        if (!budgeted) return null;
+        if (usage === undefined || usage.status === "unavailable") {
+          return `its turn reported no token usage, so the budget (${stepBudget !== undefined ? `step: ${stepBudget} tokens` : `workflow: ${runBudget} tokens`}) could not be counted. Drop the budget or use a provider that reports usage (${USAGE_REPORTING_DRIVERS.join(", ")})`;
+        }
+        yield* run.store.usageNote(run.runId, name, turnKey, usage.totalTokens);
+        const spent = yield* run.store.usageOf(run.runId, name);
+        const note =
+          "the tokens were spent before the budget could stop it, so it stops what comes next";
+        if (stepBudget !== undefined && spent.step > stepBudget) {
+          return `its turns used ${spent.step} tokens, over this step's budget of ${stepBudget} (agent("${name}", { budget: { tokens: ${stepBudget} } })); ${note}`;
+        }
+        if (runBudget !== undefined && spent.run > runBudget) {
+          return `the run's agent steps have used ${spent.run} tokens, over the workflow's budget of ${runBudget} (workflow("${run.workflow}", { budget: { tokens: ${runBudget} } })); ${note}`;
+        }
+        return null;
+      }),
+    ).pipe(Effect.map((verdict) => verdict ?? undefined));
   const begin = (key: string, prompt: string, thread: AgentThread | undefined) =>
     Effect.andThen(
       budgetLeft,

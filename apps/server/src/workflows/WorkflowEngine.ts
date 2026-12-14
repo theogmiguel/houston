@@ -1159,6 +1159,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             service: houston,
             workflow: definition.name,
             permissions: definition.permissions,
+            budget: definition.budget,
           }),
         ),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.

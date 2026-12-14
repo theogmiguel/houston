@@ -235,6 +235,8 @@ export const forStep = (
     readonly service: WorkflowHouston["Service"] | undefined;
     readonly workflow: string;
     readonly permissions: WorkflowPermissions;
+    /** The most model tokens the run may use, which a message to its own threads counts against. */
+    readonly budget?: { readonly tokens: number } | undefined;
   } = { service: undefined, workflow: "", permissions: NO_PERMISSIONS },
 ): Context.Context<InStep> => {
   const owner = `${runId}/${name}`;
@@ -251,6 +253,18 @@ export const forStep = (
         runId,
         step: name,
         ownsThread: (threadId) => store.runOwnsThread(runId, threadId, undefined),
+        ...(houston.budget === undefined
+          ? {}
+          : {
+              budget: {
+                tokens: houston.budget.tokens,
+                spent: Effect.map(store.usageOf(runId, name), (usage) => usage.run),
+                note: (turn, tokens) =>
+                  Effect.andThen(store.usageNote(runId, name, turn, tokens), () =>
+                    Effect.map(store.usageOf(runId, name), (usage) => usage.run),
+                  ),
+              },
+            }),
       }),
     ),
     Context.add(

@@ -53,6 +53,16 @@ export const makeHoustonStep = (input: {
   readonly step: string;
   /** Whether a step of this run started the thread, which needs no declared permission. */
   readonly ownsThread: (threadId: string) => Effect.Effect<boolean>;
+  /**
+   * The run's token budget, when it has one, and how to count against it: the tokens the run's
+   * agent turns have cost, and a way to add one more turn's. A message to a thread the run
+   * started makes that thread take a turn the run pays for.
+   */
+  readonly budget?: {
+    readonly tokens: number;
+    readonly spent: Effect.Effect<number>;
+    readonly note: (turn: string, tokens: number) => Effect.Effect<number>;
+  };
 }): HoustonStep["Service"] => {
   const { houston, permissions, workflow, runId, step } = input;
   // Numbered, so a step that sends twice sends two messages and a retry of it sends the same two.
@@ -116,12 +126,36 @@ export const makeHoustonStep = (input: {
           reason: `Step "${step}" sends ${text.length} characters, which with its attribution is ${body.length}; a message holds at most ${PROVIDER_SEND_TURN_MAX_INPUT_CHARS}. Shorten the text.`,
         });
       }
-      return yield* target.threads.send({
-        threadId,
-        key: keyFor("send", threadId),
-        text: body,
-        mode,
-      });
+      const budget = input.budget;
+      // A message to a thread this run started wakes an agent the run pays for, so it is held to
+      // the run's budget like an agent step: refused once the budget is spent, and counted once
+      // the turn it starts ends.
+      const counted = budget !== undefined && (yield* input.ownsThread(threadId));
+      if (counted) {
+        const spent = yield* budget.spent;
+        if (spent >= budget.tokens) {
+          return yield* new WorkflowHoustonError({
+            reason: `Step "${step}" cannot send to thread ${threadId}: run ${runId} of workflow "${workflow}" has used ${spent} tokens, which is its whole budget of ${budget.tokens} (workflow budget: { tokens: ${budget.tokens} }), and the message would start another turn.`,
+          });
+        }
+      }
+      const key = keyFor("send", threadId);
+      const sent = yield* target.threads.send({ threadId, key, text: body, mode });
+      if (counted) {
+        const usage = yield* target.threads.turnUsage({ threadId, runId: sent.runId });
+        if (usage.status === "unavailable") {
+          return yield* new WorkflowHoustonError({
+            reason: `Step "${step}" sent to thread ${threadId}, and the turn it started reported no token usage, so the run's budget of ${budget.tokens} tokens could not be counted. Drop the budget or use a provider that reports usage.`,
+          });
+        }
+        const spent = yield* budget.note(key, usage.totalTokens);
+        if (spent > budget.tokens) {
+          return yield* new WorkflowHoustonError({
+            reason: `The run's agent turns have used ${spent} tokens, over the workflow's budget of ${budget.tokens} (workflow("${workflow}", { budget: { tokens: ${budget.tokens} } })); the message to thread ${threadId} in step "${step}" started a turn, and its tokens were spent before the budget could stop it, so it stops what comes next.`,
+          });
+        }
+      }
+      return sent;
     }),
     interruptThread: Effect.fn("HoustonStep.interruptThread")(function* (threadId) {
       const target = yield* allowed("interrupt", threadId, `interrupt thread ${threadId}`);

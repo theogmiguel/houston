@@ -7,6 +7,7 @@ import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 
+import type { AgentUsage } from "../../workflows/WorkflowAgents.ts";
 import type { FileState } from "./fileWatch.ts";
 
 export class WorkflowHoustonError extends Schema.TaggedError<WorkflowHoustonError>()(
@@ -75,6 +76,14 @@ export class WorkflowHouston extends Context.Service<
         readonly key: string;
         readonly reason: string;
       }) => Effect.Effect<"stopped" | "ended", WorkflowHoustonError>;
+      /**
+       * What the turn `runId` of a thread cost, once it has ended: waits for it to end, and adds up
+       * the provider turns of its attempt. `unavailable` when the provider reported none.
+       */
+      readonly turnUsage: (input: {
+        readonly threadId: string;
+        readonly runId: string;
+      }) => Effect.Effect<AgentUsage, WorkflowHoustonError>;
     };
     /** Folders of the projects the user registered in Houston. */
     readonly projectRoots: Effect.Effect<ReadonlyArray<string>, WorkflowHoustonError>;

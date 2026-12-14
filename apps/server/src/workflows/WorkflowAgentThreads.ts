@@ -134,6 +134,35 @@ export const usageOfTurn = (
   };
 };
 
+/**
+ * What a run attempt cost: the usage of every provider turn it made, added up. An attempt makes
+ * several when the provider continues after a tool call or a steer, and each counts. A turn that
+ * reported nothing leaves the sum partial, so a budget counts what was seen and says it is a
+ * floor; an attempt none of whose turns reported anything is unavailable.
+ */
+export const usageOfAttempt = (
+  turns: ReadonlyArray<{ readonly runAttemptId?: string | null; readonly turnTokenUsage?: unknown }>,
+  attemptId: string | null,
+): AgentUsage => {
+  const own = turns.filter((turn) => turn.runAttemptId === attemptId);
+  const usages = own.map((turn) => usageOfTurn(turn));
+  const seen = usages.filter((usage) => usage.status !== "unavailable");
+  if (seen.length === 0) return { status: "unavailable", totalTokens: 0 };
+  const sum = (field: "inputTokens" | "outputTokens") => {
+    const parts = seen.flatMap((usage) => usage[field] ?? []);
+    return parts.length === 0 ? {} : { [field]: parts.reduce((a, b) => a + b, 0) };
+  };
+  return {
+    status:
+      seen.length === usages.length && seen.every((usage) => usage.status === "complete")
+        ? "complete"
+        : "partial",
+    ...sum("inputTokens"),
+    ...sum("outputTokens"),
+    totalTokens: seen.reduce((total, usage) => total + usage.totalTokens, 0),
+  };
+};
+
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
     reason: `${reason}: ${refusalOf(cause) ?? (cause instanceof Error ? cause.message : String(cause))}`,
@@ -505,9 +534,7 @@ const make = Effect.gen(function* () {
           ending: "completed" as const,
           detail: "",
           reply: subagentResultForRun(records, run).text,
-          usage: usageOfTurn(
-            records.providerTurns.findLast((turn) => turn.runAttemptId === run.activeAttemptId),
-          ),
+          usage: usageOfAttempt(records.providerTurns, run.activeAttemptId),
           ...(holder?.output === undefined ? {} : { output: holder.output.value }),
           ...(holder?.outputError === undefined ? {} : { outputError: holder.outputError.message }),
         };

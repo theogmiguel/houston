@@ -13,7 +13,11 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import { WorkflowAgentError, WorkflowAgents } from "../../workflows/WorkflowAgents.ts";
+import {
+  type AgentUsage,
+  WorkflowAgentError,
+  WorkflowAgents,
+} from "../../workflows/WorkflowAgents.ts";
 import * as WorkflowEngine from "../../workflows/WorkflowEngine.ts";
 import { WorkflowForge } from "../../workflows/WorkflowForge.ts";
 import type { WorkflowDefinition } from "../../workflows/workflow.ts";
@@ -45,6 +49,8 @@ export const fakeHouston = Effect.gen(function* () {
   const worktrees: Array<string> = [];
   const sent: Array<{ threadId: string; key: string; text: string; mode: string }> = [];
   const interrupted: Array<{ threadId: string; key: string; reason: string }> = [];
+  // What the turn a send started cost, by the run id the send returned; a turn not listed reports none.
+  const turnUsages = new Map<string, AgentUsage>();
   const counts = { reads: 0, subscriptions: 0, fileSubscriptions: 0, queueSubscriptions: 0 };
   // Opened by the first read, file subscription and queue subscription, for a test to await.
   const first = {
@@ -99,6 +105,10 @@ export const fakeHouston = Effect.gen(function* () {
           if (!sent.some((one) => one.key === input.key)) sent.push(input);
           return { runId: `run-${sent.length}` };
         }),
+      turnUsage: (input) =>
+        Effect.sync(
+          () => turnUsages.get(input.runId) ?? { status: "unavailable" as const, totalTokens: 0 },
+        ),
       interrupt: (input) =>
         Effect.sync(() => {
           interrupted.push(input);
@@ -166,6 +176,7 @@ export const fakeHouston = Effect.gen(function* () {
   return {
     service,
     sent,
+    turnUsages,
     interrupted,
     counts,
     roots,
