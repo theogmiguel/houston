@@ -800,7 +800,7 @@ const triggered = [
       triggers: [
         webhook("push", {
           key: (request) =>
-            request.headers["x-delivery"] ??
+            request.headers["x-delivery"]?.raw ??
             (JSON.parse(request.body.raw) as { readonly delivery?: string }).delivery,
         }),
       ],
