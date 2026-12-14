@@ -1168,7 +1168,12 @@ const definitionOf = <P, PI, A, AI, EndError>(
   triggers: options.triggers ?? [],
   asks: checkAskKinds(name, options.asks),
   concurrency: options.concurrency,
-  permissions: readPermissions(name, options.permissions),
+  // Read from the options themselves: a `permissions` inherited through `__proto__` is not in
+  // the file's text, so the approval view could not have listed it.
+  permissions: readPermissions(
+    name,
+    Object.hasOwn(options, "permissions") ? options.permissions : undefined,
+  ),
   overlap: options.overlap ?? "queue",
   budget: options.budget,
   onEnd:

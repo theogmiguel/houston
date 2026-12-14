@@ -21,7 +21,9 @@ const COMPUTED: WorkflowCalls = { permissions: ["computed"], starts: ["computed"
 
 /** The names of the functions that make or start workflows; no other use of them is followed. */
 const WORKFLOW_FUNCTIONS = new Set(["workflow", "invoke", "start"]);
-/** Reached by any other spelling, these build code from text, which nothing here can read. */
+/** Objects that hold the workflow functions, or every global, so a computed key into one may reach them. */
+const WHOLE_NAMESPACES = new Set(["Houston", "globalThis", "global", "self", "window"]);
+/** These build code from text, which nothing here can read, however they are reached. */
 const CODE_FROM_TEXT = new Set(["eval", "Function"]);
 
 type Node = Acorn.Node & { readonly [key: string]: any };
@@ -82,6 +84,10 @@ const permissionsOfOptions = (options: Node | undefined): ReadonlyArray<string> 
   const declared: Array<ReadonlyArray<string>> = [];
   for (const property of options.properties as Array<Node>) {
     if (property.type !== "Property") return ["computed"];
+    // `__proto__: { permissions }` hands the options a prototype that declares them.
+    if (!property.computed && (property.key.name ?? String(property.key.value)) === "__proto__") {
+      return ["computed"];
+    }
     // A key that is computed, or that is spelled as a string, is a declaration the plain reading
     // would not see, whatever the string says.
     if (property.computed) return ["computed"];
@@ -133,7 +139,14 @@ const passedOn = (node: Node, parent: Node | undefined): boolean => {
     case "NewExpression":
       return parent.callee !== node;
     case "MemberExpression":
-      return parent.property === node && !parent.computed;
+      // `start.call(…)`, `start.bind(…)`, or the member itself read as a value.
+      return parent.object === node || (parent.property === node && !parent.computed);
+    case "TaggedTemplateExpression":
+      return parent.tag === node;
+    case "AssignmentPattern":
+      return parent.right === node;
+    case "SequenceExpression":
+    case "AwaitExpression":
     case "ArrayExpression":
     case "SpreadElement":
     case "ReturnStatement":
@@ -180,8 +193,13 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
   // The callee names and the options objects the reading has accounted for; any other appearance
   // of a workflow function, or of a `permissions` key, is one it did not see.
   const followed = new Set<Node>();
+  // `import * as H from …` and `import H from …`: whole modules a computed key could reach into.
+  const namespaces = new Set<string>(WHOLE_NAMESPACES);
   const visit = (node: Node, parent: Node | undefined): void => {
     if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers as Array<Node>) {
+        if (specifier.type !== "ImportSpecifier") namespaces.add(specifier.local.name);
+      }
       // `import { workflow as make }`: calls of `make` are not followed.
       for (const specifier of node.specifiers as Array<Node>) {
         if (
@@ -241,6 +259,8 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
     } else if (node.type === "Identifier" && !followed.has(node)) {
       const objectKey =
         parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand;
+      // `eval` or `Function` however it is reached: the code it builds is not in the text.
+      if (CODE_FROM_TEXT.has(node.name) && !objectKey) unreadable();
       // The function under another name, or passed around as a value: `const make = workflow`.
       if ((node.name === "workflow" || node.name === "invoke") && !objectKey) {
         unreadable();
@@ -248,9 +268,20 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
         unreadable();
       }
     } else if (node.type === "MemberExpression" && node.computed) {
-      // `Houston["workflow"]`: the same function by a spelling no call pattern sees.
+      // `Houston["workflow"]`: the same function by a spelling no call pattern sees; and a key
+      // that is not spelled out, into an object that holds them or every global.
       const word = stringOf(node.property);
-      if (word !== undefined && WORKFLOW_FUNCTIONS.has(word)) unreadable();
+      const into = node.object.type === "Identifier" && namespaces.has(node.object.name);
+      if (word !== undefined ? WORKFLOW_FUNCTIONS.has(word) || CODE_FROM_TEXT.has(word) : into) {
+        unreadable();
+      }
+    } else if (
+      node.type === "MemberExpression" &&
+      !node.computed &&
+      node.property.name === "constructor"
+    ) {
+      // `(() => {}).constructor("…")` is `Function`.
+      unreadable();
     } else if (node.type === "Property" && !optionsOf.has(parent as Node)) {
       // An object that spells `permissions` anywhere but in a workflow call's options.
       const key = node.key as Node;

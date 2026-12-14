@@ -167,6 +167,13 @@ describe("permissions read from the call, not from the word", () => {
       'workflow("a", JSON.parse(text), body);',
       'eval("workflow(\'a\', { permissions: { threads: \'send\' } }, body)");',
       'new Function("return 1")();',
+      'const run = eval; run("1");',
+      '(() => {}).constructor("return 1")();',
+      // A prototype that declares them, and a key picked at run time out of the module.
+      'workflow("a", { __proto__: { permissions: { threads: "send" } } }, body);',
+      'workflow("a", { "__proto__": { permissions: { threads: "send" } } }, body);',
+      'const make = Houston[pick()]; make("a", { permissions: { threads: "send" } }, body);',
+      'import * as H from "houston"; const make = H[pick()]; make("a", {}, body);',
     ]) {
       assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
     }
@@ -230,6 +237,8 @@ describe("workflows a file may start", () => {
       'start(pick(), {}, { key: "k" });',
       'Houston["invoke"]("c", child, {});',
       "const go = invoke; go('c', child, {});",
+      'start.call(null, child, {}, { key: "k" });',
+      "const go = start; go(child, {}, { key: 'k' });",
       'import { invoke as go } from "houston"; go("c", child, {});',
     ]) {
       assert.include(readSyntax("flow.ts", source).startsWorkflows, "computed", source);

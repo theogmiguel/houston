@@ -44,7 +44,9 @@ export const readPermissions = (workflow: string, value: unknown): WorkflowPermi
     key: "threads" | "mergeQueue",
     allowed: ReadonlyArray<T>,
   ): ReadonlyArray<T> => {
-    const given = (value as Record<string, unknown>)[key];
+    // Only what the object itself holds declares: a key inherited from its prototype is not in the
+    // file's text, so the approval view could not have listed it.
+    const given = Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
     if (given === undefined) return [];
     const listed = Array.isArray(given) ? given : [given];
     const bad = listed.filter(

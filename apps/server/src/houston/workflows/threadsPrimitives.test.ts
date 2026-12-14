@@ -431,6 +431,21 @@ it.effect("any ends on the first thread to get there, and all waits for every on
   ),
 );
 
+it("permissions inherited from a prototype declare nothing, as the approval view could not list them", () => {
+  const options = Object.assign(Object.create({ permissions: { threads: "send" } }) as object, {
+    version: 1,
+    payload: Schema.Struct({}),
+  }) as { version: number; payload: typeof Schema.Struct.prototype };
+  const inherited = workflow("inherited", options as never, () => Effect.void);
+  assert.deepStrictEqual(inherited.permissions, { threads: [], mergeQueue: [] });
+  const own = workflow(
+    "own",
+    { version: 1, payload: Schema.Struct({}), permissions: { threads: "send" } },
+    () => Effect.void,
+  );
+  assert.deepStrictEqual(own.permissions, { threads: ["send"], mergeQueue: [] });
+});
+
 it.effect("sending to a thread the workflow did not declare refuses with what to declare", () =>
   inEnvironment(
     Effect.gen(function* () {
