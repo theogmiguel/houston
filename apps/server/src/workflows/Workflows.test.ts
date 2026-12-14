@@ -2786,6 +2786,108 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a forge that never answers a read does not hold up the rest of the sweep", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    Object.assign(forge.service.pullRequests, { read: () => Effect.never });
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "land",
+          { url: forge.pullRequest.url },
+          { idempotencyKey: "pr-7" },
+        );
+        yield* workflows.waitFor(runId, status("waiting"));
+        yield* TestClock.adjust("2 minutes");
+        // Waits for the forge's timeout in simulated time; without one it never returns.
+        yield* workflows.sweep;
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+/** A listing of pull requests that pages for ever, counting its pages, and fails when it is clearly out of control. */
+const endlessListing = (forge: ReturnType<typeof fakeForge>, updatedAt: string) => {
+  const pages = { read: 0 };
+  Object.assign(forge.service.pullRequests, {
+    listPage: () =>
+      Effect.suspend(() => {
+        pages.read++;
+        if (pages.read > 200) {
+          return Effect.fail(new WorkflowForgeError({ reason: "the listing was never cut off" }));
+        }
+        return Effect.succeed({
+          entries: [
+            {
+              ...pullRequestAt(pages.read, "1970-01-01T00:01:00.000Z", "1970-01-01T00:01:00.000Z"),
+              updatedAt,
+            },
+          ],
+          cursors: { "me/app": String(pages.read) },
+        });
+      }),
+  });
+  return pages;
+};
+it.effect("a pull request listing with a time that cannot be read is not paged through", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    const pages = endlessListing(forge, "not a time");
+    const review = workflow(
+      "review",
+      {
+        version: 1,
+        payload: PullRequestView,
+        returns: Schema.Number,
+        triggers: [pullRequests.opened({ project: PROJECT })],
+      },
+      (pullRequest) => Effect.succeed(pullRequest.number),
+    );
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        // One look: the engine looks again a minute after, and the test reads before that.
+        yield* TestClock.adjust("40 seconds");
+        yield* workflows.sweep;
+        assert.equal(pages.read, 1);
+      }),
+      [review],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a pull request listing that never ends is read up to a page limit", () =>
+  Effect.gen(function* () {
+    const { boot, forge } = yield* harness();
+    // Updated after the mark, so every page asks for the next.
+    const pages = endlessListing(forge, "1970-01-01T00:01:30.000Z");
+    const review = workflow(
+      "review",
+      {
+        version: 1,
+        payload: PullRequestView,
+        returns: Schema.Number,
+        triggers: [pullRequests.opened({ project: PROJECT })],
+      },
+      (pullRequest) => Effect.succeed(pullRequest.number),
+    );
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+        // One look: the engine looks again a minute after, and the test reads before that.
+        yield* TestClock.adjust("40 seconds");
+        yield* workflows.sweep;
+        assert.equal(pages.read, 20);
+      }),
+      [review],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a wait on a pull request ends when its checks have, and says how", () =>
   Effect.gen(function* () {
     const { boot, forge } = yield* harness();
