@@ -32,6 +32,7 @@ import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as ServerConfig from "../../config.ts";
 import { bundleOf, registerBundle } from "./bundleLoader.ts";
 import { readSyntax, specifierKind } from "./bundleSyntax.ts";
+import { STARTS_PREFIX } from "./permissions.ts";
 import { forReview } from "./reviewText.ts";
 
 // A workflow and its helpers are short scripts; a bundle past these is more than a person reads
@@ -204,9 +205,34 @@ const modesOf = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) =>
     ]),
   ].toSorted();
 
-/** Every permission the files declare, once each, in a stable order. */
-const permissionsOfBundle = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) =>
-  [...new Set(syntaxes.flatMap((syntax) => syntax.permissions))].toSorted();
+/**
+ * Every permission the files declare, once each, in a stable order, and a `starts:<name>` entry
+ * for each workflow they may start or invoke (`starts:computed` when a call does not name one a
+ * file in the bundle defines). The started workflow runs with its own approved permissions, so
+ * the entry tells what else this approval can set going.
+ */
+const permissionsOfBundle = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) => {
+  const names = new Map<string, Set<string>>();
+  for (const syntax of syntaxes) {
+    for (const [identifier, name] of syntax.workflowNames) {
+      names.set(identifier, (names.get(identifier) ?? new Set()).add(name));
+    }
+  }
+  const started = new Set<string>();
+  for (const syntax of syntaxes) {
+    for (const identifier of syntax.startsWorkflows) {
+      const known = names.get(identifier);
+      if (known === undefined) started.add("computed");
+      else for (const name of known) started.add(name);
+    }
+  }
+  return [
+    ...new Set([
+      ...syntaxes.flatMap((syntax) => syntax.permissions),
+      ...[...started].map((name) => `${STARTS_PREFIX}${name}`),
+    ]),
+  ].toSorted();
+};
 
 export const layer = Layer.effect(
   WorkflowApprovals,

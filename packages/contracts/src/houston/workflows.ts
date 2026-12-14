@@ -41,7 +41,9 @@ export const HoustonWorkflowFileApproval = Schema.Struct({
   runtimeModes: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /**
    * What the file declares it may do beyond its own run, such as `threads:send`, and `computed`
-   * when a declaration is not spelled out in the file. Approving the file approves these.
+   * when a declaration is not spelled out in the file. `starts:<name>` lists a workflow the file
+   * may start or invoke, and `starts:computed` one it does not name; the started workflow runs
+   * with its own approved permissions. Approving the file approves these.
    */
   permissions: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** An approval someone asked for that waits on a person to confirm it. */

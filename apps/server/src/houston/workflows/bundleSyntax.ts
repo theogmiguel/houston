@@ -4,8 +4,8 @@
 import * as NodeModule from "node:module";
 import { parse } from "es-module-lexer/js";
 
-const SPACE_OR_COMMA = /[\s,]/g;
-const SPACE_COMMA_OR_BRACKET = /[\s,[\]]/g;
+import { readWorkflowCalls } from "./workflowCalls.ts";
+
 const TYPESCRIPT_FILE = /\.m?ts$/;
 const CODE_FILE = /\.(?:m?ts|m?js)$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
@@ -20,12 +20,8 @@ const STRIPPER_LINE = /^:(\d+)/;
 const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
 const RUNTIME_MODE = /\bruntimeMode\s*:\s*(?:(["'`])([\w-]+)\1)?/g;
-// `permissions: { threads: "send" }`: the declaration that lets a workflow act on threads or on the merge queue.
-const PERMISSIONS = /\bpermissions\s*:\s*(\{[^{}]*\}|[^,}\s]+)/g;
-const PERMISSIONS_WORD = /\bpermissions\b/g;
-// A `threads` or `mergeQueue` entry whose value is one word or a bracketed list, nothing else inside the braces.
-const PERMISSION_PAIR = /\b(threads|mergeQueue)\s*:\s*(\[[^\]]*\]|[^,}\s]+)\s*,?/g;
-const QUOTED_WORD = /(["'`])([\w-]+)\1/g;
+// The workflow function or `invoke` or `start` imported under another name, which no call pattern follows.
+const RENAMED_IMPORT = /\b(?:workflow|invoke|start)\s+as\b/;
 
 export type SpecifierKind = "relative" | "builtin" | "absolute" | "package";
 
@@ -52,6 +48,10 @@ export interface FileSyntax {
   readonly runtimeModeComputed: boolean;
   /** What the file declares it may do, as `threads:send`, and `computed` for what it does not spell out. */
   readonly permissions: ReadonlyArray<string>;
+  /** The identifiers its `invoke` and `start` calls pass as the workflow, or `computed`. */
+  readonly startsWorkflows: ReadonlyArray<string>;
+  /** The name each `const X = workflow("name", …)` gives `X`, so a start can be named. */
+  readonly workflowNames: ReadonlyArray<readonly [string, string]>;
 }
 
 const lineOf = (code: string, index: number) => code.slice(0, index).split("\n").length;
@@ -65,40 +65,6 @@ const asJavaScript = (file: string, source: string): string => {
   return TYPESCRIPT_FILE.test(file) ? stripped : source;
 };
 
-/**
- * The permissions the code declares by literal, and `computed` for anything the approval view
- * cannot read for certain. The code is read before it is trusted, so this does not run it: every
- * spelling it does not recognise exactly (a quoted or computed key, a spread, a variable, a
- * second use of the word) is reported as `computed`, never as the narrower literal it resembles.
- */
-const permissionsOf = (code: string): ReadonlyArray<string> => {
-  const found = new Set<string>();
-  const declarations = [...code.matchAll(PERMISSIONS)];
-  // Any other appearance of the word, as in `"permissions": …` or `{ permissions }`, is a
-  // declaration this reading did not see.
-  if ((code.match(PERMISSIONS_WORD) ?? []).length !== declarations.length) found.add("computed");
-  for (const match of declarations) {
-    const body = match[1]!;
-    if (!body.startsWith("{") || !body.endsWith("}")) {
-      found.add("computed");
-      continue;
-    }
-    const pairs = [...body.slice(1, -1).matchAll(PERMISSION_PAIR)];
-    const rest = body.slice(1, -1).replace(PERMISSION_PAIR, "").replace(SPACE_OR_COMMA, "");
-    if (rest !== "") {
-      found.add("computed");
-      continue;
-    }
-    for (const pair of pairs) {
-      const words = [...pair[2]!.matchAll(QUOTED_WORD)].map((word) => word[2]!);
-      const spelled = pair[2]!.replace(QUOTED_WORD, "").replace(SPACE_COMMA_OR_BRACKET, "") === "";
-      if (!spelled || words.length === 0) found.add("computed");
-      for (const word of words) found.add(`${pair[1]!}:${word}`);
-    }
-  }
-  return [...found].toSorted();
-};
-
 /** Reads `source`, the content of `file` in a bundle, for what it imports and what it must not. */
 export const readSyntax = (file: string, source: string): FileSyntax => {
   if (!CODE_FILE.test(file)) {
@@ -108,6 +74,8 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       runtimeModes: [],
       runtimeModeComputed: false,
       permissions: [],
+      startsWorkflows: [],
+      workflowNames: [],
     };
   }
   let code: string;
@@ -126,16 +94,29 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       runtimeModes: [],
       runtimeModeComputed: false,
       permissions: [],
+      startsWorkflows: [],
+      workflowNames: [],
     };
   }
   const problems: Array<string> = [];
   const specifiers = new Set<string>();
+  // The static imports, blanked before the code is read for its calls: what they name is read
+  // as imports, and a renamed import hides a call from the reading.
+  let withoutImports = code;
+  let renamed = false;
   try {
     const [imports] = parse(code);
     for (const found of imports) {
       const text = code.slice(found.ss, found.se);
       const at = `${file} line ${lineOf(code, found.ss)}`;
       if (found.t === 3) continue;
+      if (found.t === 1) {
+        if (RENAMED_IMPORT.test(text)) renamed = true;
+        withoutImports =
+          withoutImports.slice(0, found.ss) +
+          text.replace(/[^\n]/g, " ") +
+          withoutImports.slice(found.se);
+      }
       if (found.t !== 1 && found.t !== 2) {
         problems.push(`${at} uses a source-phase or deferred import (${text}), which is not read.`);
         continue;
@@ -177,11 +158,14 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     if (match[2] === undefined) runtimeModeComputed = true;
     else runtimeModes.add(match[2]);
   }
+  const calls = readWorkflowCalls(withoutImports);
   return {
     specifiers: [...specifiers],
     problems,
     runtimeModes: [...runtimeModes].toSorted(),
     runtimeModeComputed,
-    permissions: permissionsOf(code),
+    permissions: renamed ? ["computed"] : calls.permissions,
+    startsWorkflows: renamed ? ["computed"] : calls.starts,
+    workflowNames: calls.defines,
   };
 };

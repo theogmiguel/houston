@@ -125,6 +125,88 @@ describe("permissions", () => {
   });
 });
 
+describe("permissions read from the call, not from the word", () => {
+  it("reports a computed key, a template key or an options value that is not an object literal", () => {
+    for (const source of [
+      'workflow("a", { ["perm" + "issions"]: { threads: "send" } }, body);',
+      'workflow("a", { [`permissions`]: { threads: "send" } }, body);',
+      'workflow("a", { [`perm${"issions"}`]: { threads: "send" } }, body);',
+      'const key = "perm" + "issions"; workflow("a", { [key]: { threads: "send" } }, body);',
+      'workflow("a", { version: 1, ...{ ["p" + "ermissions"]: { mergeQueue: "enqueue" } } }, body);',
+      'workflow("a", options, body);',
+      'workflow("a", Object.assign({ version: 1 }, extra), body);',
+      'workflow("a", cond ? { version: 1 } : { permissions: { threads: "send" } }, body);',
+      'workflow("a", { get permissions() { return { threads: "send" }; } }, body);',
+      'workflow("a", { version: 1, permissions: { threads: "send" } ? other : more }, body);',
+      'workflow("a", { permissions: { threads: `se${"nd"}` } }, body);',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
+    }
+  });
+
+  it("reports the workflow function under another name, or reached by a string key", () => {
+    for (const source of [
+      'const make = workflow; make("a", { permissions: { threads: "send" } }, body);',
+      'import { workflow as make } from "houston"; make("a", { permissions: { threads: "send" } }, body);',
+      'Houston["workflow"]("a", { permissions: { threads: "send" } }, body);',
+      'const { workflow: make } = Houston; make("a", {}, body);',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
+    }
+  });
+
+  it("still lists a plain declaration beside comments, strings and regular expressions that look like code", () => {
+    const syntax = readSyntax(
+      "flow.ts",
+      `
+      // workflow("x", { permissions: { threads: "interrupt" } }, body)
+      const text = 'workflow("y", { [key]: 1 }, body)';
+      const pattern = /workflow\("z"/g;
+      const shown = \`a \${1 + 1} workflow(\`;
+      export default workflow("a", {
+        version: 1,
+        triggers: [{ kind: "cron", cron: "0 * * * *" }],
+        permissions: { threads: ["send", \`interrupt\`], mergeQueue: "enqueue" },
+        onEnd: (payload, end) => Effect.void,
+      }, body);
+      `,
+    );
+    assert.deepStrictEqual(syntax.permissions, [
+      "mergeQueue:enqueue",
+      "threads:interrupt",
+      "threads:send",
+    ]);
+    assert.deepStrictEqual(readSyntax("flow.ts", "const x = ctx.permissions;").permissions, []);
+  });
+});
+
+describe("workflows a file may start", () => {
+  it("names the identifier an invoke or a start passes, and says when it is not one", () => {
+    const syntax = readSyntax(
+      "flow.ts",
+      `
+      const child = workflow("child", { version: 1 }, body);
+      const run = invoke("c", child, {});
+      start(other, {}, { key: "k" });
+      timer.start();
+      `,
+    );
+    assert.deepStrictEqual(syntax.startsWorkflows, ["child", "other"]);
+    assert.deepStrictEqual(syntax.workflowNames, [["child", "child"]]);
+    for (const source of [
+      'invoke("c", pick(), {});',
+      'invoke("c", defs[name], {});',
+      'start(pick(), {}, { key: "k" });',
+      'Houston["invoke"]("c", child, {});',
+      "const go = invoke; go('c', child, {});",
+      'import { invoke as go } from "houston"; go("c", child, {});',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).startsWorkflows, "computed", source);
+    }
+    assert.deepStrictEqual(readSyntax("flow.ts", "const a = 1;").startsWorkflows, []);
+  });
+});
+
 describe("syntax errors", () => {
   it("are reported with their line for TypeScript and for JavaScript files alike", () => {
     for (const [file, source, kind, line] of [

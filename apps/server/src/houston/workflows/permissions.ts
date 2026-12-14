@@ -8,6 +8,12 @@ export type ThreadPermission = (typeof THREAD_PERMISSIONS)[number];
 export const MERGE_QUEUE_PERMISSIONS = ["enqueue"] as const;
 export type MergeQueuePermission = (typeof MERGE_QUEUE_PERMISSIONS)[number];
 
+/**
+ * The approval view lists the workflows a file may start as `starts:<name>`, among the
+ * permissions it declares, so the list needs no field of its own on the wire.
+ */
+export const STARTS_PREFIX = "starts:";
+
 export interface WorkflowPermissions {
   /** What it may do to threads it did not start: send them a message, interrupt their turn. */
   readonly threads: ReadonlyArray<ThreadPermission>;
