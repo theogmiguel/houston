@@ -34,6 +34,7 @@ import {
 import { WorkflowQuestionForm, WorkflowStatusGlyph, WorkflowUsageMeter } from "./WorkflowParts";
 import {
   describeStepKind,
+  failureMessage,
   formatCountdown,
   runIsEnded,
   runStatusWord,
@@ -212,7 +213,7 @@ function RunBody({
         stackedThreadToast({
           type: "error",
           title,
-          description: String(squashAtomCommandFailure(result)),
+          description: failureMessage(squashAtomCommandFailure(result)),
         }),
       );
     }

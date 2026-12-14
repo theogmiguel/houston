@@ -35,6 +35,7 @@ import {
   ALL_FILES,
   FILE_BABYSIT,
   FILE_BROKEN,
+  FILE_FROM_TERMINAL,
   FILE_LONG,
   FILE_MOVED,
   FILE_RELEASE,
@@ -407,6 +408,42 @@ it("lists what waits on a person under Needs you", TIMEOUT, async () => {
   await seen(page.getByText("hold", { exact: true }).first());
   await shoot("needs-you-question");
 });
+
+it(
+  "reviews a request from a terminal in Settings on the machine that holds it",
+  TIMEOUT,
+  async () => {
+    await using app = await open(OTHER_THREAD, "Needs you", {
+      scenario: { files: [FILE_FROM_TERMINAL], runs: [] },
+    });
+    await button(/deploy\.ts/).click();
+    await button("Review in settings").click();
+    await vi.waitFor(() => {
+      expect(app.router.state.location.pathname).toBe("/settings/automations");
+      expect(app.router.state.location.search).toMatchObject({
+        workflowFile: "deploy.ts",
+        machine: ENVIRONMENT_ID,
+      });
+    });
+  },
+);
+
+it(
+  "says why resuming a run from Needs you failed, in the server's own words",
+  TIMEOUT,
+  async () => {
+    await using _app = await open(OTHER_THREAD, "Needs you", {
+      scenario: { files: [FILE_TRIAGE], runs: [RUN_TRIGGER_PAUSED] },
+    });
+    failWorkflowCommand("resume", "The run is already running.");
+    await button(/Nightly dependency bump/)
+      .first()
+      .click();
+    await button("Resume now").click();
+    await seen(page.getByText("Could not resume the run").first());
+    await seen(page.getByText("The run is already running.", { exact: true }).first());
+  },
+);
 
 it("shows Needs you at a narrow width", TIMEOUT, async () => {
   await using _app = await open(OTHER_THREAD, /Refactor sidebar layout/, {

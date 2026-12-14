@@ -1,4 +1,9 @@
-import type { WorkflowRun, WorkflowStep, WorkflowWaitKind } from "@houston-app/contracts";
+import type {
+  HoustonWorkflowOffMachine,
+  WorkflowRun,
+  WorkflowStep,
+  WorkflowWaitKind,
+} from "@houston-app/contracts";
 
 import type { ThreadStatusKind } from "../ui/thread-state-glyph";
 
@@ -129,20 +134,29 @@ export function describeRuntimeMode(mode: string): string {
   }
 }
 
-/** What leaves the machine, in words: the file's text can only say these. */
+const OFF_MACHINE_WORDS: Record<HoustonWorkflowOffMachine, string> = {
+  webhook: "Serves a web address anything can post to",
+  "github:write": "Comments on, creates or changes GitHub issues and pull requests",
+  mergeQueue: "Puts pull requests in line to land",
+  network: "Opens network connections to other machines",
+  processes: "Starts other programs on this machine",
+  computed: "Not spelled out in the file: assume it reaches outside",
+};
+
+const isOffMachine = (item: string): item is HoustonWorkflowOffMachine =>
+  Object.hasOwn(OFF_MACHINE_WORDS, item);
+
+/**
+ * What leaves the machine, in words: the file's text can only say these. A value a newer server
+ * adds is shown as it is spelled.
+ */
 export function describeOffMachine(item: string): string {
-  switch (item) {
-    case "webhook":
-      return "Serves a web address anything can post to";
-    case "github:write":
-      return "Comments on, creates or changes GitHub issues and pull requests";
-    case "mergeQueue":
-      return "Puts pull requests in line to land";
-    case "computed":
-      return "Not spelled out in the file: assume it reaches outside";
-    default:
-      return item;
-  }
+  return isOffMachine(item) ? OFF_MACHINE_WORDS[item] : item;
+}
+
+/** One row of the Needs-you list is one machine's need: the same file and hash can wait on two. */
+export function workflowNeedRowKey(environmentId: string, needKey: string): string {
+  return `${environmentId}\u0000${needKey}`;
 }
 
 /** A failure's own message when it has one; a tagged error prints its tag before it otherwise. */

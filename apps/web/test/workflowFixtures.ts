@@ -437,6 +437,15 @@ const requestFrom = (name: string, hash: string) => ({
   stale: false,
   thenStart: null,
 });
+/** A request made from a terminal: no thread to read it in, so Needs you sends a person to Settings. */
+export const FILE_FROM_TERMINAL = file({
+  name: "deploy.ts",
+  state: "pending",
+  hash: "7e57",
+  approvedHash: null,
+  approvedAt: null,
+  pendingRequest: { ...requestFrom("deploy.ts", "7e57"), requestedBy: null },
+});
 /** A request whose file the server never answers a review for: the card stays on its loading line. */
 export const FILE_UNREAD = file({
   name: "slow.ts",

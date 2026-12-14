@@ -24,6 +24,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Text } from "../ui/text";
 import { workflowRailRowCls } from "../ui/workflow-recipes";
 import { WorkflowQuestionForm, WorkflowStatusGlyph } from "./WorkflowParts";
+import { failureMessage, workflowNeedRowKey } from "./workflowPresentation";
 
 /** One workflow item on the Needs-you shelf, drawn as a thread card: its key, title and what it waits on. */
 function WorkflowNeedRow({
@@ -127,7 +128,7 @@ export function SidebarWorkflowNeeds({
         stackedThreadToast({
           type: "error",
           title,
-          description: String(squashAtomCommandFailure(result)),
+          description: failureMessage(squashAtomCommandFailure(result)),
         }),
       );
     }
@@ -135,11 +136,13 @@ export function SidebarWorkflowNeeds({
   return (
     <>
       {needs.map(({ environmentId, need }) => {
-        const toggle = () => setOpen((current) => (current === need.key ? null : need.key));
-        const expanded = open === need.key;
+        // Two machines can wait on the same file and hash: a row is one per machine.
+        const rowKey = workflowNeedRowKey(environmentId, need.key);
+        const toggle = () => setOpen((current) => (current === rowKey ? null : rowKey));
+        const expanded = open === rowKey;
         if (need.kind === "approval") {
           return (
-            <div key={need.key} className="flex flex-col">
+            <div key={rowKey} className="flex flex-col">
               <WorkflowNeedRow
                 keyLabel="Approval"
                 title={need.approval.name}
@@ -183,7 +186,7 @@ export function SidebarWorkflowNeeds({
         if (need.kind === "question") {
           const view = readWorkflowQuestion(need.question);
           return (
-            <div key={need.key} className="flex flex-col">
+            <div key={rowKey} className="flex flex-col">
               <WorkflowNeedRow
                 keyLabel={
                   need.run === null
@@ -223,7 +226,7 @@ export function SidebarWorkflowNeeds({
           );
         }
         return (
-          <div key={need.key} className="flex flex-col">
+          <div key={rowKey} className="flex flex-col">
             <WorkflowNeedRow
               keyLabel={`${need.run.workflow}@${need.run.version}`}
               title={need.run.title}

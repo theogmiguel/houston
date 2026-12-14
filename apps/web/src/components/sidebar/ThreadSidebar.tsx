@@ -1329,10 +1329,11 @@ export function ThreadSidebar({
                         openWorkflowRun(scopedThreadKey(scopeThreadRef(environmentId, id)), runId);
                         openThreadFromRow({ environmentId, id });
                       },
-                      onReviewApproval: (_environmentId, file) =>
+                      // The file is on the machine that holds the request: Settings reads that one.
+                      onReviewApproval: (environmentId, file) =>
                         void navigate({
                           to: "/settings/automations",
-                          search: { workflowFile: file },
+                          search: { workflowFile: file, machine: environmentId },
                         }),
                     }}
                     providerEntriesByEnvironment={providerEntriesByEnvironment}

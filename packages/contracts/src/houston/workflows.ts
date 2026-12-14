@@ -49,6 +49,22 @@ export const HoustonWorkflowApprovalRequest = Schema.Struct({
 });
 export type HoustonWorkflowApprovalRequest = typeof HoustonWorkflowApprovalRequest.Type;
 
+/**
+ * Every reach outside the machine a file's approval lists, read from its text: `webhook` serves
+ * a URL anything can post to; `github:write` changes issues or pull requests; `mergeQueue` lines
+ * pull requests up to land; `network` imports a network module or calls `fetch`; `processes`
+ * imports a module that starts other programs; `computed` is a spelling that cannot be read.
+ */
+export const HOUSTON_WORKFLOW_OFF_MACHINE = [
+  "webhook",
+  "github:write",
+  "mergeQueue",
+  "network",
+  "processes",
+  "computed",
+] as const;
+export type HoustonWorkflowOffMachine = (typeof HOUSTON_WORKFLOW_OFF_MACHINE)[number];
+
 export const HoustonWorkflowFileApproval = Schema.Struct({
   /** The file's name in the workflows folder. */
   name: Schema.String,
@@ -70,10 +86,8 @@ export const HoustonWorkflowFileApproval = Schema.Struct({
    */
   permissions: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /**
-   * What approving the file lets it do off this machine, read from its text: `webhook` (it serves
-   * a URL anything can post to), `github:write` (it comments on, creates or changes issues and
-   * pull requests), `mergeQueue` (it puts pull requests in line to land), and `computed` when a
-   * spelling cannot be read.
+   * What approving the file lets it do off this machine, read from its text: values of
+   * `HOUSTON_WORKFLOW_OFF_MACHINE`. A server newer than the client may send one this lacks.
    */
   offMachine: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** A person can switch a file off without taking its approval away. */
