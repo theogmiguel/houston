@@ -533,6 +533,24 @@ it.effect(
 );
 
 it.effect(
+  "a request to start a workflow the file does not define is refused, naming the ones it does",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory } = yield* setup();
+      const hash = yield* hashOf(approvals, directory, "flow.ts");
+      const refused = yield* Effect.flip(
+        approvals.request(directory, "flow.ts", hash, {
+          requestedBy: "thread-1",
+          thenStart: { workflow: "other", idempotencyKey: "k1" },
+        }),
+      );
+      assert.include(refused.message, 'does not define a workflow named "other"');
+      assert.include(refused.message, "it defines: flow");
+      assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
   "a person's confirmation in the app needs no code, and spends the request it covers",
   () =>
     Effect.gen(function* () {
@@ -544,7 +562,10 @@ it.effect(
       });
       const asked = yield* approvals.inspect(directory, "flow.ts");
       assert.equal(asked.pendingRequest?.requestedBy, "thread-1");
-      assert.deepStrictEqual(asked.pendingRequest?.thenStart, { workflow: "flow" });
+      assert.deepStrictEqual(asked.pendingRequest?.thenStart, {
+        workflow: "flow",
+        input: { a: 1 },
+      });
 
       const spent = yield* approvals.approve(directory, "flow.ts", hash, undefined);
       assert.deepStrictEqual(spent, {

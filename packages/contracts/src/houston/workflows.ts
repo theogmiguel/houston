@@ -31,10 +31,16 @@ export const HoustonWorkflowApprovalRequest = Schema.Struct({
   expiresAt: Schema.String,
   /** The thread whose MCP credential asked, where the app shows the request; null from the CLI. */
   requestedBy: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
-  /** The workflow the server starts, from `requestedBy`, once a person approves. */
-  thenStart: Schema.NullOr(Schema.Struct({ workflow: Schema.String })).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
+  /**
+   * The workflow the file defines that the server starts, from `requestedBy`, with `input`, once a
+   * person approves. The person sees both before they approve.
+   */
+  thenStart: Schema.NullOr(
+    Schema.Struct({
+      workflow: Schema.String,
+      input: Schema.NullOr(Schema.Json).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type HoustonWorkflowApprovalRequest = typeof HoustonWorkflowApprovalRequest.Type;
 

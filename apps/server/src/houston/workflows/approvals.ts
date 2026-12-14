@@ -433,6 +433,8 @@ export const layer = Layer.effect(
         runtimeModes: modesOf(syntaxes),
         permissions: permissionsOfBundle(syntaxes),
         offMachine: offMachineOfBundle(syntaxes, permissionsOfBundle(syntaxes)),
+        /** The workflows the bundle defines: the only ones a request may ask to start. */
+        defines: syntaxes.flatMap((syntax) => syntax.declaredWorkflows),
       } as const;
     });
 
@@ -699,7 +701,15 @@ export const layer = Layer.effect(
           );
         }
         const start = origin?.thenStart ?? null;
+        const defines = current.defines ?? [];
         if (start !== null) {
+          // What a person approves is this file, so the run an approval starts is one it defines:
+          // another workflow's run is started with `start`, which asks nobody.
+          if (!defines.includes(start.workflow)) {
+            return yield* fail(
+              `${name} does not define a workflow named "${start.workflow}" to start once it is approved (it defines: ${defines.length === 0 ? "none" : defines.join(", ")}). Name one it defines, or start the run with \`start\` after the approval.`,
+            );
+          }
           const bytes = new TextEncoder().encode(encodeJsonText(start.input ?? null)).length;
           if (bytes > MAX_START_INPUT_BYTES) {
             return yield* fail(
@@ -723,7 +733,8 @@ export const layer = Layer.effect(
             DateTime.add(now, { minutes: APPROVAL_REQUEST_TTL_MINUTES }),
           ),
           requestedBy: origin?.requestedBy ?? null,
-          thenStart: start === null ? null : { workflow: start.workflow },
+          thenStart:
+            start === null ? null : { workflow: start.workflow, input: start.input ?? null },
         } satisfies HoustonWorkflowApprovalRequest;
         // A new request replaces the last one for the file, so only the newest code is good.
         yield* Ref.update(pending, (map) =>

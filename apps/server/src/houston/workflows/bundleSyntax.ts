@@ -51,6 +51,8 @@ export interface FileSyntax {
   readonly startsWorkflows: ReadonlyArray<string>;
   /** The name each `const X = workflow("name", …)` gives `X`, so a start can be named. */
   readonly workflowNames: ReadonlyArray<readonly [string, string]>;
+  /** Every workflow the file defines under a literal name. */
+  readonly declaredWorkflows: ReadonlyArray<string>;
 }
 
 const lineOf = (code: string, index: number) => code.slice(0, index).split("\n").length;
@@ -76,6 +78,7 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       offMachine: [],
       startsWorkflows: [],
       workflowNames: [],
+      declaredWorkflows: [],
     };
   }
   let code: string;
@@ -97,6 +100,7 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       offMachine: [],
       startsWorkflows: [],
       workflowNames: [],
+      declaredWorkflows: [],
     };
   }
   const problems: Array<string> = [];
@@ -158,5 +162,6 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     offMachine: calls.offMachine,
     startsWorkflows: calls.starts,
     workflowNames: calls.defines,
+    declaredWorkflows: calls.declared,
   };
 };

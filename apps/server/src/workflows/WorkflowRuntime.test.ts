@@ -846,7 +846,10 @@ it.effect("an approval whose run cannot start still approves, and says why", () 
       undefined,
       false,
     );
-    yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
+    yield* fileSystem.writeFileString(
+      at("flow.ts"),
+      `Houston.workflow("flow", { version: 1, payload: Schema.Struct({ n: Schema.Number }), returns: Schema.String }, () => Effect.succeed("one"));\n`,
+    );
     yield* approvedRuns(
       runtime,
       Effect.gen(function* () {
@@ -855,7 +858,7 @@ it.effect("an approval whose run cannot start still approves, and says why", () 
         const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
         yield* definitions.requestApproval("flow.ts", hash, {
           requestedBy: "thread-author",
-          thenStart: { workflow: "missing", idempotencyKey: "ask-2" },
+          thenStart: { workflow: "flow", input: { n: "not a number" }, idempotencyKey: "ask-2" },
         });
         const approved = yield* approveAndStart(definitions, workflows, {
           name: "flow.ts",
@@ -864,7 +867,7 @@ it.effect("an approval whose run cannot start still approves, and says why", () 
         assert.isTrue(approved.changed);
         assert.include(
           "startProblem" in approved ? (approved.startProblem ?? "") : "",
-          "flow.ts is approved, but missing did not start",
+          "flow.ts is approved, but flow did not start",
         );
         assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "approved");
       }),

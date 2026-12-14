@@ -15,6 +15,8 @@ export interface WorkflowCalls {
   readonly starts: ReadonlyArray<string>;
   /** The name each `const X = workflow("name", …)` gives its identifier. */
   readonly defines: ReadonlyArray<readonly [string, string]>;
+  /** The name of every `workflow("name", …)` call whose name is a string literal. */
+  readonly declared: ReadonlyArray<string>;
   /**
    * What the code does that reaches off this machine, as the approval view lists it: `webhook`
    * for a trigger anything can post to, `github:write` for a comment, a new item or a state
@@ -27,6 +29,7 @@ const COMPUTED: WorkflowCalls = {
   permissions: ["computed"],
   starts: ["computed"],
   defines: [],
+  declared: [],
   offMachine: ["computed"],
 };
 
@@ -203,6 +206,7 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
   const permissions = new Set<string>();
   const starts = new Set<string>();
   const defines: Array<readonly [string, string]> = [];
+  const declared = new Set<string>();
   const offMachine = new Set<string>();
   const unreadable = () => {
     permissions.add("computed");
@@ -253,6 +257,7 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
         } else if (name === "workflow") {
           for (const word of permissionsOfOptions(args[1])) permissions.add(word);
           const title = stringOf(args[0]);
+          if (title !== undefined) declared.add(title);
           // `const X = workflow("name", …)`: the name the rest of the bundle can start by `X`.
           if (
             title !== undefined &&
@@ -364,6 +369,7 @@ export const readWorkflowCalls = (code: string): WorkflowCalls => {
     permissions: [...permissions].toSorted(),
     starts: [...starts].toSorted(),
     defines,
+    declared: [...declared].toSorted(),
     offMachine: [...offMachine].toSorted(),
   };
 };
