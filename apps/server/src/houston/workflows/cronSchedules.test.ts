@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off globalDateInEffect:off - `daily` reads its time of day on the machine clock, which only a local Date spells.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -7,7 +8,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { type WorkflowDefinition, sleep, workflow } from "../../workflows/workflow.ts";
 import * as Workflows from "../../workflows/Workflows.ts";
-import { cron } from "../../workflows/triggers.ts";
+import { cron, daily, every } from "../../workflows/triggers.ts";
 import { Tick } from "../../workflows/triggers.ts";
 import { primitivesHarness } from "./primitives.testkit.ts";
 
@@ -305,5 +306,115 @@ it.effect(
           assert.include(skipped?.detail ?? "", "the most that wait (10)");
           assert.include(skipped?.detail ?? "", "1970-01-01T12:00:00.000Z");
         }),
+    ),
+);
+
+// A time on the server's own clock, which is how `daily` reads its time of day.
+const localAt = (day: number, hour: number, minute = 0, second = 0) =>
+  new Date(2026, 0, day, hour, minute, second).toISOString();
+const DAILY_ID = "daily:09:00:all";
+const dailyKey = (iso: string) => `trigger:morning/${DAILY_ID}:${iso}`;
+const morning = workflow(
+  "morning",
+  { version: 1, payload: Tick, triggers: [daily("09:00")] },
+  () => Effect.void,
+);
+
+it.effect(
+  "daily: a clock set back does not run a time again, and one set forward runs only the time it is on time for",
+  () =>
+    phases(morning, (phase) =>
+      Effect.gen(function* () {
+        yield* phase(localAt(12, 0), (it_) => it_.sweep);
+        yield* phase(localAt(12, 9, 0, 5), (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 1);
+          }),
+        );
+        // Set back to before the time that ran: the next time saved is the next day's.
+        yield* phase(localAt(12, 7), (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 1);
+            assert.deepStrictEqual(
+              yield* it_.saved,
+              { [`morning/${DAILY_ID}`]: new Date(2026, 0, 13, 9).toISOString() },
+            );
+          }),
+        );
+        // Forward three days and a minute: the day it is on time for runs, the two it slept through do not.
+        yield* phase(localAt(15, 9, 1), (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.deepStrictEqual(
+              (yield* it_.runs).map((run) => run.key),
+              [dailyKey(localAt(12, 9)), dailyKey(localAt(15, 9))],
+            );
+          }),
+        );
+        // Back to the morning of the time that already ran: nothing runs twice.
+        yield* phase(localAt(15, 8, 59), (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 2);
+          }),
+        );
+        yield* phase(localAt(15, 9, 2), (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 2);
+          }),
+        );
+      }),
+    ),
+);
+
+const EVERY_ID = "every:3600000";
+const hourly = workflow(
+  "hourly",
+  { version: 1, payload: Tick, triggers: [every("1 hour")] },
+  () => Effect.void,
+);
+
+it.effect(
+  "every: a clock set forward runs once, and one set back waits no longer than the interval",
+  () =>
+    phases(hourly, (phase) =>
+      Effect.gen(function* () {
+        yield* phase("1970-01-01T00:00:00Z", (it_) => it_.sweep);
+        yield* phase("1970-01-01T01:00:10Z", (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 1);
+          }),
+        );
+        // A day forward: one run for the one time that was saved, not one for each hour slept through.
+        yield* phase("1970-01-02T01:00:00Z", (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 2);
+            assert.deepStrictEqual(yield* it_.saved, { [`hourly/${EVERY_ID}`]: "1970-01-02T02:00:00.000Z" });
+          }),
+        );
+        // A day back: the saved time is a day ahead, and the schedule must not wait for it.
+        yield* phase("1970-01-01T05:00:00Z", (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            const next = (yield* it_.saved)[`hourly/${EVERY_ID}`]!;
+            assert.isAtMost(
+              Date.parse(next) - at("1970-01-01T05:00:00Z"),
+              3_600_000,
+              `next time saved after the clock was set back: ${next}`,
+            );
+          }),
+        );
+        yield* phase("1970-01-01T06:00:10Z", (it_) =>
+          Effect.gen(function* () {
+            yield* it_.sweep;
+            assert.lengthOf(yield* it_.runs, 3);
+          }),
+        );
+      }),
     ),
 );

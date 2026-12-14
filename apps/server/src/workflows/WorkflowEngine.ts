@@ -679,15 +679,25 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const due = yield* store.triggerNext(id);
         if (due !== undefined) {
           const dueAt = DateTime.makeUnsafe(due);
-          if (DateTime.isLessThan(now, dueAt)) continue;
-          const missed = isMissed(trigger.schedule, dueAt, now);
-          // A missed daily time does not skip a later one the server is back in time for.
-          const slot = missed ? currentSlot(trigger.schedule, now) : dueAt;
-          if (slot !== null) {
-            const scheduledAt = missed ? DateTime.formatIso(slot) : due;
-            const started = yield* startDue(definition, id, scheduledAt);
-            // Not moved past a time it has not started: the next sweep tries that one again.
-            if (!started) continue;
+          const early = DateTime.isLessThan(now, dueAt);
+          // An interval is counted from the time it last ran, so its next time is never further
+          // off than the interval: one that is was saved before the clock was set back, and
+          // waiting for it would wait that long on top of the interval.
+          const setBack =
+            early &&
+            trigger.schedule.type === "interval" &&
+            DateTime.toEpochMillis(dueAt) - DateTime.toEpochMillis(now) > trigger.schedule.everyMs;
+          if (early && !setBack) continue;
+          if (!early) {
+            const missed = isMissed(trigger.schedule, dueAt, now);
+            // A missed daily time does not skip a later one the server is back in time for.
+            const slot = missed ? currentSlot(trigger.schedule, now) : dueAt;
+            if (slot !== null) {
+              const scheduledAt = missed ? DateTime.formatIso(slot) : due;
+              const started = yield* startDue(definition, id, scheduledAt);
+              // Not moved past a time it has not started: the next sweep tries that one again.
+              if (!started) continue;
+            }
           }
         }
         const next = nextRunOf(trigger.schedule, now);

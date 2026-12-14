@@ -399,10 +399,6 @@ export class WorkflowStore extends Context.Service<
       environment: string | null,
       turnId: string,
     ) => Effect.Effect<void>;
-    /**
-     * Whether a step of this run started `threadId`, or continued a thread of the run's own: the
-     * only threads a step may send to.
-     */
     /** Keep what a turn of a step cost. The same turn counts once. */
     readonly usageNote: (
       runId: string,
@@ -415,6 +411,10 @@ export class WorkflowStore extends Context.Service<
       runId: string,
       step: string,
     ) => Effect.Effect<{ readonly run: number; readonly step: number }>;
+    /**
+     * Whether a step of this run started `threadId`, or continued a thread of the run's own: the
+     * only threads a step may send to.
+     */
     readonly runOwnsThread: (
       runId: string,
       threadId: string,
