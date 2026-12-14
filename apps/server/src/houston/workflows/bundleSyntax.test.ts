@@ -60,6 +60,41 @@ describe("readSyntax", () => {
     }
   });
 
+  it("does not take the word require in a string, a template, a comment or a regular expression", () => {
+    for (const code of [
+      'const brief = "Check whether these changes require a database migration.";',
+      "const brief = 'a createRequire call';",
+      "const brief = `these changes require ${count} reviews of registerHooks`;",
+      "// require human sign-off\nconst a = 1;",
+      "/* registerHooks is not called here */ const a = 1;",
+      "const found = /require/.test(text);",
+      "const nested = `outer ${`inner require`} require`;",
+    ]) {
+      assert.deepStrictEqual(readSyntax("flow.ts", code).problems, [], code);
+    }
+  });
+
+  it("still refuses a loader name that is code, next to strings, comments and templates", () => {
+    for (const [code, line] of [
+      ['const brief = "x"; require("node:fs");', 1],
+      ["const a = `${require('node:fs')}`;", 1],
+      ["// note\nconst a = `x`;\nrequire('node:fs');", 3],
+      ["const a = /'/; require('node:fs'); const b = '';", 1],
+      ["if (a) /'/.test(b); require('node:fs'); //'", 1],
+      ["const a = 'it\\'s'; registerHooks({});", 1],
+      ["/* c */ NodeModule.register('./hook.mjs');", 1],
+      ['const r = globalThis["require"]("node:fs");', 1],
+      ["const r = m[`createRequire`](import.meta.url);", 1],
+      ["const brief = '😀😀😀'; // 😀\nrequire('node:fs');", 2],
+      ["const a = 'x'; const n = i++ / 2; require('node:fs'); const b = 1 / 2;", 1],
+      ["const é = 2; const n = é / 2; require('node:fs'); const b = 1 / 2; const c = 3;", 1],
+    ] as const) {
+      const syntax = readSyntax("flow.ts", code);
+      assert.isAbove(syntax.problems.length, 0, code);
+      assert.include(syntax.problems.join("\n"), `flow.ts line ${line}`, code);
+    }
+  });
+
   it("refuses an import of node:module itself", () => {
     const syntax = readSyntax("flow.ts", 'import { createRequire as make } from "node:module";');
     assert.include(syntax.problems.join("\n"), 'imports "node:module"');
