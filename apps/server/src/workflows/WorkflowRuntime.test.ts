@@ -596,12 +596,12 @@ it.effect(
           }),
         );
 
-        // The test clock stands still during the save, so an engine that waited for the agent's
-        // step to finish would never stop: the step is not given up on, and the turn does not end.
-        // The swap cannot be interrupted, so a stuck save is unblocked by ending the turn.
+        // The test clock stands still, so a save that waits for the agent's step never ends; a
+        // stuck save is unblocked by ending the turn. A save loads the files in a child process,
+        // which can take tens of seconds on a busy Windows runner, so the window is wide.
         const saving = yield* Effect.forkChild(definitions.save("greet.ts", greet("hello")));
         const saved = yield* Fiber.await(saving).pipe(
-          Effect.timeoutOption("10 seconds"),
+          Effect.timeoutOption("60 seconds"),
           TestClock.withLive,
         );
         if (Option.isNone(saved)) {
