@@ -9,6 +9,7 @@ import { resolveProviderCatalog, type ModelManifestData } from "./ModelManifest.
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   capClaudeCatalogEffort,
+  claudeReportedModels,
   type ClaudeModelCatalog,
   formatClaudeVersionUpgradeMessage,
   normalizeClaudeCatalogEffort,
@@ -536,5 +537,29 @@ describe("Claude model catalog", () => {
       maxLabel([{ maxEffortLevel: "medium" }, perModel({ opus: "high" })]),
       "Max (capped to Medium)",
     );
+  });
+});
+
+describe("Claude reported models", () => {
+  it("lists a picker model that the family aliases resolve to", () => {
+    // Claude Code folds the picker row into opus/sonnet/haiku when ANTHROPIC_DEFAULT_*_MODEL names it.
+    const reported = [
+      { value: "default", resolvedModel: "gateway/model-sol[1m]", displayName: "Default" },
+      { value: "opus", resolvedModel: "gateway/model-sol", displayName: "gateway/model-sol" },
+      { value: "sonnet", resolvedModel: "gateway/model-sol", displayName: "gateway/model-sol" },
+      { value: "haiku", resolvedModel: "gateway/model-sol", displayName: "gateway/model-sol" },
+      {
+        value: "gateway/model-astra",
+        resolvedModel: "gateway/model-astra",
+        displayName: "gateway/model-astra",
+      },
+    ].map((model) => ({ ...model, description: "" }));
+
+    const slugs = claudeReportedModels(BUNDLED_CLAUDE_MODEL_CATALOG, [], reported).map(
+      (model) => model.slug,
+    );
+
+    assert.include(slugs, "gateway/model-astra");
+    assert.include(slugs, "gateway/model-sol");
   });
 });
