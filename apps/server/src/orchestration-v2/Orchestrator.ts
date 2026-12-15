@@ -13775,110 +13775,120 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const projection = yield* projectionStore
       .getThreadRecords(command.threadId, ["runs", "subagents"])
       .pipe(mapDispatchError(command));
-    const ended = projection.runs.find((candidate) => candidate.id === command.runId);
-    if (ended?.outputSchema === undefined) return;
-    const owner = outputOwner(projection.runs, ended);
-    const chain = outputChain(projection.runs, owner);
-    // A turn that came after this one speaks for the result, and one still running may submit it.
-    const ownerSchema = owner.outputSchema;
-    if (ownerSchema === undefined || !owesOutput(owner) || chain.at(-1)?.id !== ended.id) return;
-    if (
-      ended.status !== "completed" &&
-      ended.status !== "failed" &&
-      ended.status !== "cancelled" &&
-      ended.status !== "interrupted" &&
-      ended.status !== "rolled_back"
-    ) {
-      return;
-    }
-    if (
-      ended.status !== "completed" &&
-      (yield* awaitsRestartContinuation(ended).pipe(mapDispatchError(command)))
-    ) {
-      return;
-    }
-    const now = yield* DateTime.now;
-    const fail = (error: {
-      readonly message: string;
-      readonly kind: NonNullable<OrchestrationV2Run["outputError"]>["kind"];
-      readonly rejections?: number;
-      readonly limit?: number;
-    }) =>
-      emit(
-        events,
-        command,
-      )({
-        type: "run.output-failed",
-        threadId: command.threadId,
-        runId: owner.id,
-        ...(owner.rootNodeId === null ? {} : { nodeId: owner.rootNodeId }),
-        providerInstanceId: owner.providerInstanceId,
-        occurredAt: now,
-        payload: { runId: owner.id, error: { ...error, failedAt: DateTime.formatIso(now) } },
-      });
-    if (ended.status !== "completed") {
-      return yield* fail({
-        kind: "run_ended",
-        message: outputRunEndedMessage({ runId: ended.id, status: ended.status }),
-      });
-    }
-    // The provider can lose the tool between the first turn and the re-prompt, and the re-prompt
-    // would then be refused at its own dispatch.
-    const unavailable = yield* providerOutputProblem(
-      command.commandId,
-      projection.thread.modelSelection.instanceId,
-    ).pipe(mapDispatchError(command));
-    if (unavailable !== null) {
-      return yield* fail({
-        kind: "tools_unavailable",
-        message: outputToolsUnavailableMessage(unavailable),
-      });
-    }
-    // The agent may have ended the turn to wait for delegated work and answer from the turn that
-    // wakes it, and a turn that follows is not for this result either: both settle again when over.
-    const turnsEnded = chain.filter((candidate) => candidate.status === "completed").length;
-    if (
-      projection.subagents.some((task) =>
-        ["pending", "running", "waiting"].includes(task.status),
-      ) ||
-      projection.runs.some(
-        (candidate) =>
-          candidate.ordinal > ended.ordinal &&
-          (candidate.status === "queued" || isActiveRun(candidate)),
-      )
-    ) {
-      return;
-    }
-    if (turnsEnded >= RUN_OUTPUT_MAX_UNSUBMITTED_TURNS) {
-      return yield* fail({
-        kind: "not_submitted",
-        message: outputNotSubmittedMessage(turnsEnded),
-        limit: RUN_OUTPUT_MAX_UNSUBMITTED_TURNS,
-      });
-    }
-    yield* dispatchMessage(
-      {
-        type: "message.dispatch",
-        commandId: command.commandId,
-        threadId: command.threadId,
-        messageId: MessageId.make(`message:run-output-reprompt:${owner.id}:${turnsEnded}`),
-        text: outputReprompt(ownerSchema),
-        notification: {
-          source: { kind: "system" },
-          outcome: "updated",
-          summary: "Asked the agent for the result it still owes",
+    const trigger = projection.runs.find((candidate) => candidate.id === command.runId);
+    if (trigger === undefined) return;
+    const settleEnded = Effect.fnUntraced(function* (ended: OrchestrationV2Run) {
+      const owner = outputOwner(projection.runs, ended);
+      const chain = outputChain(projection.runs, owner);
+      // A turn that came after this one speaks for the result, and one still running may submit it.
+      const ownerSchema = owner.outputSchema;
+      if (ownerSchema === undefined || !owesOutput(owner) || chain.at(-1)?.id !== ended.id) return;
+      if (
+        ended.status !== "completed" &&
+        ended.status !== "failed" &&
+        ended.status !== "cancelled" &&
+        ended.status !== "interrupted" &&
+        ended.status !== "rolled_back"
+      ) {
+        return;
+      }
+      if (
+        ended.status !== "completed" &&
+        (yield* awaitsRestartContinuation(ended).pipe(mapDispatchError(command)))
+      ) {
+        return;
+      }
+      const now = yield* DateTime.now;
+      const fail = (error: {
+        readonly message: string;
+        readonly kind: NonNullable<OrchestrationV2Run["outputError"]>["kind"];
+        readonly rejections?: number;
+        readonly limit?: number;
+      }) =>
+        emit(
+          events,
+          command,
+        )({
+          type: "run.output-failed",
+          threadId: command.threadId,
+          runId: owner.id,
+          ...(owner.rootNodeId === null ? {} : { nodeId: owner.rootNodeId }),
+          providerInstanceId: owner.providerInstanceId,
+          occurredAt: now,
+          payload: { runId: owner.id, error: { ...error, failedAt: DateTime.formatIso(now) } },
+        });
+      if (ended.status !== "completed") {
+        return yield* fail({
+          kind: "run_ended",
+          message: outputRunEndedMessage({ runId: ended.id, status: ended.status }),
+        });
+      }
+      // The provider can lose the tool between the first turn and the re-prompt, and the re-prompt
+      // would then be refused at its own dispatch.
+      const unavailable = yield* providerOutputProblem(
+        command.commandId,
+        projection.thread.modelSelection.instanceId,
+      ).pipe(mapDispatchError(command));
+      if (unavailable !== null) {
+        return yield* fail({
+          kind: "tools_unavailable",
+          message: outputToolsUnavailableMessage(unavailable),
+        });
+      }
+      // The agent may have ended the turn to wait for delegated work and answer from the turn that
+      // wakes it, and a turn that follows is not for this result either: both settle again when over.
+      const turnsEnded = chain.filter((candidate) => candidate.status === "completed").length;
+      if (
+        projection.subagents.some((task) =>
+          ["pending", "running", "waiting"].includes(task.status),
+        ) ||
+        projection.runs.some(
+          (candidate) =>
+            candidate.ordinal > ended.ordinal &&
+            (candidate.status === "queued" || isActiveRun(candidate)),
+        )
+      ) {
+        return;
+      }
+      if (turnsEnded >= RUN_OUTPUT_MAX_UNSUBMITTED_TURNS) {
+        return yield* fail({
+          kind: "not_submitted",
+          message: outputNotSubmittedMessage(turnsEnded),
+          limit: RUN_OUTPUT_MAX_UNSUBMITTED_TURNS,
+        });
+      }
+      yield* dispatchMessage(
+        {
+          type: "message.dispatch",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          messageId: MessageId.make(`message:run-output-reprompt:${owner.id}:${turnsEnded}`),
+          text: outputReprompt(ownerSchema),
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary: "Asked the agent for the result it still owes",
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          outputSchema: ownerSchema,
+          outputOfRunId: owner.id,
+          createdBy: "agent",
+          creationSource: "server",
+          startOrigin: "automatic",
         },
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        outputSchema: ownerSchema,
-        outputOfRunId: owner.id,
-        createdBy: "agent",
-        creationSource: "server",
-        startOrigin: "automatic",
-      },
-      events,
-      effects,
-    );
+        events,
+        effects,
+      );
+    });
+    // A run that asked for no result can be what an earlier one waited on: it ended while this one
+    // was queued, so the runs still owed a result settle again now.
+    if (trigger.outputSchema !== undefined) return yield* settleEnded(trigger);
+    for (const owner of projection.runs) {
+      if (owner.outputSchema === undefined || owner.outputOfRunId !== undefined) continue;
+      const tail = outputChain(projection.runs, owner).at(-1);
+      if (tail !== undefined && owesOutput(owner)) yield* settleEnded(tail);
+    }
   });
 
   const dispatchRunInterrupt = Effect.fn("Orchestrator.dispatchRunInterrupt")(function* (

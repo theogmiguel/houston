@@ -1,10 +1,13 @@
-import type {
-  AntigravitySettings,
-  ServerProviderUsageLimits,
-  ServerProviderUsageWindow,
+import {
+  ProviderDriverKind,
+  type AntigravitySettings,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
 } from "@houston-app/contracts";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import { compareSemverVersions } from "@houston-app/shared/semver";
+import { resolveSpawnCommand } from "@houston-app/shared/shell";
+import { sortUsageWindows } from "@houston-app/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -106,7 +109,10 @@ function antigravityUsageOutputToLimits(
     }
   }
   return windows.length > 0
-    ? makeUsageLimits({ checkedAt, windows })
+    ? ((limits) => ({
+        ...limits,
+        windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), limits.windows),
+      }))(makeUsageLimits({ checkedAt, windows }))
     : makeUnavailableUsageLimits({
         checkedAt,
         reason: "probeFailed",
@@ -170,12 +176,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
     yield* fs.copyFile(tokenPath, usageTokenPath);
     yield* fs.chmod(usageTokenPath, 0o600);
+    const env = antigravityUsageEnvironment(input.environment, usageHome, caBundlePath);
+    const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
+      env,
+    });
     const child = yield* spawner.spawn(
-      ChildProcess.make(executable.executablePath, ["usage", "--json"], {
+      ChildProcess.make(resolved.command, resolved.args, {
         cwd: usageHome,
-        env: antigravityUsageEnvironment(input.environment, usageHome, caBundlePath),
+        env,
         extendEnv: false,
-        shell: false,
+        shell: resolved.shell,
         stdin: "ignore",
       }),
     );
@@ -195,7 +205,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: SIGN_IN_MESSAGE,
       });
     }
-    // A PATH or custom executable has no known version until it rejects the subcommand.
+    // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (UNSUPPORTED_USAGE_COMMAND.test(stderr.text)) {
       return makeUnavailableUsageLimits({
         checkedAt,

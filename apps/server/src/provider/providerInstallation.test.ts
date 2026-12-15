@@ -100,6 +100,10 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
         }),
         Layer.mock(AntigravityInstallation.AntigravityInstallation)({
           managedDirectory: "/unused-managed-runtime",
+          supported: true,
+          latestVersion: Effect.succeed(null),
+          latestVersionChanges: Stream.succeed(null),
+          fetchChannelVersion: Effect.succeed(null),
           start: Effect.sync(() => {
             calls.push("start");
             return state;

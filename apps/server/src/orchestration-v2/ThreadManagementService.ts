@@ -1127,7 +1127,8 @@ const make = Effect.gen(function* () {
       }
       // The result lives on one run however many turns work toward it, so the wait follows them
       // all: a re-prompt or a continuation is the answer while the first turn is not.
-      const holder = input.untilOutput === true ? outputOwner(runs, current) : undefined;
+      const owner = outputOwner(runs, current);
+      const holder = input.untilOutput === true ? owner : undefined;
       const turns = holder === undefined ? undefined : outputChain(runs, holder).at(-1);
       const run = latestRestartContinuation(runs, turns ?? current);
       const pending =
@@ -1137,7 +1138,9 @@ const make = Effect.gen(function* () {
         run,
         pending,
         owed,
-        outputRun: holder?.outputSchema === undefined ? undefined : holder,
+        // A reply carries the result whenever the run was asked for one; only waiting for it
+        // is up to the caller.
+        outputRun: owner.outputSchema === undefined ? undefined : owner,
         settled: isTerminalRunStatus(run.status) && !pending && !owed,
       };
     });

@@ -112,7 +112,10 @@ const TEXT_FIELDS: ReadonlySet<string> = new Set([
   "headBranch",
   "baseBranch",
   "actors",
+  "description",
 ]);
+/** Records whose every value is a stranger's words, each named by its key: a request's headers. */
+const NAMED_TEXT_RECORDS: ReadonlyMap<string, string> = new Map([["headers", "header"]]);
 const PLAIN_PARENTS: ReadonlySet<string> = new Set(["states"]);
 
 /** `A` with its prose fields as `Untrusted`, however deep. */
@@ -124,24 +127,29 @@ export type WithUntrusted<A> = A extends string
       ? {
           readonly [Key in keyof A]: Key extends "states"
             ? A[Key]
-            : Key extends
-                  | "title"
-                  | "body"
-                  | "detail"
-                  | "query"
-                  | "name"
-                  | "login"
-                  | "headBranch"
-                  | "baseBranch"
-                  | "actors"
-              ? A[Key] extends string
-                ? Untrusted
-                : A[Key] extends string | null
-                  ? Untrusted | null
-                  : A[Key] extends string | undefined
-                    ? Untrusted | undefined
-                    : WithUntrusted<A[Key]>
-              : WithUntrusted<A[Key]>;
+            : Key extends "headers"
+              ? A[Key] extends Readonly<Record<string, string>>
+                ? { readonly [Name in keyof A[Key]]: Untrusted }
+                : WithUntrusted<A[Key]>
+              : Key extends
+                    | "title"
+                    | "body"
+                    | "detail"
+                    | "query"
+                    | "name"
+                    | "login"
+                    | "headBranch"
+                    | "baseBranch"
+                    | "actors"
+                    | "description"
+                ? A[Key] extends string
+                  ? Untrusted
+                  : A[Key] extends string | null
+                    ? Untrusted | null
+                    : A[Key] extends string | undefined
+                      ? Untrusted | undefined
+                      : WithUntrusted<A[Key]>
+                : WithUntrusted<A[Key]>;
         }
       : A;
 
@@ -154,6 +162,21 @@ const mapText = (
     return key !== undefined && TEXT_FIELDS.has(key) ? wrap(key, value) : value;
   }
   if (key !== undefined && PLAIN_PARENTS.has(key)) return value;
+  const valueLabel = key === undefined ? undefined : NAMED_TEXT_RECORDS.get(key);
+  if (
+    valueLabel !== undefined &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    !isUntrusted(value)
+  ) {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, field]) => [
+        name,
+        typeof field === "string" ? wrap(`${valueLabel} ${name}`, field) : field,
+      ]),
+    );
+  }
   if (Array.isArray(value)) return value.map((item) => mapText(item, wrap, key));
   if (value !== null && typeof value === "object" && !isUntrusted(value)) {
     return Object.fromEntries(

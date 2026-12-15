@@ -13,6 +13,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -187,6 +188,22 @@ it.effect("requests are capped, and the cap names itself and what was asked for"
     );
     assert.include(refused.message, `${Approvals.MAX_PENDING_APPROVALS}`);
     assert.include(refused.message, "extra.ts");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("requests that expired no longer count against the cap, whatever file they named", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    for (let index = 0; index < Approvals.MAX_PENDING_APPROVALS; index++) {
+      yield* write(`f${index}.ts`, `export default [];\n// ${index}\n`);
+      const hash = yield* hashOf(approvals, directory, `f${index}.ts`);
+      yield* approvals.request(directory, `f${index}.ts`, hash);
+    }
+    yield* TestClock.adjust(`${Approvals.APPROVAL_REQUEST_TTL_MINUTES + 1} minutes`);
+    yield* write("extra.ts", "export default [];\n");
+    const hash = yield* hashOf(approvals, directory, "extra.ts");
+    const asked = yield* approvals.request(directory, "extra.ts", hash);
+    assert.equal(asked.request.name, "extra.ts");
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
@@ -438,6 +455,24 @@ it.effect(
       assert.notEqual(lone.hash, unix);
       assert.equal(lone.state, "changed");
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("on Windows the hash and the approval do not depend on the casing a caller used", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup("win32");
+    // This file system tells the two names apart, so a hard link stands in for a case-insensitive one.
+    yield* write("Release.ts", flow);
+    NodeFS.linkSync(NodePath.join(directory, "Release.ts"), NodePath.join(directory, "release.ts"));
+    const lower = yield* hashOf(approvals, directory, "release.ts");
+    const exact = yield* hashOf(approvals, directory, "Release.ts");
+    assert.equal(lower, exact);
+
+    const { request } = yield* approvals.request(directory, "release.ts", lower);
+    yield* approvals.approve(directory, "release.ts", lower, request.code);
+    const listed = yield* approvals.inspect(directory, "Release.ts");
+    assert.equal(listed.state, "approved");
+    assert.equal(listed.approvedHash, listed.hash);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect(

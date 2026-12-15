@@ -147,16 +147,17 @@ export const layer = HttpApiBuilder.group(
       readonly params: { readonly hookId: string; readonly token: string };
       readonly request: HttpServerRequest.HttpServerRequest;
     }) {
+      const queryIndex = request.url.indexOf("?");
+      const query = queryIndex === -1 ? "" : request.url.slice(queryIndex + 1);
+      // A workflow hook answers every method but POST itself, HEAD included.
+      if (params.hookId.startsWith(Workflows.HOOK_PREFIX)) {
+        return yield* workflowHook(params, request, query);
+      }
       // The router answers HEAD with the GET route; link checkers probe with HEAD.
       if (request.method === "HEAD") {
         return json(405, { error: "method_not_allowed" }, "method_not_allowed", {
           allow: "GET, POST, PUT, PATCH",
         });
-      }
-      const queryIndex = request.url.indexOf("?");
-      const query = queryIndex === -1 ? "" : request.url.slice(queryIndex + 1);
-      if (params.hookId.startsWith(Workflows.HOOK_PREFIX)) {
-        return yield* workflowHook(params, request, query);
       }
       const contentLength = Number(request.headers["content-length"] ?? "0");
       if (!Number.isFinite(contentLength) || contentLength > WEBHOOK_MAX_BODY_BYTES) {

@@ -256,12 +256,16 @@ export const layer = Layer.effect(
     const macPayload = (name: string, hash: string, json: string, nonce: string) =>
       encodeSigned([name, hash, json, nonce]).pipe(Effect.orDie);
 
+    // Paths are hashed as keys, so the casing a caller used for a file the platform names
+    // without regard to case does not change the hash.
     const hashOf = (files: ReadonlyArray<HoustonWorkflowBundleFile>) =>
       digest
         .digest(
           Digest.sha256,
           new TextEncoder().encode(
-            encodeHashed(files.map((file) => [file.path, hashedSource(file.source)] as const)),
+            encodeHashed(
+              files.map((file) => [keyOf(file.path), hashedSource(file.source)] as const),
+            ),
           ),
         )
         .pipe(Effect.map(Hex.encode), Effect.orDie);
@@ -520,7 +524,7 @@ export const layer = Layer.effect(
       const copy = approved === null ? null : yield* trustedCopy(approved);
       const entry = copy?.entry ?? null;
       if (approved === null) {
-        verified.delete(name);
+        verified.delete(keyOf(name));
         return {
           state: "pending",
           hash,
@@ -616,13 +620,23 @@ export const layer = Layer.effect(
             `${name} is now ${current.bundle.hash}, not the ${hash} that was reviewed. Read it again and ask for the hash it has now.`,
           );
         }
-        const held = yield* Ref.get(pending);
+        const now = yield* DateTime.now;
+        // Requests nobody confirmed stop counting once they expire, whichever file they name.
+        const held = yield* Ref.modify(pending, (map) => {
+          const live = new Map(
+            [...map].filter(
+              ([, waiting]) =>
+                DateTime.toEpochMillis(DateTime.makeUnsafe(waiting.expiresAt)) >
+                DateTime.toEpochMillis(now),
+            ),
+          );
+          return [live, live] as const;
+        });
         if (!held.has(keyOf(name)) && held.size >= MAX_PENDING_APPROVALS) {
           return yield* fail(
             `${held.size} approvals are already waiting for confirmation, the most that can (${MAX_PENDING_APPROVALS}). Confirm or let some expire (${APPROVAL_REQUEST_TTL_MINUTES} minutes) before asking for ${name}.`,
           );
         }
-        const now = yield* DateTime.now;
         const request = {
           name,
           hash,

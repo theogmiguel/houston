@@ -41,6 +41,13 @@ const RUN_ENDED_STATUSES: ReadonlySet<string> = new Set([
   "rolled_back",
 ]);
 
+const SUBAGENT_ENDED_STATUSES: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+
 export class RunOutputReactor extends Context.Service<
   RunOutputReactor,
   {
@@ -52,23 +59,25 @@ export class RunOutputReactor extends Context.Service<
 const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
 
-  // Runs for every domain event; only the end of a run that was asked for a result does any work.
+  // Runs for every domain event. A run that was asked for a result settles when it ends. Any other
+  // run's end, and the end of a subagent, can be what an earlier run's settlement waited on, so
+  // they settle the runs that are still owed a result too; settling reads the thread and changes
+  // nothing when no run is owed one.
   const handle: RunOutputReactor["Service"]["handle"] = (event) => {
-    if (
-      event.type !== "run.updated" ||
-      event.payload.outputSchema === undefined ||
-      !RUN_ENDED_STATUSES.has(event.payload.status)
-    ) {
-      return Effect.void;
-    }
-    return settleRunOutput(orchestrator, {
-      threadId: event.threadId,
-      runId: event.payload.id,
-    }).pipe(
+    const ended =
+      event.type === "run.updated" && RUN_ENDED_STATUSES.has(event.payload.status)
+        ? event.payload.id
+        : event.type === "subagent.updated" &&
+            SUBAGENT_ENDED_STATUSES.has(event.payload.status) &&
+            event.payload.runId !== null
+          ? event.payload.runId
+          : undefined;
+    if (ended === undefined) return Effect.void;
+    return settleRunOutput(orchestrator, { threadId: event.threadId, runId: ended }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("settling the result a run was asked for failed", {
           threadId: event.threadId,
-          runId: event.payload.id,
+          runId: ended,
           cause,
         }),
       ),
