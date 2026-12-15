@@ -120,7 +120,12 @@ export const fakeHouston = Effect.gen(function* () {
       resolve: (path) =>
         resolveWatchable(roots, path, (target) =>
           Effect.succeed(
-            worktrees.some((folder) => target === folder || target.startsWith(`${folder}/`)),
+            // Below a folder by either separator, so the fake holds on Windows as well.
+            worktrees.some(
+              (folder) =>
+                target === folder ||
+                (target.startsWith(folder) && ["/", "\\"].includes(target[folder.length] ?? "")),
+            ),
           ),
         ),
       stat: (path) => Effect.sync(() => files.get(path) ?? { exists: false, modifiedMs: null }),
