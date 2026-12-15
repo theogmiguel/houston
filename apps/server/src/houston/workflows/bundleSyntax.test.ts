@@ -95,6 +95,20 @@ describe("readSyntax", () => {
     }
   });
 
+  it("refuses getBuiltinModule, which hands back node:module without importing it", () => {
+    for (const code of [
+      'process.getBuiltinModule("node:module").registerHooks({ load() {} });',
+      'const m = globalThis.process.getBuiltinModule("module");',
+      'const m = process["getBuiltinModule"]("node:module");',
+      "const { getBuiltinModule } = process;",
+      "const { getBuiltinModule: load } = process;",
+    ]) {
+      const syntax = readSyntax("flow.ts", `\n${code}`);
+      assert.include(syntax.problems.join("\n"), "flow.ts line 2", code);
+      assert.include(syntax.problems.join("\n"), "getBuiltinModule", code);
+    }
+  });
+
   it("refuses an import of node:module itself", () => {
     const syntax = readSyntax("flow.ts", 'import { createRequire as make } from "node:module";');
     assert.include(syntax.problems.join("\n"), 'imports "node:module"');

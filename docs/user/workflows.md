@@ -80,7 +80,7 @@ imports from the same folder, at most 64 files and 1 MiB together. Houston reads
 real lexer and refuses, when you ask for the approval, code whose imports it cannot list:
 
 - an `import()` whose address is not a plain string, or is a template literal;
-- `require`, `createRequire`, `module.register` and `registerHooks`, and any import of `node:module`;
+- `require`, `createRequire`, `module.register`, `registerHooks` and `process.getBuiltinModule`, and any import of `node:module`;
 - a package, an absolute path or a `file:` address as an import (a helper is imported by a
   relative path, and Node built-ins by name);
 - a file or folder in the bundle that is a symbolic link.

@@ -11,9 +11,11 @@ const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
 const RELATIVE = /^\.{1,2}(?:\/|$)/;
 const WHITESPACE_THEN_BACKTICK = /^import\s*\(\s*`/;
 // `require` is the CommonJS loader; `createRequire` and `registerHooks` make one, or replace how
-// modules are found; `Module.register` does the same from another thread.
+// modules are found; `Module.register` does the same from another thread. `getBuiltinModule`
+// hands back `node:module` without an import, so it counts even as a property of `process`.
+const BUILTIN_MODULE_GETTER = "getBuiltinModule";
 const LOADER_NAMES =
-  /(?<![.\w$])(?:require|createRequire|registerHooks)(?![\w$])|\b[A-Za-z]*[Mm]odule\.register(?![\w$])/g;
+  /(?<![.\w$])(?:require|createRequire|registerHooks)(?![\w$])|\b[A-Za-z]*[Mm]odule\.register(?![\w$])|(?<![\w$])getBuiltinModule(?![\w$])/g;
 const STRIPPER_LINE = /^:(\d+)/;
 const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
@@ -274,8 +276,10 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     const visible = codeWithoutText(code, slashAfterCloseStartsRegex);
     for (const match of visible.matchAll(LOADER_NAMES)) {
       if (reported.has(match.index)) continue;
-      // `{ require: 1 }` names a property; it loads nothing.
+      // `{ require: 1 }` names a property; it loads nothing. `{ getBuiltinModule: load } = process`
+      // takes the loader out, so that name never passes as a key.
       if (
+        match[0] !== BUILTIN_MODULE_GETTER &&
         PROPERTY_KEY_BEFORE.test(visible.slice(0, match.index)) &&
         PROPERTY_KEY_AFTER.test(visible.slice(match.index + match[0].length))
       ) {
