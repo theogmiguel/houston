@@ -20,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -188,145 +189,191 @@ const setup = Effect.fn("setup")(function* (
   };
 });
 
-it.effect(
-  "every file in the folder defines workflows, and a saved file says what is wrong with it",
-  () =>
+interface Folder {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly at: (name: string) => string;
+  /** Writes a file as an editor outside the app would, and tells the folder watch about it. */
+  readonly writeOutside: (
+    name: string,
+    contents: string,
+  ) => Effect.Effect<boolean, PlatformError.PlatformError>;
+  readonly workflows: Workflows.Workflows["Service"];
+  readonly definitions: WorkflowRuntime.WorkflowDefinitions["Service"];
+  /** A `hold` run waiting for its signal, so a change that drops `hold@1` has a run in its way. */
+  readonly heldRunId: string;
+}
+
+// Each case starts on the folder `setup` writes, with a `hold` run waiting. A case keeps to one part
+// of the folder's life: each save loads the files again in a child process, which takes seconds on
+// Windows, and one case covering all of them ran past the test timeout there.
+const folderCase = <A, E>(body: (folder: Folder) => Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
+    const { fileSystem, at, runtime } = yield* setup((fileSystem) => ({
+      ...fileSystem,
+      watch: () => Stream.fromQueue(changed),
+    }));
+    const writeOutside = (name: string, contents: string) =>
+      fileSystem
+        .writeFileString(at(name), contents)
+        .pipe(Effect.andThen(Queue.offer(changed, { _tag: "Update", path: at(name) })));
+    return yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const held = yield* workflows.start("hold", {}, { idempotencyKey: "h" });
+      yield* workflows.waitFor(held.runId, (run) => run.status === "waiting");
+      return yield* body({
+        fileSystem,
+        at,
+        writeOutside,
+        workflows,
+        definitions,
+        heldRunId: held.runId,
+      });
+    }).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+it.effect("a saved file says what is wrong with it, and one that fails changes nothing", () =>
+  folderCase(({ fileSystem, at, definitions }) =>
     Effect.gen(function* () {
-      const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
-      const { fileSystem, at, runtime } = yield* setup((fileSystem) => ({
-        ...fileSystem,
-        watch: () => Stream.fromQueue(changed),
-      }));
-      const writeOutside = (name: string, contents: string) =>
-        fileSystem
-          .writeFileString(at(name), contents)
-          .pipe(Effect.andThen(Queue.offer(changed, { _tag: "Update", path: at(name) })));
-
-      yield* Effect.gen(function* () {
-        const workflows = yield* Workflows.Workflows;
-        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
-        const held = yield* workflows.start("hold", {}, { idempotencyKey: "h" });
-        yield* workflows.waitFor(held.runId, (run) => run.status === "waiting");
-
-        // A file that does not parse is kept and says where it breaks; it defines nothing.
-        const kept = (name: string, source: string) =>
-          Effect.gen(function* () {
-            const outcome = yield* definitions.save(name, source);
-            assert.isTrue(outcome.changed);
-            assert.equal(yield* fileSystem.readFileString(at(name)), source);
-            return outcome;
-          });
-        const broken = yield* kept("greet.ts", "T3.workflow(\n  'x',\n];\n");
-        assert.deepStrictEqual(
-          broken.problems.map((problem) => [problem.file, problem.line]),
-          [["greet.ts", 3]],
-        );
-        yield* definitions.remove("greet.ts");
-        // Nor does one that defines what another file already does take effect, or one that
-        // drops what a run needs.
-        const twice = yield* kept("again.ts", hold);
-        assert.include(
-          twice.problems[0]?.message ?? "",
-          "hold@1 is defined twice, in again.ts and hold.ts",
-        );
-        yield* definitions.remove("again.ts");
-        const dropped = yield* kept("hold.ts", greet("hello"));
-        assert.include(
-          dropped.problems[0]?.message ?? "",
-          "hold@1 is no longer defined, and 1 of its runs",
-        );
-        assert.deepStrictEqual(yield* definitions.save("hold.ts", hold), {
-          changed: true,
-          problems: [],
+      // A file that does not parse is kept and says where it breaks; it defines nothing.
+      const kept = (name: string, source: string) =>
+        Effect.gen(function* () {
+          const outcome = yield* definitions.save(name, source);
+          assert.isTrue(outcome.changed);
+          assert.equal(yield* fileSystem.readFileString(at(name)), source);
+          return outcome;
         });
-        // Nor one that exports something shaped like a workflow without what the engine walks.
-        const shaped = yield* kept(
-          "shaped.ts",
-          'export default [{ name: "shaped", version: 1, body: () => Effect.void }];\n',
-        );
-        assert.include(shaped.problems[0]?.message ?? "", "is not a workflow");
-        yield* definitions.remove("shaped.ts");
-        // Nor one with an option nothing reads, or a time a schedule cannot fire at.
-        const misspelt = yield* kept(
-          "misspelt.ts",
-          'T3.workflow("misspelt", { version: 1, payload: Schema.Struct({}), retries: 2 }, () => Effect.void);\n',
-        );
-        assert.include(misspelt.problems[0]?.message ?? "", "does not take `retries`");
-        yield* definitions.remove("misspelt.ts");
-        const late = yield* kept(
-          "late.ts",
-          'T3.workflow("late", { version: 1, payload: T3.Tick, triggers: [T3.daily("9am")] }, () => Effect.void);\n',
-        );
-        assert.include(late.problems[0]?.message ?? "", "24-hour time");
-        yield* definitions.remove("late.ts");
-        const banana = yield* kept(
-          "banana.ts",
-          'T3.workflow("banana", { version: 1, payload: T3.Tick, triggers: [T3.every("banana")] }, () => Effect.void);\n',
-        );
-        assert.include(banana.problems[0]?.message ?? "", 'Write one such as "5 minutes"');
-        yield* definitions.remove("banana.ts");
-        const twoHooks = yield* kept(
-          "hooks.ts",
-          'T3.workflow("hooks", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in"), T3.webhook("in")] }, () => Effect.void);\n',
-        );
-        assert.include(twoHooks.problems[0]?.message ?? "", 'two hooks named "in"');
-        yield* definitions.remove("hooks.ts");
-        assert.include((yield* definitions.remove("hold.ts")).problems[0]?.message ?? "", "hold@1");
-        assert.deepStrictEqual(
-          (yield* definitions.read).files.map((file) => file.name),
-          ["hold.ts"],
-        );
-        // The same change made outside the app is refused as a whole: the file still reads as the
-        // version that runs, until it is put back.
-        const told = (wanted: boolean) =>
-          Workflows.wholeLists(workflows.watch).pipe(
-            Stream.filter((snapshot) => (snapshot.definition?.problem != null) === wanted),
-            Stream.runHead,
-          );
-        yield* writeOutside("hold.ts", greet("hello"));
-        yield* told(true);
-        assert.deepStrictEqual(
-          (yield* definitions.read).files.map((file) => file.workflows),
-          [["hold@1"]],
-        );
-        // Only that file is held back: another file's change still runs, and the held one says why.
-        const other =
-          'T3.workflow("other", { version: 1, payload: Schema.Struct({}) }, () => Effect.void);\n';
-        // A file the folder's naming leaves out says so, instead of never running without a word.
-        yield* fileSystem.writeFileString(at("my flow.ts"), other);
-        assert.deepStrictEqual(yield* definitions.save("other.ts", other), {
-          changed: true,
-          problems: [],
-        });
-        yield* workflows.start("other", {}, { idempotencyKey: "o" });
-        assert.deepStrictEqual(
-          (yield* definitions.read).files.map((file) => [file.name, file.problems.length]),
-          [
-            ["hold.ts", 1],
-            ["other.ts", 0],
-          ],
-        );
-        assert.deepStrictEqual(
-          (yield* definitions.read).problems.map((problem) => problem.file),
-          ["my flow.ts"],
-        );
-        yield* fileSystem.remove(at("my flow.ts"));
-        assert.deepStrictEqual(yield* definitions.remove("other.ts"), {
-          changed: true,
-          problems: [],
-        });
-        yield* writeOutside("hold.ts", hold);
-        yield* told(false);
-        // A change outside the app that defines a version twice in one file is held back too.
-        yield* writeOutside("hold.ts", hold + hold);
-        yield* told(true);
-        assert.deepStrictEqual(
-          (yield* definitions.read).files.map((file) => file.workflows),
-          [["hold@1"]],
-        );
-        yield* writeOutside("hold.ts", hold);
-        yield* told(false);
+      const broken = yield* kept("greet.ts", "T3.workflow(\n  'x',\n];\n");
+      assert.deepStrictEqual(
+        broken.problems.map((problem) => [problem.file, problem.line]),
+        [["greet.ts", 3]],
+      );
+      yield* definitions.remove("greet.ts");
+      // Nor does one that defines what another file already does take effect, or one that
+      // drops what a run needs.
+      const twice = yield* kept("again.ts", hold);
+      assert.include(
+        twice.problems[0]?.message ?? "",
+        "hold@1 is defined twice, in again.ts and hold.ts",
+      );
+      yield* definitions.remove("again.ts");
+      const dropped = yield* kept("hold.ts", greet("hello"));
+      assert.include(
+        dropped.problems[0]?.message ?? "",
+        "hold@1 is no longer defined, and 1 of its runs",
+      );
+      assert.deepStrictEqual(yield* definitions.save("hold.ts", hold), {
+        changed: true,
+        problems: [],
+      });
+      // Nor one that exports something shaped like a workflow without what the engine walks.
+      const shaped = yield* kept(
+        "shaped.ts",
+        'export default [{ name: "shaped", version: 1, body: () => Effect.void }];\n',
+      );
+      assert.include(shaped.problems[0]?.message ?? "", "is not a workflow");
+      yield* definitions.remove("shaped.ts");
+      // Nor one with an option nothing reads, or a time a schedule cannot fire at.
+      const misspelt = yield* kept(
+        "misspelt.ts",
+        'T3.workflow("misspelt", { version: 1, payload: Schema.Struct({}), retries: 2 }, () => Effect.void);\n',
+      );
+      assert.include(misspelt.problems[0]?.message ?? "", "does not take `retries`");
+      yield* definitions.remove("misspelt.ts");
+      const late = yield* kept(
+        "late.ts",
+        'T3.workflow("late", { version: 1, payload: T3.Tick, triggers: [T3.daily("9am")] }, () => Effect.void);\n',
+      );
+      assert.include(late.problems[0]?.message ?? "", "24-hour time");
+      yield* definitions.remove("late.ts");
+      const banana = yield* kept(
+        "banana.ts",
+        'T3.workflow("banana", { version: 1, payload: T3.Tick, triggers: [T3.every("banana")] }, () => Effect.void);\n',
+      );
+      assert.include(banana.problems[0]?.message ?? "", 'Write one such as "5 minutes"');
+      yield* definitions.remove("banana.ts");
+      const twoHooks = yield* kept(
+        "hooks.ts",
+        'T3.workflow("hooks", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in"), T3.webhook("in")] }, () => Effect.void);\n',
+      );
+      assert.include(twoHooks.problems[0]?.message ?? "", 'two hooks named "in"');
+      yield* definitions.remove("hooks.ts");
+      assert.include((yield* definitions.remove("hold.ts")).problems[0]?.message ?? "", "hold@1");
+      assert.deepStrictEqual(
+        (yield* definitions.read).files.map((file) => file.name),
+        ["hold.ts"],
+      );
+    }),
+  ),
+);
 
+it.effect("a change made outside the app is held back as a whole until it is put back", () =>
+  folderCase(({ fileSystem, at, writeOutside, workflows, definitions }) =>
+    Effect.gen(function* () {
+      // The same change made outside the app is refused as a whole: the file still reads as the
+      // version that runs, until it is put back.
+      const told = (wanted: boolean) =>
+        Workflows.wholeLists(workflows.watch).pipe(
+          Stream.filter((snapshot) => (snapshot.definition?.problem != null) === wanted),
+          Stream.runHead,
+        );
+      yield* writeOutside("hold.ts", greet("hello"));
+      yield* told(true);
+      assert.deepStrictEqual(
+        (yield* definitions.read).files.map((file) => file.workflows),
+        [["hold@1"]],
+      );
+      // Only that file is held back: another file's change still runs, and the held one says why.
+      const other =
+        'T3.workflow("other", { version: 1, payload: Schema.Struct({}) }, () => Effect.void);\n';
+      // A file the folder's naming leaves out says so, instead of never running without a word.
+      yield* fileSystem.writeFileString(at("my flow.ts"), other);
+      assert.deepStrictEqual(yield* definitions.save("other.ts", other), {
+        changed: true,
+        problems: [],
+      });
+      yield* workflows.start("other", {}, { idempotencyKey: "o" });
+      assert.deepStrictEqual(
+        (yield* definitions.read).files.map((file) => [file.name, file.problems.length]),
+        [
+          ["hold.ts", 1],
+          ["other.ts", 0],
+        ],
+      );
+      assert.deepStrictEqual(
+        (yield* definitions.read).problems.map((problem) => problem.file),
+        ["my flow.ts"],
+      );
+      yield* fileSystem.remove(at("my flow.ts"));
+      assert.deepStrictEqual(yield* definitions.remove("other.ts"), {
+        changed: true,
+        problems: [],
+      });
+      yield* writeOutside("hold.ts", hold);
+      yield* told(false);
+      // A change outside the app that defines a version twice in one file is held back too.
+      yield* writeOutside("hold.ts", hold + hold);
+      yield* told(true);
+      assert.deepStrictEqual(
+        (yield* definitions.read).files.map((file) => file.workflows),
+        [["hold@1"]],
+      );
+      yield* writeOutside("hold.ts", hold);
+      yield* told(false);
+    }),
+  ),
+);
+
+it.effect(
+  "a new file runs at once, a broken one keeps its last good version, and a removed one takes its workflows",
+  () =>
+    folderCase(({ fileSystem, at, writeOutside, workflows, definitions, heldRunId }) =>
+      Effect.gen(function* () {
         // A new file that passes is there from now on, and what it defines can be started.
         const saved = { changed: true, problems: [] };
         assert.deepStrictEqual(yield* definitions.save("greet.ts", greet("hello")), saved);
@@ -335,8 +382,8 @@ it.effect(
         const done = yield* workflows.waitFor(greeted.runId, (run) => run.status === "completed");
         assert.equal(done.result, "hello");
         // The run that was waiting came through the reload and can still be let go.
-        yield* workflows.signal({ runId: held.runId, wait: "go" }, "go on", { id: "s1" });
-        const freed = yield* workflows.waitFor(held.runId, (run) => run.status === "completed");
+        yield* workflows.signal({ runId: heldRunId, wait: "go" }, "go on", { id: "s1" });
+        const freed = yield* workflows.waitFor(heldRunId, (run) => run.status === "completed");
         assert.equal(freed.result, "go on");
 
         // Someone breaks a file outside the app: its last good version keeps running, and the
@@ -380,17 +427,13 @@ it.effect(
         assert.equal(gone._tag, "WorkflowNotRegisteredError");
         // With no file left, nothing runs, and the runs that ended can still be read.
         assert.deepStrictEqual(yield* definitions.remove("hold.ts"), saved);
-        assert.equal((yield* workflows.get(held.runId)).run.status, "completed");
+        assert.equal((yield* workflows.get(heldRunId)).run.status, "completed");
         assert.includeMembers(
           (yield* workflows.list()).map((run) => run.runId),
-          [held.runId, greeted.runId],
+          [heldRunId, greeted.runId],
         );
-      }).pipe(
-        Effect.provide(runtime),
-        Effect.scoped,
-        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
-      );
-    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+      }),
+    ),
 );
 
 // Node's own loader runs the hooks; Vitest's module runner would load the file its own way.
@@ -562,12 +605,12 @@ it.effect(
           }),
         );
 
-        // The test clock stands still during the save, so an engine that waited for the agent's
-        // step to finish would never stop: the step is not given up on, and the turn does not end.
-        // The swap cannot be interrupted, so a stuck save is unblocked by ending the turn.
+        // The test clock stands still, so a save that waits for the agent's step never ends; a
+        // stuck save is unblocked by ending the turn. A save loads the files in a child process,
+        // which can take tens of seconds on a busy Windows runner, so the window is wide.
         const saving = yield* Effect.forkChild(definitions.save("greet.ts", greet("hello")));
         const saved = yield* Fiber.await(saving).pipe(
-          Effect.timeoutOption("10 seconds"),
+          Effect.timeoutOption("60 seconds"),
           TestClock.withLive,
         );
         if (Option.isNone(saved)) {

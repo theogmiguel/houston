@@ -460,9 +460,15 @@ it.effect(
 it.effect("on Windows the hash and the approval do not depend on the casing a caller used", () =>
   Effect.gen(function* () {
     const { approvals, directory, write } = yield* setup("win32");
-    // This file system tells the two names apart, so a hard link stands in for a case-insensitive one.
     yield* write("Release.ts", flow);
-    NodeFS.linkSync(NodePath.join(directory, "Release.ts"), NodePath.join(directory, "release.ts"));
+    // A file system that tells the two names apart gets a hard link in place of a case-insensitive
+    // one; on Windows both names already open the one file.
+    if (!NodeFS.existsSync(NodePath.join(directory, "release.ts"))) {
+      NodeFS.linkSync(
+        NodePath.join(directory, "Release.ts"),
+        NodePath.join(directory, "release.ts"),
+      );
+    }
     const lower = yield* hashOf(approvals, directory, "release.ts");
     const exact = yield* hashOf(approvals, directory, "Release.ts");
     assert.equal(lower, exact);
