@@ -4212,14 +4212,16 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
           yield* updateWhen("north-1", "signal"),
           yield* updateWhen("asked-1", "answer"),
         ];
-        yield* park(10, 300);
+        // A whole list beside 120 runs is twelve times one beside 10, so it cannot pass as one
+        // run's update; more runs only make the case slower to set up, past the timeout on Windows.
+        yield* park(10, 120);
         const manyOthers = [
           yield* updateWhen("north-2", "signal"),
           yield* updateWhen("asked-2", "answer"),
         ];
         for (const [index, few] of fewOthers.entries()) {
           const many = manyOthers[index] ?? 0;
-          assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 300`);
+          assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 120`);
         }
       }).pipe(Effect.scoped),
     );
