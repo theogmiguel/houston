@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
+import type * as Schema from "effect/Schema";
 
 import {
   checkOutput,
@@ -21,6 +22,7 @@ import {
   RUN_OUTPUT_MAX_CHARS,
   RUN_OUTPUT_MAX_REJECTIONS,
   RUN_OUTPUT_MAX_SCHEMA_CHARS,
+  RUN_OUTPUT_MAX_SCHEMA_DEPTH,
   RUN_OUTPUT_MAX_UNSUBMITTED_TURNS,
   SUBMIT_OUTPUT_TOOL,
 } from "./runOutput.ts";
@@ -103,6 +105,78 @@ describe("outputSchemaProblem", () => {
     assert.include(problem!, "not a usable JSON Schema");
     assert.include(problem!, "draft 2020-12");
   });
+});
+
+describe("a schema that would overflow the stack", () => {
+  const nested = (depth: number): Record<string, Schema.Json> => {
+    let schema: Record<string, Schema.Json> = { type: "string" };
+    for (let level = 0; level < depth; level += 1) {
+      schema = { type: "object", properties: { a: schema } };
+    }
+    return schema;
+  };
+
+  it("refuses a schema nested past the depth limit and names the limit and the depth found", () => {
+    const problem = outputSchemaProblem(nested(4_000));
+    assert.isNotNull(problem);
+    assert.include(problem!, `nested more than ${RUN_OUTPUT_MAX_SCHEMA_DEPTH} levels`);
+    assert.match(problem!, /found \d+ levels/);
+  });
+
+  it("accepts a schema just inside the depth limit", () => {
+    // Each level adds an object and its `properties` map, so the limit counts both.
+    assert.isNull(outputSchemaProblem(nested(Math.floor(RUN_OUTPUT_MAX_SCHEMA_DEPTH / 2) - 1)));
+  });
+
+  it.each([
+    ["a $ref that names itself", { $defs: { a: { $ref: "#/$defs/a" } }, $ref: "#/$defs/a" }],
+    [
+      "an alternative that leads back to itself",
+      {
+        $defs: { a: { anyOf: [{ $ref: "#/$defs/a" }, { type: "string" }] } },
+        $ref: "#/$defs/a",
+      },
+    ],
+    [
+      "two definitions that name each other",
+      {
+        $defs: { a: { $ref: "#/$defs/b" }, b: { allOf: [{ $ref: "#/$defs/a" }] } },
+        $ref: "#/$defs/a",
+      },
+    ],
+  ])("refuses %s, which no value can be checked against", (_name, schema) => {
+    const problem = outputSchemaProblem(schema);
+    assert.isNotNull(problem);
+    assert.include(problem!, "#/$defs/a");
+    assert.include(problem!, "refers back to itself");
+  });
+
+  it("accepts a recursive schema whose $ref sits under a property or an item", () => {
+    assert.isNull(
+      outputSchemaProblem({
+        $defs: {
+          node: {
+            type: "object",
+            properties: { kids: { type: "array", items: { $ref: "#/$defs/node" } } },
+          },
+        },
+        $ref: "#/$defs/node",
+      }),
+    );
+  });
+
+  it.effect("turns a schema the compiler cannot decode with into a rejection, not a throw", () =>
+    Effect.gen(function* () {
+      const rejected = yield* checkOutput(
+        { $defs: { a: { $ref: "#/$defs/a" } }, $ref: "#/$defs/a" },
+        '"x"',
+      );
+      assert.isTrue(Result.isFailure(rejected));
+      if (Result.isFailure(rejected)) {
+        assert.equal(rejected.failure.problem, "The result does not match the schema.");
+      }
+    }),
+  );
 });
 
 describe("outputRequestProblem", () => {
@@ -235,6 +309,27 @@ describe("keywords the server cannot enforce", () => {
       properties: { id: { anyOf: [{ type: "string", format: "uuid" }, { type: "null" }] } },
     });
     assert.include(problem ?? "", "properties.id.anyOf.0");
+  });
+
+  it("does not mistake a name the user chose for a keyword in any map of schemas", () => {
+    assert.isNull(
+      outputSchemaProblem({
+        type: "object",
+        properties: { patternProperties: { type: "string" } },
+        $defs: { patternProperties: { type: "string" }, format: { type: "string" } },
+        definitions: { patternProperties: { type: "string" } },
+        required: ["patternProperties"],
+      }),
+    );
+  });
+
+  it("still finds a keyword inside the schema a map names", () => {
+    const problem = outputSchemaProblem({
+      type: "object",
+      properties: { patternProperties: { type: "string", format: "uuid" } },
+    });
+    assert.include(problem ?? "", "`format` is not supported");
+    assert.include(problem ?? "", "properties.patternProperties");
   });
 
   it("does not mistake a property, a required name or an enum value for the keyword", () => {
