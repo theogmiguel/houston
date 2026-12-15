@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
@@ -570,4 +571,445 @@ it.effect(
         assert.isNull((yield* approvals.inspect(directory, name)).pendingRequest);
       }
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a request to start a workflow the file does not define is refused, naming the ones it does",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory } = yield* setup();
+      const hash = yield* hashOf(approvals, directory, "flow.ts");
+      const refused = yield* Effect.flip(
+        approvals.request(directory, "flow.ts", hash, {
+          requestedBy: "thread-1",
+          thenStart: { workflow: "other", idempotencyKey: "k1" },
+        }),
+      );
+      assert.include(refused.message, 'does not define a workflow named "other"');
+      assert.include(refused.message, "it defines: flow");
+      assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a person's confirmation with the request's code spends it, and only once", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const { request } = yield* approvals.request(directory, "flow.ts", hash, {
+      requestedBy: "thread-1",
+      thenStart: { workflow: "flow", input: { a: 1 }, idempotencyKey: "k1" },
+    });
+    const asked = yield* approvals.inspect(directory, "flow.ts");
+    assert.equal(asked.pendingRequest?.requestedBy, "thread-1");
+    assert.deepStrictEqual(asked.pendingRequest?.thenStart, { workflow: "flow", input: { a: 1 } });
+
+    const spent = yield* approvals.approve(directory, "flow.ts", hash, request.code);
+    assert.deepStrictEqual(spent, {
+      requestedBy: "thread-1",
+      thenStart: { workflow: "flow", input: { a: 1 }, idempotencyKey: "k1" },
+    });
+    const after = yield* approvals.inspect(directory, "flow.ts");
+    assert.equal(after.state, "approved");
+    assert.isNull(after.pendingRequest);
+    // An approval with no request behind it spends none.
+    assert.isNull(yield* approvals.approve(directory, "flow.ts", hash, undefined));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a confirmation without a code drops a request unstarted, and its thread hears so", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const heard: Array<Approvals.EndedRequest> = [];
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    yield* approvals.request(directory, "flow.ts", hash, {
+      requestedBy: "thread-1",
+      thenStart: { workflow: "flow", input: { a: 1 }, idempotencyKey: "k1" },
+    });
+    // The person never read this request, so what it asks to start is not started.
+    assert.isNull(yield* approvals.approve(directory, "flow.ts", hash, undefined));
+    assert.equal((yield* approvals.inspect(directory, "flow.ts")).state, "approved");
+    assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
+    yield* Effect.yieldNow;
+    assert.deepStrictEqual(heard, [
+      { name: "flow.ts", requestedBy: "thread-1", outcome: "approved_in_settings" },
+    ]);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a click on the request a person read approves nothing once the requester replaced it",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory } = yield* setup();
+      const hash = yield* hashOf(approvals, directory, "flow.ts");
+      const first = yield* approvals.request(directory, "flow.ts", hash, {
+        requestedBy: "thread-1",
+        thenStart: { workflow: "flow", input: { a: "X" }, idempotencyKey: "k1" },
+      });
+      // Between the card being drawn and the click, the agent asks again with another input.
+      const second = yield* approvals.request(directory, "flow.ts", hash, {
+        requestedBy: "thread-1",
+        thenStart: { workflow: "flow", input: { a: "Y" }, idempotencyKey: "k2" },
+      });
+      const refused = yield* Effect.flip(
+        approvals.approve(directory, "flow.ts", hash, first.request.code),
+      );
+      assert.include(refused.message, "replaced by a newer one");
+      assert.include(refused.message, "flow.ts");
+      const still = yield* approvals.inspect(directory, "flow.ts");
+      assert.equal(still.state, "pending");
+      assert.equal(still.pendingRequest?.code, second.request.code);
+      assert.deepStrictEqual(still.pendingRequest?.thenStart?.input, { a: "Y" });
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a request waiting from one thread is not replaced by another asker", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const held = yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    const taken = yield* Effect.flip(
+      approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-2" }),
+    );
+    assert.include(taken.message, "thread thread-1");
+    assert.include(taken.message, "thread thread-2");
+    const fromTerminal = yield* Effect.flip(approvals.request(directory, "flow.ts", hash));
+    assert.include(fromTerminal.message, "thread thread-1");
+    assert.equal(
+      (yield* approvals.inspect(directory, "flow.ts")).pendingRequest?.code,
+      held.request.code,
+    );
+    // Once it is decided the file is free for anyone to ask for.
+    yield* approvals.deny("flow.ts");
+    yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-2" });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a thread may hold only so many requests, and the cap says what it is", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    for (let index = 0; index < Approvals.MAX_PENDING_PER_THREAD; index++) {
+      yield* write(`t${index}.ts`, `export default [];\n// ${index}\n`);
+      yield* approvals.request(
+        directory,
+        `t${index}.ts`,
+        yield* hashOf(approvals, directory, `t${index}.ts`),
+        {
+          requestedBy: "thread-1",
+        },
+      );
+    }
+    yield* write("more.ts", "export default [];\n");
+    const moreHash = yield* hashOf(approvals, directory, "more.ts");
+    const refused = yield* Effect.flip(
+      approvals.request(directory, "more.ts", moreHash, { requestedBy: "thread-1" }),
+    );
+    assert.include(refused.message, "thread-1");
+    assert.include(refused.message, `already has ${Approvals.MAX_PENDING_PER_THREAD}`);
+    assert.include(
+      refused.message,
+      `the most one thread may (${Approvals.MAX_PENDING_PER_THREAD})`,
+    );
+    assert.include(refused.message, "more.ts");
+    // Another thread is not held to it, and the same thread may re-ask a file it already holds.
+    yield* approvals.request(directory, "more.ts", moreHash, { requestedBy: "thread-2" });
+    yield* approvals.deny("more.ts");
+    yield* approvals.request(directory, "t0.ts", yield* hashOf(approvals, directory, "t0.ts"), {
+      requestedBy: "thread-1",
+    });
+    // Once they expire the thread may ask again.
+    yield* TestClock.adjust(`${Approvals.APPROVAL_REQUEST_TTL_MINUTES + 1} minutes`);
+    yield* approvals.request(directory, "more.ts", moreHash, { requestedBy: "thread-1" });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a thread that asks again and again is stopped, and the limit says what it is", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    for (let index = 0; index < Approvals.MAX_REQUESTS_PER_THREAD; index++) {
+      yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    }
+    const refused = yield* Effect.flip(
+      approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" }),
+    );
+    assert.include(refused.message, `${Approvals.MAX_REQUESTS_PER_THREAD} approvals`);
+    assert.include(refused.message, `last ${Approvals.REQUEST_RATE_WINDOW_MINUTES} minutes`);
+    assert.include(refused.message, "flow.ts");
+    // The window moves on.
+    yield* TestClock.adjust(`${Approvals.REQUEST_RATE_WINDOW_MINUTES + 1} minutes`);
+    yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a request that expires, is denied or is withdrawn tells the thread that asked", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    const heard: Array<Approvals.EndedRequest> = [];
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
+    const changes: Array<void> = [];
+    yield* Stream.runForEach(approvals.changes, (event) =>
+      Effect.sync(() => void changes.push(event)),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    yield* write("other.ts", "export default [];\n");
+    const otherHash = yield* hashOf(approvals, directory, "other.ts");
+
+    yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    yield* approvals.request(directory, "other.ts", otherHash, { requestedBy: "thread-2" });
+    yield* approvals.deny("other.ts");
+    // Nobody looks at the list; the server's clock ends the request and announces it.
+    const before = changes.length;
+    yield* TestClock.adjust(`${Approvals.APPROVAL_REQUEST_TTL_MINUTES} minutes`);
+    yield* Effect.yieldNow;
+    assert.isAbove(changes.length, before);
+    assert.deepStrictEqual(heard, [
+      { name: "other.ts", requestedBy: "thread-2", outcome: "denied" },
+      { name: "flow.ts", requestedBy: "thread-1", outcome: "expired" },
+    ]);
+    assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
+
+    // Asked again, it is told once however it is found expired.
+    yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    yield* TestClock.adjust(`${Approvals.APPROVAL_REQUEST_TTL_MINUTES + 1} minutes`);
+    yield* approvals.inspect(directory, "flow.ts");
+    yield* Effect.yieldNow;
+    assert.equal(heard.filter((ended) => ended.outcome === "expired").length, 2);
+    // A request from a terminal has no thread to tell, and nothing is lost by saying so.
+    assert.isTrue(heard.every((ended) => ended.requestedBy !== null));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("confirming in the app still refuses a file that is not the bundle that was read", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    yield* write("flow.ts", flow.replace('"one"', '"two"'));
+    const refused = yield* Effect.flip(approvals.approve(directory, "flow.ts", hash, undefined));
+    assert.include(refused.message, hash);
+    assert.equal((yield* approvals.inspect(directory, "flow.ts")).state, "pending");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a request for a bundle the file has left is kept as stale, and a denial drops one", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    assert.isFalse((yield* approvals.inspect(directory, "flow.ts")).pendingRequest?.stale);
+    yield* write("flow.ts", flow.replace('"one"', '"two"'));
+    const stale = (yield* approvals.inspect(directory, "flow.ts")).pendingRequest;
+    assert.isTrue(stale?.stale);
+    assert.equal(stale?.hash, hash);
+    // A stale request cannot be confirmed, whichever hash the person offers.
+    const now = yield* hashOf(approvals, directory, "flow.ts");
+    const refused = yield* Effect.flip(approvals.approve(directory, "flow.ts", now, stale?.code));
+    assert.include(refused.message, "changed since it was asked for");
+    yield* write("flow.ts", flow);
+    assert.isFalse((yield* approvals.inspect(directory, "flow.ts")).pendingRequest?.stale);
+    assert.isTrue(yield* approvals.deny("flow.ts"));
+    assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
+    assert.isFalse(yield* approvals.deny("flow.ts"));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a request keeps no more of the input to start with than it is allowed", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const refused = yield* Effect.flip(
+      approvals.request(directory, "flow.ts", hash, {
+        thenStart: {
+          workflow: "flow",
+          input: "x".repeat(Approvals.MAX_START_INPUT_BYTES + 1),
+          idempotencyKey: "k",
+        },
+      }),
+    );
+    assert.include(refused.message, `${Approvals.MAX_START_INPUT_BYTES}`);
+    assert.include(refused.message, "flow");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a revoked file reads as revoked until it is approved again, and a removed one does not",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory } = yield* setup();
+      const hash = yield* hashOf(approvals, directory, "flow.ts");
+      yield* approvals.approve(directory, "flow.ts", hash, undefined);
+      assert.isTrue(yield* approvals.revoke("flow.ts", { record: true }));
+      const revoked = yield* approvals.inspect(directory, "flow.ts");
+      assert.equal(revoked.state, "revoked");
+      assert.isNull(revoked.entry);
+      yield* approvals.approve(directory, "flow.ts", hash, undefined);
+      assert.equal((yield* approvals.inspect(directory, "flow.ts")).state, "approved");
+      // Taking the file away without a record is not a revocation: made again, it is new.
+      yield* approvals.revoke("flow.ts");
+      assert.equal((yield* approvals.inspect(directory, "flow.ts")).state, "pending");
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a file switched off keeps its approval, and switching it on is all it takes", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    yield* approvals.approve(directory, "flow.ts", hash, undefined);
+    yield* approvals.setEnabled("flow.ts", false);
+    const off = yield* approvals.inspect(directory, "flow.ts");
+    assert.isFalse(off.enabled);
+    assert.equal(off.state, "approved");
+    assert.equal(off.approvedHash, hash);
+    yield* approvals.setEnabled("flow.ts", true);
+    assert.isTrue((yield* approvals.inspect(directory, "flow.ts")).enabled);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("what a file does off this machine is read from its text for the approval", () =>
+  Effect.gen(function* () {
+    const { approvals, directory, write } = yield* setup();
+    assert.deepStrictEqual((yield* approvals.detail(directory, "flow.ts")).approval.offMachine, []);
+    yield* write(
+      "flow.ts",
+      `${flow}Houston.workflow("b", { version: 1, payload: Schema.Struct({}), triggers: [Houston.webhook("push")], permissions: { mergeQueue: "enqueue" } }, () => Houston.issues.comment(issue, "hi"));\n`,
+    );
+    const detail = yield* approvals.detail(directory, "flow.ts");
+    assert.deepStrictEqual(detail.approval.offMachine, ["github:write", "mergeQueue", "webhook"]);
+    const found = yield* approvals.inspect(directory, "flow.ts");
+    const requested = yield* approvals.request(directory, "flow.ts", found.hash!);
+    assert.deepStrictEqual(requested.offMachine, ["github:write", "mergeQueue", "webhook"]);
+    // A spelling the reading cannot follow is said so, never skipped.
+    yield* write("flow.ts", `${flow}Houston["issues"].comment(issue, "hi");\n`);
+    assert.include((yield* approvals.detail(directory, "flow.ts")).approval.offMachine, "computed");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "network and process use the file spells out is listed, as `network` and `processes`",
+  () =>
+    Effect.gen(function* () {
+      const { approvals, directory, write } = yield* setup();
+      const offMachineOf = (source: string) =>
+        write("flow.ts", `${flow}${source}\n`).pipe(
+          Effect.andThen(approvals.detail(directory, "flow.ts")),
+          Effect.map((detail) => detail.approval.offMachine),
+        );
+      for (const [source, expected] of [
+        [`import * as http from "node:https";`, ["network"]],
+        [`import { connect } from "net";`, ["network"]],
+        [`import { createSocket } from "node:dgram";`, ["network"]],
+        [`import { lookup } from "node:dns/promises";`, ["network"]],
+        [`import { spawn } from "node:child_process";`, ["processes"]],
+        [`import { Worker } from "worker_threads";`, ["processes"]],
+        [`const body = await fetch("https://example.com");`, ["network"]],
+        [`const socket = new WebSocket("wss://example.com");`, ["network"]],
+        [`const get = globalThis.fetch;`, ["network"]],
+        [`import { exec } from "node:child_process"; fetch("x");`, ["network", "processes"]],
+        [`const wrap = process.binding("tcp_wrap");`, ["computed"]],
+        // Reading a file or a path reaches nowhere, and another object's `fetch` is its own.
+        [`import { readFile } from "node:fs/promises"; import path from "node:path";`, []],
+        [`const rows = await store.fetch("key");`, []],
+      ] as const) {
+        assert.deepStrictEqual(yield* offMachineOf(source), expected, source);
+      }
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a request, an approval and a switch each announce themselves to a watcher", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const seen: Array<void> = [];
+    yield* Stream.runForEach(approvals.changes, (event) =>
+      Effect.sync(() => void seen.push(event)),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    yield* approvals.request(directory, "flow.ts", hash);
+    yield* approvals.approve(directory, "flow.ts", hash, undefined);
+    yield* approvals.setEnabled("flow.ts", false);
+    yield* approvals.deny("flow.ts");
+    yield* Effect.yieldNow;
+    // The denial had nothing to drop, so it announced nothing.
+    assert.equal(seen.length, 3);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("two confirmations of one request approve it once and spend it once", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const { request } = yield* approvals.request(directory, "flow.ts", hash, {
+      requestedBy: "thread-1",
+      thenStart: { workflow: "flow", input: { a: 1 }, idempotencyKey: "k1" },
+    });
+    // Two windows click Approve on the same card: both read the request before either reads the file.
+    const outcomes = yield* Effect.all(
+      [
+        Effect.exit(approvals.approve(directory, "flow.ts", hash, request.code)),
+        Effect.exit(approvals.approve(directory, "flow.ts", hash, request.code)),
+      ],
+      { concurrency: 2 },
+    );
+    const spent = outcomes.filter((exit) => exit._tag === "Success");
+    assert.equal(spent.length, 1);
+    assert.equal(outcomes.length - spent.length, 1);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a confirmation in the app leaves a request that replaced the one it covered", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const heard: Array<Approvals.EndedRequest> = [];
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    const first = yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    // The agent asks again while the settings dialog is still reading the file to confirm.
+    const [second] = yield* Effect.all(
+      [
+        approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" }),
+        approvals.approve(directory, "flow.ts", hash, undefined),
+      ],
+      { concurrency: 2 },
+    );
+    const after = (yield* approvals.inspect(directory, "flow.ts")).pendingRequest;
+    assert.equal(after?.code, second.request.code);
+    assert.notEqual(second.request.code, first.request.code);
+    assert.isFalse(heard.some((ended) => ended.outcome === "denied"));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a denial with a code drops only the request that code names", () =>
+  Effect.gen(function* () {
+    const { approvals, directory } = yield* setup();
+    const hash = yield* hashOf(approvals, directory, "flow.ts");
+    const heard: Array<Approvals.EndedRequest> = [];
+    yield* Stream.runForEach(approvals.ended, (ended) =>
+      Effect.sync(() => void heard.push(ended)),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    const first = yield* approvals.request(directory, "flow.ts", hash, { requestedBy: "thread-1" });
+    const second = yield* approvals.request(directory, "flow.ts", hash, {
+      requestedBy: "thread-1",
+    });
+    // A Deny on the card for the first request arrives after the agent asked again.
+    assert.isFalse(yield* approvals.deny("flow.ts", first.request.code));
+    assert.equal(
+      (yield* approvals.inspect(directory, "flow.ts")).pendingRequest?.code,
+      second.request.code,
+    );
+    yield* Effect.yieldNow;
+    assert.deepStrictEqual(heard, []);
+    assert.isTrue(yield* approvals.deny("flow.ts", second.request.code.toLowerCase()));
+    assert.isNull((yield* approvals.inspect(directory, "flow.ts")).pendingRequest);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

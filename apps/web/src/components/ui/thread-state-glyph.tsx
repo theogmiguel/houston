@@ -204,6 +204,11 @@ export function ThreadStatusKindGlyph({
   );
 }
 
+/** A status kind's mark in that kind's own ink, for rows that carry no other colour. */
+export function ThreadStatusKindInkGlyph({ kind }: { kind: ThreadStatusKind }) {
+  return <ThreadStatusKindGlyph kind={kind} className={threadStatusKindGlyphClass(kind)} />;
+}
+
 /** The coarse state's mark, for callers that only know a status pill. */
 export function ThreadStateGlyph({
   state,

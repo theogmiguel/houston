@@ -6,6 +6,7 @@ import {
   OrchestratorMcpFailure,
   TrimmedNonEmptyString,
   WorkflowHook,
+  WorkflowRunUsage,
 } from "@houston-app/contracts";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -36,7 +37,7 @@ const ExactName = Schema.String.check(
 
 const WorkflowTool = Tool.make("houston_workflow_run", {
   description:
-    "Durable workflow runs on this server (not `houston_workflow_stop`, which stops a Claude sub-agent workflow). start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, newest first, by `status`, `tag` and `subject` (the web address or thread id a run is about); page with `limit` and `before` (the last run's id), and `more` says whether older runs follow (a page lists a skipped run no other run invoked only by `status`). read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the workflows' hook URLs, with each secret token withheld. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel. approvals: where each workflow file stands (pending, approved, changed), and any approval waiting on a person. approval: one `file` as a person must read it, with its hash. request_approval: `file` and the `hash` you read; records a request and returns a one-time code, and approves nothing: a person confirms it in the Houston app. revoke_approval: `file`.",
+    "Durable workflow runs on this server (not `houston_workflow_stop`, which stops a Claude sub-agent workflow). To run a workflow: write its file in the workflows folder, read it with `approval` (gives its `hash`), then `request_approval` with `file`, that `hash` and `workflow`, `input`, `idempotencyKey` to start once approved. A person approves with one click in this thread and you are told how the request ends; a file already approved at that hash starts at once, and a changed file asks again. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs newest first, filtered by `status`, `tag`, `subject`; page with `limit` and `before`. read: a run and its steps by `runId`. questions: what runs ask a person, by `kind`. resume: run a paused run's failed step again. cancel. approvals: where each file stands. In a thread, list, read and questions cover only runs this thread started, and resume and cancel only its own. Outside a thread also: hooks (URLs with their token withheld), store, store_set and store_delete (`key`, `value`), signal (`runId` and `wait`, or `workflow` and `channel`, with `value`; an answer is `{choice, reason?}`), withdraw (`runId`, `wait`, `reason`) and revoke_approval (`file`).",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...WORKFLOW_READ_ACTIONS,
@@ -91,6 +92,7 @@ const WorkflowTool = Tool.make("houston_workflow_run", {
     approval: Schema.optional(HoustonWorkflowApprovalDetail),
     approvalRequest: Schema.optional(HoustonWorkflowApprovalRequested),
     approvalRevoked: Schema.optional(HoustonWorkflowApprovalResult),
+    usage: Schema.optional(WorkflowRunUsage),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -103,10 +105,9 @@ const WorkflowTool = Tool.make("houston_workflow_run", {
   ],
 })
   .annotate(Tool.Title, "Workflow runs")
+  // Approving a workflow file is not done here: this tool can only ask for an approval, which a
+  // person confirms with their own client's session.
   .annotate(Tool.Destructive, true)
-  // Outside clients and the CLI drive workflows. An agent in a thread reaches them through the
-  // CLI, so the tool costs no thread any context. Approving a workflow file is not done here: this
-  // tool can only ask for an approval, which a person confirms with their own client's session.
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileWorkflowsOff);
 
 export const WorkflowToolkit = Toolkit.make(WorkflowTool);

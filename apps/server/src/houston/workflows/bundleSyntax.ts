@@ -34,6 +34,24 @@ export const specifierKind = (specifier: string): SpecifierKind => {
   return "package";
 };
 
+/** Node built-ins that open network connections. */
+const NETWORK_MODULES = new Set(["net", "http", "https", "http2", "dgram", "tls", "dns"]);
+/** Node built-ins that start other processes or threads, which can do anything a script can. */
+const PROCESS_MODULES = new Set(["child_process", "cluster", "worker_threads"]);
+
+const NODE_SCHEME = /^node:/;
+
+/** What importing `specifiers` lets a file do off this machine: `network` and `processes`. */
+export const offMachineOfImports = (specifiers: Iterable<string>): ReadonlyArray<string> => {
+  const found = new Set<string>();
+  for (const specifier of specifiers) {
+    const module = specifier.replace(NODE_SCHEME, "").split("/")[0]!;
+    if (NETWORK_MODULES.has(module)) found.add("network");
+    if (PROCESS_MODULES.has(module)) found.add("processes");
+  }
+  return [...found];
+};
+
 export interface FileSyntax {
   /** Every specifier the file names with a string literal, each once. */
   readonly specifiers: ReadonlyArray<string>;
@@ -47,10 +65,14 @@ export interface FileSyntax {
   readonly runtimeModeComputed: boolean;
   /** What the file declares it may do, as `threads:send`, and `computed` for what it does not spell out. */
   readonly permissions: ReadonlyArray<string>;
+  /** What it does off this machine (`webhook`, `github:write`), and `computed` when unreadable. */
+  readonly offMachine: ReadonlyArray<string>;
   /** The identifiers its `invoke` and `start` calls pass as the workflow, or `computed`. */
   readonly startsWorkflows: ReadonlyArray<string>;
   /** The name each `const X = workflow("name", …)` gives `X`, so a start can be named. */
   readonly workflowNames: ReadonlyArray<readonly [string, string]>;
+  /** Every workflow the file defines under a literal name. */
+  readonly declaredWorkflows: ReadonlyArray<string>;
 }
 
 /** Words after which a `/` starts a regular expression rather than dividing. */
@@ -234,8 +256,10 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       runtimeModes: [],
       runtimeModeComputed: false,
       permissions: [],
+      offMachine: [],
       startsWorkflows: [],
       workflowNames: [],
+      declaredWorkflows: [],
     };
   }
   let code: string;
@@ -254,8 +278,10 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       runtimeModes: [],
       runtimeModeComputed: false,
       permissions: [],
+      offMachine: [],
       startsWorkflows: [],
       workflowNames: [],
+      declaredWorkflows: [],
     };
   }
   const problems: Array<string> = [];
@@ -322,7 +348,9 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     runtimeModes: [...runtimeModes].toSorted(),
     runtimeModeComputed,
     permissions: calls.permissions,
+    offMachine: [...new Set([...calls.offMachine, ...offMachineOfImports(specifiers)])].toSorted(),
     startsWorkflows: calls.starts,
     workflowNames: calls.defines,
+    declaredWorkflows: calls.declared,
   };
 };

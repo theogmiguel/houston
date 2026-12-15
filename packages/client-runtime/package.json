@@ -83,6 +83,10 @@
       "types": "./src/linkBatch.ts",
       "default": "./src/linkBatch.ts"
     },
+    "./workflow-thread": {
+      "types": "./src/workflowThread.ts",
+      "default": "./src/workflowThread.ts"
+    },
     "./link-request": {
       "types": "./src/linkRequest.ts",
       "default": "./src/linkRequest.ts"

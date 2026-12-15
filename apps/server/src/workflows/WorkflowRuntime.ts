@@ -20,6 +20,7 @@ import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -106,19 +107,45 @@ export class WorkflowDefinitions extends Context.Service<
     readonly approvalDetail: (
       name: string,
     ) => Effect.Effect<HoustonWorkflowApprovalDetail, HoustonWorkflowApprovalError>;
-    /** Ask for the approval of `name` as the bundle `hash` names. Approves nothing: a person confirms. */
+    /**
+     * Ask for the approval of `name` as the bundle `hash` names. Approves nothing: a person
+     * confirms. `origin` says in which thread the app shows the request, and what to start once
+     * a person approves it.
+     */
     readonly requestApproval: (
       name: string,
       hash: string,
+      origin?: Approvals.RequestOrigin,
     ) => Effect.Effect<HoustonWorkflowApprovalRequested, HoustonWorkflowApprovalError>;
-    /** A person's confirmation of the request for `name`: approves the bundle `hash` names, and runs it from now on. */
+    /**
+     * A person's confirmation: approves the bundle `hash` names, and runs it from now on. With a
+     * `code`, it is the code of a request; without, the person confirmed what they read in the app.
+     * `spent` is the request this confirmed, for what it asked to start.
+     */
     readonly approve: (
       name: string,
       hash: string,
-      code: string,
+      code: string | undefined,
+    ) => Effect.Effect<
+      HoustonWorkflowApprovalResult & { readonly spent: Approvals.SpentRequest | null },
+      HoustonWorkflowApprovalError
+    >;
+    /**
+     * Drop the request for `name`; the file keeps whatever approval it had. With `code`, only
+     * that request: a newer one for the file stays.
+     */
+    readonly deny: (name: string, code?: string) => Effect.Effect<HoustonWorkflowApprovalResult>;
+    /** Switch a file off or on without touching its approval. Off, nothing of it loads or starts. */
+    readonly setEnabled: (
+      name: string,
+      enabled: boolean,
     ) => Effect.Effect<HoustonWorkflowApprovalResult, HoustonWorkflowApprovalError>;
     /** Stop running `name` once its unfinished runs end, until it is approved again. */
     readonly revoke: (name: string) => Effect.Effect<HoustonWorkflowApprovalResult>;
+    /** Where each file stands, now and again whenever a file, an approval or a request changes. */
+    readonly approvalsWatch: Stream.Stream<HoustonWorkflowApprovals>;
+    /** Requests that ended without their code being confirmed: expired, denied, withdrawn or dropped. */
+    readonly requestsEnded: Stream.Stream<Approvals.EndedRequest>;
   }
 >()("@houston-app/cli/workflows/WorkflowRuntime/WorkflowDefinitions") {}
 
@@ -485,16 +512,22 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     name: string,
     inspected: Approvals.Inspection,
   ): WorkflowDefinitionProblem | undefined => {
-    if (inspected.state === "approved") return undefined;
     const why = inspected.problem === null ? "" : ` ${inspected.problem}`;
     const hash = inspected.hash === null ? "" : ` Its hash is ${inspected.hash}.`;
+    const line = inspected.problemLine === null ? {} : { line: inspected.problemLine };
+    if (!inspected.enabled) {
+      return { file: name, ...line, message: `It is switched off, so nothing of it runs.${why}` };
+    }
+    if (inspected.state === "approved") return undefined;
     return {
       file: name,
-      ...(inspected.problemLine === null ? {} : { line: inspected.problemLine }),
+      ...line,
       message:
         inspected.state === "pending"
           ? `It has not run: it waits for your approval.${hash}${why}`
-          : `It changed since it was approved, so the approved version still runs. Approving the new one replaces it.${hash}${why}`,
+          : inspected.state === "revoked"
+            ? `Its approval was taken away, so it does not run. Approving it again runs it.${hash}${why}`
+            : `It changed since it was approved, so the approved version still runs. Approving the new one replaces it.${hash}${why}`,
     };
   };
   const report = Effect.suspend(() => {
@@ -657,17 +690,20 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         else awaiting.set(name, note);
         noted = true;
       }
+      // A file switched off loads as one that is not approved: its approval waits, untouched.
+      const runsHash = inspected.enabled ? inspected.approvedHash : null;
+      const runsEntry = inspected.enabled ? inspected.entry : null;
       const before = seen.get(name) ?? null;
-      seen.set(name, inspected.approvedHash);
-      if (before === inspected.approvedHash) continue;
+      seen.set(name, runsHash);
+      if (before === runsHash) continue;
       changed = true;
-      if (inspected.entry === null) {
+      if (runsEntry === null) {
         // Nothing approved: whatever the file defined before stops with this change.
         if (good.has(name) || pending.has(name)) pending.set(name, null);
         broken.delete(name);
         continue;
       }
-      const loaded = yield* load(inspected.entry, name);
+      const loaded = yield* load(runsEntry, name);
       if (loaded.definitions === undefined) {
         broken.set(name, loaded.problem);
         pending.delete(name);
@@ -1008,6 +1044,25 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     return yield* taken(name);
   });
 
+  const listApprovals = Effect.gen(function* () {
+    const files = yield* Effect.forEach(yield* Effect.orElseSucceed(names, () => []), (name) =>
+      Effect.map(approvals.inspect(directory, name), (inspected) => ({
+        name,
+        state: inspected.state,
+        hash: inspected.hash ?? "",
+        files: inspected.files,
+        approvedHash: inspected.approvedHash,
+        approvedAt: inspected.approvedAt,
+        runtimeModes: inspected.runtimeModes,
+        permissions: inspected.permissions,
+        offMachine: inspected.offMachine,
+        enabled: inspected.enabled,
+        pendingRequest: inspected.pendingRequest,
+      })),
+    );
+    return { directory, files };
+  });
+
   return Context.make(Workflows.Workflows, service).pipe(
     Context.add(
       WorkflowDefinitions,
@@ -1051,48 +1106,52 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         remove: Effect.fn("WorkflowDefinitions.remove")(function* (name) {
           return yield* lock.withPermits(1)(remove(name));
         }),
-        approvals: Effect.gen(function* () {
-          const files = yield* Effect.forEach(
-            yield* Effect.orElseSucceed(names, () => []),
-            (name) =>
-              Effect.map(approvals.inspect(directory, name), (inspected) => ({
-                name,
-                state: inspected.state,
-                hash: inspected.hash ?? "",
-                files: inspected.files,
-                approvedHash: inspected.approvedHash,
-                approvedAt: inspected.approvedAt,
-                runtimeModes: inspected.runtimeModes,
-                permissions: inspected.permissions,
-                pendingRequest: inspected.pendingRequest,
-              })),
-          );
-          return { directory, files };
-        }),
+        approvals: listApprovals,
+        // The file list changes with the definitions' revision; requests and switches announce
+        // themselves. Bursts (a reload tells several things at once) become one list.
+        approvalsWatch: Stream.merge(SubscriptionRef.changes(state), approvals.changes).pipe(
+          Stream.debounce(Duration.millis(100)),
+          Stream.mapEffect(() => listApprovals),
+        ),
+        requestsEnded: approvals.ended,
         approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* (name) {
           const no = refused(name);
           if (no !== undefined)
             return yield* new HoustonWorkflowApprovalError({ message: no.message });
           return yield* approvals.detail(directory, name);
         }),
-        requestApproval: Effect.fn("WorkflowDefinitions.requestApproval")(function* (name, hash) {
-          const no = refused(name);
-          if (no !== undefined)
-            return yield* new HoustonWorkflowApprovalError({ message: no.message });
-          return yield* approvals.request(directory, name, hash);
-        }),
+        requestApproval: Effect.fn("WorkflowDefinitions.requestApproval")(
+          function* (name, hash, origin) {
+            const no = refused(name);
+            if (no !== undefined)
+              return yield* new HoustonWorkflowApprovalError({ message: no.message });
+            return yield* approvals.request(directory, name, hash, origin);
+          },
+        ),
         approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash, code) {
           const no = refused(name);
           if (no !== undefined)
             return yield* new HoustonWorkflowApprovalError({ message: no.message });
-          yield* approvals.approve(directory, name, hash, code);
+          const spent = yield* approvals.approve(directory, name, hash, code);
+          const outcome = yield* lock.withPermits(1)(taken(name));
+          return { changed: true, problems: outcome.problems, spent };
+        }),
+        deny: Effect.fn("WorkflowDefinitions.deny")(function* (name, code) {
+          const had = yield* approvals.deny(name, code);
+          return { changed: had, problems: [] };
+        }),
+        setEnabled: Effect.fn("WorkflowDefinitions.setEnabled")(function* (name, enabled) {
+          const no = refused(name);
+          if (no !== undefined)
+            return yield* new HoustonWorkflowApprovalError({ message: no.message });
+          yield* approvals.setEnabled(name, enabled);
           const outcome = yield* lock.withPermits(1)(taken(name));
           return { changed: true, problems: outcome.problems };
         }),
         revoke: Effect.fn("WorkflowDefinitions.revoke")(function* (name) {
           const no = refused(name);
           if (no !== undefined) return refusal([no]);
-          const had = yield* approvals.revoke(name);
+          const had = yield* approvals.revoke(name, { record: true });
           const outcome = yield* lock.withPermits(1)(taken(name));
           return { changed: had, problems: outcome.problems };
         }),
@@ -1145,9 +1204,17 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     approve: Effect.fn("WorkflowDefinitions.approve")(function* () {
       return yield* new HoustonWorkflowApprovalError({ message: off.message });
     }),
+    deny: Effect.fn("WorkflowDefinitions.deny")(function* () {
+      return yield* Effect.succeed({ changed: false, problems: [off] });
+    }),
+    setEnabled: Effect.fn("WorkflowDefinitions.setEnabled")(function* () {
+      return yield* new HoustonWorkflowApprovalError({ message: off.message });
+    }),
     revoke: Effect.fn("WorkflowDefinitions.revoke")(function* () {
       return yield* Effect.succeed({ changed: false, problems: [off] });
     }),
+    approvalsWatch: Stream.make({ directory: single ? path.dirname(target) : target, files: [] }),
+    requestsEnded: Stream.empty,
   });
   const offContext = Context.make(Workflows.Workflows, Workflows.off).pipe(
     Context.add(WorkflowDefinitions, offDefinitions),
@@ -1282,15 +1349,33 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
           approvalDetail: Effect.fn("WorkflowDefinitions.approvalDetail")(function* (name) {
             return yield* (yield* definitions).approvalDetail(name);
           }),
-          requestApproval: Effect.fn("WorkflowDefinitions.requestApproval")(function* (name, hash) {
-            return yield* (yield* definitions).requestApproval(name, hash);
-          }),
+          requestApproval: Effect.fn("WorkflowDefinitions.requestApproval")(
+            function* (name, hash, origin) {
+              return yield* (yield* definitions).requestApproval(name, hash, origin);
+            },
+          ),
           approve: Effect.fn("WorkflowDefinitions.approve")(function* (name, hash, code) {
             return yield* (yield* definitions).approve(name, hash, code);
+          }),
+          deny: Effect.fn("WorkflowDefinitions.deny")(function* (name, code) {
+            return yield* (yield* definitions).deny(name, code);
+          }),
+          setEnabled: Effect.fn("WorkflowDefinitions.setEnabled")(function* (name, enabled) {
+            return yield* (yield* definitions).setEnabled(name, enabled);
           }),
           revoke: Effect.fn("WorkflowDefinitions.revoke")(function* (name) {
             return yield* (yield* definitions).revoke(name);
           }),
+          approvalsWatch: SubscriptionRef.changes(turns).pipe(
+            Stream.switchMap(() =>
+              Stream.unwrap(Effect.map(definitions, (files) => files.approvalsWatch)),
+            ),
+          ),
+          requestsEnded: SubscriptionRef.changes(turns).pipe(
+            Stream.switchMap(() =>
+              Stream.unwrap(Effect.map(definitions, (files) => files.requestsEnded)),
+            ),
+          ),
         }),
       ),
     ),

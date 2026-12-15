@@ -77,7 +77,7 @@ Houston 2 provider or a workspace that no longer exists. A failed import shows t
 message in the same section.
 
 Houston 1's routines, Night shift runs and Harness reviews are not imported. Recurring work
-uses **Settings ▸ Scheduled tasks** instead.
+uses **Settings ▸ Automations ▸ Scheduled tasks** instead.
 
 ## From a terminal
 

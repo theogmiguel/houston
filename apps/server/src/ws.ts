@@ -135,6 +135,8 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
+import { approveAndStart } from "./houston/workflows/approveAndStart.ts";
+import { tellThread } from "./houston/workflows/requestNotices.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as ProjectRequests from "./houston/projects/ProjectRequests.ts";
@@ -1614,6 +1616,19 @@ export const layerWsRpc = (
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const workflowRandom = yield* SecureRandom.SecureRandom;
+      // A thread that cannot be told does not undo what a person decided.
+      const tellRequester = (threadId: string, text: string) =>
+        tellThread(threadId, text).pipe(
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+          Effect.provideService(SecureRandom.SecureRandom, workflowRandom),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Could not tell thread ${threadId} how its approval request ended`,
+              cause,
+            ),
+          ),
+        );
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
@@ -3076,8 +3091,14 @@ export const layerWsRpc = (
         [WS_METHODS.houstonWorkflowRequestApproval]: (input) =>
           workflowDefinitions.requestApproval(input.name, input.hash),
         [WS_METHODS.houstonWorkflowApprove]: (input) =>
-          workflowDefinitions.approve(input.name, input.hash, input.code),
+          approveAndStart(workflowDefinitions, workflows, input, tellRequester),
         [WS_METHODS.houstonWorkflowRevoke]: (input) => workflowDefinitions.revoke(input.name),
+        [WS_METHODS.houstonWorkflowDeny]: (input) =>
+          workflowDefinitions.deny(input.name, input.code),
+        [WS_METHODS.houstonWorkflowSetEnabled]: (input) =>
+          workflowDefinitions.setEnabled(input.name, input.enabled),
+        [WS_METHODS.houstonWorkflowApprovalsSubscribe]: (_input) =>
+          workflowDefinitions.approvalsWatch,
         [WS_METHODS.houstonTerminalShells]: Effect.fn("ws.houstonTerminalShells")(function* () {
           return yield* HoustonTerminalShells.detectTerminalShells({
             fs: yield* FileSystem.FileSystem,

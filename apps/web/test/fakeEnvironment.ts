@@ -23,6 +23,7 @@ import {
   ProviderInstanceId,
   RunId,
   ServerConfig,
+  type ScheduledTask,
   type ServerProvider,
   ThreadId,
   TurnItemId,
@@ -66,10 +67,18 @@ import type {
 import type { WsRpcProtocolClient } from "@houston-app/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@houston-app/shared/keybindings";
 import { APP_VERSION } from "~/branding";
+import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type { HoustonLayoutThreadMembership } from "@houston-app/contracts/houston/layoutWorkspaces";
+import type {
+  HoustonWorkflowApprovalDetail,
+  HoustonWorkflowApprovals,
+  WorkflowDefinitionFiles,
+  WorkflowRunDetail,
+  WorkflowRunsSnapshot,
+} from "@houston-app/contracts";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -77,6 +86,11 @@ import { RpcSchema } from "effect/rpc";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
+/** The failure the fake raises when a workflow file cannot be read. */
+class FakeWorkflowFileError extends Data.TaggedError("FakeWorkflowFileError")<{
+  readonly message: string;
+}> {}
+
 const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
@@ -633,6 +647,60 @@ let usageFixture: {
   readonly sources?: ReadonlyArray<UsageSource>;
 } | null = null;
 
+/** What the fake server answers the workflow calls with; null until a test installs it. */
+export interface FakeWorkflows {
+  readonly approvals: HoustonWorkflowApprovals;
+  readonly snapshot: WorkflowRunsSnapshot;
+  /** A run's detail by run id, as `workflows.get` returns it. */
+  readonly runs: Readonly<Record<string, WorkflowRunDetail>>;
+  /** A file's review by name, as `houston.workflow.approvalDetail` returns it. */
+  readonly details: Readonly<Record<string, HoustonWorkflowApprovalDetail | "unreadable">>;
+  readonly definition?: WorkflowDefinitionFiles;
+}
+let workflowsFixture: FakeWorkflows | null = null;
+let scheduledTasksFixture: ReadonlyArray<ScheduledTask> | null = null;
+// Subscriptions outlive a test, as the app keeps them warm, so a test that installs other
+// workflow state sends it down the streams that are already open.
+const workflowApprovalSubscribers = new Set<Queue.Queue<HoustonWorkflowApprovals>>();
+const workflowRunSubscribers = new Set<Queue.Queue<WorkflowRunsSnapshot>>();
+const scheduledTaskSubscribers = new Set<
+  Queue.Queue<{ readonly tasks: ReadonlyArray<ScheduledTask> }>
+>();
+/** The workflow calls a person's clicks made, in order, as `{method, input}`. */
+export const workflowCommands: Array<{ readonly method: string; readonly input: unknown }> = [];
+
+/** Sends the approval list a changed file or a new request would produce to open subscriptions. */
+export function publishWorkflowApprovals(approvals: HoustonWorkflowApprovals): void {
+  if (workflowsFixture !== null) workflowsFixture = { ...workflowsFixture, approvals };
+  for (const queue of workflowApprovalSubscribers) Effect.runSync(Queue.offer(queue, approvals));
+}
+
+/** A workflow call the fake refuses, the way the server refuses a request that is gone. */
+let workflowFailure: { readonly method: string; readonly message: string } | null = null;
+export function failWorkflowCommand(method: string, message: string): void {
+  workflowFailure = { method, message };
+}
+
+/** Why the run an approval asked to start did not start, which the fake's next approve reports. */
+let workflowStartProblem: string | null = null;
+export function failWorkflowStart(message: string): void {
+  workflowStartProblem = message;
+}
+
+const workflowCommand = (method: string) => (input: never) => {
+  workflowCommands.push({ method, input });
+  if (workflowFailure?.method === method) {
+    return Effect.fail(new FakeWorkflowFileError({ message: workflowFailure.message }));
+  }
+  return Effect.succeed({
+    changed: true,
+    problems: [],
+    ...(method === "approve" && workflowStartProblem !== null
+      ? { startProblem: workflowStartProblem }
+      : {}),
+  });
+};
+
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -895,6 +963,54 @@ const handlers: Record<string, (input: never) => unknown> = {
           }),
         }),
   [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
+  [WS_METHODS.scheduledTasksSubscribe]: () =>
+    subscribe(scheduledTasksFixture === null ? [] : [{ tasks: scheduledTasksFixture }], (queue) => {
+      scheduledTaskSubscribers.add(queue);
+      return () => scheduledTaskSubscribers.delete(queue);
+    }),
+  [WS_METHODS.workflowsSubscribe]: () =>
+    subscribe(workflowsFixture === null ? [] : [workflowsFixture.snapshot], (queue) => {
+      workflowRunSubscribers.add(queue);
+      return () => workflowRunSubscribers.delete(queue);
+    }),
+  [WS_METHODS.houstonWorkflowApprovalsSubscribe]: () =>
+    subscribe(workflowsFixture === null ? [] : [workflowsFixture.approvals], (queue) => {
+      workflowApprovalSubscribers.add(queue);
+      return () => workflowApprovalSubscribers.delete(queue);
+    }),
+  [WS_METHODS.workflowsGet]: (input: never) => {
+    const detail = workflowsFixture?.runs[(input as { readonly runId: string }).runId];
+    return detail === undefined ? Effect.never : Effect.succeed(detail);
+  },
+  [WS_METHODS.houstonWorkflowApprovalDetail]: (input: never) => {
+    const detail = workflowsFixture?.details[(input as { readonly name: string }).name];
+    if (detail === undefined) return Effect.never;
+    return detail === "unreadable"
+      ? Effect.fail(
+          new FakeWorkflowFileError({ message: "ENOENT: the file is not in the workflows folder" }),
+        )
+      : Effect.succeed(detail);
+  },
+  // Answered even before a test installs workflows: a query left pending would stay pending in
+  // the app's warm cache for the tests that follow.
+  [WS_METHODS.workflowsGetDefinition]: () =>
+    Effect.succeed(
+      workflowsFixture?.definition ?? {
+        directory: "",
+        single: false,
+        revision: 0,
+        problem: null,
+        files: [],
+        problems: [],
+      },
+    ),
+  [WS_METHODS.houstonWorkflowApprove]: workflowCommand("approve"),
+  [WS_METHODS.houstonWorkflowDeny]: workflowCommand("deny"),
+  [WS_METHODS.houstonWorkflowRevoke]: workflowCommand("revoke"),
+  [WS_METHODS.houstonWorkflowSetEnabled]: workflowCommand("setEnabled"),
+  [WS_METHODS.workflowsResume]: workflowCommand("resume"),
+  [WS_METHODS.workflowsCancel]: workflowCommand("cancel"),
+  [WS_METHODS.workflowsAnswer]: workflowCommand("answer"),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -986,6 +1102,10 @@ export function installFakeEnvironment(
       /** Host to viewer login, so the authored involvement filter keeps the rows. */
       readonly viewers?: Readonly<Record<string, string>>;
     };
+    /** What the workflow calls answer with. */
+    readonly workflows?: FakeWorkflows;
+    /** The scheduled tasks the server lists; the call stays unanswered when omitted. */
+    readonly scheduledTasks?: ReadonlyArray<ScheduledTask>;
     /** A composed usage summary: the fake echoes the asked window around these buckets. */
     readonly usage?: {
       readonly buckets: ReadonlyArray<UsageBucket>;
@@ -1005,6 +1125,24 @@ export function installFakeEnvironment(
   projectRepositoriesFixture = options.repositories ?? null;
   pullRequestListFixture = options.pullRequests ?? null;
   usageFixture = options.usage ?? null;
+  workflowsFixture = options.workflows ?? null;
+  scheduledTasksFixture = options.scheduledTasks ?? null;
+  workflowCommands.length = 0;
+  workflowFailure = null;
+  workflowStartProblem = null;
+  if (scheduledTasksFixture !== null) {
+    for (const queue of scheduledTaskSubscribers) {
+      Effect.runSync(Queue.offer(queue, { tasks: scheduledTasksFixture }));
+    }
+  }
+  if (workflowsFixture !== null) {
+    for (const queue of workflowRunSubscribers) {
+      Effect.runSync(Queue.offer(queue, workflowsFixture.snapshot));
+    }
+    for (const queue of workflowApprovalSubscribers) {
+      Effect.runSync(Queue.offer(queue, workflowsFixture.approvals));
+    }
+  }
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
   globalThis.fetch = async (input, init) => {
@@ -1064,6 +1202,11 @@ export function installFakeEnvironment(
       projectRepositoriesFixture = null;
       pullRequestListFixture = null;
       usageFixture = null;
+      workflowsFixture = null;
+      scheduledTasksFixture = null;
+      workflowCommands.length = 0;
+      workflowFailure = null;
+      workflowStartProblem = null;
       gitActionRequests.length = 0;
       mutableProvider.models = [...defaultProviderModels];
     },

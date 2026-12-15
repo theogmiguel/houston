@@ -1,3 +1,4 @@
+import type { ThreadWorkflowItem } from "@houston-app/client-runtime/workflow-thread";
 import { worktreeSetupAgentStarted } from "@houston-app/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@houston-app/client-runtime/user-message";
 import { isLiveSubagentTurnItem } from "@houston-app/client-runtime/state/subagentRuntime";
@@ -88,6 +89,27 @@ const LINE_BREAK_CHAR = /[\r\n]/;
 const TRAILING_SLASHES = /\/+$/;
 const DOT_SLASH_PREFIX = /^\.\//;
 const LEADING_SLASHES = /^\/+/;
+
+/** A request or run is the same row until the server says something new about it. */
+function workflowItemsEqual(left: ThreadWorkflowItem, right: ThreadWorkflowItem): boolean {
+  if (left.kind === "run" && right.kind === "run") {
+    return left.run.runId === right.run.runId && left.run.updatedAt === right.run.updatedAt;
+  }
+  if (left.kind === "approval" && right.kind === "approval") {
+    // Everything the card draws from the request: a request that went stale, or a newer one
+    // with another code, must replace the row.
+    return (
+      left.id === right.id &&
+      left.request.code === right.request.code &&
+      left.request.hash === right.request.hash &&
+      left.request.stale === right.request.stale &&
+      left.request.requestedAt === right.request.requestedAt &&
+      left.request.expiresAt === right.request.expiresAt &&
+      left.approval.state === right.approval.state
+    );
+  }
+  return false;
+}
 
 function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -682,6 +704,12 @@ type MessagesTimelineRowContent =
       projectedItem: OrchestrationV2ProjectedTurnItem;
       subagents?: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
       resourceSummary?: boolean;
+    }
+  | {
+      kind: "workflow";
+      id: string;
+      createdAt: string;
+      item: ThreadWorkflowItem;
     }
   | {
       kind: "proposed-plan";
@@ -2454,6 +2482,16 @@ export function deriveMessagesTimelineRows(input: {
       continue;
     }
 
+    if (timelineEntry.kind === "workflow") {
+      nextRows.push({
+        kind: "workflow",
+        id: timelineEntry.id,
+        createdAt: timelineEntry.createdAt,
+        item: timelineEntry.item,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "proposed-plan") {
       nextRows.push({
         kind: "proposed-plan",
@@ -3065,6 +3103,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "proposed-plan":
       return a.proposedPlan === (b as typeof a).proposedPlan;
+
+    case "workflow":
+      return workflowItemsEqual(a.item, (b as typeof a).item);
 
     case "html-render": {
       // Tool updates rebuild entries; preserve frames for unchanged pages.

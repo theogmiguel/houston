@@ -17,6 +17,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
@@ -32,6 +33,7 @@ import { type WorkflowDefinition } from "./workflow.ts";
 import * as Workflows from "./Workflows.ts";
 import { createWorkflowTables } from "../houston/workflows/migration.ts";
 import * as Approvals from "../houston/workflows/approvals.ts";
+import { approveAndStart } from "../houston/workflows/approveAndStart.ts";
 import * as BundleLoader from "../houston/workflows/bundleLoader.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -761,6 +763,23 @@ const approvedRuns = <A, E, R, EL, RL>(
     Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
   );
 
+/**
+ * Like `approvedRuns`, but the clock stands still until the body asks for it: a pending request
+ * expires on the server's clock, so a clock that races ahead would expire it before it is read.
+ */
+const approvedRunsOnDemand = <A, E, R, EL, RL>(
+  runtime: Layer.Layer<Workflows.Workflows | WorkflowRuntime.WorkflowDefinitions, EL, RL>,
+  body: (
+    startClock: Effect.Effect<void, never, Scope.Scope>,
+  ) => Effect.Effect<A, E, R | Scope.Scope>,
+) =>
+  Effect.gen(function* () {
+    const startClock = Effect.forkScoped(Effect.forever(TestClock.adjust("1 second"))).pipe(
+      Effect.asVoid,
+    );
+    return yield* body(startClock);
+  }).pipe(Effect.provide(runtime), Effect.scoped);
+
 it.effect(
   "a file nobody approved does not run, however it got there, until its hash is approved",
   () =>
@@ -822,6 +841,7 @@ it.effect(
           assert.deepStrictEqual(yield* confirm(definitions, "found.ts", detail.approval.hash), {
             changed: true,
             problems: [],
+            spent: { requestedBy: null, thenStart: null },
           });
           assert.isTrue(yield* fileSystem.exists(mark("found")));
           const run = yield* workflows.start("found", {}, { idempotencyKey: "f1" });
@@ -838,6 +858,127 @@ it.effect(
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an approval an agent asked for starts its run from that agent's thread", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
+    yield* approvedRunsOnDemand(runtime, (startClock) =>
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
+        const requested = yield* definitions.requestApproval("flow.ts", hash, {
+          requestedBy: "thread-author",
+          thenStart: { workflow: "flow", idempotencyKey: "ask-1" },
+        });
+        const approved = yield* approveAndStart(definitions, workflows, {
+          name: "flow.ts",
+          hash,
+          code: requested.request.code,
+        });
+        assert.isTrue(approved.changed);
+        const runId = "started" in approved ? approved.started?.runId : undefined;
+        assert.isString(runId);
+        yield* startClock;
+        const run = yield* workflows.waitFor(runId!, (r) => r.status === "completed");
+        assert.equal(run.result, "one");
+        assert.equal((yield* workflows.get(runId!)).run.originThreadId, "thread-author");
+        // The same approval cannot be spent twice.
+        const again = yield* approveAndStart(definitions, workflows, { name: "flow.ts", hash });
+        assert.notProperty(again, "started");
+        const reused = yield* Effect.flip(
+          approveAndStart(definitions, workflows, {
+            name: "flow.ts",
+            hash,
+            code: requested.request.code,
+          }),
+        );
+        assert.include(reused.message, "flow.ts");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an approval whose run cannot start still approves, and says why", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    yield* fileSystem.writeFileString(
+      at("flow.ts"),
+      `Houston.workflow("flow", { version: 1, payload: Schema.Struct({ n: Schema.Number }), returns: Schema.String }, () => Effect.succeed("one"));\n`,
+    );
+    yield* approvedRunsOnDemand(runtime, () =>
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
+        const requested = yield* definitions.requestApproval("flow.ts", hash, {
+          requestedBy: "thread-author",
+          thenStart: { workflow: "flow", input: { n: "not a number" }, idempotencyKey: "ask-2" },
+        });
+        const approved = yield* approveAndStart(definitions, workflows, {
+          name: "flow.ts",
+          hash,
+          code: requested.request.code,
+        });
+        assert.isTrue(approved.changed);
+        assert.include(
+          "startProblem" in approved ? (approved.startProblem ?? "") : "",
+          "flow.ts is approved, but flow did not start",
+        );
+        assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "approved");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a file switched off loads no workflows until it is switched on again", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    yield* fileSystem.writeFileString(at("flow.ts"), flow("flow", "one"));
+    yield* approvedRuns(
+      runtime,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const hash = (yield* definitions.approvalDetail("flow.ts")).approval.hash;
+        yield* confirm(definitions, "flow.ts", hash);
+        const off = yield* definitions.setEnabled("flow.ts", false);
+        assert.include(off.problems[0]?.message ?? "", "switched off");
+        assert.equal(
+          (yield* Effect.flip(workflows.start("flow", {}, { idempotencyKey: "off" })))._tag,
+          "WorkflowNotRegisteredError",
+        );
+        const [listed] = (yield* definitions.approvals).files.filter((f) => f.name === "flow.ts");
+        assert.deepStrictEqual([listed?.state, listed?.enabled], ["approved", false]);
+        yield* definitions.setEnabled("flow.ts", true);
+        const run = yield* workflows.start("flow", {}, { idempotencyKey: "on" });
+        assert.equal(
+          (yield* workflows.waitFor(run.runId, (r) => r.status === "completed")).result,
+          "one",
+        );
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a file that changed after its approval keeps running the approved version", () =>
@@ -914,12 +1055,12 @@ it.effect("revoking takes the approval away, and so does deleting the file", () 
         yield* confirm(definitions, "flow.ts", hash);
         const revoked = yield* definitions.revoke("flow.ts");
         assert.isTrue(revoked.changed);
-        assert.include(revoked.problems[0]?.message ?? "", "waits for your approval");
+        assert.include(revoked.problems[0]?.message ?? "", "approval was taken away");
         assert.equal(
           (yield* Effect.flip(workflows.start("flow", {}, { idempotencyKey: "r" })))._tag,
           "WorkflowNotRegisteredError",
         );
-        assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "pending");
+        assert.equal((yield* definitions.approvalDetail("flow.ts")).approval.state, "revoked");
         // Approved again, then the file is deleted and a different file takes its name.
         yield* confirm(definitions, "flow.ts", hash);
         yield* definitions.remove("flow.ts");

@@ -14,7 +14,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
-import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
+import { ScheduledTasksSection } from "./ScheduledTasksSettings";
 
 const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("project");
@@ -154,7 +154,7 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
   useEnvironmentSettings: (() => DEFAULT_UNIFIED_SETTINGS) as never,
 }));
 
-describe("ScheduledTasksSettings", () => {
+describe("ScheduledTasksSection", () => {
   it("creates on a permitted secondary and reacts to permission changes", async () => {
     setup();
     state.secondary = true;
@@ -163,7 +163,7 @@ describe("ScheduledTasksSettings", () => {
     registry.set(permissions.get(environmentId)!, false);
     await using screen = await render(
       <RegistryContext.Provider value={registry}>
-        <ScheduledTasksSettings />
+        <ScheduledTasksSection />
       </RegistryContext.Provider>,
     );
     const create = screen.getByRole("button", { name: "New task" });
@@ -179,7 +179,7 @@ describe("ScheduledTasksSettings", () => {
   it("keeps the permitted representative as the creation target", async () => {
     setup();
     state.secondary = true;
-    await using screen = await render(<ScheduledTasksSettings />);
+    await using screen = await render(<ScheduledTasksSection />);
     await screen.getByRole("button", { name: "New task" }).click();
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Laptop");
   });
@@ -187,39 +187,39 @@ describe("ScheduledTasksSettings", () => {
   it("disables creation without a connected target", async () => {
     setup();
     state.connected = false;
-    await using screen = await render(<ScheduledTasksSettings />);
+    await using screen = await render(<ScheduledTasksSection />);
     await expect.element(screen.getByRole("button", { name: "New task" })).toBeDisabled();
   });
 
   it("keeps a linked task's unsaved edits across a disconnect and reconnect", async () => {
     setup();
-    await using screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await using screen = await render(<ScheduledTasksSection taskId={task.id} />);
     await expect.element(page.getByRole("dialog").getByText("Fix login bug")).toBeVisible();
     const name = page.getByRole("dialog").getByRole("textbox", { name: "Name" });
     await expect.element(name).toHaveValue("Review issues");
     await userEvent.fill(name, "Review stale issues");
 
     state.connected = false;
-    await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
+    await screen.rerender(<ScheduledTasksSection taskId={task.id} />);
 
     await expect.element(name).toHaveValue("Review stale issues");
 
     state.connected = true;
-    await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
+    await screen.rerender(<ScheduledTasksSection taskId={task.id} />);
     await expect.element(name).toHaveValue("Review stale issues");
   });
 
   it("keeps an editor the user opened when the linked task loads later", async () => {
     setup();
     state.tasksLoaded = false;
-    await using screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await using screen = await render(<ScheduledTasksSection taskId={task.id} />);
     await userEvent.click(page.getByRole("button", { name: "New task" }));
     const dialog = page.getByRole("dialog");
     const name = dialog.getByRole("textbox", { name: "Name" });
     await userEvent.fill(name, "My draft");
 
     state.tasksLoaded = true;
-    await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
+    await screen.rerender(<ScheduledTasksSection taskId={task.id} />);
 
     await expect.element(dialog.getByRole("heading", { name: "New task" })).toBeInTheDocument();
     await expect.element(name).toHaveValue("My draft");
@@ -228,7 +228,7 @@ describe("ScheduledTasksSettings", () => {
   it("shows the page empty state when no environment is available", async () => {
     setup();
     state.noEnvironments = true;
-    await using screen = await render(<ScheduledTasksSettings />);
+    await using screen = await render(<ScheduledTasksSection />);
     await expect.element(screen.getByText("No environments available")).toBeVisible();
     await expect
       .element(screen.getByText("Connect an environment to manage scheduled tasks."))
@@ -238,7 +238,7 @@ describe("ScheduledTasksSettings", () => {
   it("shows the empty state when the environment has no scheduled tasks", async () => {
     setup();
     state.tasksLoaded = false;
-    await using screen = await render(<ScheduledTasksSettings />);
+    await using screen = await render(<ScheduledTasksSection />);
     await expect.element(screen.getByText("No scheduled tasks")).toBeVisible();
     await expect
       .element(screen.getByText("No tasks match this environment and project selection."))

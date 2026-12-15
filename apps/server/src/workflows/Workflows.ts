@@ -3,6 +3,7 @@ import {
   type WorkflowHook,
   WorkflowQuestion,
   type WorkflowRunReference,
+  type WorkflowRunUsage,
   type WorkflowRunsAboutInput,
   applyWorkflowRunsUpdate,
   type WorkflowRunsSnapshot,
@@ -90,6 +91,8 @@ export class Workflows extends Context.Service<
         readonly version?: number;
         /** What a new run is about. A start that finds its run already there leaves it be. */
         readonly subject?: WorkflowStore.ReferenceInput;
+        /** The thread whose MCP credential asked for the run, which shows it as its child. */
+        readonly originThreadId?: string;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**
@@ -150,6 +153,8 @@ export class Workflows extends Context.Service<
         /** Its open questions. */
         readonly questions: ReadonlyArray<WorkflowQuestion>;
         readonly children?: ReadonlyArray<WorkflowStore.WorkflowRun>;
+        /** What its agent turns have cost, against the budget its workflow set. */
+        readonly usage: WorkflowRunUsage;
       },
       WorkflowRunNotFoundError | WorkflowInputError
     >;

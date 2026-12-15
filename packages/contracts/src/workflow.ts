@@ -67,6 +67,11 @@ export const WorkflowRun = Schema.Struct({
   parentRunId: Schema.NullOr(Schema.String),
   /** The step of that run this one was invoked as. */
   parentStep: Schema.NullOr(Schema.String),
+  /**
+   * The thread whose MCP credential started this run, where a client shows it as a child. Absent
+   * for a run a trigger, the CLI or another run started.
+   */
+  originThreadId: Schema.optional(Schema.String),
   /** What the workflow tagged the run with, for filtering. Absent for a run with no tags. */
   tags: Schema.optional(Schema.Array(Schema.String)),
   /** What the run is about. Absent for a run that declared nothing. */
@@ -79,6 +84,23 @@ export const WorkflowRun = Schema.Struct({
 });
 export type WorkflowRun = typeof WorkflowRun.Type;
 
+/**
+ * What a `wait` step waits on: a signal from outside, a thread, an issue, a pull request, a path,
+ * the merge queue, the answer of a probe the workflow wrote (`until`), or another workflow it
+ * invoked.
+ */
+export const WorkflowWaitKind = Schema.Literals([
+  "signal",
+  "thread",
+  "issue",
+  "pullRequest",
+  "fs",
+  "mergeQueue",
+  "until",
+  "workflow",
+]);
+export type WorkflowWaitKind = typeof WorkflowWaitKind.Type;
+
 export const WorkflowStep = Schema.Struct({
   name: Schema.String,
   // A sleep's `detail` is when it wakes, as an ISO time. A `queue` step waits for a place in a pool.
@@ -86,6 +108,8 @@ export const WorkflowStep = Schema.Struct({
   status: Schema.Literals(["running", "completed", "failed"]),
   attempts: Schema.Number,
   detail: Schema.NullOr(Schema.String),
+  /** For a `wait` or `step` that waits: what it waits on. Absent for other steps. */
+  waitKind: Schema.optional(WorkflowWaitKind),
   /** The thread an agent step ran in. */
   threadId: Schema.NullOr(Schema.String),
   /** The linked environment that thread is in; null when it is this one. */
@@ -353,9 +377,19 @@ export const WorkflowReferenceKind = {
 export const WorkflowIssueAddress = IssueRef;
 export const WorkflowPullRequestAddress = PullRequestRef;
 
+/** What a run's agent turns have cost, against the budget its workflow set. */
+export const WorkflowRunUsage = Schema.Struct({
+  tokens: Schema.Number,
+  /** The workflow's `budget.tokens`; null when it set none. */
+  budget: Schema.NullOr(Schema.Number),
+});
+export type WorkflowRunUsage = typeof WorkflowRunUsage.Type;
+
 /** One run with its steps, in the order they started, and what it touched. */
 export const WorkflowRunDetail = Schema.Struct({
   run: WorkflowRun,
+  /** Absent from an older server. */
+  usage: Schema.optional(WorkflowRunUsage),
   steps: Schema.Array(WorkflowStep),
   references: Schema.Array(WorkflowRunReference),
   /** The questions it has open, for a run the list leaves out. Absent from an older server. */

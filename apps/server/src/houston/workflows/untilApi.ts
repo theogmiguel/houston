@@ -99,7 +99,7 @@ export const until = <A, I, E>(
   const probed = Probed(options.returns);
   const everyMs = Duration.toMillis(every);
   const run = Effect.fn(`until("${name}")`)(function* (context: RunContext["Service"]) {
-    yield* context.store.stepStarted(context.runId, name, "step");
+    yield* context.store.stepStarted(context.runId, name, "step", "until");
     let firstAt: number | undefined;
     // What the sleeps so far add up to, recomputed on a replay from what the probes recorded.
     let sleptMs = 0;

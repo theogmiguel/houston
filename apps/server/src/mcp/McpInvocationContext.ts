@@ -139,6 +139,8 @@ export interface McpInvocationScope {
   readonly userMcpServers?: boolean;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
+  /** False while workflows are off here; `/mcp` reads it per request. */
+  readonly workflowsEnabled?: boolean;
 }
 
 /**
@@ -199,6 +201,16 @@ export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.linkedEnvironments !== false;
+};
+
+/**
+ * `McpSchema.EnabledWhen` for the workflow tool, hidden while workflows are off: a server that
+ * runs none has no use for its description in every agent's context.
+ */
+export const hiddenWhileWorkflowsOff = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.workflowsEnabled !== false;
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

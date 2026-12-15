@@ -1,5 +1,9 @@
 import type { ScopedThreadRef } from "@houston-app/contracts";
 import { type ComponentProps, useLayoutEffect } from "react";
+import {
+  mergeWorkflowEntries,
+  useThreadWorkflowEntries,
+} from "../../hooks/useThreadWorkflowEntries";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useTimelineVisibleTurnItems } from "../../state/entities";
@@ -40,7 +44,12 @@ export function ThreadTimeline({
     ...entriesInput,
     visibleTurnItems,
   });
-  const entries = draftEntries ?? serverEntries;
+  const workflowEntries = useThreadWorkflowEntries(
+    threadDetailRef?.environmentId ?? null,
+    threadDetailRef?.threadId ?? null,
+  );
+  const baseEntries = draftEntries ?? serverEntries;
+  const entries = mergeWorkflowEntries(baseEntries, workflowEntries);
   const displayedEntries = resolveThreadSwitchTimeline({
     loading: entries.length === 0 && syncing,
     activeThreadKey,

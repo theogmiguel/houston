@@ -683,7 +683,7 @@ const SETTINGS_SECTIONS = [
   "snap-shot",
   "threads",
   "browser",
-  "scheduled-tasks",
+  "automations",
   "source-control",
   "worktrees",
   "task-sources",
@@ -992,7 +992,7 @@ it("sits settings labels, swatches and trailing actions on the card insets", asy
       );
     }
     {
-      await using _screen = await openSettings("scheduled-tasks", width, height);
+      await using _screen = await openSettings("automations", width, height);
       const add = page.getByRole("button", { name: "New task" }).element();
       expect(Math.round(width - textBoxOf(add).right), `+ New task ${label}`).toBe(GUTTER);
     }

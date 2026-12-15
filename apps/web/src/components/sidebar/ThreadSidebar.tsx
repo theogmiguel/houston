@@ -17,7 +17,17 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { type EnvironmentId, ThreadId } from "@houston-app/contracts";
 
 import { openThreadInLayout } from "../../threads/openThreadInLayout";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -144,6 +154,9 @@ import {
   planWorkspaceDeletion,
   workspaceDeletionMessage,
 } from "./workspaceDeletion";
+import { SidebarWorkflowNeeds } from "../workflows/SidebarWorkflowNeeds";
+import { openWorkflowRun } from "../workflows/workflowRunOpen";
+import { type EnvironmentWorkflowNeed, useWorkflowNeeds } from "../../state/workflows";
 import { useNeedsYouAnswer } from "./needsYouAnswer";
 import type { NeedsYouEntry } from "./needsYouSection";
 import { buildNeedsYouEntries, isNeedsYouThread } from "./needsYouSection";
@@ -259,6 +272,13 @@ import { olderSettledScopesForProjects } from "../../threads/olderSettledScopes"
 import { useThreadSearch } from "../../state/queries";
 import { findForMessageMatch, openThreadFindOnQuery } from "../chat/threadFindStore";
 import { parseThreadRoutePathname } from "../../threadRoutes";
+
+// A run no thread started opens over the sidebar only when someone opens it, so its dialog loads then.
+const WorkflowRunDialog = lazy(() =>
+  import("../workflows/WorkflowRunDialog").then((module) => ({
+    default: module.WorkflowRunDialog,
+  })),
+);
 
 type DraggedThread = WorkspaceDragSource;
 
@@ -570,6 +590,13 @@ export function ThreadSidebar({
   const needsYouEntries = showNeedsYou
     ? buildNeedsYouEntries({ threads, nowIso, projectKeys })
     : [];
+  const workflowNeeds = useWorkflowNeeds(
+    showNeedsYou ? [...new Set(threads.map((thread) => thread.environmentId))].toSorted() : [],
+  );
+  const [openedRun, setOpenedRun] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly runId: string;
+  } | null>(null);
   const needsYouThreadIds = new Set(needsYouEntries.map((entry) => entry.thread.id));
 
   const query = search.trim();
@@ -1278,8 +1305,37 @@ export function ThreadSidebar({
                   }}
                   className="flex flex-1 flex-col px-2 pb-10"
                 >
+                  {openedRun === null ? null : (
+                    <Suspense fallback={null}>
+                      <WorkflowRunDialog
+                        environmentId={openedRun.environmentId}
+                        runId={openedRun.runId}
+                        onClose={() => setOpenedRun(null)}
+                      />
+                    </Suspense>
+                  )}
                   <SidebarNeedsYouSection
                     entries={needsYouEntries}
+                    workflows={{
+                      needs: workflowNeeds,
+                      onOpenThread: (environmentId, threadId) =>
+                        openThreadFromRow({ environmentId, id: ThreadId.make(threadId) }),
+                      onOpenRun: (environmentId, runId, threadId) => {
+                        if (threadId === null) {
+                          setOpenedRun({ environmentId, runId });
+                          return;
+                        }
+                        const id = ThreadId.make(threadId);
+                        openWorkflowRun(scopedThreadKey(scopeThreadRef(environmentId, id)), runId);
+                        openThreadFromRow({ environmentId, id });
+                      },
+                      // The file is on the machine that holds the request: Settings reads that one.
+                      onReviewApproval: (environmentId, file) =>
+                        void navigate({
+                          to: "/settings/automations",
+                          search: { workflowFile: file, machine: environmentId },
+                        }),
+                    }}
                     providerEntriesByEnvironment={providerEntriesByEnvironment}
                     nowIso={nowIso}
                     selection={selection}
@@ -1731,6 +1787,7 @@ function workspaceRowId(workspaceId: string) {
 /** The threads that wait on the user, lifted above the workspaces when the rail shows them. */
 export function SidebarNeedsYouSection({
   entries,
+  workflows,
   providerEntriesByEnvironment,
   nowIso,
   selection,
@@ -1748,6 +1805,12 @@ export function SidebarNeedsYouSection({
   handleNewThread,
 }: {
   entries: ReadonlyArray<NeedsYouEntry>;
+  /** What workflows wait on a person for, listed after the threads that do. */
+  workflows?:
+    | (Omit<ComponentProps<typeof SidebarWorkflowNeeds>, "needs"> & {
+        readonly needs: ReadonlyArray<EnvironmentWorkflowNeed>;
+      })
+    | undefined;
   providerEntriesByEnvironment: ReadonlyMap<string, ReadonlyMap<string, SidebarProviderEntry>>;
   nowIso: string;
   selection: ThreadSelection;
@@ -1773,7 +1836,8 @@ export function SidebarNeedsYouSection({
   const t = useT();
   const [openThreadKey, setOpenThreadKey] = useState<string | null>(null);
   // Nothing needs the user: the section is not a permanent empty shelf on the rail.
-  if (entries.length === 0) return null;
+  const workflowNeeds = workflows?.needs ?? [];
+  if (entries.length === 0 && workflowNeeds.length === 0) return null;
   const openEntry =
     openThreadKey === null
       ? null
@@ -1792,7 +1856,7 @@ export function SidebarNeedsYouSection({
         <span aria-hidden className={SIDEBAR_NEEDS_YOU_HEADING_GLYPH_CLS} />
         <span className="min-w-0 truncate">{t("Needs you")}</span>
         <span data-heading-count="" className={SIDEBAR_GROUP_COUNT_CLS}>
-          {entries.length}
+          {entries.length + workflowNeeds.length}
         </span>
       </div>
       <div className={SIDEBAR_NEEDS_YOU_SECTION_CLS}>
@@ -1839,6 +1903,7 @@ export function SidebarNeedsYouSection({
             </div>
           );
         })}
+        {workflows === undefined ? null : <SidebarWorkflowNeeds {...workflows} />}
       </div>
     </section>
   );

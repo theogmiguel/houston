@@ -14,11 +14,57 @@ Workflows are **off by default**, and a workflow file does nothing until you app
 > full, with the helpers it imports, before you approve it. The settings below bound what
 > Houston's own APIs do for a workflow, not what approved code can do by itself.
 
+## Run a workflow from a thread
+
+Ask an agent for the job. It writes a workflow file into the workflows folder and asks the server
+to run it, through the `houston_workflow_run` tool, which a thread can use for this.
+
+1. **The agent asks.** If you have not approved this exact file, a card titled **Workflow wants to
+   run** appears in that agent's thread. It shows what the file may do, including anything that
+   reaches outside this machine (a list of what the file's text spells out: GitHub, webhooks, the
+   network, other processes; code that builds its calls at run time shows as computed), the
+   workflow it will start and the input it starts with, and the file itself. A file that changed since you last approved it is shown as a diff against that
+   version. A file that holds hidden or direction-changing characters shows them written out, and
+   its Approve button stays off until you tick that you read them.
+2. **You approve in one click.** **Approve** approves the exact file the agent read and starts the
+   run. **Deny** drops the request. Nothing runs before you choose, and a request nobody answers
+   expires after 10 minutes. The click approves the exact request on the card: if the agent
+   replaced it, or it expired or was withdrawn, the card says so and nothing starts; the agent
+   has to ask again. If the file changed after the agent asked, the request stays but the card
+   offers only **Dismiss**, and the agent has to ask again. The asking thread is told when its
+   request was approved, denied, dismissed or expired. **Deny** needs the same permission as
+   **Approve**: a session without it sees both buttons off, with the reason.
+3. **The run is a child of the thread.** It appears in the thread as a line with how its agents
+   stand, such as "2 agents · 1 working · 1 done". Open it to see its steps: code steps, waits and
+   what they wait on, each agent with a link to its thread, and questions to you. It also shows
+   the tokens used against the budget the workflow declared, its output, and **Resume** and
+   **Cancel** for a run a failing step paused.
+4. **Running it again asks nothing.** The same approved file starts straight away. A changed file
+   asks again, in the thread that asked.
+
+A question a workflow asks you, a run a failing step paused, and an approval an agent asked for
+all appear under **Needs you** in the sidebar, so you can answer without opening the thread. A run
+that a trigger or the command line started has no thread to belong to; when it needs you, it opens
+over the current view from **Needs you**.
+
+> Approving from the app takes one click because the click comes from your signed-in session. The
+> code in [Approve a workflow file](#approve-a-workflow-file) is for the command line.
+
 ## Turn workflows on
 
-Set `workflowsEnabled` to `true` in the settings. While it is off, no run advances, no file in the
+Open **Settings → Automations**, or set `workflowsEnabled` to `true` in the settings. While it is off, no run advances, no file in the
 workflows folder is read, no webhook is served and nothing is polled. Turning it back on resumes
 the unfinished runs.
+
+The **Workflows** section of **Settings → Automations** (next to **Scheduled tasks**) holds the
+settings below and lists every workflow file with where it stands, what starts it, its three
+latest runs, a switch to turn the file off without losing its approval, and **Revoke**. A run
+listed there opens even when the thread that started it was archived or deleted. A file that needs
+a decision has **Review…**, which opens the same review as the card in a thread. A changed file
+keeps **Revoke** and its switch, because the version you approved still runs; a file that is off
+reads **Off**. **Revoke** lets runs that already started finish and starts no new run or trigger
+until you approve the file again. The old `/settings/workflows` and `/settings/scheduled-tasks`
+addresses open this page.
 
 Two further settings narrow what a running engine may do. Each defaults to **off** and is checked
 on every call, so a change takes effect at once:
@@ -29,8 +75,9 @@ on every call, so a change takes effect at once:
 | `workflowForgePollingEnabled` | Houston does not contact GitHub for issue and pull request triggers.  |
 
 `workflowSkippedRunsKept` (default 500) is how many skipped top-level runs are kept per workflow;
-older ones are deleted. `workflowMaxRuntimeMode` (default none) is the most an agent step may ask
-for when it starts a thread; see [Agent steps](#agent-steps).
+older ones are deleted. `workflowMaxRuntimeMode` (**Highest agent mode** in the app, default **Project default**) raises
+the most an agent step may ask for above its project's default mode; see
+[Agent steps](#agent-steps). A value below a project's default changes nothing for that project.
 
 Every `workflow*` setting can be changed only by a Houston client a person uses, such as the app:
 the settings call needs the permission to operate terminals, which the MCP tools and the CLI an
@@ -50,7 +97,8 @@ houston workflow approve release.ts --hash <h>  # asks for the approval and prin
 houston workflow revoke release.ts
 ```
 
-Approval takes two steps, and the second is yours alone:
+In the app, **Approve** on a thread's card or in **Settings → Automations** approves in one click.
+From the command line, approval takes two steps, and the second is yours alone:
 
 1. `houston workflow approve` (or the `request_approval` action of the MCP tool) asks the server
    for the approval of the exact hash you read. Nothing is approved yet. The server answers with
@@ -60,15 +108,25 @@ Approval takes two steps, and the second is yours alone:
    the hash and the code. It needs the permission to operate terminals, which no MCP tool or CLI
    session has. A wrong code counts against 5 tries and ends the request; an asked-for approval
    that the file has outgrown (its hash changed) is refused. At most 64 requests wait at once,
-   and they are kept in memory, so a restart drops them.
+   and they are kept in memory, so a restart drops them. One thread may have 4 requests waiting
+   and ask 12 times in 10 minutes; a request that would pass either limit is refused with the
+   limit, the count and the file asked for. A request cannot replace one a different thread is
+   waiting on: the refusal names that thread.
 
-The app has no confirmation screen in this release. Until it does, confirming needs a client that
-calls `houston.workflow.approve`.
+The app confirms with the code of the request it shows: its **Approve** button calls
+`houston.workflow.approve` from your signed-in session, with that code. An approval without a
+code, from **Settings** for a file nobody asked for, approves the file and starts nothing; the
+asking thread is told so.
 
 - **Approved**: the file runs, from the content you approved, held in memory.
 - **Changed**: the file on disk differs from what you approved. The last approved version keeps
   running until you approve the new hash.
 - **Pending**: the file was never approved. It is not loaded, not even its top-level code.
+- **Revoked**: the file was approved once and you took the approval away. It is not loaded until
+  you approve it again.
+
+A file can also be switched off while it stays approved. It is then not loaded, and its triggers
+do nothing, until you switch it back on.
 
 The hash treats a Windows line ending (CRLF) as a Unix one (LF), so the same file checked out on
 either system is the same approval, and a Git setting that rewrites line endings does not make an
@@ -171,8 +229,8 @@ helpers in a subfolder. Keep an older `version` defined while it has unfinished 
 ### Agent steps
 
 A step that starts a thread gets the project's own default runtime mode. It may ask for another
-with `runtimeMode`, up to the project's default or the `workflowMaxRuntimeMode` setting, whichever
-is higher; a step that asks for more is refused with the mode asked for, the project's default and
+with `runtimeMode`, up to the higher of the project's default and the `workflowMaxRuntimeMode`
+setting (so the setting can only raise the ceiling); a step that asks for more is refused with the mode asked for, the project's default and
 the setting. On a linked environment the project's default is not known here, so only
 `workflowMaxRuntimeMode` allows an explicit mode above `approval-required`.
 
@@ -369,12 +427,20 @@ houston workflow store set <key> '<json>'
 `--key` makes a start idempotent: the same key is the same run. A signal sent before its channel
 wait is kept for 7 days. `withdraw` cancels an open question so `ask` returns nothing.
 
-Agents use the `houston_workflow_run` MCP tool for the same actions. It is hidden from threads,
-and its writes need a caller with full access. It is not `houston_workflow_stop`, which stops a
-Claude sub-agent workflow. The tool can list approvals, read what a file would run (`approval`)
-and ask for an approval, but it cannot give one. It does show the file's text to its caller.
+Agents use the `houston_workflow_run` MCP tool for the same actions. It is not
+`houston_workflow_stop`, which stops a Claude sub-agent workflow. The tool can list approvals,
+read what a file would run (`approval`) and ask for an approval, but it cannot give one. It does
+show the file's text to its caller.
 
-The Workflows page in the app is not part of this release; use the commands above.
+A thread's agent may list and read the runs that thread started (and the runs those started),
+start a workflow, ask for an approval and resume or cancel those runs. It does not see another
+thread's runs or their questions. The store, hooks, signals, withdrawals and revoking stay with a
+person. The tool is not listed to an agent while workflows are off. A request an agent makes can only start a workflow that the approved file itself
+defines, and the person sees that workflow and its input before they approve. Other callers need
+full access for the tool's writes.
+
+The app shows a run its agent started inside that thread, and a run that waits on you under
+**Needs you**; the commands above list every run from a terminal.
 
 ## Webhooks
 

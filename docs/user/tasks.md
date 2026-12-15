@@ -127,7 +127,7 @@ or your own decision.
 
 ## Scheduled tasks
 
-**Settings ▸ Scheduled tasks** runs a prompt on a schedule, optionally with a webhook.
+**Settings ▸ Automations ▸ Scheduled tasks** runs a prompt on a schedule, optionally with a webhook.
 A scheduled task survives closing the window because the server owns it. **New task** sets
 the prompt, schedule, project, provider and model; each row can be enabled, run now or
 deleted, and shows its next run and webhook deliveries.

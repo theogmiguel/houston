@@ -257,6 +257,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     resumesAt: resumes,
     parentRunId: row.parent_run_id,
     parentStep: row.parent_wait,
+    ...(row.origin_thread_id === null ? {} : { originThreadId: row.origin_thread_id }),
     // Left out of a run with none: most have none, and every run is in each whole list sent.
     ...(row.tags_json === "[]"
       ? {}
@@ -549,6 +550,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         idempotencyKey: options.idempotencyKey,
         input: payload.input,
         parent: options.parent,
+        originThreadId: options.originThreadId,
       });
       // The key is unique, so the row holding it is the run, even one another version started.
       const holder = yield* store.runByKey(name, options.idempotencyKey);
@@ -1959,12 +1961,19 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         references: yield* store.references(runId),
         questions: yield* questionsOf(yield* store.requestsOf([runId])),
         ...(children.length === 0 ? {} : { children: children.map(toRun) }),
+        usage: {
+          tokens: (yield* store.usageOf(runId, "")).run,
+          budget: definitionByTag.get(row.engine_tag)?.budget?.tokens ?? null,
+        },
         steps: steps.map((step) => ({
           name: step.name,
           kind: step.kind,
           status: step.status,
           attempts: Number(step.attempts),
           detail: step.detail,
+          ...(step.wait_kind === null
+            ? {}
+            : { waitKind: step.wait_kind as WorkflowStore.WorkflowStep["waitKind"] & string }),
           threadId: step.thread_id,
           environmentId: step.environment_id,
           result: step.result_json === null ? null : WorkflowStore.jsonValue(step.result_json),

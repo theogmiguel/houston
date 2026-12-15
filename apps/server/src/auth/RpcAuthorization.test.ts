@@ -55,11 +55,13 @@ describe("RPC authorization scopes", () => {
     }
   });
 
-  it("keeps approving and asking to approve a workflow file behind the terminal scope an agent's credential never holds", () => {
+  it("keeps approving, denying and asking to approve a workflow file behind the terminal scope an agent's credential never holds", () => {
     for (const method of [
       WS_METHODS.houstonWorkflowRequestApproval,
       WS_METHODS.houstonWorkflowApprove,
       WS_METHODS.houstonWorkflowRevoke,
+      WS_METHODS.houstonWorkflowSetEnabled,
+      WS_METHODS.houstonWorkflowDeny,
       WS_METHODS.workflowsSaveDefinition,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);

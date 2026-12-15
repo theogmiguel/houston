@@ -16,6 +16,7 @@ import {
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Digest from "effect/crypto/Digest";
@@ -24,8 +25,10 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as PayloadSigner from "../../auth/PayloadSigner.ts";
@@ -58,6 +61,7 @@ const HashedJson = Schema.fromJsonString(
   Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
 );
 const encodeSigned = Schema.encodeEffect(SignedJson);
+const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 const encodeHashed = Schema.encodeSync(HashedJson);
 const encodeBundle = Schema.encodeEffect(BundleJson);
 const decodeBundle = Schema.decodeEffect(BundleJson);
@@ -67,6 +71,15 @@ const decodeBundle = Schema.decodeEffect(BundleJson);
 export const APPROVAL_REQUEST_TTL_MINUTES = 10;
 // One request per file; this bounds how many files can hold one, so asking cannot grow memory.
 export const MAX_PENDING_APPROVALS = 64;
+// A thread's agent writes a few workflows at a time; past this many live requests from one thread
+// the person's cards are buried, so the next one waits for a decision or the expiry.
+export const MAX_PENDING_PER_THREAD = 4;
+// An agent that edits a file and asks again after each edit makes one request a minute at most
+// while it works; twelve in the window of a request's life is more than that, and cuts a loop.
+export const MAX_REQUESTS_PER_THREAD = 12;
+export const REQUEST_RATE_WINDOW_MINUTES = APPROVAL_REQUEST_TTL_MINUTES;
+// What a request keeps of the input a requester wants the run to start with, until a person approves.
+export const MAX_START_INPUT_BYTES = 65_536;
 // A person types a code at most a few times by mistake; past this the request is withdrawn.
 export const MAX_CONFIRM_ATTEMPTS = 5;
 const CODE_GROUP = 4;
@@ -149,8 +162,40 @@ export interface Inspection {
    * so what the reading missed cannot be granted.
    */
   readonly approvedPermissions: ReadonlyArray<string> | null;
+  /** What the bundle on disk does off this machine, and `computed` for what it does not spell out. */
+  readonly offMachine: ReadonlyArray<string>;
+  /** A person has not switched the file off. A disabled file loads nothing, whatever it is approved as. */
+  readonly enabled: boolean;
   /** An approval asked for and not yet confirmed by a person. */
   readonly pendingRequest: HoustonWorkflowApprovalRequest | null;
+}
+
+/** Asked with a request: where it is shown, and the run to start once a person approves. */
+export interface RequestOrigin {
+  readonly requestedBy?: string | undefined;
+  readonly thenStart?:
+    | {
+        readonly workflow: string;
+        readonly input?: Schema.Json | undefined;
+        readonly idempotencyKey: string;
+      }
+    | undefined;
+}
+
+/**
+ * A request that ended without a person confirming it with its code: the thread that asked is
+ * told, since nothing else reaches it.
+ */
+export interface EndedRequest {
+  readonly name: string;
+  readonly requestedBy: string | null;
+  readonly outcome: "expired" | "denied" | "withdrawn" | "revoked" | "approved_in_settings";
+}
+
+/** The request a confirmation spent, with the run it asked to start. */
+export interface SpentRequest {
+  readonly requestedBy: string | null;
+  readonly thenStart: NonNullable<RequestOrigin["thenStart"]> | null;
 }
 
 export class WorkflowApprovals extends Context.Service<
@@ -170,21 +215,40 @@ export class WorkflowApprovals extends Context.Service<
       directory: string,
       name: string,
       hash: string,
+      origin?: RequestOrigin,
     ) => Effect.Effect<HoustonWorkflowApprovalRequested, HoustonWorkflowApprovalError>;
     /**
-     * A person's confirmation of the pending request for `name`: `hash` and `code` must be the
-     * request's, and the file must still be that bundle. Spends the request.
+     * A person's confirmation of the bundle `hash` names. With `code` it spends that live request
+     * and gives it back. Without one, a request for the file is dropped unstarted, so a click that
+     * did not see what the request asked to start never starts it.
      */
     readonly approve: (
       directory: string,
       name: string,
       hash: string,
-      code: string,
-    ) => Effect.Effect<void, HoustonWorkflowApprovalError>;
+      code: string | undefined,
+    ) => Effect.Effect<SpentRequest | null, HoustonWorkflowApprovalError>;
+    /**
+     * A person's refusal: the request for `name` is dropped. True when there was one. With
+     * `code`, only that request is dropped: a newer one the file has since gained stays.
+     */
+    readonly deny: (name: string, code?: string) => Effect.Effect<boolean>;
+    /** Switch a file off or on. Its approval is not touched. */
+    readonly setEnabled: (name: string, enabled: boolean) => Effect.Effect<void>;
+    /** One event whenever a request, an approval or a switch changes what a client lists. */
+    readonly changes: Stream.Stream<void>;
+    /** A request that a person did not confirm with its code, as it ends. */
+    readonly ended: Stream.Stream<EndedRequest>;
     /** Where approved copies are registered. Code loaded from there may import only its own copy. */
     readonly bundlesDirectory: string;
-    /** Take the approval, and any request for one, away; true when there was either. */
-    readonly revoke: (name: string) => Effect.Effect<boolean>;
+    /**
+     * Take the approval, and any request for one, away; true when there was either. With
+     * `record`, the file reads as revoked until approved again; without it, as never approved.
+     */
+    readonly revoke: (
+      name: string,
+      options?: { readonly record: boolean },
+    ) => Effect.Effect<boolean>;
   }
 >()("@houston-app/cli/houston/workflows/approvals/WorkflowApprovals") {}
 
@@ -198,6 +262,7 @@ interface ApprovalRow {
 
 interface PendingRequest extends HoustonWorkflowApprovalRequest {
   attempts: number;
+  start: NonNullable<RequestOrigin["thenStart"]> | null;
 }
 
 const fail = (message: string) => new HoustonWorkflowApprovalError({ message });
@@ -240,6 +305,19 @@ const permissionsOfBundle = (syntaxes: ReadonlyArray<ReturnType<typeof readSynta
   ].toSorted();
 };
 
+/** What approving the files lets them do off this machine: their own reading, and a queue to land pull requests. */
+const offMachineOfBundle = (
+  syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>,
+  permissions: ReadonlyArray<string>,
+) =>
+  [
+    ...new Set([
+      ...syntaxes.flatMap((syntax) => syntax.offMachine),
+      ...(permissions.some((entry) => entry.startsWith("mergeQueue:")) ? ["mergeQueue"] : []),
+      ...(permissions.includes("computed") ? ["computed"] : []),
+    ]),
+  ].toSorted();
+
 export const layer = Layer.effect(
   WorkflowApprovals,
   Effect.gen(function* () {
@@ -253,6 +331,15 @@ export const layer = Layer.effect(
     const keyOf = (name: string) => approvalKey(name, platform);
     const signer = yield* PayloadSigner.make(SIGNING_KEY);
     const pending = yield* Ref.make(new Map<string, PendingRequest>());
+    // A client lists what this holds, so a change to any of it is one event; a client that missed
+    // some reads the list again, so a small buffer that drops the oldest is enough.
+    const changed = yield* PubSub.sliding<void>(16);
+    const announce = PubSub.publish(changed, undefined);
+    // Unbounded: each event is a request that ended, which the rate limit and the cap bound.
+    const endings = yield* PubSub.unbounded<EndedRequest>();
+    const layerScope = yield* Effect.scope;
+    // When each thread asked, to hold one to `MAX_REQUESTS_PER_THREAD` in the window.
+    const asked = yield* Ref.make(new Map<string, ReadonlyArray<number>>());
     const macPayload = (name: string, hash: string, json: string, nonce: string) =>
       encodeSigned([name, hash, json, nonce]).pipe(Effect.orDie);
 
@@ -377,8 +464,22 @@ export const layer = Layer.effect(
         bundle: { files, hash: yield* hashOf(files) } satisfies Bundle,
         runtimeModes: modesOf(syntaxes),
         permissions: permissionsOfBundle(syntaxes),
+        offMachine: offMachineOfBundle(syntaxes, permissionsOfBundle(syntaxes)),
+        /** The workflows the bundle defines: the only ones a request may ask to start. */
+        defines: syntaxes.flatMap((syntax) => syntax.declaredWorkflows),
       } as const;
     });
+
+    const wasRevoked = (name: string) =>
+      sql`SELECT 1 AS found FROM houston_workflow_revoked WHERE file_name = ${keyOf(name)}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      );
+    const isDisabled = (name: string) =>
+      sql`SELECT 1 AS found FROM houston_workflow_disabled WHERE file_name = ${keyOf(name)}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      );
 
     const row = (name: string) =>
       sql<ApprovalRow>`
@@ -465,25 +566,58 @@ export const layer = Layer.effect(
       return { files, entry };
     });
 
+    const endRequest = (found: PendingRequest, outcome: EndedRequest["outcome"]) =>
+      PubSub.publish(endings, { name: found.name, requestedBy: found.requestedBy, outcome });
+    /**
+     * Drops `name`'s request, if it is still the one with `code` and past its expiry, and says so.
+     * Whoever finds it expired, a client's look or the timer set when it was asked, ends it once.
+     */
+    const expire = Effect.fn("WorkflowApprovals.expire")(function* (name: string, code: string) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const gone = yield* Ref.modify(pending, (current) => {
+        const found = current.get(keyOf(name));
+        if (
+          found === undefined ||
+          found.code !== code ||
+          DateTime.toEpochMillis(DateTime.makeUnsafe(found.expiresAt)) > now
+        ) {
+          return [null, current] as const;
+        }
+        const next = new Map(current);
+        next.delete(keyOf(name));
+        return [found, next] as const;
+      });
+      if (gone === null) return;
+      yield* endRequest(gone, "expired");
+      yield* announce;
+    });
     /** `name`'s request while it is live; one that expired or was tried too often is dropped. */
     const livePending = Effect.fn("WorkflowApprovals.livePending")(function* (name: string) {
       const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const requests = yield* Ref.get(pending);
-      const found = requests.get(keyOf(name));
+      const found = (yield* Ref.get(pending)).get(keyOf(name));
       if (found === undefined) return null;
       if (DateTime.toEpochMillis(DateTime.makeUnsafe(found.expiresAt)) <= now) {
-        yield* Ref.update(
-          pending,
-          (current) => new Map([...current].filter(([key]) => key !== keyOf(name))),
-        );
+        yield* expire(name, found.code);
         return null;
       }
       return found;
     });
-    const withdraw = (name: string) =>
+    /**
+     * Takes `name`'s request away, whoever asked; gives it, or null when there was none. With
+     * `code`, it takes the request only while that is still the one waiting.
+     */
+    const withdraw = (name: string, code?: string) =>
       Ref.modify(pending, (current) => {
+        const found = current.get(keyOf(name)) ?? null;
+        if (
+          found === null ||
+          (code !== undefined && normalizeCode(found.code) !== normalizeCode(code))
+        ) {
+          return [null, current] as const;
+        }
         const next = new Map(current);
-        return [next.delete(keyOf(name)), next] as const;
+        next.delete(keyOf(name));
+        return [found, next] as const;
       });
     const issueCode = Effect.gen(function* () {
       let code = "";
@@ -509,7 +643,11 @@ export const layer = Layer.effect(
       const problemLine = ("problem" in current && current.problemLine) || null;
       const runtimeModes = ("bundle" in current && current.runtimeModes) || [];
       const permissions = ("bundle" in current && current.permissions) || [];
+      const offMachine = ("bundle" in current && current.offMachine) || [];
+      const enabled = !(yield* isDisabled(name));
       const waiting = yield* livePending(name);
+      // A request for a bundle the file has since left cannot be confirmed: it is listed as stale,
+      // so the person sees what the agent asked and that it needs asking again.
       const pendingRequest =
         waiting === null
           ? null
@@ -519,6 +657,9 @@ export const layer = Layer.effect(
               code: waiting.code,
               requestedAt: waiting.requestedAt,
               expiresAt: waiting.expiresAt,
+              requestedBy: waiting.requestedBy,
+              thenStart: waiting.thenStart,
+              stale: waiting.hash !== hash,
             };
       // The approved copy is served from memory under its hash; no disk copy is read or written.
       const copy = approved === null ? null : yield* trustedCopy(approved);
@@ -526,7 +667,7 @@ export const layer = Layer.effect(
       if (approved === null) {
         verified.delete(keyOf(name));
         return {
-          state: "pending",
+          state: (yield* wasRevoked(name)) ? "revoked" : "pending",
           hash,
           files,
           approvedHash: null,
@@ -536,6 +677,8 @@ export const layer = Layer.effect(
           problemLine,
           runtimeModes,
           permissions,
+          offMachine,
+          enabled,
           approvedPermissions: null,
           pendingRequest,
         } satisfies Inspection;
@@ -557,6 +700,8 @@ export const layer = Layer.effect(
         problemLine,
         runtimeModes,
         permissions,
+        offMachine,
+        enabled,
         approvedPermissions:
           trusted && copy !== null
             ? permissionsOfBundle(copy.files.map((file) => readSyntax(file.path, file.source)))
@@ -599,6 +744,8 @@ export const layer = Layer.effect(
             approvedAt: state.approvedAt,
             runtimeModes: state.runtimeModes,
             permissions: state.permissions,
+            offMachine: state.offMachine,
+            enabled: state.enabled,
             pendingRequest: state.pendingRequest,
           },
           current: currentFiles,
@@ -612,7 +759,7 @@ export const layer = Layer.effect(
           ],
         };
       }),
-      request: Effect.fn("WorkflowApprovals.request")(function* (directory, name, hash) {
+      request: Effect.fn("WorkflowApprovals.request")(function* (directory, name, hash, origin) {
         const current = yield* collect(directory, name);
         if (!("bundle" in current)) return yield* fail(current.problem);
         if (current.bundle.hash !== hash) {
@@ -620,18 +767,73 @@ export const layer = Layer.effect(
             `${name} is now ${current.bundle.hash}, not the ${hash} that was reviewed. Read it again and ask for the hash it has now.`,
           );
         }
-        const now = yield* DateTime.now;
-        // Requests nobody confirmed stop counting once they expire, whichever file they name.
-        const held = yield* Ref.modify(pending, (map) => {
-          const live = new Map(
-            [...map].filter(
-              ([, waiting]) =>
-                DateTime.toEpochMillis(DateTime.makeUnsafe(waiting.expiresAt)) >
-                DateTime.toEpochMillis(now),
-            ),
+        const start = origin?.thenStart ?? null;
+        const defines = current.defines ?? [];
+        if (start !== null) {
+          // What a person approves is this file, so the run an approval starts is one it defines:
+          // another workflow's run is started with `start`, which asks nobody.
+          if (!defines.includes(start.workflow)) {
+            return yield* fail(
+              `${name} does not define a workflow named "${start.workflow}" to start once it is approved (it defines: ${defines.length === 0 ? "none" : defines.join(", ")}). Name one it defines, or start the run with \`start\` after the approval.`,
+            );
+          }
+          const bytes = new TextEncoder().encode(encodeJsonText(start.input ?? null)).length;
+          if (bytes > MAX_START_INPUT_BYTES) {
+            return yield* fail(
+              `The input to start ${start.workflow} with is ${bytes} bytes, more than the ${MAX_START_INPUT_BYTES} a request keeps until a person approves. Pass a smaller input, or start the run after the approval.`,
+            );
+          }
+        }
+        const requester = origin?.requestedBy ?? null;
+        const holder = yield* livePending(name);
+        // Another asker's request is a card the person may be reading; replacing it under them
+        // would turn their click into the approval of something else.
+        if (holder !== null && holder.requestedBy !== requester) {
+          return yield* fail(
+            `${name} already has a request waiting from ${holder.requestedBy === null ? "a terminal (houston workflow approve)" : `thread ${holder.requestedBy}`}, so ${requester === null ? "a terminal" : `thread ${requester}`} cannot replace it. Let the person decide it, or wait for it to expire (${APPROVAL_REQUEST_TTL_MINUTES} minutes), then ask again.`,
           );
-          return [live, live] as const;
-        });
+        }
+        const now = yield* DateTime.now;
+        const nowMs = DateTime.toEpochMillis(now);
+        if (requester !== null) {
+          const live = [...(yield* Ref.get(pending)).values()].filter(
+            (waiting) =>
+              waiting.requestedBy === requester &&
+              keyOf(waiting.name) !== keyOf(name) &&
+              DateTime.toEpochMillis(DateTime.makeUnsafe(waiting.expiresAt)) > nowMs,
+          );
+          if (live.length >= MAX_PENDING_PER_THREAD) {
+            return yield* fail(
+              `Thread ${requester} already has ${live.length} approval requests waiting (${live.map((waiting) => waiting.name).join(", ")}), the most one thread may (${MAX_PENDING_PER_THREAD}); it asked for ${name}. Wait for the person to decide them or for one to expire (${APPROVAL_REQUEST_TTL_MINUTES} minutes), then ask again.`,
+            );
+          }
+          const windowStart =
+            nowMs - Duration.toMillis(Duration.minutes(REQUEST_RATE_WINDOW_MINUTES));
+          const recent = ((yield* Ref.get(asked)).get(requester) ?? []).filter(
+            (at) => at > windowStart,
+          );
+          if (recent.length >= MAX_REQUESTS_PER_THREAD) {
+            return yield* fail(
+              `Thread ${requester} has asked for ${recent.length} approvals in the last ${REQUEST_RATE_WINDOW_MINUTES} minutes, the most one thread may (${MAX_REQUESTS_PER_THREAD}); it asked for ${name}. Stop asking and tell the person what is waiting, or ask again in a few minutes.`,
+            );
+          }
+          yield* Ref.update(asked, (map) => {
+            const next = new Map<string, ReadonlyArray<number>>();
+            for (const [thread, times] of map) {
+              const kept = times.filter((at) => at > windowStart);
+              if (kept.length > 0) next.set(thread, kept);
+            }
+            return next.set(requester, [...recent, nowMs]);
+          });
+        }
+        // Requests nobody confirmed stop counting once they expire, whichever file they name. Each
+        // ends as expired, so the thread that asked hears it.
+        for (const waiting of (yield* Ref.get(pending)).values()) {
+          if (DateTime.toEpochMillis(DateTime.makeUnsafe(waiting.expiresAt)) <= nowMs) {
+            yield* expire(waiting.name, waiting.code);
+          }
+        }
+        const held = yield* Ref.get(pending);
         if (!held.has(keyOf(name)) && held.size >= MAX_PENDING_APPROVALS) {
           return yield* fail(
             `${held.size} approvals are already waiting for confirmation, the most that can (${MAX_PENDING_APPROVALS}). Confirm or let some expire (${APPROVAL_REQUEST_TTL_MINUTES} minutes) before asking for ${name}.`,
@@ -645,17 +847,29 @@ export const layer = Layer.effect(
           expiresAt: DateTime.formatIso(
             DateTime.add(now, { minutes: APPROVAL_REQUEST_TTL_MINUTES }),
           ),
+          requestedBy: requester,
+          thenStart:
+            start === null ? null : { workflow: start.workflow, input: start.input ?? null },
+          stale: false,
         } satisfies HoustonWorkflowApprovalRequest;
-        // A new request replaces the last one for the file, so only the newest code is good.
+        // A new request from the same asker replaces the last one for the file, so only the
+        // newest code is good.
         yield* Ref.update(pending, (map) =>
-          new Map(map).set(keyOf(name), { ...request, attempts: 0 }),
+          new Map(map).set(keyOf(name), { ...request, attempts: 0, start }),
         );
+        // A request ends by itself when it expires, which a client that is showing it hears of.
+        yield* Effect.sleep(Duration.minutes(APPROVAL_REQUEST_TTL_MINUTES)).pipe(
+          Effect.andThen(expire(name, request.code)),
+          Effect.forkIn(layerScope),
+        );
+        yield* announce;
         const review = reviewFiles(current.bundle.files);
         return {
           request,
           files: current.bundle.files.map((file) => file.path),
           runtimeModes: current.runtimeModes ?? [],
           permissions: current.permissions ?? [],
+          offMachine: current.offMachine ?? [],
           warnings: review
             .filter((file) => file.flags.length > 0)
             .map((file) => `${file.path} holds ${file.flags.join(", ")}.`),
@@ -663,27 +877,31 @@ export const layer = Layer.effect(
       }),
       approve: Effect.fn("WorkflowApprovals.approve")(function* (directory, name, hash, code) {
         const waiting = yield* livePending(name);
-        if (waiting === null) {
-          return yield* fail(
-            `No approval of ${name} is waiting for confirmation: none was asked for, it expired after ${APPROVAL_REQUEST_TTL_MINUTES} minutes, or it was spent. Ask again with: houston workflow approve ${name} --hash ${hash}`,
-          );
-        }
-        if (waiting.attempts >= MAX_CONFIRM_ATTEMPTS) {
-          yield* withdraw(name);
-          return yield* fail(
-            `The request for ${name} was withdrawn after ${MAX_CONFIRM_ATTEMPTS} wrong codes. Ask again.`,
-          );
-        }
-        if (normalizeCode(code) !== normalizeCode(waiting.code)) {
-          waiting.attempts += 1;
-          return yield* fail(
-            `"${code}" is not the code of the request for ${name} (expected the form XXXX-XXXX the requester printed). ${MAX_CONFIRM_ATTEMPTS - waiting.attempts} tries left.`,
-          );
-        }
-        if (waiting.hash !== hash) {
-          return yield* fail(
-            `The request for ${name} covers ${waiting.hash}, not the ${hash} you are confirming.`,
-          );
+        if (code !== undefined) {
+          if (waiting === null) {
+            return yield* fail(
+              `No approval of ${name} is waiting for confirmation: none was asked for, it expired after ${APPROVAL_REQUEST_TTL_MINUTES} minutes, or it was spent. Ask again with: houston workflow approve ${name} --hash ${hash}`,
+            );
+          }
+          if (waiting.attempts >= MAX_CONFIRM_ATTEMPTS) {
+            const dropped = yield* withdraw(name, waiting.code);
+            if (dropped !== null) yield* endRequest(dropped, "withdrawn");
+            yield* announce;
+            return yield* fail(
+              `The request for ${name} was withdrawn after ${MAX_CONFIRM_ATTEMPTS} wrong codes. Ask again.`,
+            );
+          }
+          if (normalizeCode(code) !== normalizeCode(waiting.code)) {
+            waiting.attempts += 1;
+            return yield* fail(
+              `"${code}" is not the code of the request for ${name} that is waiting now (expected the form XXXX-XXXX): the request you read was replaced by a newer one, or the code was mistyped. Read the request that is waiting now. ${MAX_CONFIRM_ATTEMPTS - waiting.attempts} tries left.`,
+            );
+          }
+          if (waiting.hash !== hash) {
+            return yield* fail(
+              `The request for ${name} covers ${waiting.hash}, not the ${hash} you are confirming: the file changed since it was asked for. Ask the agent to request it again.`,
+            );
+          }
         }
         const current = yield* collect(directory, name);
         if (!("bundle" in current)) return yield* fail(current.problem);
@@ -692,8 +910,18 @@ export const layer = Layer.effect(
             `${name} is now ${current.bundle.hash}, not the ${hash} that was reviewed. Read it again and approve the hash it has now.`,
           );
         }
-        // Spent before it is written, so a second confirmation of the same request finds none.
-        yield* withdraw(name);
+        // Spent before it is written, so a second confirmation of the same request finds none. A
+        // request for another bundle of the file stays: what a person read is not what it covers.
+        // Only the request that was read is taken: one that replaced it while the file was being
+        // read stays, and a confirmation whose request was already spent writes nothing.
+        const covered =
+          waiting !== null && waiting.hash === hash ? yield* withdraw(name, waiting.code) : null;
+        if (code !== undefined && covered === null) {
+          return yield* fail(
+            `The request for ${name} with code ${code} was spent or replaced while it was being confirmed. Read the request that is waiting now.`,
+          );
+        }
+        const spent = code === undefined ? null : covered;
         const at = DateTime.formatIso(yield* DateTime.now);
         const stored = yield* encodeBundle(current.bundle.files).pipe(Effect.orDie);
         const nonce = Base64Url.encode(yield* random.randomBytes(16).pipe(Effect.orDie));
@@ -716,13 +944,55 @@ export const layer = Layer.effect(
             bundle_mac = excluded.bundle_mac,
             approved_at = excluded.approved_at
         `.pipe(Effect.orDie);
+        yield* sql`DELETE FROM houston_workflow_revoked WHERE file_name = ${keyOf(name)}`.pipe(
+          Effect.orDie,
+        );
+        // Confirmed without its code, the request is dropped unstarted: the person did not read
+        // what it asked to start, and its thread is told so.
+        if (covered !== null && spent === null) yield* endRequest(covered, "approved_in_settings");
+        yield* announce;
+        return spent === null ? null : { requestedBy: spent.requestedBy, thenStart: spent.start };
       }),
-      revoke: Effect.fn("WorkflowApprovals.revoke")(function* (name) {
+      deny: Effect.fn("WorkflowApprovals.deny")(function* (name, code) {
+        const withdrawn = yield* withdraw(name, code);
+        if (withdrawn === null) return false;
+        yield* endRequest(withdrawn, "denied");
+        yield* announce;
+        return true;
+      }),
+      setEnabled: Effect.fn("WorkflowApprovals.setEnabled")(function* (name, enabled) {
+        yield* (
+          enabled
+            ? sql`DELETE FROM houston_workflow_disabled WHERE file_name = ${keyOf(name)}`
+            : sql`INSERT OR IGNORE INTO houston_workflow_disabled (file_name) VALUES (${keyOf(name)})`
+        ).pipe(Effect.orDie);
+        yield* announce;
+      }),
+      changes: Stream.fromPubSub(changed),
+      ended: Stream.fromPubSub(endings),
+      revoke: Effect.fn("WorkflowApprovals.revoke")(function* (name, options) {
         const withdrawn = yield* withdraw(name);
         const rows = yield* sql`
           DELETE FROM houston_workflow_approvals WHERE file_name = ${keyOf(name)} RETURNING file_name
         `.pipe(Effect.orDie);
-        return rows.length > 0 || withdrawn;
+        if (withdrawn !== null) yield* endRequest(withdrawn, "revoked");
+        const had = rows.length > 0 || withdrawn !== null;
+        if (options?.record === true && rows.length > 0) {
+          yield* sql`
+            INSERT OR REPLACE INTO houston_workflow_revoked (file_name, revoked_at)
+            VALUES (${keyOf(name)}, ${DateTime.formatIso(yield* DateTime.now)})
+          `.pipe(Effect.orDie);
+        } else if (options?.record !== true) {
+          // A file made again under this name is not one that was approved or revoked.
+          yield* sql`DELETE FROM houston_workflow_revoked WHERE file_name = ${keyOf(name)}`.pipe(
+            Effect.orDie,
+          );
+          yield* sql`DELETE FROM houston_workflow_disabled WHERE file_name = ${keyOf(name)}`.pipe(
+            Effect.orDie,
+          );
+        }
+        if (had) yield* announce;
+        return had;
       }),
     });
   }),

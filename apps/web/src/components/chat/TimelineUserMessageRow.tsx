@@ -405,7 +405,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           >
             {scheduledTaskId ? (
               <Link
-                to="/settings/scheduled-tasks"
+                to="/settings/automations"
                 search={{ environmentId: ctx.activeThreadEnvironmentId, taskId: scheduledTaskId }}
                 className="rounded-sm text-xs text-muted-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >

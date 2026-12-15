@@ -225,6 +225,8 @@ import {
   HoustonWorkflowApprovals,
   HoustonWorkflowApprovalsInput,
   HoustonWorkflowApproveInput,
+  HoustonWorkflowDenyInput,
+  HoustonWorkflowSetEnabledInput,
   HoustonWorkflowRequestApprovalInput,
   HoustonWorkflowRevokeInput,
 } from "./houston/workflows.ts";
@@ -781,6 +783,9 @@ export const WS_METHODS = {
   houstonWorkflowRequestApproval: "houston.workflow.requestApproval",
   houstonWorkflowApprove: "houston.workflow.approve",
   houstonWorkflowRevoke: "houston.workflow.revoke",
+  houstonWorkflowDeny: "houston.workflow.deny",
+  houstonWorkflowSetEnabled: "houston.workflow.setEnabled",
+  houstonWorkflowApprovalsSubscribe: "houston.workflow.approvalsSubscribe",
   houstonTerminalShells: "houston.terminal.shells",
   houstonAgentToolsDiscoverNative: "houston.agentTools.discoverNative",
   houstonAgentToolsRules: "houston.agentTools.rules",
@@ -1306,6 +1311,29 @@ const WsHoustonWorkflowRevokeRpc = Rpc.make(WS_METHODS.houstonWorkflowRevoke, {
   success: HoustonWorkflowApprovalResult,
   error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
 });
+
+const WsHoustonWorkflowDenyRpc = Rpc.make(WS_METHODS.houstonWorkflowDeny, {
+  payload: HoustonWorkflowDenyInput,
+  success: HoustonWorkflowApprovalResult,
+  error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonWorkflowSetEnabledRpc = Rpc.make(WS_METHODS.houstonWorkflowSetEnabled, {
+  payload: HoustonWorkflowSetEnabledInput,
+  success: HoustonWorkflowApprovalResult,
+  error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
+});
+
+/** Where every workflow file stands now, and again whenever a file, an approval or a request changes. */
+const WsHoustonWorkflowApprovalsSubscribeRpc = Rpc.make(
+  WS_METHODS.houstonWorkflowApprovalsSubscribe,
+  {
+    payload: HoustonWorkflowApprovalsInput,
+    success: HoustonWorkflowApprovals,
+    error: EnvironmentAuthorizationError,
+    stream: true,
+  },
+);
 
 const WsHoustonTerminalShellsRpc = Rpc.make(WS_METHODS.houstonTerminalShells, {
   payload: Schema.Struct({}),
@@ -3576,6 +3604,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonWorkflowRequestApprovalRpc,
   WsHoustonWorkflowApproveRpc,
   WsHoustonWorkflowRevokeRpc,
+  WsHoustonWorkflowDenyRpc,
+  WsHoustonWorkflowSetEnabledRpc,
+  WsHoustonWorkflowApprovalsSubscribeRpc,
   WsHoustonTerminalShellsRpc,
   WsHoustonAgentToolsDiscoverNativeRpc,
   WsHoustonAgentToolsRulesRpc,
