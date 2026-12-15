@@ -39,6 +39,13 @@ export const HoustonWorkflowFileApproval = Schema.Struct({
   approvedAt: Schema.NullOr(Schema.String),
   /** The runtime modes the file's agent steps ask for, by literal, and `computed` when one is not. */
   runtimeModes: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
+   * What the file declares it may do beyond its own run, such as `threads:send`, and `computed`
+   * when a declaration is not spelled out in the file. `starts:<name>` lists a workflow the file
+   * may start or invoke, and `starts:computed` one it does not name; the started workflow runs
+   * with its own approved permissions. Approving the file approves these.
+   */
+  permissions: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** An approval someone asked for that waits on a person to confirm it. */
   pendingRequest: Schema.NullOr(HoustonWorkflowApprovalRequest).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -94,6 +101,7 @@ export const HoustonWorkflowApprovalRequested = Schema.Struct({
   request: HoustonWorkflowApprovalRequest,
   files: Schema.Array(Schema.String),
   runtimeModes: Schema.Array(Schema.String),
+  permissions: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   warnings: Schema.Array(Schema.String),
 });
 export type HoustonWorkflowApprovalRequested = typeof HoustonWorkflowApprovalRequested.Type;

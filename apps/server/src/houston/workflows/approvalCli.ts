@@ -28,6 +28,7 @@ import {
 import * as ServerConfig from "../../config.ts";
 import * as HoustonSecrets from "../secrets/HoustonSecrets.ts";
 import * as HookTokens from "./hookTokens.ts";
+import { STARTS_PREFIX } from "./permissions.ts";
 import { forReview } from "./reviewText.ts";
 
 type Flags = { readonly baseDir: Option.Option<string> };
@@ -35,6 +36,27 @@ type Flags = { readonly baseDir: Option.Option<string> };
 const LAST_SEGMENT = /[^/]+$/;
 
 /** What the server sent, written so no character in it can act on this terminal. */
+/**
+ * The lines that tell what an approval covers beyond the file's own run: the permissions it
+ * declares, and the workflows it may start, which run with their own approved permissions.
+ */
+const permissionLines = (
+  declares: string,
+  starts: string,
+  entries: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const started = entries.filter((entry) => entry.startsWith(STARTS_PREFIX));
+  const declared = entries.filter((entry) => !entry.startsWith(STARTS_PREFIX));
+  return [
+    ...(declared.length > 0 ? [`${declares}: ${declared.map(printable).join(", ")}`] : []),
+    ...(started.length > 0
+      ? [
+          `${starts}: ${started.map((entry) => printable(entry.slice(STARTS_PREFIX.length))).join(", ")} (each runs with its own approved permissions)`,
+        ]
+      : []),
+  ];
+};
+
 export const printable = (text: string): string => forReview(text).text;
 
 const nameArgument = Argument.String("file").pipe(
@@ -97,6 +119,13 @@ const inspectCommand = Command.make("inspect", {
             `Agent steps ask for runtime mode: ${detail.approval.runtimeModes.map(printable).join(", ")}`,
           );
         }
+        for (const line of permissionLines(
+          "Declares permissions",
+          "May start workflows",
+          detail.approval.permissions,
+        )) {
+          yield* Console.log(line);
+        }
         for (const warning of detail.warnings) yield* Console.log(`WARNING: ${printable(warning)}`);
         for (const file of detail.current) {
           yield* Console.log(`\n--- ${printable(file.path)} ---\n${printable(file.source)}`);
@@ -151,6 +180,13 @@ const approveCommand = Command.make("approve", {
             yield* Console.log(
               `Its agent steps ask for runtime mode: ${approvalRequest.runtimeModes.map(printable).join(", ")}`,
             );
+          }
+          for (const line of permissionLines(
+            "It declares permissions",
+            "It may start workflows",
+            approvalRequest.permissions,
+          )) {
+            yield* Console.log(line);
           }
           for (const warning of approvalRequest.warnings) {
             yield* Console.log(`WARNING: ${printable(warning)}`);

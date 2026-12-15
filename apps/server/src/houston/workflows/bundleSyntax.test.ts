@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import { readSyntax, specifierKind } from "./bundleSyntax.ts";
+import { readWorkflowCalls } from "./workflowCalls.ts";
 
 describe("readSyntax", () => {
   it("finds every import form a TypeScript workflow can use, and not what only looks like one", () => {
@@ -137,6 +138,166 @@ describe("readSyntax", () => {
     const computed = readSyntax("flow.ts", "ctx.agent({ runtimeMode: pick() });");
     assert.deepStrictEqual(computed.runtimeModes, []);
     assert.isTrue(computed.runtimeModeComputed);
+  });
+});
+
+describe("permissions", () => {
+  it("lists what a file declares by literal, and says when a declaration is not spelled out", () => {
+    const one = readSyntax("flow.ts", 'workflow("a", { permissions: { threads: "send" } }, body);');
+    assert.deepStrictEqual(one.permissions, ["threads:send"]);
+    const queue = readSyntax(
+      "flow.ts",
+      'workflow("a", { permissions: { threads: "send", mergeQueue: "enqueue" } }, body);',
+    );
+    assert.deepStrictEqual(queue.permissions, ["mergeQueue:enqueue", "threads:send"]);
+    const several = readSyntax(
+      "flow.ts",
+      "workflow('a', { permissions: { threads: ['send', \"interrupt\"] } }, body);",
+    );
+    assert.deepStrictEqual(several.permissions, ["threads:interrupt", "threads:send"]);
+    const none = readSyntax("flow.ts", 'workflow("a", { version: 1 }, body);');
+    assert.deepStrictEqual(none.permissions, []);
+    for (const source of [
+      "workflow('a', { permissions: granted }, body);",
+      "workflow('a', { permissions: { threads: level } }, body);",
+      "workflow('a', { permissions: { ...granted } }, body);",
+      "workflow('a', { permissions: { threads: [level] } }, body);",
+      "workflow('a', { 'permissions': { threads: 'send' } }, body);",
+      "workflow('a', { [\"permissions\"]: { threads: 'send' } }, body);",
+      "workflow('a', { permissions }, body);",
+      "workflow('a', { permissions: { 'threads': 'send' } }, body);",
+      "workflow('a', { permissions: { [key]: 'send' } }, body);",
+      "workflow('a', { permissions: { threads: 'send', other: { x: 1 } } }, body);",
+      "workflow('a', { permissions: { threads: 'send' }, ...more, permissions: more }, body);",
+    ]) {
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
+    }
+  });
+});
+
+describe("permissions read from the call, not from the word", () => {
+  it("reports a computed key, a template key or an options value that is not an object literal", () => {
+    for (const source of [
+      'workflow("a", { ["perm" + "issions"]: { threads: "send" } }, body);',
+      'workflow("a", { [`permissions`]: { threads: "send" } }, body);',
+      'workflow("a", { [`perm${"issions"}`]: { threads: "send" } }, body);',
+      'const key = "perm" + "issions"; workflow("a", { [key]: { threads: "send" } }, body);',
+      'workflow("a", { version: 1, ...{ ["p" + "ermissions"]: { mergeQueue: "enqueue" } } }, body);',
+      'workflow("a", options, body);',
+      'workflow("a", Object.assign({ version: 1 }, extra), body);',
+      'workflow("a", cond ? { version: 1 } : { permissions: { threads: "send" } }, body);',
+      'workflow("a", { get permissions() { return { threads: "send" }; } }, body);',
+      'workflow("a", { version: 1, permissions: { threads: "send" } ? other : more }, body);',
+      'workflow("a", { permissions: { threads: `se${"nd"}` } }, body);',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
+    }
+  });
+
+  it("reports the workflow function under another name, or reached by a string key", () => {
+    for (const source of [
+      'const make = workflow; make("a", { permissions: { threads: "send" } }, body);',
+      'import { workflow as make } from "houston"; make("a", { permissions: { threads: "send" } }, body);',
+      'Houston["workflow"]("a", { permissions: { threads: "send" } }, body);',
+      'const { workflow: make } = Houston; make("a", {}, body);',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
+    }
+  });
+
+  it("is not misled by escapes, by what a slash starts, or by code it cannot parse", () => {
+    for (const source of [
+      // The same words spelled with escapes, which a text search would not match.
+      'workflow("a", { "perm\\u0069ssions": { threads: "send" } }, body);',
+      // A division and a pattern in front of the call, which decide how a slash is read.
+      'const half = total / 2; const re = /"/g; workflow("a", { ["perm" + "issions"]: { threads: "send" } }, body);',
+      'const ratio = a / b / c; const q = `${x / y}`; workflow("a", { [`perm${"issions"}`]: { threads: "send" } }, body);',
+      // Code built from text, and a file the parser cannot read.
+      'workflow("a", JSON.parse(text), body);',
+      "eval(\"workflow('a', { permissions: { threads: 'send' } }, body)\");",
+      'new Function("return 1")();',
+      'const run = eval; run("1");',
+      '(() => {})["constructor"]("return 1")();',
+      'const { constructor: make } = () => {}; make("return 1")();',
+      'Reflect.get(Houston, "workflow")("a", { permissions: { threads: "send" } }, body);',
+      "Object.entries(Houston);",
+      '({ ...Houston }).workflow("a", { permissions: { threads: "send" } }, body);',
+      '(() => {}).constructor("return 1")();',
+      // A prototype that declares them, and a key picked at run time out of the module.
+      'workflow("a", { __proto__: { permissions: { threads: "send" } } }, body);',
+      'workflow("a", { "__proto__": { permissions: { threads: "send" } } }, body);',
+      'const make = Houston[pick()]; make("a", { permissions: { threads: "send" } }, body);',
+      'import * as H from "houston"; const make = H[pick()]; make("a", {}, body);',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).permissions, "computed", source);
+    }
+    // An escape in a name or a value is read as what it spells.
+    for (const source of [
+      'workflow("a", { \\u0070ermissions: { threads: "send" } }, body);',
+      'workflow("a", { permissions: { threads: "s\\u0065nd" } }, body);',
+      '\\u0077orkflow("a", { permissions: { threads: "send" } }, body);',
+    ]) {
+      assert.deepStrictEqual(readSyntax("flow.ts", source).permissions, ["threads:send"], source);
+    }
+  });
+
+  it("reports code it cannot parse as computed throughout", () => {
+    const calls = readWorkflowCalls("workflow('a', { permissions: { threads: 'send' } ");
+    assert.deepStrictEqual(calls.permissions, ["computed"]);
+    assert.deepStrictEqual(calls.starts, ["computed"]);
+  });
+
+  it("still lists a plain declaration beside comments, strings and regular expressions that look like code", () => {
+    const syntax = readSyntax(
+      "flow.ts",
+      `
+      // workflow("x", { permissions: { threads: "interrupt" } }, body)
+      const text = 'workflow("y", { [key]: 1 }, body)';
+      const pattern = /workflow\\("z"/g;
+      const shown = \`a \${1 + 1} workflow(\`;
+      export default workflow("a", {
+        version: 1,
+        triggers: [{ kind: "cron", cron: "0 * * * *" }],
+        permissions: { threads: ["send", \`interrupt\`], mergeQueue: "enqueue" },
+        onEnd: (payload, end) => Effect.void,
+      }, body);
+      `,
+    );
+    assert.deepStrictEqual(syntax.permissions, [
+      "mergeQueue:enqueue",
+      "threads:interrupt",
+      "threads:send",
+    ]);
+    assert.deepStrictEqual(readSyntax("flow.ts", "const x = ctx.permissions;").permissions, []);
+  });
+});
+
+describe("workflows a file may start", () => {
+  it("names the identifier an invoke or a start passes, and says when it is not one", () => {
+    const syntax = readSyntax(
+      "flow.ts",
+      `
+      const child = workflow("child", { version: 1 }, body);
+      const run = invoke("c", child, {});
+      start(other, {}, { key: "k" });
+      timer.start();
+      `,
+    );
+    assert.deepStrictEqual(syntax.startsWorkflows, ["child", "other"]);
+    assert.deepStrictEqual(syntax.workflowNames, [["child", "child"]]);
+    for (const source of [
+      'invoke("c", pick(), {});',
+      'invoke("c", defs[name], {});',
+      'start(pick(), {}, { key: "k" });',
+      'Houston["invoke"]("c", child, {});',
+      "const go = invoke; go('c', child, {});",
+      'start.call(null, child, {}, { key: "k" });',
+      "const go = start; go(child, {}, { key: 'k' });",
+      'import { invoke as go } from "houston"; go("c", child, {});',
+    ]) {
+      assert.include(readSyntax("flow.ts", source).startsWorkflows, "computed", source);
+    }
+    assert.deepStrictEqual(readSyntax("flow.ts", "const a = 1;").startsWorkflows, []);
   });
 });
 

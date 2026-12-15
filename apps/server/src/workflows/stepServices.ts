@@ -11,6 +11,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { HoustonStep, makeHoustonStep } from "../houston/workflows/houstonStep.ts";
+import type { WorkflowHouston } from "../houston/workflows/houstonServices.ts";
+import { NO_PERMISSIONS, type WorkflowPermissions } from "../houston/workflows/permissions.ts";
 import { checkOptions } from "./options.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
@@ -127,7 +130,7 @@ export class Runs extends Context.Service<
   }
 >()("@houston-app/cli/workflows/stepServices/Runs") {}
 
-export type InStep = KeyValues | Signals | Runs | WorkflowForge | StepReferences;
+export type InStep = KeyValues | Signals | Runs | WorkflowForge | StepReferences | HoustonStep;
 
 /**
  * What a step needs of the engine, which exists only once the engine does, while the workflows
@@ -227,12 +230,43 @@ export const forStep = (
   forge: WorkflowForge["Service"],
   runId: string,
   name: string,
+  /** What the workflow declared and where Houston's own services are; none for a plain engine. */
+  houston: {
+    readonly service: WorkflowHouston["Service"] | undefined;
+    readonly workflow: string;
+    readonly permissions: WorkflowPermissions;
+    /** The most model tokens the run may use, which a message to its own threads counts against. */
+    readonly budget?: { readonly tokens: number } | undefined;
+  } = { service: undefined, workflow: "", permissions: NO_PERMISSIONS },
 ): Context.Context<InStep> => {
   const owner = `${runId}/${name}`;
   const sent = new Map<string, number>();
   return Context.make(KeyValues, keyValues).pipe(
     Context.add(WorkflowForge, forge),
     Context.merge(stepReferences(store, runId, name)),
+    Context.add(
+      HoustonStep,
+      makeHoustonStep({
+        houston: houston.service,
+        permissions: houston.permissions,
+        workflow: houston.workflow,
+        runId,
+        step: name,
+        ownsThread: (threadId) => store.runOwnsThread(runId, threadId, undefined),
+        ...(houston.budget === undefined
+          ? {}
+          : {
+              budget: {
+                tokens: houston.budget.tokens,
+                spent: Effect.map(store.usageOf(runId, name), (usage) => usage.run),
+                note: (turn, tokens) =>
+                  Effect.andThen(store.usageNote(runId, name, turn, tokens), () =>
+                    Effect.map(store.usageOf(runId, name), (usage) => usage.run),
+                  ),
+              },
+            }),
+      }),
+    ),
     Context.add(
       Signals,
       Signals.of({

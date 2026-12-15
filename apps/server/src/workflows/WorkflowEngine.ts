@@ -39,11 +39,7 @@ import {
 
 import { checkOutput, rejectionText } from "../houston/runOutput.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import {
-  currentFixedTimeSlot,
-  isMissedFixedTimeRun,
-  nextScheduledRunAt,
-} from "../scheduledTasks/Schedule.ts";
+import { currentSlot, isMissed, nextRunOf } from "../houston/workflows/scheduling.ts";
 import { currentScheduleId } from "./triggers.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
@@ -73,6 +69,7 @@ import {
   standingOf,
   unavailable,
   WorkflowForge,
+  WorkflowForgeError,
 } from "./WorkflowForge.ts";
 import {
   hookId as hookIdOf,
@@ -84,16 +81,59 @@ import {
 } from "./Workflows.ts";
 import { withUntrusted } from "../houston/workflows/untrusted.ts";
 import { WorkflowHookTokens } from "../houston/workflows/hookTokens.ts";
+import { issueReached, issueStandingOf, type IssueWatch } from "../houston/workflows/issueWatch.ts";
+import { WorkflowHouston } from "../houston/workflows/houstonServices.ts";
+import { shareThreadStates } from "../houston/workflows/sharedStates.ts";
+import { isEventWatch, watchByEvents } from "../houston/workflows/watches.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@houston-app/shared/observability";
 
 const SWEEP_EVERY = Duration.seconds(15);
+// A wait on Houston state whose source fails this many times in a row (the sweep looks again every
+// SWEEP_EVERY, so about a minute and a quarter) is a source that is gone, not one that restarted.
+const EVENT_WATCH_MAX_FAILURES = 5;
 const STOP_RETRY_EVERY = Duration.seconds(30);
 // A remote peer may need time both to answer its probe and to start an MCP session.
 const STOP_TIMEOUT = Duration.seconds(30);
 const STOP_CONCURRENCY = 4;
 const LOOK_EVERY = Duration.minutes(1);
 const LOOK_AT_MOST = 100;
+// How long one call to a forge (a tracker or a git host) may take inside a sweep. A healthy forge
+// answers in well under a second; the sweep also delivers wait deadlines, wakes and daily times,
+// and runs every SWEEP_EVERY, so a call that outlasts about that is stalling work that is not
+// about the forge. The rest of that pass is left for the next sweep.
+const FORGE_CALL_TIMEOUT = Duration.seconds(10);
+// Pages of pull requests one look reads at most. A look only reads on while a repository on the
+// page still has a row updated since the mark, so this many pages (LOOK_AT_MOST rows each) is far
+// more than a trigger meets in a minute; it stops a listing that never ends.
+const LOOK_AT_MOST_PAGES = 20;
+// Items one engine remembers having turned down. A look reads at most LOOK_AT_MOST rows a trigger,
+// so an item still in sight is among the newest; this is far more than that for every trigger of
+// a server, and past it the oldest is forgotten (a turned-down item seen again is only turned down
+// and logged again).
+const TURNED_DOWN_MAX = 2000;
+
+/** Forget what the engine noted of waits that are no longer open, so a long-lived engine holds only live ones. */
+export const forgetClosedWatches = (
+  live: ReadonlySet<string>,
+  ...notes: ReadonlyArray<Map<string, unknown>>
+) => {
+  for (const note of notes) {
+    for (const id of note.keys()) {
+      if (id.startsWith("watch:") && !live.has(id)) note.delete(id);
+    }
+  }
+};
+
+/** Note an item as turned down, forgetting the oldest noted once there are `max`. */
+export const noteTurnedDown = (turnedDown: Set<string>, key: string, max = TURNED_DOWN_MAX) => {
+  turnedDown.add(key);
+  while (turnedDown.size > max) {
+    const oldest = turnedDown.values().next();
+    if (oldest.done === true) return;
+    turnedDown.delete(oldest.value);
+  }
+};
 const DEFAULT_SIGNAL_TTL = Duration.days(7);
 const RESUME_LOOK_EVERY = Duration.millis(25);
 const RESUME_LOOKS = 80;
@@ -138,6 +178,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
   const trackers = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+  const houston = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowHouston));
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
@@ -159,6 +200,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       listPage: plain(trackers.pullRequests.listPage),
       read: plain(trackers.pullRequests.read),
       comment: plain(trackers.pullRequests.comment),
+      commentTimes: plain(trackers.pullRequests.commentTimes),
       act: plain(trackers.pullRequests.act),
     },
   });
@@ -229,6 +271,34 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (row === undefined) return yield* new WorkflowRunNotFoundError({ runId });
     return row;
   });
+  // Waits ended by Houston's own events, by run and wait. As with turns, the fibers live in the
+  // engine's scope and the next engine starts them again from the open waits. The fibers are kept
+  // so a wait that ended some other way, or a run that did, stops its watcher.
+  const watchingEvents = new Set<string>();
+  const eventFibers = new Map<string, Fiber.Fiber<void>>();
+  // Sources that failed since they last reported, by run and wait.
+  const eventFailures = new Map<string, number>();
+  const sharedStates = houston === undefined ? undefined : yield* shareThreadStates(houston);
+  const sharedHouston =
+    houston === undefined || sharedStates === undefined
+      ? undefined
+      : WorkflowHouston.of({
+          ...houston,
+          threads: { ...houston.threads, states: sharedStates.states },
+        });
+  /** Stops the watcher of one wait, or of every wait of a run. */
+  const stopEvents = Effect.fnUntraced(function* (runId: string, name?: string) {
+    for (const [id, fiber] of eventFibers) {
+      const mine = name === undefined ? id.startsWith(`${runId}/`) : id === `${runId}/${name}`;
+      if (!mine) continue;
+      eventFibers.delete(id);
+      yield* Fiber.interrupt(fiber);
+    }
+    if (name !== undefined) eventFailures.delete(`${runId}/${name}`);
+    else
+      for (const id of eventFailures.keys())
+        if (id.startsWith(`${runId}/`)) eventFailures.delete(id);
+  });
   const send = (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) =>
     withEngine(
       DurableDeferred.succeed(wakeOf(wait.name), {
@@ -240,11 +310,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const resuming = new Set<string>();
   // The engine would replay a paused run for the wake and run its failed step again unasked. The
   // claim keeps the value, and the resume sends it.
-  const wake = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
+  const wakeRun = Effect.fnUntraced(function* (
+    wait: WorkflowStore.WaitRow,
+    value: typeof Woke.Type,
+  ) {
     if (resuming.has(wait.run_id) || (yield* store.run(wait.run_id))?.status === "paused") return;
     // Resumed, but held back until it has its places again: the resume sends the wake.
     if (yield* store.placesReturning(wait.run_id)) return;
     yield* send(wait, value);
+  });
+  // However the wait ended, nothing is left to watch for it. A watcher that ended its own wait
+  // calls `wakeRun`: it is not stopped from inside, it returns and its fiber ends with it.
+  const wake = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
+    yield* stopEvents(wait.run_id, wait.name);
+    yield* wakeRun(wait, value);
   });
 
   // Agent turns being watched now, by run and wait. The fibers live in the engine's scope, so a
@@ -285,9 +364,72 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.forkIn(scope),
     );
   });
+  const seeEvents = Effect.fn("WorkflowEngine.seeEvents")(function* (
+    wait: WorkflowStore.WaitRow,
+    watch: unknown,
+  ) {
+    const id = `${wait.run_id}/${wait.name}`;
+    if (watchingEvents.has(id)) return;
+    watchingEvents.add(id);
+    // A source that keeps failing ends the wait as a failed step, with the reason on the run.
+    const failed = Effect.fn("WorkflowEngine.eventWatchFailed")(function* (reason: string) {
+      const failures = (eventFailures.get(id) ?? 0) + 1;
+      eventFailures.set(id, failures);
+      if (failures < EVENT_WATCH_MAX_FAILURES) return;
+      eventFailures.delete(id);
+      const woke = {
+        expired: false,
+        value: null,
+        lost: `The wait's source failed ${failures} times in a row (limit ${EVENT_WATCH_MAX_FAILURES}); the last failure: ${reason}`,
+      };
+      if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wakeRun(wait, woke);
+    });
+    const fiber = yield* watchByEvents(
+      watch,
+      sharedHouston,
+      (value) => {
+        const woke = { expired: false, value };
+        eventFailures.delete(id);
+        return Effect.flatMap(store.waitSignalled(wait.run_id, wait.name, woke), (claimed) =>
+          claimed ? wakeRun(wait, woke) : Effect.void,
+        );
+      },
+      Effect.sync(() => eventFailures.delete(id)),
+    ).pipe(
+      Effect.provideService(SqlClient.SafeIntegers, false),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+        const reason = Cause.pretty(cause);
+        return Effect.logWarning("A workflow could not see a wait on Houston state through", {
+          wait: id,
+          cause: reason,
+        }).pipe(Effect.andThen(failed(text(Cause.squash(cause)))));
+      }),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logWarning("A workflow could not record the failure of a wait's source", {
+              wait: id,
+              cause: Cause.pretty(cause),
+            }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          watchingEvents.delete(id);
+          eventFibers.delete(id);
+        }),
+      ),
+      Effect.forkIn(scope),
+    );
+    // A fiber that is already over has taken itself out; it is not put back.
+    if (watchingEvents.has(id)) eventFibers.set(id, fiber);
+  });
   const watchTurn = Effect.fn("WorkflowEngine.watchTurn")(function* (runId: string, name: string) {
     const wait = yield* store.waitAt({ runId, wait: name });
-    if (wait !== undefined) yield* seeTurn(wait);
+    if (wait === undefined) return;
+    const watched = WorkflowStore.jsonValue(wait.watch_json ?? "null");
+    if (isEventWatch(watched)) yield* seeEvents(wait, watched);
+    else yield* seeTurn(wait);
   });
 
   // A start cut off between its row and the engine left a run nothing executes. Executing one
@@ -456,11 +598,118 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   yield* store.triggersKeep(
     latestDefinitions.flatMap((definition) =>
       definition.triggers.flatMap((trigger) =>
-        trigger.kind === "webhook" ? [] : [stateId(definition, trigger)],
+        trigger.kind === "webhook"
+          ? []
+          : trigger.kind === "schedule"
+            ? [stateId(definition, trigger), `${stateId(definition, trigger)}#queued`]
+            : [stateId(definition, trigger)],
       ),
     ),
   );
   const unrepresentableSchedules = new Set<string>();
+
+  // How many times one schedule may have waiting behind a run that has not ended. A schedule that
+  // piles up more than a workflow could ever catch up on is one whose runs take longer than its
+  // period; at this many the next time is recorded as skipped instead of queued.
+  const QUEUED_SLOTS_MAX = 10;
+  const queuedOf = (id: string) =>
+    Effect.map(store.triggerNext(`${id}#queued`), (kept) =>
+      kept === undefined || kept === "" ? [] : kept.split("\n"),
+    );
+  /** The run this schedule started that has not ended, if any; the run under `exceptKey` is not one. */
+  const unfinishedRun = (definition: WorkflowDefinition, id: string, exceptKey: string) =>
+    Effect.map(
+      store.runsWhere({ workflow: definition.name, keyPrefix: `trigger:${id}:`, unfinished: true }),
+      (rows) => rows.find((row) => row.ended_at === null && row.idempotency_key !== exceptKey),
+    );
+  const startSlot = (definition: WorkflowDefinition, id: string, scheduledAt: string) =>
+    // The key is the time it was due, so a crash before the next line starts no second run.
+    start(
+      definition.name,
+      { scheduledAt },
+      { idempotencyKey: `trigger:${id}:${scheduledAt}` },
+    ).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning("A scheduled workflow run did not start", { trigger: id, error }),
+          false,
+        ),
+      ),
+    );
+  /** A run that never ran, kept in the list so a person sees the time was not forgotten. */
+  const skipSlot = Effect.fnUntraced(function* (
+    definition: WorkflowDefinition,
+    id: string,
+    scheduledAt: string,
+    reason: string,
+  ) {
+    const key = `trigger:${id}:${scheduledAt}`;
+    if ((yield* store.runSeen(definition.name, key)) === true) return;
+    const [current, engine] = latest(definition.name)!;
+    const payload = { idempotencyKey: key, input: { scheduledAt } as Schema.Json };
+    const runId = yield* engine.executionId(payload);
+    yield* store.runStarted({
+      runId,
+      workflow: current.name,
+      version: current.version,
+      engineTag: engineTag(current),
+      idempotencyKey: key,
+      input: payload.input,
+      parent: undefined,
+    });
+    yield* store.runEnded(runId, "skipped", reason, null);
+  });
+  /** Start the time a schedule has waiting, oldest first, once the run before it has ended. */
+  const drainQueued = Effect.fnUntraced(function* (definition: WorkflowDefinition, id: string) {
+    const queued = yield* queuedOf(id);
+    const first = queued[0];
+    if (first === undefined) return;
+    if ((yield* unfinishedRun(definition, id, `trigger:${id}:${first}`)) !== undefined) return;
+    if (yield* startSlot(definition, id, first)) {
+      yield* store.triggerSet(`${id}#queued`, queued.slice(1).join("\n"));
+    }
+  });
+  /** Handle a time that came due under the workflow's `overlap`; false when it has to be tried again. */
+  const startDue = Effect.fnUntraced(function* (
+    definition: WorkflowDefinition,
+    id: string,
+    scheduledAt: string,
+  ) {
+    const key = `trigger:${id}:${scheduledAt}`;
+    if (definition.overlap === "allow") return yield* startSlot(definition, id, scheduledAt);
+    const running = yield* unfinishedRun(definition, id, key);
+    if (definition.overlap === "skip") {
+      if (running === undefined) return yield* startSlot(definition, id, scheduledAt);
+      yield* skipSlot(
+        definition,
+        id,
+        scheduledAt,
+        `Skipped: run ${running.run_id} of ${definition.name}, started by this schedule, had not ended when ${scheduledAt} came, and the workflow's overlap is "skip".`,
+      );
+      return true;
+    }
+    const queued = yield* queuedOf(id);
+    // Nothing before it: it starts as it always did, and no queue is kept.
+    if (running === undefined && queued.length === 0) {
+      return yield* startSlot(definition, id, scheduledAt);
+    }
+    if (!queued.includes(scheduledAt) && !(yield* store.runSeen(definition.name, key))) {
+      if (queued.length >= QUEUED_SLOTS_MAX) {
+        yield* skipSlot(
+          definition,
+          id,
+          scheduledAt,
+          `Skipped: ${queued.length} times of this schedule were already waiting for run ${running?.run_id ?? "before them"} to end, which is the most that wait (${QUEUED_SLOTS_MAX}); ${scheduledAt} was the next. Its overlap is "queue".`,
+        );
+        return true;
+      }
+      yield* store.triggerSet(`${id}#queued`, [...queued, scheduledAt].join("\n"));
+    }
+    yield* drainQueued(definition, id);
+    return true;
+  });
+
   /** Start what each schedule is due for, once, however long ago that was. */
   const fireSchedules = Effect.gen(function* () {
     const now = yield* localNow;
@@ -468,37 +717,32 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       for (const trigger of definition.triggers) {
         if (trigger.kind !== "schedule") continue;
         const id = stateId(definition, trigger);
+        if (definition.overlap === "queue") yield* drainQueued(definition, id);
         const due = yield* store.triggerNext(id);
         if (due !== undefined) {
           const dueAt = DateTime.makeUnsafe(due);
-          if (DateTime.isLessThan(now, dueAt)) continue;
-          const missed = isMissedFixedTimeRun(trigger.schedule, dueAt, now);
-          // A missed daily time does not skip a later one the server is back in time for.
-          const slot = missed ? currentFixedTimeSlot(trigger.schedule, now) : dueAt;
-          if (slot !== null) {
-            const scheduledAt = missed ? DateTime.formatIso(slot) : due;
-            // The key is the time it was due, so a crash before the next line starts no second run.
-            const started = yield* start(
-              definition.name,
-              { scheduledAt },
-              { idempotencyKey: `trigger:${id}:${scheduledAt}` },
-            ).pipe(
-              Effect.as(true),
-              Effect.catch((error) =>
-                Effect.as(
-                  Effect.logWarning("A scheduled workflow run did not start", {
-                    trigger: id,
-                    error,
-                  }),
-                  false,
-                ),
-              ),
-            );
-            // Not moved past a time it has not started: the next sweep tries that one again.
-            if (!started) continue;
+          const early = DateTime.isLessThan(now, dueAt);
+          // An interval is counted from the time it last ran, so its next time is never further
+          // off than the interval: one that is was saved before the clock was set back, and
+          // waiting for it would wait that long on top of the interval.
+          const setBack =
+            early &&
+            trigger.schedule.type === "interval" &&
+            DateTime.toEpochMillis(dueAt) - DateTime.toEpochMillis(now) > trigger.schedule.everyMs;
+          if (early && !setBack) continue;
+          if (!early) {
+            const missed = isMissed(trigger.schedule, dueAt, now);
+            // A missed daily time does not skip a later one the server is back in time for.
+            const slot = missed ? currentSlot(trigger.schedule, now) : dueAt;
+            if (slot !== null) {
+              const scheduledAt = missed ? DateTime.formatIso(slot) : due;
+              const started = yield* startDue(definition, id, scheduledAt);
+              // Not moved past a time it has not started: the next sweep tries that one again.
+              if (!started) continue;
+            }
           }
         }
-        const next = nextScheduledRunAt(trigger.schedule, now);
+        const next = nextRunOf(trigger.schedule, now);
         if (next === null) continue;
         const nextAt = DateTime.toDateUtc(next);
         if (Number.isNaN(nextAt.getTime())) {
@@ -523,34 +767,73 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     Option.match(DateTime.make(at), { onNone: () => undefined, onSome: DateTime.toEpochMillis });
   const openedPoll = yield* Semaphore.make(1);
   /**
+   * A forge call that fails, naming the timeout, once it has taken longer than a sweep can give
+   * it. `pass.slow` then tells the rest of the pass to wait for the next sweep.
+   */
+  const withinForgeTimeout = <A, E, R>(
+    what: string,
+    pass: { slow: boolean },
+    call: Effect.Effect<A, E, R>,
+  ) =>
+    call.pipe(
+      Effect.timeoutOrElse({
+        duration: FORGE_CALL_TIMEOUT,
+        orElse: () =>
+          Effect.suspend(() => {
+            pass.slow = true;
+            return Effect.fail(
+              new WorkflowForgeError({
+                reason: `${what} did not answer within ${Duration.format(FORGE_CALL_TIMEOUT)} (the forge call timeout); the rest of this pass waits for the next sweep.`,
+              }),
+            );
+          }),
+      }),
+    );
+  /**
    * Pull request listings put the most recently updated first, so a new one can sit behind any
-   * number of older ones updated since. One is never updated before it was created. A page merges
-   * repositories each listed on its own, so read on until every repository on the page has a row
-   * last updated before the mark, and every one opened since has been read.
+   * number of older ones. Read on until every repository on a page has a row updated before the
+   * mark; a row whose time cannot be read says nothing about it. One is never updated before it
+   * was created.
    */
   const pullRequestsUpdatedSince = Effect.fnUntraced(function* (
     trigger: { readonly project: string; readonly query?: string | undefined },
     sinceMillis: number,
+    pass: { slow: boolean },
+    id: string,
   ) {
     const read: Array<PullRequest> = [];
     let cursors: PullRequestListCursors | undefined;
+    let pages = 0;
     do {
-      const page: PullRequestPage = yield* forge.pullRequests.listPage({
-        project: trigger.project,
-        state: "all",
-        limit: LOOK_AT_MOST,
-        query: trigger.query,
-        cursors,
-      });
+      const page: PullRequestPage = yield* withinForgeTimeout(
+        `Listing the pull requests of trigger ${id}`,
+        pass,
+        forge.pullRequests.listPage({
+          project: trigger.project,
+          state: "all",
+          limit: LOOK_AT_MOST,
+          query: trigger.query,
+          cursors,
+        }),
+      );
+      pages++;
       read.push(...page.entries);
       const oldestByRepository = new Map<string, number>();
       for (const entry of page.entries) {
+        const updated = millisOf(entry.updatedAt);
+        if (updated === undefined) continue;
         const key = `${entry.host}\n${entry.repository}`;
-        const updated = millisOf(entry.updatedAt) ?? Number.POSITIVE_INFINITY;
         oldestByRepository.set(key, Math.min(oldestByRepository.get(key) ?? updated, updated));
       }
       const readOn = [...oldestByRepository.values()].some((oldest) => oldest >= sinceMillis);
       cursors = readOn ? page.cursors : undefined;
+      if (cursors !== undefined && pages >= LOOK_AT_MOST_PAGES) {
+        yield* Effect.logWarning(
+          "A look at pull requests stopped at its page limit; older ones updated since may start no run",
+          { trigger: id, pageLimit: LOOK_AT_MOST_PAGES, read: read.length },
+        );
+        cursors = undefined;
+      }
     } while (cursors !== undefined);
     return read;
   });
@@ -561,9 +844,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
    */
   const fireOpened = Effect.gen(function* () {
     const now = yield* DateTime.now;
+    const pass = { slow: false };
     for (const definition of latestDefinitions) {
       for (const trigger of definition.triggers) {
         if (trigger.kind !== "issues" && trigger.kind !== "pullRequests") continue;
+        if (pass.slow) continue;
         const id = stateId(definition, trigger);
         const since = yield* store.triggerNext(id);
         if (since === undefined) {
@@ -577,16 +862,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const sinceMillis = millisOf(since) ?? at;
         const found =
           trigger.kind === "issues"
-            ? forge.issues.list({
-                project: trigger.project,
-                // Closed ones too: an item can open and close between two looks.
-                state: "all",
-                sort: "created",
-                limit: LOOK_AT_MOST,
-                labels: trigger.labels,
-                query: trigger.query,
-              })
-            : pullRequestsUpdatedSince(trigger, sinceMillis);
+            ? withinForgeTimeout(
+                `Listing the issues of trigger ${id}`,
+                pass,
+                forge.issues.list({
+                  project: trigger.project,
+                  // Closed ones too: an item can open and close between two looks.
+                  state: "all",
+                  sort: "created",
+                  limit: LOOK_AT_MOST,
+                  labels: trigger.labels,
+                  query: trigger.query,
+                }),
+              )
+            : pullRequestsUpdatedSince(trigger, sinceMillis, pass, id);
         yield* found.pipe(
           Effect.flatMap(
             Effect.fnUntraced(function* (entries: ReadonlyArray<Issue | PullRequest>) {
@@ -628,7 +917,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                     Effect.catchTags({
                       WorkflowInputError: (error) =>
                         Effect.andThen(
-                          Effect.sync(() => turnedDown.add(key)),
+                          Effect.sync(() => noteTurnedDown(turnedDown, key)),
                           Effect.logWarning("A workflow turned down an item it was started on", {
                             trigger: id,
                             item: entry.url,
@@ -654,19 +943,67 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   /** End each wait on a pull request that has got where the wait wanted it. */
   const fireWatches = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
-    for (const wait of yield* store.watches) {
+    const pass = { slow: false };
+    const waits = yield* store.watches;
+    // A wait that timed out, was cancelled or was withdrawn is never settled here, so what was
+    // noted of it is dropped once it is no longer open.
+    forgetClosedWatches(
+      new Set(waits.map((wait) => `watch:${wait.run_id}/${wait.name}`)),
+      lookedAt,
+      noChecksSince,
+    );
+    for (const wait of waits) {
       const watched = WorkflowStore.jsonValue(wait.watch_json ?? "null");
       // An agent's turn is watched by a fiber of its own, started again here after a reload.
       if (typeof watched === "object" && watched !== null && "agent" in watched) {
         yield* seeTurn(wait);
         continue;
       }
+      // So is a wait on what Houston itself reports: it looks now and subscribes, never polls.
+      if (isEventWatch(watched)) {
+        yield* seeEvents(wait, watched);
+        continue;
+      }
       const id = `watch:${wait.run_id}/${wait.name}`;
       const last = lookedAt.get(id);
       if (last !== undefined && now - last < Duration.toMillis(LOOK_EVERY)) continue;
+      if (pass.slow) continue;
       lookedAt.set(id, now);
+      const opened = Date.parse(wait.opened_at);
+      if (
+        typeof watched === "object" &&
+        watched !== null &&
+        "kind" in watched &&
+        watched.kind === "issue"
+      ) {
+        const issueWatch = watched as unknown as IssueWatch;
+        yield* withinForgeTimeout(
+          `Reading the issue ${id} waits on`,
+          pass,
+          forge.issues.read(issueWatch.issue),
+        ).pipe(
+          Effect.provideContext(stepReferences(store, wait.run_id, wait.name)),
+          Effect.flatMap(
+            Effect.fnUntraced(function* (detail) {
+              if (!issueReached(issueWatch, detail, opened)) return;
+              const woke = { expired: false, value: issueStandingOf(detail) };
+              if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
+              lookedAt.delete(id);
+              yield* wake(wait, woke);
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("A workflow could not look at an issue", { wait: id, error }),
+          ),
+        );
+        continue;
+      }
       const watch = watched as unknown as PullRequestWatch;
-      yield* forge.pullRequests.read(watch.pullRequest as PullRequestAddress).pipe(
+      yield* withinForgeTimeout(
+        `Reading the pull request ${id} waits on`,
+        pass,
+        forge.pullRequests.read(watch.pullRequest as PullRequestAddress),
+      ).pipe(
         // Each look keeps where the pull request stands on the wait's own step.
         Effect.provideContext(stepReferences(store, wait.run_id, wait.name)),
         Effect.flatMap(
@@ -677,7 +1014,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             if (standing.checks !== "none") noChecksSince.delete(id);
             else if (!noChecksSince.has(id)) noChecksSince.set(id, now);
             const without = now - (noChecksSince.get(id) ?? now);
-            if (!isSettled(watch.until, standing, without)) return;
+            const commented =
+              watch.until === "commented" && standing.state === "open"
+                ? (yield* withinForgeTimeout(
+                    `Reading the comments of the pull request ${id} waits on`,
+                    pass,
+                    forge.pullRequests.commentTimes(watch.pullRequest as PullRequestAddress),
+                  )).some((at) => Date.parse(at) >= opened)
+                : false;
+            if (!isSettled(watch.until, standing, without, commented)) return;
             const woke = { expired: false, value: standing };
             if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
             lookedAt.delete(id);
@@ -926,7 +1271,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             }),
           ),
         ),
-        Effect.provideContext(forStep(store, keyValues, link, forge, row.run_id, END_STEP)),
+        Effect.provideContext(
+          forStep(store, keyValues, link, forge, row.run_id, END_STEP, {
+            service: houston,
+            workflow: definition.name,
+            permissions: definition.permissions,
+            budget: definition.budget,
+          }),
+        ),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.
         Effect.provideService(SqlClient.SafeIntegers, false),
         Effect.matchCauseEffect({
@@ -1068,6 +1420,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
     if (trigger.schedule.type === "interval") {
       return `every ${Duration.format(Duration.millis(trigger.schedule.everyMs))}`;
+    }
+    if (trigger.schedule.type === "cron") {
+      return `cron ${trigger.schedule.expression} (${trigger.schedule.timezone})`;
     }
     // Read as the schedule does: repeats once, in order, and all seven are every day.
     const days = [...new Set(trigger.schedule.weekdays)].toSorted();
@@ -1409,6 +1764,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   /** Tell the run that invoked this one, if one did, how it ended. */
   const ended = Effect.fn("WorkflowEngine.ended")(function* (runId: string) {
+    // A run that ended has no wait left to see through.
+    yield* stopEvents(runId);
     const row = yield* store.run(runId);
     if (row === undefined || row.parent_run_id === null || row.parent_wait === null) return;
     if (row.ended_at === null) return;

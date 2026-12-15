@@ -72,7 +72,8 @@ export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedul
   );
 }
 
-const MISSED_FIXED_TIME_GRACE_MS = 10 * MINUTE_MS;
+/** How late a server may be for a fixed time and still run it; later, the slot is skipped. */
+export const MISSED_FIXED_TIME_GRACE_MS = 10 * MINUTE_MS;
 
 export function isMissedFixedTimeRun(
   schedule: ScheduledTaskSchedule,

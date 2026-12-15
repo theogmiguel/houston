@@ -73,9 +73,19 @@ export const PullRequestStanding = Schema.Struct({
   checks: Schema.Literals(["passing", "failing", "pending", "none"]),
   mergeability: Schema.Literals(["mergeable", "conflicting", "unknown"]),
   url: Schema.String,
+  /** What the reviews add up to, where the host says; absent from standings kept before reviews were read. */
+  review: Schema.optionalKey(
+    Schema.Literals(["approved", "changes-requested", "review-required", "none"]),
+  ),
 });
 export type PullRequestStanding = typeof PullRequestStanding.Type;
-export type PullRequestUntil = "checks" | "merged" | "closed";
+export type PullRequestUntil =
+  | "checks"
+  | "merged"
+  | "closed"
+  | "approved"
+  | "changes-requested"
+  | "commented";
 /** What a wait on a pull request keeps for the engine to look at. */
 export interface PullRequestWatch {
   readonly kind: "pullRequest";
@@ -95,7 +105,14 @@ const NO_CHECKS_AFTER_MS = 2 * 60_000;
 
 /** Required checks decide when the host marks any as required; otherwise all of them do. */
 export const standingOf = (
-  detail: Pick<PullRequestDetail, "state" | "checks" | "mergeability" | "url">,
+  detail: Pick<PullRequestDetail, "state" | "checks" | "mergeability" | "url"> & {
+    readonly reviewDecision?:
+      | "approved"
+      | "changes-requested"
+      | "review-required"
+      | null
+      | undefined;
+  },
 ): PullRequestStanding => {
   const listed = detail.checks;
   const counted = listed.some((check) => check.required === true)
@@ -115,16 +132,25 @@ export const standingOf = (
     checks: counted.length === 0 ? "none" : pending ? "pending" : failing ? "failing" : "passing",
     mergeability: detail.mergeability,
     url: detail.url,
+    review: detail.reviewDecision ?? "none",
   };
 };
 
-/** Whether a wait `until` this is over, the host having listed no checks for `withoutChecksMs`. */
+/**
+ * Whether a wait `until` this is over, the host having listed no checks for `withoutChecksMs`.
+ * `commented` says a comment was made after the wait opened. A pull request that is no longer
+ * open ends any wait, so a wait for an approval does not outlive a merge.
+ */
 export const isSettled = (
   until: PullRequestUntil,
   standing: PullRequestStanding,
   withoutChecksMs: number,
+  commented = false,
 ): boolean => {
   if (standing.state !== "open") return true;
+  if (until === "approved") return standing.review === "approved";
+  if (until === "changes-requested") return standing.review === "changes-requested";
+  if (until === "commented") return commented;
   if (until !== "checks") return false;
   if (standing.checks === "none") return withoutChecksMs >= NO_CHECKS_AFTER_MS;
   return standing.checks !== "pending";
@@ -327,6 +353,10 @@ export class WorkflowForge extends Context.Service<
         pullRequest: PullRequestAddress,
         body: string,
       ) => Effect.Effect<void, WorkflowForgeError>;
+      /** When each comment and review on the pull request was made, as ISO times. */
+      readonly commentTimes: (
+        pullRequest: PullRequestAddress,
+      ) => Effect.Effect<ReadonlyArray<string>, WorkflowForgeError>;
       readonly act: (
         pullRequest: PullRequestAddress,
         action: PullRequestAction,
@@ -356,6 +386,7 @@ export const unavailable = WorkflowForge.of({
     listPage: missing("Pull requests"),
     read: missing("Pull requests"),
     comment: missing("Pull requests"),
+    commentTimes: missing("Pull requests"),
     act: missing("Pull requests"),
   },
 });
@@ -602,6 +633,19 @@ export const layer = Layer.effect(
             ),
           );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
+        }),
+        commentTimes: Effect.fn("WorkflowForge.pullRequests.commentTimes")(function* (pullRequest) {
+          const ref = yield* pullRequestRef(pullRequest);
+          const activity = yield* pullRequests.activity(ref).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkflowForgeError({
+                  reason: "Could not read the pull request's comments",
+                  cause,
+                }),
+            ),
+          );
+          return activity.comments.map((comment) => comment.createdAt);
         }),
         act: Effect.fn("WorkflowForge.pullRequests.act")(function* (pullRequest, action, options) {
           const ref = yield* pullRequestRef(pullRequest);

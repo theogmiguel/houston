@@ -43,6 +43,9 @@ import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as Approvals from "../houston/workflows/approvals.ts";
 import * as BundleLoader from "../houston/workflows/bundleLoader.ts";
 import * as HookTokens from "../houston/workflows/hookTokens.ts";
+import * as LiveWorkflowHouston from "../houston/workflows/liveHouston.ts";
+import { unlistedPermissions } from "../houston/workflows/permissions.ts";
+import { MergeQueueLink, makeMergeQueueLink } from "../houston/workflows/liveMergeQueue.ts";
 import { guardForge, guardWebhooks } from "../houston/workflows/switches.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as Workflows from "./Workflows.ts";
@@ -671,6 +674,26 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         yield* Effect.logWarning("A workflow definitions file was not loaded", loaded.problem);
         continue;
       }
+      const unlisted = loaded.definitions.flatMap((definition) => {
+        const extra = unlistedPermissions(
+          definition.permissions,
+          inspected.approvedPermissions ?? [],
+        );
+        return extra.length === 0
+          ? []
+          : [`workflow "${definition.name}" declares ${extra.join(", ")}`];
+      });
+      if (unlisted.length > 0) {
+        const listed = inspected.approvedPermissions ?? [];
+        const problem = {
+          message: `It is not loaded: ${unlisted.join("; ")}, which the approval view did not list for this file (it listed ${listed.length === 0 ? "no permissions" : listed.join(", ")}). Spell permissions as plain literals in the workflow(…) call, as in permissions: { threads: "send" }, and approve the file again.`,
+          file: name,
+        };
+        broken.set(name, problem);
+        pending.delete(name);
+        yield* Effect.logWarning("A workflow definitions file was not loaded", problem);
+        continue;
+      }
       broken.delete(name);
       pending.set(name, loaded.definitions);
     }
@@ -1040,6 +1063,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
                 approvedHash: inspected.approvedHash,
                 approvedAt: inspected.approvedAt,
                 runtimeModes: inspected.runtimeModes,
+                permissions: inspected.permissions,
                 pendingRequest: inspected.pendingRequest,
               })),
           );
@@ -1289,6 +1313,7 @@ export const layer = Layer.effectContext(
       guardForge(yield* WorkflowForge.WorkflowForge, settings),
     );
     const approvals = yield* Approvals.WorkflowApprovals;
+    const mergeQueueLink = yield* makeMergeQueueLink;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
     const gated = yield* gate(
@@ -1300,6 +1325,8 @@ export const layer = Layer.effectContext(
               .layer(definitions)
               .pipe(
                 Layer.provide(WorkflowAgentThreads.layer),
+                Layer.provide(LiveWorkflowHouston.layer),
+                Layer.provide(Layer.succeed(MergeQueueLink, mergeQueueLink)),
                 Layer.provide(forge),
                 Layer.provide(HookTokens.layer),
               ),
@@ -1319,9 +1346,13 @@ export const layer = Layer.effectContext(
     );
     yield* gated.turn(enabled);
     const context = Context.add(
-      gated.context,
-      Workflows.Workflows,
-      guardWebhooks(Context.get(gated.context, Workflows.Workflows), settings),
+      Context.add(
+        gated.context,
+        Workflows.Workflows,
+        guardWebhooks(Context.get(gated.context, Workflows.Workflows), settings),
+      ),
+      MergeQueueLink,
+      mergeQueueLink,
     );
     yield* changes.pipe(
       Stream.map((current) => current.workflowsEnabled),

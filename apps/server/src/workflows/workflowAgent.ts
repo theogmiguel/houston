@@ -12,6 +12,7 @@ import { Activity, DurableDeferred } from "effect/workflow";
 import { checkOptions } from "./options.ts";
 import { stepReferences } from "./runReferences.ts";
 import {
+  checkBudget,
   claim,
   type InRun,
   journaled,
@@ -27,6 +28,8 @@ import {
   type AgentModel,
   AgentResult,
   AgentTurn,
+  type AgentUsage,
+  USAGE_REPORTING_DRIVERS,
   WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -70,10 +73,28 @@ export interface AgentOptions<A, I> extends AgentLaunch {
    * the server's answer: the result, or the error that says why there is none.
    */
   readonly quiet?: Duration.Input;
+  /**
+   * The most tokens this step's turns may use. A turn that ends having used more fails the step,
+   * with the limit and the count; its tokens are spent by then, so the budget stops what comes
+   * next and does not undo what happened. Needs a provider that reports token usage.
+   */
+  readonly budget?: { readonly tokens: number };
+  /**
+   * Run the agent in the provider's read-only sandbox, with no user MCP servers. It can read the
+   * project and report, not change it. A provider with no read-only mode refuses the step, naming
+   * it. Only for a new thread on this machine.
+   */
+  readonly readOnly?: boolean;
 }
 
 type Attempt<A> =
-  | { readonly outcome: "done"; readonly value: A; readonly thread: AgentThread }
+  | {
+      readonly outcome: "done";
+      readonly value: A;
+      readonly thread: AgentThread;
+      /** What the step's last turn cost, as the provider reported it. */
+      readonly usage?: AgentUsage | undefined;
+    }
   | {
       readonly outcome: "failed";
       readonly reason: string;
@@ -96,6 +117,8 @@ const AGENT_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "budget",
+  "readOnly",
 ];
 
 // What only shapes a new thread: a continued one keeps its project, machine, model and modes.
@@ -107,6 +130,7 @@ const NEW_THREAD_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "readOnly",
 ] as const;
 
 /** What the engine needs to see one turn of an agent step through to its end. */
@@ -216,6 +240,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   onFailure: "pause" | "return",
 ): Effect.fn.Return<Attempt<A>, StepFailed, InRun> {
   checkOptions(`agent("${name}")`, options, AGENT_OPTIONS);
+  checkBudget(`agent("${name}")'s budget`, options.budget);
   if (options.thread !== undefined) {
     const shaping = NEW_THREAD_OPTIONS.filter((key) => options[key] !== undefined);
     if (shaping.length > 0) {
@@ -258,9 +283,78 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
+  const stepBudget = options.budget?.tokens;
+  const runBudget = run.budget?.tokens;
+  const budgeted = stepBudget !== undefined || runBudget !== undefined;
+  /**
+   * Refuses to start a turn, a first one or a correction or retry, for a step or a run that has
+   * already spent its budget: a turn is only counted when it ends, so this is where another one
+   * is stopped.
+   */
+  const budgetLeft = Effect.gen(function* () {
+    if (!budgeted) return;
+    const spent = yield* run.store.usageOf(run.runId, name);
+    if (runBudget !== undefined && spent.run >= runBudget) {
+      return yield* new WorkflowAgentError({
+        reason: `Step "${name}" cannot start an agent: run ${run.runId} of workflow "${run.workflow}" has used ${spent.run} tokens, which is its whole budget of ${runBudget} (workflow budget: { tokens: ${runBudget} }).`,
+        final: true,
+      });
+    }
+    if (stepBudget !== undefined && spent.step >= stepBudget) {
+      return yield* new WorkflowAgentError({
+        reason: `Step "${name}" cannot start another turn: its turns have used ${spent.step} tokens, which is its whole budget of ${stepBudget} (agent("${name}", { budget: { tokens: ${stepBudget} } })).`,
+        final: true,
+      });
+    }
+  });
+  /**
+   * What the budgets say of a turn that completed, as the reason the step fails, or undefined.
+   * What the turn cost is kept first, so a later step of the run counts it. The verdict is
+   * journaled with the turn: a replay, as when the run resumes after a later step went over,
+   * reads what was said then and does not judge this turn by tokens that were spent after it.
+   */
+  const budgetBreach = (turnKey: string, usage: AgentUsage | undefined) =>
+    journaled(
+      run,
+      name,
+      `agent/${name}/${turnKey}/budget`,
+      Schema.NullOr(Schema.String),
+      Effect.gen(function* () {
+        if (!budgeted) return null;
+        if (usage === undefined || usage.status === "unavailable") {
+          return `its turn reported no token usage, so the budget (${stepBudget !== undefined ? `step: ${stepBudget} tokens` : `workflow: ${runBudget} tokens`}) could not be counted. Drop the budget or use a provider that reports usage (${USAGE_REPORTING_DRIVERS.join(", ")})`;
+        }
+        yield* run.store.usageNote(run.runId, name, turnKey, usage.totalTokens);
+        const spent = yield* run.store.usageOf(run.runId, name);
+        const note =
+          "the tokens were spent before the budget could stop it, so it stops what comes next";
+        if (stepBudget !== undefined && spent.step > stepBudget) {
+          return `its turns used ${spent.step} tokens, over this step's budget of ${stepBudget} (agent("${name}", { budget: { tokens: ${stepBudget} } })); ${note}`;
+        }
+        if (runBudget !== undefined && spent.run > runBudget) {
+          return `the run's agent steps have used ${spent.run} tokens, over the workflow's budget of ${runBudget} (workflow("${run.workflow}", { budget: { tokens: ${runBudget} } })); ${note}`;
+        }
+        return null;
+      }),
+    ).pipe(Effect.map((verdict) => verdict ?? undefined));
+  /**
+   * Keeps what a turn that did not complete cost, when it says: a turn that died or was stopped
+   * spent its tokens all the same, and a retry or a later step must count them.
+   */
+  const spentWithoutFinishing = (turnKey: string, usage: AgentUsage | undefined) =>
+    journaled(
+      run,
+      name,
+      `agent/${name}/${turnKey}/spent`,
+      Schema.Void,
+      budgeted && usage !== undefined && usage.status !== "unavailable"
+        ? run.store.usageNote(run.runId, name, turnKey, usage.totalTokens)
+        : Effect.void,
+    );
   const begin = (key: string, prompt: string, thread: AgentThread | undefined) =>
-    agents
-      .start({
+    Effect.andThen(
+      budgetLeft,
+      agents.start({
         key: `${run.runId}/${name}/${key}`,
         origin: { runId: run.runId, workflow: run.workflow, step: name },
         title: forTitle(options.title ?? `${run.workflow}: ${name}`),
@@ -273,28 +367,25 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         environment: thread === undefined ? options.environment : thread.environment,
         thread: thread?.threadId,
         issue: options.issue,
-      })
-      .pipe(
-        Effect.provideContext(touches),
-        Effect.tap((turn) =>
-          run.store.stepThread(
-            run.runId,
-            name,
-            turn.threadId,
-            turn.environment ?? null,
-            turn.turnId,
+        usageRequired: budgeted,
+        // A correction goes to the thread the step made, which keeps how it started.
+        readOnly: thread === undefined && options.readOnly === true ? true : undefined,
+      }),
+    ).pipe(
+      Effect.provideContext(touches),
+      Effect.tap((turn) =>
+        run.store.stepThread(run.runId, name, turn.threadId, turn.environment ?? null, turn.turnId),
+      ),
+      Effect.flatMap((turn) =>
+        Effect.map(Clock.currentTimeMillis, (startedAt): AgentTurn => ({ ...turn, startedAt })),
+      ),
+      // No machine, no project, no link: for a step that takes failure as an answer, that is one.
+      onFailure === "pause"
+        ? identity
+        : Effect.catch((error) =>
+            Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
           ),
-        ),
-        Effect.flatMap((turn) =>
-          Effect.map(Clock.currentTimeMillis, (startedAt): AgentTurn => ({ ...turn, startedAt })),
-        ),
-        // No machine, no project, no link: for a step that takes failure as an answer, that is one.
-        onFailure === "pause"
-          ? identity
-          : Effect.catch((error) =>
-              Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
-            ),
-      );
+    );
   // A step sends only to a thread this run's own steps started: a thread of a person, or of
   // another run, is not the workflow's to speak into.
   const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
@@ -421,11 +512,22 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         stopped = result.ending === "stopped";
         died = result.ending === "failed";
         problem = `the agent's turn was ${stopped ? "stopped" : "cut short"}: ${result.detail}`;
+        yield* spentWithoutFinishing(`${round}/${correction}`, result.usage);
+        break;
+      }
+      const breach = yield* budgetBreach(`${round}/${correction}`, result.usage);
+      if (breach !== undefined) {
+        problem = breach;
         break;
       }
       if (decodeOutput === undefined) {
         yield* done(round, result.reply);
-        return { outcome: "done", value: result.reply as A, thread: threadOf(turn) };
+        return {
+          outcome: "done",
+          value: result.reply as A,
+          thread: threadOf(turn),
+          usage: result.usage,
+        };
       }
       // What the submitted result got wrong; undefined when nothing was submitted.
       let misfit: string | undefined;
@@ -433,7 +535,12 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         const decoded = yield* Effect.result(decodeOutput(result.output));
         if (Result.isSuccess(decoded)) {
           yield* done(round, result.output, result.reply);
-          return { outcome: "done", value: decoded.success, thread: threadOf(turn) };
+          return {
+            outcome: "done",
+            value: decoded.success,
+            thread: threadOf(turn),
+            usage: result.usage,
+          };
         }
         misfit = text(decoded.failure);
       }
@@ -528,10 +635,14 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
 const orPause = <A = string, I = string>(
   name: string,
   options: AgentOptions<A, I>,
-): Effect.Effect<{ readonly value: A; readonly thread: AgentThread }, never, InRun> =>
+): Effect.Effect<
+  { readonly value: A; readonly thread: AgentThread; readonly usage?: AgentUsage | undefined },
+  never,
+  InRun
+> =>
   Effect.flatMap(Effect.orDie(attempt(name, options, "pause")), (result) =>
     result.outcome === "done"
-      ? Effect.succeed({ value: result.value, thread: result.thread })
+      ? Effect.succeed({ value: result.value, thread: result.thread, usage: result.usage })
       : // `pause` never returns a failure: the step fails first, which pauses the run.
         Effect.die(new Error(`Agent step ${name} failed without pausing: ${result.reason}`)),
   );

@@ -32,6 +32,7 @@ import * as PayloadSigner from "../../auth/PayloadSigner.ts";
 import * as ServerConfig from "../../config.ts";
 import { bundleOf, registerBundle } from "./bundleLoader.ts";
 import { readSyntax, specifierKind } from "./bundleSyntax.ts";
+import { STARTS_PREFIX } from "./permissions.ts";
 import { forReview } from "./reviewText.ts";
 
 // A workflow and its helpers are short scripts; a bundle past these is more than a person reads
@@ -140,6 +141,14 @@ export interface Inspection {
   readonly problemLine: number | null;
   /** Runtime modes the bundle on disk asks for by literal, and `computed` for one that is not. */
   readonly runtimeModes: ReadonlyArray<string>;
+  /** What the bundle on disk declares it may do beyond its own run, and `computed` for what it does not spell out. */
+  readonly permissions: ReadonlyArray<string>;
+  /**
+   * What the approved copy's text declares, as the approval view listed it when it was approved;
+   * null when nothing trusted is approved. A workflow that loads with more than this is refused,
+   * so what the reading missed cannot be granted.
+   */
+  readonly approvedPermissions: ReadonlyArray<string> | null;
   /** An approval asked for and not yet confirmed by a person. */
   readonly pendingRequest: HoustonWorkflowApprovalRequest | null;
 }
@@ -201,6 +210,35 @@ const modesOf = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) =>
       ...(syntaxes.some((syntax) => syntax.runtimeModeComputed) ? ["computed"] : []),
     ]),
   ].toSorted();
+
+/**
+ * Every permission the files declare, once each, in a stable order, and a `starts:<name>` entry
+ * for each workflow they may start or invoke (`starts:computed` when a call does not name one a
+ * file in the bundle defines). The started workflow runs with its own approved permissions, so
+ * the entry tells what else this approval can set going.
+ */
+const permissionsOfBundle = (syntaxes: ReadonlyArray<ReturnType<typeof readSyntax>>) => {
+  const names = new Map<string, Set<string>>();
+  for (const syntax of syntaxes) {
+    for (const [identifier, name] of syntax.workflowNames) {
+      names.set(identifier, (names.get(identifier) ?? new Set()).add(name));
+    }
+  }
+  const started = new Set<string>();
+  for (const syntax of syntaxes) {
+    for (const identifier of syntax.startsWorkflows) {
+      const known = names.get(identifier);
+      if (known === undefined) started.add("computed");
+      else for (const name of known) started.add(name);
+    }
+  }
+  return [
+    ...new Set([
+      ...syntaxes.flatMap((syntax) => syntax.permissions),
+      ...[...started].map((name) => `${STARTS_PREFIX}${name}`),
+    ]),
+  ].toSorted();
+};
 
 export const layer = Layer.effect(
   WorkflowApprovals,
@@ -338,6 +376,7 @@ export const layer = Layer.effect(
       return {
         bundle: { files, hash: yield* hashOf(files) } satisfies Bundle,
         runtimeModes: modesOf(syntaxes),
+        permissions: permissionsOfBundle(syntaxes),
       } as const;
     });
 
@@ -469,6 +508,7 @@ export const layer = Layer.effect(
       const problem = "problem" in current ? current.problem : null;
       const problemLine = ("problem" in current && current.problemLine) || null;
       const runtimeModes = ("bundle" in current && current.runtimeModes) || [];
+      const permissions = ("bundle" in current && current.permissions) || [];
       const waiting = yield* livePending(name);
       const pendingRequest =
         waiting === null
@@ -495,6 +535,8 @@ export const layer = Layer.effect(
           problem,
           problemLine,
           runtimeModes,
+          permissions,
+          approvedPermissions: null,
           pendingRequest,
         } satisfies Inspection;
       }
@@ -514,6 +556,11 @@ export const layer = Layer.effect(
             : `The approved copy of ${name} was altered outside an approval, so it does not run. Approve it again.`,
         problemLine,
         runtimeModes,
+        permissions,
+        approvedPermissions:
+          trusted && copy !== null
+            ? permissionsOfBundle(copy.files.map((file) => readSyntax(file.path, file.source)))
+            : null,
         pendingRequest,
       } satisfies Inspection;
     });
@@ -551,6 +598,7 @@ export const layer = Layer.effect(
             approvedHash: state.approvedHash,
             approvedAt: state.approvedAt,
             runtimeModes: state.runtimeModes,
+            permissions: state.permissions,
             pendingRequest: state.pendingRequest,
           },
           current: currentFiles,
@@ -607,6 +655,7 @@ export const layer = Layer.effect(
           request,
           files: current.bundle.files.map((file) => file.path),
           runtimeModes: current.runtimeModes ?? [],
+          permissions: current.permissions ?? [],
           warnings: review
             .filter((file) => file.flags.length > 0)
             .map((file) => `${file.path} holds ${file.flags.join(", ")}.`),

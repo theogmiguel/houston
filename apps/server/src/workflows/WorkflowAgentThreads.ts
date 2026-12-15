@@ -24,8 +24,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -33,11 +35,18 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { hasReadOnlyRun } from "../houston/sideThreads.ts";
+import {
+  markReadOnlyThread,
+  WORKFLOW_THREAD_PREFIX,
+} from "../houston/workflows/readOnlyThreads.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
+  type AgentUsage,
   isProjectPath,
   launchOnContinue,
   runtimeModeProblem,
+  USAGE_REPORTING_DRIVERS,
   WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -89,6 +98,77 @@ export const providerProblem = (
   return undefined;
 };
 
+/**
+ * Why a step with a token budget may not run on `instanceId`, or undefined when it may: only
+ * providers whose adapters report each turn's token usage can have a budget counted.
+ */
+export const usageProblem = (
+  instanceId: string,
+  configured: ReadonlyArray<ServerProvider>,
+): string | undefined => {
+  const found = configured.find((provider) => provider.instanceId === instanceId);
+  if (found === undefined || USAGE_REPORTING_DRIVERS.includes(found.driver)) return undefined;
+  return `Provider ${found.displayName ?? found.driver} (${instanceId}) does not report token usage per turn, so a token budget cannot be counted on it. Providers that report it: ${USAGE_REPORTING_DRIVERS.join(", ")}. Drop the budget or give the step a \`model\` on one of those.`;
+};
+
+/** What a provider turn cost, from the usage it recorded. */
+export const usageOfTurn = (
+  turn: { readonly turnTokenUsage?: unknown } | undefined,
+): AgentUsage => {
+  const usage = turn?.turnTokenUsage as
+    | {
+        readonly usageStatus: "complete" | "partial" | "unavailable";
+        readonly inputTokens?: number;
+        readonly outputTokens?: number;
+        readonly hasSubagents: boolean;
+      }
+    | undefined;
+  if (usage === undefined || usage.usageStatus === "unavailable") {
+    return { status: "unavailable", totalTokens: 0 };
+  }
+  const inputTokens = usage.inputTokens;
+  const outputTokens = usage.outputTokens;
+  return {
+    // The figures count the main agent: helpers it started have turns of their own.
+    status: usage.usageStatus === "complete" && !usage.hasSubagents ? "complete" : "partial",
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    totalTokens: (inputTokens ?? 0) + (outputTokens ?? 0),
+  };
+};
+
+/**
+ * What a run attempt cost: the usage of every provider turn it made, added up. An attempt makes
+ * several when the provider continues after a tool call or a steer, and each counts. A turn that
+ * reported nothing leaves the sum partial, so a budget counts what was seen and says it is a
+ * floor; an attempt none of whose turns reported anything is unavailable.
+ */
+export const usageOfAttempt = (
+  turns: ReadonlyArray<{
+    readonly runAttemptId?: string | null;
+    readonly turnTokenUsage?: unknown;
+  }>,
+  attemptId: string | null,
+): AgentUsage => {
+  const own = turns.filter((turn) => turn.runAttemptId === attemptId);
+  const usages = own.map((turn) => usageOfTurn(turn));
+  const seen = usages.filter((usage) => usage.status !== "unavailable");
+  if (seen.length === 0) return { status: "unavailable", totalTokens: 0 };
+  const sum = (field: "inputTokens" | "outputTokens") => {
+    const parts = seen.flatMap((usage) => usage[field] ?? []);
+    return parts.length === 0 ? {} : { [field]: parts.reduce((a, b) => a + b, 0) };
+  };
+  return {
+    status:
+      seen.length === usages.length && seen.every((usage) => usage.status === "complete")
+        ? "complete"
+        : "partial",
+    ...sum("inputTokens"),
+    ...sum("outputTokens"),
+    totalTokens: seen.reduce((total, usage) => total + usage.totalTokens, 0),
+  };
+};
+
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
     reason: `${reason}: ${refusalOf(cause) ?? (cause instanceof Error ? cause.message : String(cause))}`,
@@ -102,6 +182,10 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
   const linked = yield* WorkflowAgentLinks.make;
+  const sql = yield* SqlClient.SqlClient;
+  // Where the server has the adapters, a provider with no read-only mode is refused when the step
+  // starts. Without them the runtime policy refuses it when the thread's first turn does.
+  const adapters = yield* Effect.serviceOption(ProviderAdapterRegistry.ProviderAdapterRegistryV2);
   const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
   const scope = yield* Effect.scope;
@@ -167,7 +251,7 @@ const make = Effect.gen(function* () {
     const hash = yield* digest
       .digest(Digest.sha256, new TextEncoder().encode(key))
       .pipe(Effect.mapError(failed("Could not derive the turn's id")));
-    return `workflow:${Hex.encode(hash)}`;
+    return `${WORKFLOW_THREAD_PREFIX}${Hex.encode(hash)}`;
   });
 
   const projectDefaults = Effect.fn("WorkflowAgentThreads.projectDefaults")(function* (
@@ -217,6 +301,18 @@ const make = Effect.gen(function* () {
         if (tooMuch !== undefined) {
           return yield* new WorkflowAgentError({ reason: tooMuch, final: true });
         }
+        if (input.readOnly === true) {
+          return yield* new WorkflowAgentError({
+            reason: `A read-only agent cannot be enforced in linked environment ${environment}: its sandbox is set by that machine. Drop readOnly, or run the step in this environment.`,
+            final: true,
+          });
+        }
+        if (input.usageRequired === true) {
+          return yield* new WorkflowAgentError({
+            reason: `A token budget cannot be counted for a turn in linked environment ${environment}: its token usage is not readable from here. Drop the budget, or run the step in this environment.`,
+            final: true,
+          });
+        }
         return yield* linked.start(input, environment, id, here);
       }
       const commandId = CommandId.make(id);
@@ -242,6 +338,13 @@ const make = Effect.gen(function* () {
           yield* providers.getProviders,
         );
         if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
+        const noUsage =
+          input.usageRequired === true
+            ? usageProblem(shell.modelSelection.instanceId, yield* providers.getProviders)
+            : undefined;
+        if (noUsage !== undefined) {
+          return yield* new WorkflowAgentError({ reason: noUsage, final: true });
+        }
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -302,6 +405,36 @@ const make = Effect.gen(function* () {
         yield* providers.getProviders,
       );
       if (problem !== undefined) return yield* new WorkflowAgentError({ reason: problem });
+      const noUsage =
+        input.usageRequired === true
+          ? usageProblem(modelSelection.instanceId, yield* providers.getProviders)
+          : undefined;
+      if (noUsage !== undefined) {
+        return yield* new WorkflowAgentError({ reason: noUsage, final: true });
+      }
+      if (input.readOnly === true) {
+        // A provider with no read-only mode would run the thread with write access.
+        const capabilities = yield* Option.match(adapters, {
+          onNone: () => Effect.void,
+          onSome: (registry) =>
+            registry.get(modelSelection.instanceId).pipe(
+              Effect.flatMap((adapter) => adapter.getCapabilities()),
+              Effect.mapError(
+                failed(`Could not read what provider ${modelSelection.instanceId} can do`),
+              ),
+            ),
+        });
+        if (capabilities !== undefined && !hasReadOnlyRun(capabilities)) {
+          return yield* new WorkflowAgentError({
+            reason: `Provider ${modelSelection.instanceId} has no read-only run (its capabilities declare no sandbox, permission mode or permission rules that stop writes), so agent step "${input.origin.step}" cannot run read-only on it. Drop readOnly or give the step a \`model\` on a provider that has one.`,
+            final: true,
+          });
+        }
+        // Before the launch: the thread's first turn resolves its policy as soon as it starts.
+        yield* markReadOnlyThread(sql, id, input.origin.runId).pipe(
+          Effect.mapError(failed("Could not mark the thread read-only")),
+        );
+      }
       const launched = yield* launches
         .launch({
           commandId,
@@ -390,9 +523,28 @@ const make = Effect.gen(function* () {
         }
         yield* noteLinked(threadId, turn.startedAt);
         if (run.status !== "completed") {
-          // Interrupted or cancelled is someone stopping it; the rest is the turn dying.
+          // Interrupted or cancelled is someone stopping it; the rest is the turn dying. Its
+          // tokens were spent all the same, so a budget counts what the attempt reported.
           const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
-          return { ending, detail: run.status, reply: "" };
+          const spent =
+            run.activeAttemptId === null
+              ? undefined
+              : yield* threads
+                  .getThreadRecords(threadId, ["providerTurns"], {
+                    providerTurnAttemptIds: [run.activeAttemptId],
+                  })
+                  .pipe(
+                    Effect.map((records) =>
+                      usageOfAttempt(records.providerTurns, run.activeAttemptId),
+                    ),
+                    Effect.mapError(failed("Could not read the turn's usage")),
+                  );
+          return {
+            ending,
+            detail: run.status,
+            reply: "",
+            ...(spent === undefined ? {} : { usage: spent }),
+          };
         }
         const records = yield* threads
           .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {
@@ -407,6 +559,7 @@ const make = Effect.gen(function* () {
           ending: "completed" as const,
           detail: "",
           reply: subagentResultForRun(records, run).text,
+          usage: usageOfAttempt(records.providerTurns, run.activeAttemptId),
           ...(holder?.output === undefined ? {} : { output: holder.output.value }),
           ...(holder?.outputError === undefined ? {} : { outputError: holder.outputError.message }),
         };

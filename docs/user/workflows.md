@@ -92,6 +92,18 @@ file asks agent steps for, and show control characters, carriage returns, ANSI s
 bidirectional or invisible characters as visible `\u{…}` escapes with a warning, so a file cannot
 hide code from you in what you read.
 
+The same view lists the `permissions` a file declares and the workflows it may start. Houston
+reads them from the options of each `workflow(…)` call, without running the file, and only a
+plain spelling is listed as such: `permissions: { threads: "send" }` with literal values. Anything
+else, such as a computed or quoted `permissions` key, a spread, options held in a variable, the
+`workflow` function under another name, or an `invoke` or `start` of a workflow that is not
+defined by name in the same files, is listed as `computed`, because the file may then ask for more
+than the view can show. A workflow it starts runs with its own approved permissions. The reading
+is checked against the running code: a workflow whose `workflow(…)` call declares a permission the
+view did not list for its file is not loaded, and the problem names what was missing, so what the
+reading could not see is never granted. A file whose list says `computed` covers any, because the
+approval was given knowing the view could not say.
+
 Saving a file from Houston writes it and nothing more. An agent can write files into the folder,
 but nothing an agent or an MCP client can call approves one. Revoking a file with unfinished runs
 takes effect when those runs end; cancel them to stop it now.
@@ -137,13 +149,19 @@ helpers in a subfolder. Keep an older `version` defined while it has unfinished 
 - `ask` puts a question in front of you; `stop` ends the run early.
 - `within("pool", { limit }, …)` limits how many runs hold a section at once (`limit: 1` is a lock).
   Do not nest it on the same pool name.
-- `invoke` starts another workflow and waits for it.
+- `threads`, `issues.wait`, `pullRequests.wait`, `fs.wait`, `until` and `mergeQueue` wait on state
+  without spending model tokens; see [Waits that cost no tokens](#waits-that-cost-no-tokens).
+- `invoke` starts another workflow and waits for it. The workflow it starts runs with its own
+  approved permissions, not the caller's, so the approval view lists the workflows a file may
+  start (`May start workflows: …`, or `computed` when a call does not name a workflow defined in
+  the same files).
 - `agent` runs a thread. It accepts `workspace`, `runtimeMode`, `interactionMode`, `title`,
   `returns` (a schema the answer is checked against) and
   `model: { instanceId, model, options }` to pick any configured provider. A provider that is not
   configured, disabled or not installed, or that cannot return a checked result, is refused: the
   run pauses and its detail names the provider and what it lacks.
-- Triggers are `every`, `daily`, `webhook`, `issues.opened` and `pullRequests.opened`.
+- Triggers are `every`, `daily`, `cron`, `webhook`, `issues.opened` and `pullRequests.opened`; see
+  [Schedules](#schedules).
 - `pullRequests.wait(name, { until: "checks" })` reads the checks the host lists at that moment.
   The host reports no placeholder for a required check that has not started, so right after a push
   a pull request can read `passing` before a required check reports, and `none` counts only once
@@ -185,6 +203,151 @@ person is using. An answer from an MCP tool or the CLI is refused with an error 
 signal sent before the question opened is not kept for it, and a message to a channel does not
 reach it. Use it for a question whose answer authorises something. Other questions can still be
 answered with `houston workflow signal`.
+
+## Waits that cost no tokens
+
+A workflow that has to wait for something in Houston should wait in code, not in an agent that
+checks every few minutes. Every wait below is a step of the run: it survives a restart of the
+server, it ends when what it waits on happens, is deleted or gone, and `timeout` gives up with
+`Option.none()`. None of them starts an agent or uses a model.
+
+```ts
+const { workflow, threads } = Houston;
+
+export default workflow(
+  "wake-when-idle",
+  {
+    version: 1,
+    payload: Schema.Struct({ a: Schema.String, b: Schema.String }),
+    permissions: { threads: "send" },
+  },
+  Effect.fn(function* (payload) {
+    yield* threads.wait("b-idle", payload.b, {
+      until: "idle",
+      for: "5 minutes",
+      timeout: "7 days",
+    });
+    yield* threads.send("wake-a", payload.a, "Thread B is done. Carry on.");
+  }),
+);
+```
+
+This is the whole job of "wake thread A once thread B is done": no agent runs while it waits,
+and the wait reacts to B's own events, so it reads nothing in between. "Done" is `idle`: no turn
+running. `settled` is something else, Houston's own settled flag, which a person or the auto-settle
+rule sets; a thread whose turn just ended is idle but not necessarily settled, so a wait for
+`settled` may last as long as nobody settles the thread.
+
+- **Threads.** `threads.wait(name, thread, { until, for?, timeout? })` waits for a thread to be
+  `idle` (no turn running, which a failed thread also is; held since its latest turn ended),
+  `settled` (Houston's settled flag) or `failed`; a list of states ends on the first. A thread
+  that is deleted ends every wait on it as `deleted`, and one that is archived as `archived`,
+  whatever `until` said, because nothing more happens to either. A snoozed thread is judged like
+  any other: snoozing changes none of the states. `for` asks that the state has held that long. `threads.any(name, threads, options)` ends on
+  the first of several threads and `threads.all` when every one is there at once. A thread is its
+  id or what an agent step returned; a thread in a linked environment is refused.
+- **Messages and interrupts.** `threads.send(name, thread, text, { mode? })` and
+  `threads.interrupt(name, thread)` are steps that happen once, however often the step is
+  retried. A message reaches the thread marked as sent by the workflow, with its name and run.
+  They act on threads a step of the same run started without asking; on any other thread the
+  workflow must declare `permissions: { threads: "send" }`, `"interrupt"` or a list of both in its
+  options. The declaration is in the file, so approving the file approves it, and the approval
+  view lists it. Waiting needs no permission.
+- **Issues and pull requests.** `issues.wait(name, issue, { until: "closed" | "reopened" |
+  "labeled", label?, timeout? })` and `pullRequests.wait` with `until` `checks`, `merged`,
+  `closed`, `approved`, `changes-requested` or `commented`. The host is asked about once a minute,
+  and only while `workflowForgePollingEnabled` is on; nothing is read while it is off.
+- **Files.** `fs.wait(name, path, { until: "exists" | "removed" | "changed", timeout? })` watches
+  one absolute path inside a project registered in Houston or inside a worktree Houston made for
+  one; any other path is refused with its name. The path is checked again at every look, so a link
+  swapped to lead elsewhere ends the wait with an error instead of reading outside. `changed`
+  means the file's modification time differs from the one it had when the wait began (both read
+  from the file system, never compared with the server's clock), or the file was created since;
+  a file that was already there, left as it was, does not end it.
+- **Merge queue.** `mergeQueue.enqueue(name, pullRequest)` puts a pull request in its project's
+  merge queue, which lands it by the project's own rules and settings (an enqueue the queue refuses
+  pauses the run with its reason; one already in line stays). It needs `permissions: {
+  mergeQueue: "enqueue" }` in the workflow's options, which the approval view lists; without it
+  the step is refused, saying what to declare. Like an agent's, a workflow's enqueue cannot put
+  back in line a head that already failed in the queue: push a new head, or retry it yourself. `mergeQueue.wait(name, pullRequest,
+  { until: "merged" | "removed", timeout? })` ends when the pull request is no longer in line;
+  `outcome` says whether the queue merged it or something took it out. Whether it merged is read
+  from the queue's own record of that pull request, so a merge that happened while the server was
+  down still reads as merged. A pull request that is not in line and was not merged counts as
+  removed, and so does one whose project is gone.
+- **Anything else.** `until(name, probe, { returns, every, timeout?, maxProbes })` runs a probe
+  you write between durable sleeps; the probe answers `Option.some(value)` when it found what it
+  looks for. `every` is at least a second, and `maxProbes` is required, at most 10 000: a poll
+  that makes that many probes without finding anything fails naming the limit, the count and what
+  was asked for. When `timeout` is shorter than `every`, the poll sleeps only until the timeout. A
+  probe that fails (its effect fails or throws) pauses the run with the error, like any failed
+  step; resuming the run makes that probe again. It costs what the probe does and no model
+  tokens, but prefer an event wait when there is one.
+
+```ts
+const found =
+  yield *
+  Houston.until(
+    "deploy-live",
+    Effect.map(
+      Effect.promise(() => fetch(url).then((r) => r.ok)),
+      (ok) => (ok ? Option.some("up") : Option.none()),
+    ),
+    { returns: Schema.String, every: "30 seconds", timeout: "1 hour", maxProbes: 120 },
+  );
+```
+
+A wait's timeout is a wall-clock deadline. If the machine's clock is set back, a timeout comes
+later; it is never lost and never fires twice.
+
+### Schedules
+
+`cron("30 9 * * 1-5", { timezone: "Europe/Lisbon" })` runs at the times a five-field expression
+names (minute, hour, day of month, month, day of week; names, lists, ranges and steps work, and
+a day of month and a day of week both written without a leading `*` match either; if one starts with `*`, as in `*/2`, both must match), in the IANA time zone given or the
+server's own. A time the clocks skip does not run that day; one they repeat runs once. A time
+missed by more than ten minutes, because the server was off, is skipped, as for `daily`.
+
+What a trigger does when the previous run from it has not ended is the workflow's `overlap`:
+`"queue"` (the default) starts the new run when the old one ends, holding at most 10 and
+recording a skipped run that names the limit past that; `"skip"` records a skipped run and starts
+nothing; `"allow"` starts it at once.
+
+### Budgets and read-only agents
+
+`budget: { tokens }` in a workflow's options limits the model tokens of the whole run, and in an
+`agent` step the tokens of that step. A budget is enforced when a turn ends, never in the middle
+of one: a turn that ends over the limit fails the step with the limit and the count, and the
+tokens of that turn are already spent. Before another turn starts, a first one, a correction of
+the result or a retry, the step and the run are checked, and none starts for a step or a run that
+has spent its whole budget.
+
+What counts: the input and output tokens of every provider turn an agent attempt makes, added up
+(a turn that continues after a tool call counts as well). The helpers an agent starts have turns
+of their own that are not counted, and an attempt that has helpers or a turn that reported
+nothing is `partial`: the count is then a floor, and the real spend can be higher. A message the
+workflow sends with `threads.send` to a thread one of its own steps started counts too: the step
+waits for the turn it starts to end, adds its tokens, and a send is refused once the run has
+spent its budget. A message to any other thread starts a turn that belongs to someone else and
+is not counted.
+
+A step's verdict is kept with the step, so resuming a run does not fail an earlier step for
+tokens a later one spent. Only providers whose adapters record a turn's usage can be budgeted:
+Codex, Claude, OpenCode, Muse and Antigravity. Any other provider, and any linked environment, is
+refused at the start naming it, and an ACP registry agent that reports no usage ends its step with
+the reason. `agent(...)` gives `{ value, thread, usage }`.
+
+`agent("look", { readOnly: true, … })` starts the thread in the provider's read-only sandbox with
+no user MCP servers: it can read the project and report back, and cannot change files. A provider
+with no read-only mode refuses the step, naming it, and a linked environment cannot enforce it.
+It applies to a new thread only, not to `thread: …`.
+
+### Not available: asking through Slack
+
+`ask` does not take `via: "slack"`. Houston's Slack question belongs to a request that arrived in
+Slack: it is posted in that request's thread and the answer comes back as a message to the agent
+working on it. A workflow has no such request, and posting to a channel of your choice would be a
+new feature that sends data off the machine. Use `ask` (answered in Houston) for now.
 
 ## Run and follow workflows
 
@@ -239,7 +402,7 @@ hook (`429`). Houston serves the hook itself; no relay sits between the sender a
 ## Limits
 
 - Runs advance only while the server that started them is online.
-- A `daily` trigger is skipped if the server was offline more than 10 minutes past its time.
+- A `daily` or `cron` trigger is skipped if the server was offline more than 10 minutes past its time.
 - Issue and pull request triggers poll about once a minute, and only for items opened after the
   workflow first loaded.
 - The CLI asks the server for approvals, so the server must be running; it reads no approval

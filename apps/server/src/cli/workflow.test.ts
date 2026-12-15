@@ -407,6 +407,7 @@ it.effect("approve asks for a file's approval, prints the code, and says nothing
         },
         files: ["release.ts"],
         runtimeModes: ["full-access"],
+        permissions: ["threads:send", "starts:cleanup", "starts:computed"],
         warnings: ["release.ts: hidden \\u{202E}"],
       },
     };
@@ -421,6 +422,9 @@ it.effect("approve asks for a file's approval, prints the code, and says nothing
     assert.include(printed, "Nothing is approved yet.");
     assert.include(printed, "Confirm in Houston with code K7QM-3WXD");
     assert.include(printed, "full-access");
+    assert.include(printed, "It declares permissions: threads:send");
+    assert.include(printed, "It may start workflows: cleanup, computed");
+    assert.include(printed, "own approved permissions");
     assert.include(printed, "WARNING:");
 
     // Without the hash of what was read, nothing is asked for.

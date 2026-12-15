@@ -4,6 +4,8 @@
 import * as NodeModule from "node:module";
 import { parse } from "es-module-lexer/js";
 
+import { readWorkflowCalls } from "./workflowCalls.ts";
+
 const TYPESCRIPT_FILE = /\.m?ts$/;
 const CODE_FILE = /\.(?:m?ts|m?js)$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
@@ -20,7 +22,6 @@ const STRIPPER_LINE = /^:(\d+)/;
 const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
 const RUNTIME_MODE = /\bruntimeMode\s*:\s*(?:(["'`])([\w-]+)\1)?/g;
-
 export type SpecifierKind = "relative" | "builtin" | "absolute" | "package";
 
 /** How a specifier names its file: by a path in the bundle, a Node built-in, or something else. */
@@ -44,6 +45,12 @@ export interface FileSyntax {
   readonly runtimeModes: ReadonlyArray<string>;
   /** An agent step sets `runtimeMode` to something that is not a literal. */
   readonly runtimeModeComputed: boolean;
+  /** What the file declares it may do, as `threads:send`, and `computed` for what it does not spell out. */
+  readonly permissions: ReadonlyArray<string>;
+  /** The identifiers its `invoke` and `start` calls pass as the workflow, or `computed`. */
+  readonly startsWorkflows: ReadonlyArray<string>;
+  /** The name each `const X = workflow("name", …)` gives `X`, so a start can be named. */
+  readonly workflowNames: ReadonlyArray<readonly [string, string]>;
 }
 
 /** Words after which a `/` starts a regular expression rather than dividing. */
@@ -221,7 +228,15 @@ const asJavaScript = (file: string, source: string): string => {
 /** Reads `source`, the content of `file` in a bundle, for what it imports and what it must not. */
 export const readSyntax = (file: string, source: string): FileSyntax => {
   if (!CODE_FILE.test(file)) {
-    return { specifiers: [], problems: [], runtimeModes: [], runtimeModeComputed: false };
+    return {
+      specifiers: [],
+      problems: [],
+      runtimeModes: [],
+      runtimeModeComputed: false,
+      permissions: [],
+      startsWorkflows: [],
+      workflowNames: [],
+    };
   }
   let code: string;
   try {
@@ -238,6 +253,9 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       ],
       runtimeModes: [],
       runtimeModeComputed: false,
+      permissions: [],
+      startsWorkflows: [],
+      workflowNames: [],
     };
   }
   const problems: Array<string> = [];
@@ -297,10 +315,14 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
     if (match[2] === undefined) runtimeModeComputed = true;
     else runtimeModes.add(match[2]);
   }
+  const calls = readWorkflowCalls(code);
   return {
     specifiers: [...specifiers],
     problems,
     runtimeModes: [...runtimeModes].toSorted(),
     runtimeModeComputed,
+    permissions: calls.permissions,
+    startsWorkflows: calls.starts,
+    workflowNames: calls.defines,
   };
 };
