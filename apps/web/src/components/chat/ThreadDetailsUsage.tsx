@@ -13,6 +13,7 @@ import {
   limitsNotice,
   paceOf,
   remainingPercent,
+  sortUsageWindows,
 } from "@houston-app/shared/usageLimits";
 import { CalendarIcon, GaugeIcon, MemoryStickIcon, TimerIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -79,9 +80,17 @@ export function ThreadDetailsUsage({
       : null;
   // Only this instance's data: the report keeps one instance per login, and any other entry may be
   // a different login or workspace, so fall back to the instance's own snapshot.
+  const matchedProvider = providers.find((provider) => provider.instanceId === providerInstanceId);
+  const fallbackOwn = matchedProvider?.usageLimits;
+  const fallbackWindows =
+    fallbackOwn && matchedProvider
+      ? sortUsageWindows(matchedProvider.driver, fallbackOwn.windows)
+      : undefined;
   const limits = showLimits
     ? (report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
-      providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits)
+      (fallbackOwn && fallbackWindows !== fallbackOwn.windows
+        ? { ...fallbackOwn, windows: fallbackWindows! }
+        : fallbackOwn))
     : undefined;
   const contextWindow = showContext ? contextWindowSnapshot : null;
   const notice = limits ? limitsNotice(limits) : null;

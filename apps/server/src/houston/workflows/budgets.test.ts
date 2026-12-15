@@ -147,6 +147,38 @@ it.effect("a step is not started for a run that has spent its whole budget", () 
   });
 });
 
+it.effect(
+  "a turn that dies after spending tokens counts them, so no retry starts past the budget",
+  () => {
+    let turns = 0;
+    const started: Array<string> = [];
+    const agents = WorkflowAgents.of({
+      start: (input) =>
+        Effect.sync(() => {
+          started.push(input.key);
+          turns++;
+          return { threadId: `thread-${turns}`, turnId: `turn-${turns}` };
+        }),
+      result: () =>
+        Effect.succeed<AgentResult>({
+          ending: "failed",
+          detail: "failed",
+          reply: "",
+          usage: used(25_000),
+        }),
+      interrupt: () => Effect.succeed("ended" as const),
+    });
+    return scenario(working({ stepBudget: 10_000 }), { started: [], service: agents }, 1, (run) => {
+      assert.equal(run.status, "paused");
+      assert.lengthOf(started, 1, "the retry was never started");
+      assert.include(
+        run.detail ?? "",
+        "its turns have used 25000 tokens, which is its whole budget of 10000",
+      );
+    });
+  },
+);
+
 it.effect("resuming a run does not fail an earlier step for what a later step spent", () => {
   const agents = spending([used(6000), used(6000)]);
   return inEnvironment(

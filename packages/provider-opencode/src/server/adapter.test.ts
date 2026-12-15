@@ -2881,6 +2881,21 @@ describe("OpenCodeAdapterV2", () => {
     });
   });
 
+  it("a read-only sandbox lets a run hand back its result and no other Houston tool", () => {
+    const readOnly = openCodePermissionRules(
+      runtimePolicy("full-access", {
+        approvalPolicy: "never",
+        sandboxPolicy: {
+          type: "readOnly",
+          access: { type: "fullAccess" },
+          networkAccess: false,
+        },
+      }),
+    );
+    assert.equal(permissionAction(readOnly, "houston_houston_submit_output"), "allow");
+    assert.equal(permissionAction(readOnly, "houston_houston_thread_launch"), "deny");
+  });
+
   it("preserves OpenCode's recursion guard on task-created child sessions", () => {
     const childRules = openCodeChildPermissionRules(
       openCodePermissionRules(runtimePolicy("full-access")),

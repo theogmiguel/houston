@@ -231,7 +231,7 @@ describe("webhook route", () => {
     const before = workflowDeliveries.length;
     const { handler, dispose } = handlerFor(() => Effect.succeed({ _tag: "not_found" }));
     try {
-      for (const method of ["GET", "PUT", "PATCH"]) {
+      for (const method of ["GET", "HEAD", "PUT", "PATCH"]) {
         const response = await handler(
           new Request("http://env.local/api/hooks/wf-inbound.push/tok", { method }),
         );

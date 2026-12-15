@@ -236,6 +236,45 @@ it.effect(
     ),
 );
 
+it.effect(
+  "overlap: skip keeps skipping while one run outlasts more skipped times than a list holds",
+  () =>
+    scenario(
+      workflow(
+        "hold",
+        {
+          version: 1,
+          payload: Tick,
+          returns: Schema.String,
+          overlap: "skip",
+          triggers: [cron("0 * * * *", { timezone: "UTC" })],
+        },
+        Effect.fn(function* (tick) {
+          yield* sleep("hold", "30 days");
+          return tick.scheduledAt;
+        }),
+      ),
+      (it_) =>
+        Effect.gen(function* () {
+          yield* it_.sweep;
+          // 30 hourly times find the first run still going: more skipped rows than the 25 a
+          // look-back would read.
+          for (let hour = 1; hour <= 30; hour++) {
+            const day = hour >= 24 ? "02" : "01";
+            const clock = String(hour % 24).padStart(2, "0");
+            yield* TestClock.setTime(at(`1970-01-${day}T${clock}:00:10Z`));
+            yield* it_.sweep;
+          }
+          const runs = yield* it_.runs;
+          assert.lengthOf(
+            runs.filter((run) => run.status !== "skipped"),
+            1,
+          );
+          assert.lengthOf(runs, 30);
+        }),
+    ),
+);
+
 it.effect("overlap: allow starts a run at every time, whatever is running", () =>
   scenario(holdWith("allow"), (it_) =>
     Effect.gen(function* () {

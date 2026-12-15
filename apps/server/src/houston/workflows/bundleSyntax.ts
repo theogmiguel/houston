@@ -13,9 +13,11 @@ const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
 const RELATIVE = /^\.{1,2}(?:\/|$)/;
 const WHITESPACE_THEN_BACKTICK = /^import\s*\(\s*`/;
 // `require` is the CommonJS loader; `createRequire` and `registerHooks` make one, or replace how
-// modules are found; `Module.register` does the same from another thread.
+// modules are found; `Module.register` does the same from another thread. `getBuiltinModule`
+// hands back `node:module` without an import, so it counts even as a property of `process`.
+const BUILTIN_MODULE_GETTER = "getBuiltinModule";
 const LOADER_NAMES =
-  /(?<![.\w$])(?:require|createRequire|registerHooks)(?![\w$])|\b[A-Za-z]*[Mm]odule\.register(?![\w$])/g;
+  /(?<![.\w$])(?:require|createRequire|registerHooks)(?![\w$])|\b[A-Za-z]*[Mm]odule\.register(?![\w$])|(?<![\w$])getBuiltinModule(?![\w$])/g;
 const STRIPPER_LINE = /^:(\d+)/;
 const PROPERTY_KEY_BEFORE = /[{,]\s*$/;
 const PROPERTY_KEY_AFTER = /^\s*:/;
@@ -72,6 +74,167 @@ export interface FileSyntax {
   /** Every workflow the file defines under a literal name. */
   readonly declaredWorkflows: ReadonlyArray<string>;
 }
+
+/** Words after which a `/` starts a regular expression rather than dividing. */
+const REGEX_AFTER_WORD = new Set([
+  "return",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "delete",
+  "void",
+  "throw",
+  "case",
+  "do",
+  "else",
+  "yield",
+  "await",
+]);
+// Any non-ASCII character outside a string is part of an identifier or is not valid code.
+const IDENTIFIER_CHAR = /[\w$\u0080-\uffff]/;
+const CLOSES_A_KEY = /^\s*\]/;
+const WHITESPACE = /\s/;
+
+/**
+ * `code` with the text of strings, template literals, regular expressions and comments blanked
+ * (newlines stay), so a name is found only where it is code. A `/` after `)` or `}` could divide
+ * or start a regular expression; `slashAfterCloseStartsRegex` picks one, and the caller reads
+ * the code both ways so a misreading cannot hide a name.
+ */
+export const codeWithoutText = (code: string, slashAfterCloseStartsRegex: boolean): string => {
+  // Code units, so an index here is an index in `code` even past an emoji.
+  const out = code.split("");
+  const blank = (from: number, to: number) => {
+    for (let at = from; at < to; at++) if (out[at] !== "\n") out[at] = " ";
+  };
+  // Each open `${` in a template pushes the brace depth to return to.
+  const templates: Array<number> = [];
+  let depth = 0;
+  let last = "";
+  let lastWord = "";
+  const readTemplate = (from: number): number => {
+    // From just after a backtick or a closing `}`: blank text up to `${` or the closing backtick.
+    let at = from;
+    while (at < code.length) {
+      const char = code[at]!;
+      if (char === "\\") at += 2;
+      else if (char === "`") {
+        blank(from, at);
+        return at + 1;
+      } else if (char === "$" && code[at + 1] === "{") {
+        blank(from, at);
+        templates.push(depth);
+        depth += 1;
+        last = "{";
+        return at + 2;
+      } else at += 1;
+    }
+    blank(from, code.length);
+    return code.length;
+  };
+  let index = 0;
+  while (index < code.length) {
+    const char = code[index]!;
+    const next = code[index + 1];
+    if (WHITESPACE.test(char)) {
+      index += 1;
+    } else if (char === "/" && next === "/") {
+      const end = code.indexOf("\n", index);
+      const stop = end < 0 ? code.length : end;
+      blank(index, stop);
+      index = stop;
+    } else if (char === "/" && next === "*") {
+      const end = code.indexOf("*/", index + 2);
+      const stop = end < 0 ? code.length : end + 2;
+      blank(index, stop);
+      index = stop;
+    } else if (char === '"' || char === "'") {
+      let at = index + 1;
+      while (at < code.length && code[at] !== char && code[at] !== "\n") {
+        at += code[at] === "\\" ? 2 : 1;
+      }
+      const closing = Math.min(at, code.length);
+      // `x["require"]` reaches the loader by its name, so a key keeps its text.
+      if (!(last === "[" && CLOSES_A_KEY.test(code.slice(closing + 1)))) blank(index + 1, closing);
+      index = Math.min(at + 1, code.length);
+      last = char;
+      lastWord = "";
+    } else if (char === "`") {
+      const key = last === "[";
+      const opened = index + 1;
+      index = readTemplate(opened);
+      if (last !== "{") {
+        if (key && CLOSES_A_KEY.test(code.slice(index))) {
+          for (let at = opened; at < index - 1; at++) out[at] = code[at]!;
+        }
+        last = "`";
+      }
+      lastWord = "";
+    } else if (char === "/") {
+      const regexAllowed =
+        last === "" ||
+        (IDENTIFIER_CHAR.test(last) ? REGEX_AFTER_WORD.has(lastWord) : !")]}\"'`".includes(last)) ||
+        ((last === ")" || last === "}") && slashAfterCloseStartsRegex);
+      let at = index + 1;
+      let inClass = false;
+      let closed = false;
+      while (regexAllowed && at < code.length && code[at] !== "\n") {
+        const here = code[at]!;
+        if (here === "\\") at += 1;
+        else if (here === "[") inClass = true;
+        else if (here === "]") inClass = false;
+        else if (here === "/" && !inClass) {
+          closed = true;
+          break;
+        }
+        at += 1;
+      }
+      if (closed) {
+        blank(index + 1, at);
+        index = at + 1;
+        last = "/";
+        lastWord = "";
+      } else {
+        index += 1;
+        last = "/";
+        lastWord = "";
+      }
+    } else {
+      if (char === "{") depth += 1;
+      if (char === "}") {
+        depth -= 1;
+        if (templates.length > 0 && templates.at(-1) === depth) {
+          templates.pop();
+          index = readTemplate(index + 1);
+          if (last !== "{") last = "`";
+          lastWord = "";
+          continue;
+        }
+      }
+      if ((char === "+" || char === "-") && next === char) {
+        // `a++ / b` divides and `x = ++/re/.lastIndex` does not; the caller reads it both ways.
+        last = ")";
+        lastWord = "";
+        index += 2;
+        continue;
+      }
+      if (IDENTIFIER_CHAR.test(char)) {
+        let at = index;
+        while (at < code.length && IDENTIFIER_CHAR.test(code[at]!)) at += 1;
+        lastWord = code.slice(index, at);
+        last = char;
+        index = at;
+        continue;
+      }
+      last = char;
+      lastWord = "";
+      index += 1;
+    }
+  }
+  return out.join("");
+};
 
 const lineOf = (code: string, index: number) => code.slice(0, index).split("\n").length;
 
@@ -152,17 +315,25 @@ export const readSyntax = (file: string, source: string): FileSyntax => {
       );
     }
   }
-  for (const match of code.matchAll(LOADER_NAMES)) {
-    // `{ require: 1 }` names a property; it loads nothing.
-    if (
-      PROPERTY_KEY_BEFORE.test(code.slice(0, match.index)) &&
-      PROPERTY_KEY_AFTER.test(code.slice(match.index + match[0].length))
-    ) {
-      continue;
+  const reported = new Set<number>();
+  for (const slashAfterCloseStartsRegex of [false, true]) {
+    const visible = codeWithoutText(code, slashAfterCloseStartsRegex);
+    for (const match of visible.matchAll(LOADER_NAMES)) {
+      if (reported.has(match.index)) continue;
+      // `{ require: 1 }` names a property; it loads nothing. `{ getBuiltinModule: load } = process`
+      // takes the loader out, so that name never passes as a key.
+      if (
+        match[0] !== BUILTIN_MODULE_GETTER &&
+        PROPERTY_KEY_BEFORE.test(visible.slice(0, match.index)) &&
+        PROPERTY_KEY_AFTER.test(visible.slice(match.index + match[0].length))
+      ) {
+        continue;
+      }
+      reported.add(match.index);
+      problems.push(
+        `${file} line ${lineOf(code, match.index)} uses \`${match[0]}\`, which loads code outside the approved files. Import files with import statements, by a relative path.`,
+      );
     }
-    problems.push(
-      `${file} line ${lineOf(code, match.index)} uses \`${match[0]}\`, which loads code outside the approved files. Import files with import statements, by a relative path.`,
-    );
   }
   const runtimeModes = new Set<string>();
   let runtimeModeComputed = false;

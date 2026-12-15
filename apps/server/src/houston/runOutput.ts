@@ -4,6 +4,7 @@ import {
   type OrchestrationV2Run,
 } from "@houston-app/contracts";
 import { splitsSurrogatePair } from "@houston-app/shared/assistantCitations";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
 import * as Result from "effect/Result";
@@ -28,6 +29,14 @@ export const RUN_OUTPUT_MAX_REJECTIONS = 5;
  * small context window.
  */
 export const RUN_OUTPUT_MAX_SCHEMA_CHARS = 32_000;
+
+/**
+ * How many levels of objects and arrays a schema may nest. The schema is walked and compiled
+ * recursively, and a 32,000 character schema can nest thousands of levels, which overflows the
+ * stack. Every schema level costs two or three levels here (the schema, its `properties`, its
+ * `items`), so 64 allows roughly 25 levels of nested data, deeper than any result worth reading.
+ */
+export const RUN_OUTPUT_MAX_SCHEMA_DEPTH = 64;
 
 /**
  * How many turns of one run may end without a submission before the run gives up on its result:
@@ -78,6 +87,23 @@ const UNSUPPORTED_KEYWORDS = ["pattern", "patternProperties", "format"] as const
 /** Keywords whose values are data, not schemas, so a key inside them is not a keyword. */
 const DATA_KEYWORDS = new Set(["const", "enum", "default", "examples"]);
 
+/** Keywords whose value maps names the user chose to schemas, so only the values are schemas. */
+const SCHEMA_MAP_KEYWORDS = new Set([
+  "properties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+  "dependencies",
+]);
+
+/** Keywords whose schema applies to the same value, so a `$ref` under them nests no deeper. */
+const SAME_VALUE_KEYWORDS = ["anyOf", "oneOf", "allOf", "not", "if", "then", "else"] as const;
+
+/** The compiled decoder threw instead of returning a failure. */
+class OutputDecoderThrew extends Data.TaggedError("OutputDecoderThrew")<{
+  readonly message: string;
+}> {}
+
 interface CompiledSchema {
   readonly check: (value: Schema.Json) => Effect.Effect<Result.Result<unknown, unknown>>;
 }
@@ -102,8 +128,15 @@ const compile = (schema: OutputSchema): Result.Result<CompiledSchema, unknown> =
       // oxlint-disable-next-line houston/no-inline-schema-compile -- Built once per distinct run schema and cached above; a run's schema is data, so no module-level decoder can exist.
       const decode = Schema.decodeEffect(codec);
       return {
+        // The compiler can throw while decoding a schema it accepted, so a throw is a failed check
+        // of this submission, not a defect that skips the rejection count.
         check: (value) =>
-          decode(value, { errors: "all", onExcessProperty: "error" }).pipe(Effect.result),
+          Effect.suspend(() => decode(value, { errors: "all", onExcessProperty: "error" })).pipe(
+            Effect.catchDefect((defect) =>
+              Effect.fail(new OutputDecoderThrew({ message: causeText(defect) })),
+            ),
+            Effect.result,
+          ),
       };
     },
   );
@@ -113,6 +146,19 @@ const compile = (schema: OutputSchema): Result.Result<CompiledSchema, unknown> =
   }
   compiledSchemas.set(key, compiled);
   return compiled;
+};
+
+/** The deepest nesting of objects and arrays in a value, counted without recursion. */
+const nestingDepth = (root: unknown): number => {
+  let deepest = 0;
+  const pending: Array<readonly [unknown, number]> = [[root, 1]];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [node, depth] = next;
+    if (typeof node !== "object" || node === null) continue;
+    deepest = Math.max(deepest, depth);
+    for (const child of Object.values(node)) pending.push([child, depth + 1]);
+  }
+  return deepest;
 };
 
 /** The path and name of the first keyword in a schema that the server cannot enforce. */
@@ -141,7 +187,69 @@ const unsupportedKeyword = (
   }
   for (const [key, child] of Object.entries(record)) {
     if (DATA_KEYWORDS.has(key)) continue;
+    if (SCHEMA_MAP_KEYWORDS.has(key) && typeof child === "object" && child !== null) {
+      // The names in the map are the user's own, so only what they hold is a schema.
+      for (const [name, schema] of Object.entries(child)) {
+        const found = unsupportedKeyword(schema, [...path, key, name]);
+        if (found !== null) return found;
+      }
+      continue;
+    }
     const found = unsupportedKeyword(child, [...path, key]);
+    if (found !== null) return found;
+  }
+  return null;
+};
+
+const decodePointerSegment = (segment: string): string => {
+  const decoded = Result.try(() => decodeURIComponent(segment));
+  return (Result.isSuccess(decoded) ? decoded.success : segment)
+    .replaceAll("~1", "/")
+    .replaceAll("~0", "~");
+};
+
+/** The node a local `$ref` such as `#/$defs/a` points at, or undefined when it points nowhere. */
+const resolveLocalRef = (root: unknown, ref: string): unknown => {
+  if (!ref.startsWith("#")) return undefined;
+  let node: unknown = root;
+  for (const segment of ref.slice(1).split("/").slice(1)) {
+    if (typeof node !== "object" || node === null) return undefined;
+    node = (node as Record<string, unknown>)[decodePointerSegment(segment)];
+  }
+  return node;
+};
+
+/** The `$ref`s a schema reaches without descending into a property, an item or another value. */
+const sameValueRefs = (node: unknown, found: Array<string> = []): ReadonlyArray<string> => {
+  if (typeof node !== "object" || node === null || Array.isArray(node)) return found;
+  const record = node as Record<string, unknown>;
+  if (typeof record.$ref === "string") found.push(record.$ref);
+  for (const keyword of SAME_VALUE_KEYWORDS) {
+    const child = record[keyword];
+    for (const schema of Array.isArray(child) ? child : [child]) sameValueRefs(schema, found);
+  }
+  return found;
+};
+
+/**
+ * A local `$ref` that leads back to itself without passing through a property or an item. No
+ * value can be checked against it, and the compiler recurses on it until the stack overflows. A
+ * `$ref` under `properties` or `items` is how a tree is described and is left alone.
+ */
+const unguardedRefCycle = (root: unknown): string | null => {
+  const settled = new Set<string>();
+  const walk = (ref: string, path: ReadonlyArray<string>): string | null => {
+    if (path.includes(ref)) return ref;
+    if (settled.has(ref)) return null;
+    for (const next of sameValueRefs(resolveLocalRef(root, ref))) {
+      const found = walk(next, [...path, ref]);
+      if (found !== null) return found;
+    }
+    settled.add(ref);
+    return null;
+  };
+  for (const ref of sameValueRefs(root)) {
+    const found = walk(ref, []);
     if (found !== null) return found;
   }
   return null;
@@ -160,6 +268,10 @@ const causeText = (cause: unknown): string =>
 
 /** Why a declared output schema cannot be used, or null when it can. */
 export const outputSchemaProblem = (schema: OutputSchema): string | null => {
+  const depth = nestingDepth(schema);
+  if (depth > RUN_OUTPUT_MAX_SCHEMA_DEPTH) {
+    return `The output schema is nested more than ${RUN_OUTPUT_MAX_SCHEMA_DEPTH} levels deep (found ${depth} levels); flatten it.`;
+  }
   const size = JSON.stringify(schema).length;
   if (size > RUN_OUTPUT_MAX_SCHEMA_CHARS) {
     return `The output schema is ${size} characters, over the ${RUN_OUTPUT_MAX_SCHEMA_CHARS} character limit.`;
@@ -168,6 +280,10 @@ export const outputSchemaProblem = (schema: OutputSchema): string | null => {
   if (unsupported !== null) {
     const where = unsupported.path.length === 0 ? "the schema" : unsupported.path.join(".");
     return `\`${unsupported.keyword}\` is not supported in an output schema (found at ${where}); remove it. A result is checked against the rest of the schema, and ${UNSUPPORTED_KEYWORDS.map((keyword) => `\`${keyword}\``).join(", ")} cannot be enforced.`;
+  }
+  const cycle = unguardedRefCycle(schema);
+  if (cycle !== null) {
+    return `The output schema's \`$ref\` "${cycle}" refers back to itself without passing through a property or an item, so no value can match it. Expected a recursive \`$ref\` only under \`properties\` or \`items\`.`;
   }
   const compiled = compile(schema);
   return Result.isFailure(compiled)
@@ -225,6 +341,10 @@ export const outputReprompt = (schema: OutputSchema): string =>
     JSON.stringify(schema),
     `If this turn also ends without it, the run records an error and no result.`,
   ].join("\n");
+
+/** Whether a message is the server's own re-prompt, which already carries the schema and the tool. */
+export const isOutputReprompt = (text: string, schema: OutputSchema): boolean =>
+  text === outputReprompt(schema);
 
 type OutputRun = Pick<
   OrchestrationV2Run,

@@ -69,6 +69,7 @@ import {
   standingOf,
   unavailable,
   WorkflowForge,
+  WorkflowForgeError,
 } from "./WorkflowForge.ts";
 import {
   hookId as hookIdOf,
@@ -97,6 +98,42 @@ const STOP_TIMEOUT = Duration.seconds(30);
 const STOP_CONCURRENCY = 4;
 const LOOK_EVERY = Duration.minutes(1);
 const LOOK_AT_MOST = 100;
+// How long one call to a forge (a tracker or a git host) may take inside a sweep. A healthy forge
+// answers in well under a second; the sweep also delivers wait deadlines, wakes and daily times,
+// and runs every SWEEP_EVERY, so a call that outlasts about that is stalling work that is not
+// about the forge. The rest of that pass is left for the next sweep.
+const FORGE_CALL_TIMEOUT = Duration.seconds(10);
+// Pages of pull requests one look reads at most. A look only reads on while a repository on the
+// page still has a row updated since the mark, so this many pages (LOOK_AT_MOST rows each) is far
+// more than a trigger meets in a minute; it stops a listing that never ends.
+const LOOK_AT_MOST_PAGES = 20;
+// Items one engine remembers having turned down. A look reads at most LOOK_AT_MOST rows a trigger,
+// so an item still in sight is among the newest; this is far more than that for every trigger of
+// a server, and past it the oldest is forgotten (a turned-down item seen again is only turned down
+// and logged again).
+const TURNED_DOWN_MAX = 2000;
+
+/** Forget what the engine noted of waits that are no longer open, so a long-lived engine holds only live ones. */
+export const forgetClosedWatches = (
+  live: ReadonlySet<string>,
+  ...notes: ReadonlyArray<Map<string, unknown>>
+) => {
+  for (const note of notes) {
+    for (const id of note.keys()) {
+      if (id.startsWith("watch:") && !live.has(id)) note.delete(id);
+    }
+  }
+};
+
+/** Note an item as turned down, forgetting the oldest noted once there are `max`. */
+export const noteTurnedDown = (turnedDown: Set<string>, key: string, max = TURNED_DOWN_MAX) => {
+  turnedDown.add(key);
+  while (turnedDown.size > max) {
+    const oldest = turnedDown.values().next();
+    if (oldest.done === true) return;
+    turnedDown.delete(oldest.value);
+  }
+};
 const DEFAULT_SIGNAL_TTL = Duration.days(7);
 const RESUME_LOOK_EVERY = Duration.millis(25);
 const RESUME_LOOKS = 80;
@@ -584,7 +621,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   /** The run this schedule started that has not ended, if any; the run under `exceptKey` is not one. */
   const unfinishedRun = (definition: WorkflowDefinition, id: string, exceptKey: string) =>
     Effect.map(
-      store.runsWhere({ workflow: definition.name, keyPrefix: `trigger:${id}:`, limit: 25 }),
+      store.runsWhere({ workflow: definition.name, keyPrefix: `trigger:${id}:`, unfinished: true }),
       (rows) => rows.find((row) => row.ended_at === null && row.idempotency_key !== exceptKey),
     );
   const startSlot = (definition: WorkflowDefinition, id: string, scheduledAt: string) =>
@@ -732,34 +769,73 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     Option.match(DateTime.make(at), { onNone: () => undefined, onSome: DateTime.toEpochMillis });
   const openedPoll = yield* Semaphore.make(1);
   /**
+   * A forge call that fails, naming the timeout, once it has taken longer than a sweep can give
+   * it. `pass.slow` then tells the rest of the pass to wait for the next sweep.
+   */
+  const withinForgeTimeout = <A, E, R>(
+    what: string,
+    pass: { slow: boolean },
+    call: Effect.Effect<A, E, R>,
+  ) =>
+    call.pipe(
+      Effect.timeoutOrElse({
+        duration: FORGE_CALL_TIMEOUT,
+        orElse: () =>
+          Effect.suspend(() => {
+            pass.slow = true;
+            return Effect.fail(
+              new WorkflowForgeError({
+                reason: `${what} did not answer within ${Duration.format(FORGE_CALL_TIMEOUT)} (the forge call timeout); the rest of this pass waits for the next sweep.`,
+              }),
+            );
+          }),
+      }),
+    );
+  /**
    * Pull request listings put the most recently updated first, so a new one can sit behind any
-   * number of older ones updated since. One is never updated before it was created. A page merges
-   * repositories each listed on its own, so read on until every repository on the page has a row
-   * last updated before the mark, and every one opened since has been read.
+   * number of older ones. Read on until every repository on a page has a row updated before the
+   * mark; a row whose time cannot be read says nothing about it. One is never updated before it
+   * was created.
    */
   const pullRequestsUpdatedSince = Effect.fnUntraced(function* (
     trigger: { readonly project: string; readonly query?: string | undefined },
     sinceMillis: number,
+    pass: { slow: boolean },
+    id: string,
   ) {
     const read: Array<PullRequest> = [];
     let cursors: PullRequestListCursors | undefined;
+    let pages = 0;
     do {
-      const page: PullRequestPage = yield* forge.pullRequests.listPage({
-        project: trigger.project,
-        state: "all",
-        limit: LOOK_AT_MOST,
-        query: trigger.query,
-        cursors,
-      });
+      const page: PullRequestPage = yield* withinForgeTimeout(
+        `Listing the pull requests of trigger ${id}`,
+        pass,
+        forge.pullRequests.listPage({
+          project: trigger.project,
+          state: "all",
+          limit: LOOK_AT_MOST,
+          query: trigger.query,
+          cursors,
+        }),
+      );
+      pages++;
       read.push(...page.entries);
       const oldestByRepository = new Map<string, number>();
       for (const entry of page.entries) {
+        const updated = millisOf(entry.updatedAt);
+        if (updated === undefined) continue;
         const key = `${entry.host}\n${entry.repository}`;
-        const updated = millisOf(entry.updatedAt) ?? Number.POSITIVE_INFINITY;
         oldestByRepository.set(key, Math.min(oldestByRepository.get(key) ?? updated, updated));
       }
       const readOn = [...oldestByRepository.values()].some((oldest) => oldest >= sinceMillis);
       cursors = readOn ? page.cursors : undefined;
+      if (cursors !== undefined && pages >= LOOK_AT_MOST_PAGES) {
+        yield* Effect.logWarning(
+          "A look at pull requests stopped at its page limit; older ones updated since may start no run",
+          { trigger: id, pageLimit: LOOK_AT_MOST_PAGES, read: read.length },
+        );
+        cursors = undefined;
+      }
     } while (cursors !== undefined);
     return read;
   });
@@ -770,9 +846,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
    */
   const fireOpened = Effect.gen(function* () {
     const now = yield* DateTime.now;
+    const pass = { slow: false };
     for (const definition of latestDefinitions) {
       for (const trigger of definition.triggers) {
         if (trigger.kind !== "issues" && trigger.kind !== "pullRequests") continue;
+        if (pass.slow) continue;
         const id = stateId(definition, trigger);
         const since = yield* store.triggerNext(id);
         if (since === undefined) {
@@ -786,16 +864,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const sinceMillis = millisOf(since) ?? at;
         const found =
           trigger.kind === "issues"
-            ? forge.issues.list({
-                project: trigger.project,
-                // Closed ones too: an item can open and close between two looks.
-                state: "all",
-                sort: "created",
-                limit: LOOK_AT_MOST,
-                labels: trigger.labels,
-                query: trigger.query,
-              })
-            : pullRequestsUpdatedSince(trigger, sinceMillis);
+            ? withinForgeTimeout(
+                `Listing the issues of trigger ${id}`,
+                pass,
+                forge.issues.list({
+                  project: trigger.project,
+                  // Closed ones too: an item can open and close between two looks.
+                  state: "all",
+                  sort: "created",
+                  limit: LOOK_AT_MOST,
+                  labels: trigger.labels,
+                  query: trigger.query,
+                }),
+              )
+            : pullRequestsUpdatedSince(trigger, sinceMillis, pass, id);
         yield* found.pipe(
           Effect.flatMap(
             Effect.fnUntraced(function* (entries: ReadonlyArray<Issue | PullRequest>) {
@@ -837,7 +919,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                     Effect.catchTags({
                       WorkflowInputError: (error) =>
                         Effect.andThen(
-                          Effect.sync(() => turnedDown.add(key)),
+                          Effect.sync(() => noteTurnedDown(turnedDown, key)),
                           Effect.logWarning("A workflow turned down an item it was started on", {
                             trigger: id,
                             item: entry.url,
@@ -863,7 +945,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   /** End each wait on a pull request that has got where the wait wanted it. */
   const fireWatches = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
-    for (const wait of yield* store.watches) {
+    const pass = { slow: false };
+    const waits = yield* store.watches;
+    // A wait that timed out, was cancelled or was withdrawn is never settled here, so what was
+    // noted of it is dropped once it is no longer open.
+    forgetClosedWatches(
+      new Set(waits.map((wait) => `watch:${wait.run_id}/${wait.name}`)),
+      lookedAt,
+      noChecksSince,
+    );
+    for (const wait of waits) {
       const watched = WorkflowStore.jsonValue(wait.watch_json ?? "null");
       // An agent's turn is watched by a fiber of its own, started again here after a reload.
       if (typeof watched === "object" && watched !== null && "agent" in watched) {
@@ -878,6 +969,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const id = `watch:${wait.run_id}/${wait.name}`;
       const last = lookedAt.get(id);
       if (last !== undefined && now - last < Duration.toMillis(LOOK_EVERY)) continue;
+      if (pass.slow) continue;
       lookedAt.set(id, now);
       const opened = Date.parse(wait.opened_at);
       if (
@@ -887,7 +979,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         watched.kind === "issue"
       ) {
         const issueWatch = watched as unknown as IssueWatch;
-        yield* forge.issues.read(issueWatch.issue).pipe(
+        yield* withinForgeTimeout(
+          `Reading the issue ${id} waits on`,
+          pass,
+          forge.issues.read(issueWatch.issue),
+        ).pipe(
           Effect.provideContext(stepReferences(store, wait.run_id, wait.name)),
           Effect.flatMap(
             Effect.fnUntraced(function* (detail) {
@@ -905,7 +1001,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         continue;
       }
       const watch = watched as unknown as PullRequestWatch;
-      yield* forge.pullRequests.read(watch.pullRequest as PullRequestAddress).pipe(
+      yield* withinForgeTimeout(
+        `Reading the pull request ${id} waits on`,
+        pass,
+        forge.pullRequests.read(watch.pullRequest as PullRequestAddress),
+      ).pipe(
         // Each look keeps where the pull request stands on the wait's own step.
         Effect.provideContext(stepReferences(store, wait.run_id, wait.name)),
         Effect.flatMap(
@@ -918,8 +1018,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             const without = now - (noChecksSince.get(id) ?? now);
             const commented =
               watch.until === "commented" && standing.state === "open"
-                ? (yield* forge.pullRequests.commentTimes(
-                    watch.pullRequest as PullRequestAddress,
+                ? (yield* withinForgeTimeout(
+                    `Reading the comments of the pull request ${id} waits on`,
+                    pass,
+                    forge.pullRequests.commentTimes(watch.pullRequest as PullRequestAddress),
                   )).some((at) => Date.parse(at) >= opened)
                 : false;
             if (!isSettled(watch.until, standing, without, commented)) return;
@@ -1889,7 +1991,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             problem: `No run ${filter.before} to list after.`,
           });
         }
-        // One ordered list, so a page ends where the next begins. As in `t3 workflow list`, a
+        // One ordered list, so a page ends where the next begins. As in `houston workflow list`, a
         // skipped run no other run invoked is listed only when asked for by status.
         const rows = yield* store.runsWhere({
           status: filter.status,

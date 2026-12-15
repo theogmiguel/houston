@@ -102,7 +102,10 @@ const parseField = (expression: string, index: number, text: string): Set<number
         return bad(expression, field, part, `a range that runs backwards (${from} to ${to})`);
     } else {
       from = number(part, range);
-      to = step === undefined ? from : field.max;
+      // `N/step` runs from N to the end of the field, as `*/step` does: for a day of the week that
+      // is Saturday, since 7 only spells Sunday and a step from the start of the week does not
+      // reach it. A lone 7 is Sunday itself.
+      to = step === undefined ? from : index === 4 ? Math.max(from, 6) : field.max;
     }
     for (let value = from; value <= to; value += stepBy)
       values.add(index === 4 && value === 7 ? 0 : value);

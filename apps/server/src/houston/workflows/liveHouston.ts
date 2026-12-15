@@ -285,7 +285,8 @@ const make = Effect.gen(function* () {
             );
           const run = waited.run;
           if (waited.timedOut || run === null) continue;
-          if (run.status !== "completed") {
+          // A turn that died or was stopped spent its tokens too, so what its attempt reported is read.
+          if (run.status !== "completed" && run.activeAttemptId === null) {
             return { status: "unavailable" as const, totalTokens: 0 };
           }
           const records = yield* threadManagement

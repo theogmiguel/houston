@@ -212,6 +212,21 @@ it.effect("a project the queue does not know has nothing in line", () =>
   }),
 );
 
+it.effect("a project addressed by a folder that is no longer registered has nothing in line", () =>
+  Effect.gen(function* () {
+    const queue = yield* fakeQueue;
+    const houston = yield* linked(queue.service);
+    assert.deepStrictEqual(
+      Array.from(
+        yield* Stream.runCollect(
+          houston.positions({ ...PULL_REQUEST, project: "/home/me/unregistered" }),
+        ),
+      ),
+      ["removed"],
+    );
+  }),
+);
+
 it.effect("a queue that fails otherwise fails the stream, naming what failed", () =>
   Effect.gen(function* () {
     const link = yield* makeMergeQueueLink;

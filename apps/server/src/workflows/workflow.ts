@@ -904,7 +904,7 @@ export const title = (
 };
 
 /**
- * Tag the run, for finding it among the others: `t3 workflow list --tag` and `runs({ tag })`.
+ * Tag the run, for finding it among the others: `houston workflow list --tag` and `runs({ tag })`.
  * Calling it again replaces the tags.
  */
 export const tags = (
@@ -935,7 +935,7 @@ export const tags = (
 /**
  * Say what the run is about: an issue or pull request a trigger or listing gave, `{ threadId }`,
  * or a web address. Lists show it and link to it, and `runs({ subject })` and
- * `t3 workflow list --subject` find the run by it. Calling it again replaces the subject.
+ * `houston workflow list --subject` find the run by it. Calling it again replaces the subject.
  */
 export const subject = (
   value: SubjectInput,
@@ -1140,9 +1140,9 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
       readonly mergeQueue?: "enqueue" | ReadonlyArray<"enqueue">;
     };
     /**
-     * What a trigger does when it fires while a run is still going: `queue` starts it anyway and
-     * lets `concurrency` hold it (the default), `skip` records a skipped run and starts nothing,
-     * `allow` starts it with no limit even where `concurrency` is set.
+     * What a scheduled trigger does when it fires while its earlier run still goes: `queue` holds
+     * up to 10 times for it to end, then records skipped runs (the default); `skip` records a
+     * skipped run instead; `allow` starts it. Whichever it is, a run that starts is held by `concurrency`.
      */
     readonly overlap?: Overlap;
     /** The most model tokens the whole run may use, over all its agent steps. */
