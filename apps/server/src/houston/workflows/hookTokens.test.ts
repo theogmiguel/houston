@@ -20,7 +20,7 @@ it.effect("a hook keeps the token it first got, in the secret store under a dige
       assert.equal(yield* tokens.token("wf-inbound.push", "second"), "first");
       assert.equal(yield* tokens.token("wf-other.push", "third"), "third");
     }).pipe(Effect.provide(build(memory)));
-    const names = [...memory.entries.keys()];
+    const names = [...memory.entries.keys()].filter((name) => name !== "workflow-hook-index");
     assert.lengthOf(names, 2);
     for (const name of names) {
       assert.match(name, /^workflow-hook-[0-9a-f]{32}$/);
@@ -42,5 +42,37 @@ it.effect("a secret store that cannot be read fails the hook without leaking the
     assert.equal(failure._tag, "SecretStoreUnavailable");
     assert.notInclude(JSON.stringify(failure), "super-secret-token");
     assert.lengthOf([...memory.entries], 0);
+  }),
+);
+
+it.effect("retain deletes the entry of a hook that is gone, and keeps the others", () =>
+  Effect.gen(function* () {
+    const memory = HoustonSecrets.makeMemory();
+    yield* Effect.gen(function* () {
+      const tokens = yield* HookTokens.WorkflowHookTokens;
+      yield* tokens.token("wf-a.push", "token-a");
+      yield* tokens.token("wf-b.push", "token-b");
+      yield* tokens.retain(["wf-b.push"]);
+      // Only the kept hook's entry and the index are left, and it keeps its token.
+      assert.lengthOf([...memory.entries.keys()], 2);
+      assert.equal(yield* tokens.token("wf-b.push", "other"), "token-b");
+      // A hook that comes back is a new one, with a new URL.
+      assert.equal(yield* tokens.token("wf-a.push", "token-a2"), "token-a2");
+      yield* tokens.retain([]);
+      assert.lengthOf([...memory.entries.keys()], 0);
+    }).pipe(Effect.provide(build(memory)));
+  }),
+);
+
+it.effect("retain finds a gone hook after a restart, as the store itself lists the hooks", () =>
+  Effect.gen(function* () {
+    const memory = HoustonSecrets.makeMemory();
+    yield* Effect.gen(function* () {
+      yield* (yield* HookTokens.WorkflowHookTokens).token("wf-a.push", "token-a");
+    }).pipe(Effect.provide(build(memory)));
+    yield* Effect.gen(function* () {
+      yield* (yield* HookTokens.WorkflowHookTokens).retain([]);
+    }).pipe(Effect.provide(build(memory)));
+    assert.lengthOf([...memory.entries.keys()], 0);
   }),
 );

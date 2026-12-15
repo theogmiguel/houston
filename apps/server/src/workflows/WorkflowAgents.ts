@@ -4,6 +4,7 @@ import type {
   ProviderInteractionMode,
   RuntimeMode,
 } from "@houston-app/contracts";
+import { isRuntimeModeAbove } from "@houston-app/contracts";
 import { isWindowsDrivePath } from "@houston-app/shared/path";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -58,6 +59,12 @@ export const AgentResult = Schema.Struct({
   reply: Schema.String,
   /** What the agent submitted against the output schema, when it did. */
   output: Schema.optional(Schema.Json),
+  /**
+   * Why a turn that was asked for a result will not get one, as the server recorded it: its
+   * submissions were rejected too often, its turns ended without one, or its agent could not call
+   * the tool. Absent when there is a result or none was asked for.
+   */
+  outputError: Schema.optional(Schema.String),
 });
 export type AgentResult = typeof AgentResult.Type;
 
@@ -66,6 +73,27 @@ export const launchOnContinue = new WorkflowAgentError({
   reason:
     "`workspace`, `runtimeMode` and `interactionMode` shape a new thread. A continued `thread` keeps how it started.",
 });
+
+/**
+ * Why a step may not start a thread in `requested`, or undefined when it may. A step gets the
+ * project's own default mode unless it asks for another, and may ask for no more than that default
+ * or the user's `workflowMaxRuntimeMode`, whichever is higher. A thread elsewhere has a default
+ * this server cannot see, so there only the setting allows an explicit mode above the lowest.
+ */
+export const runtimeModeProblem = (input: {
+  readonly requested: RuntimeMode | undefined;
+  readonly projectDefault: RuntimeMode | undefined;
+  readonly ceiling: RuntimeMode | null;
+  readonly where: string;
+}): string | undefined => {
+  const { requested, projectDefault, ceiling } = input;
+  if (requested === undefined) return undefined;
+  const floor = projectDefault ?? "approval-required";
+  if (!isRuntimeModeAbove(requested, floor)) return undefined;
+  if (ceiling !== null && !isRuntimeModeAbove(requested, ceiling)) return undefined;
+  const most = ceiling !== null && isRuntimeModeAbove(ceiling, floor) ? ceiling : floor;
+  return `An agent step asked for runtime mode "${requested}" in ${input.where}, but workflows may start threads in at most "${most}" (the project's default is ${projectDefault === undefined ? "not known here" : `"${projectDefault}"`}; the workflowMaxRuntimeMode setting is ${ceiling === null ? "not set" : `"${ceiling}"`}). Raise workflowMaxRuntimeMode in the settings to allow more.`;
+};
 
 /** A project named by its folder instead of its id. */
 export const isProjectPath = (project: string) =>
@@ -96,14 +124,18 @@ export class WorkflowAgents extends Context.Service<
       readonly launch?: AgentLaunch | undefined;
     }) => Effect.Effect<AgentTurn, WorkflowAgentError>;
     /**
-     * Wait for the turn to end and return what it produced. With `quiet`, a turn that ended
-     * without the output it owes is waited past: its agent may be waiting to be woken, and
-     * submits from a later turn. Only once the thread has done nothing for `quiet` is the turn
-     * returned without output.
+     * Wait for the turn to end and return what it produced. A turn asked for a result (`owesOutput`)
+     * is waited for until the server settles it as the `output` or an `outputError`; the server
+     * re-prompts, so this never does. With `quiet`, a turn that ended with neither is waited on past
+     * where the server holds back, until the thread has done nothing for `quiet`.
      */
     readonly result: (
       turn: AgentTurn,
-      options?: { readonly quiet?: Duration.Duration | undefined },
+      options?: {
+        readonly quiet?: Duration.Duration | undefined;
+        /** The turn was sent with an output schema, so its result is waited for. */
+        readonly owesOutput?: boolean | undefined;
+      },
     ) => Effect.Effect<AgentResult, WorkflowAgentError>;
     /**
      * Stop whatever the thread is doing, when its run is cancelled. `ended` when there was nothing

@@ -1,4 +1,5 @@
 // The steps that involve someone else: an agent that returns data, and a person who answers.
+import { forBrief, forTitle, isUntrusted, type Untrusted } from "../houston/workflows/untrusted.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,7 @@ import {
   type AgentModel,
   AgentResult,
   AgentTurn,
+  WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -37,12 +39,18 @@ export interface AgentThread {
   readonly environment?: string | undefined;
 }
 
+/**
+ * How often a result the server accepted but the step's own `returns` refuses is asked for again.
+ * The server owns every other correction: it checks a submission against the JSON Schema, and it
+ * re-prompts a turn that ended without one, so the step never prompts for a missing result.
+ */
 const CORRECTIONS = 2;
 
 export interface AgentOptions<A, I> extends AgentLaunch {
-  readonly brief: string;
+  /** Untrusted words in it are quoted and attributed, as `Houston.untrusted` would. */
+  readonly brief: string | Untrusted;
   /** The new thread's title. `<workflow>: <step>` by default. */
-  readonly title?: string;
+  readonly title?: string | Untrusted;
   readonly returns?: Schema.Codec<A, I>;
   readonly model?: AgentModel;
   readonly project?: string;
@@ -56,17 +64,23 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   /** How long the agent has. Past it the thread is stopped and the step has failed. */
   readonly timeout?: Duration.Input;
   /**
-   * Let the agent end a turn without its `returns` and answer from a later one, as an agent does
-   * that waits to be woken: by a pull request it watches, by work it left running. Only when
-   * its thread has done nothing for this long is it asked for the result. Without it, a turn
-   * that ends without the result is asked at once.
+   * Let the agent answer from a later turn, as one does that waits to be woken. The server
+   * re-prompts an agent that owes a result unless delegated work or a later turn is going; this
+   * waits past those until the thread has done nothing for this long. Without it the step takes
+   * the server's answer: the result, or the error that says why there is none.
    */
   readonly quiet?: Duration.Input;
 }
 
 type Attempt<A> =
   | { readonly outcome: "done"; readonly value: A; readonly thread: AgentThread }
-  | { readonly outcome: "failed"; readonly reason: string; readonly thread?: AgentThread };
+  | {
+      readonly outcome: "failed";
+      readonly reason: string;
+      readonly thread?: AgentThread;
+      /** Why the server says the agent returned no result, when that is why the step failed. */
+      readonly outputError?: string;
+    };
 
 const AGENT_OPTIONS = [
   "brief",
@@ -125,7 +139,10 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
   const threadOf = { threadId: turn.threadId, environment: turn.environment };
   const resultOf = (quiet: number | undefined) =>
     agents
-      .result(turn, { quiet: quiet === undefined ? undefined : Duration.millis(quiet) })
+      .result(turn, {
+        quiet: quiet === undefined ? undefined : Duration.millis(quiet),
+        owesOutput: watch.owesOutput,
+      })
       .pipe(
         watch.onFailure === "pause"
           ? identity
@@ -241,12 +258,12 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
-  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+  const begin = (key: string, prompt: string, thread: AgentThread | undefined) =>
     agents
       .start({
         key: `${run.runId}/${name}/${key}`,
         origin: { runId: run.runId, workflow: run.workflow, step: name },
-        title: options.title ?? `${run.workflow}: ${name}`,
+        title: forTitle(options.title ?? `${run.workflow}: ${name}`),
         // Only the step's own `thread` is refused them; a correction on the thread it made is not.
         launch: thread === undefined || thread === options.thread ? launch : undefined,
         prompt,
@@ -278,6 +295,25 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
               Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
             ),
       );
+  // A step sends only to a thread this run's own steps started: a thread of a person, or of
+  // another run, is not the workflow's to speak into.
+  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
+    thread === undefined
+      ? begin(key, prompt, thread)
+      : Effect.flatMap(
+          run.store.runOwnsThread(run.runId, thread.threadId, thread.environment),
+          (owned) => {
+            if (owned) return begin(key, prompt, thread);
+            const refusal = new WorkflowAgentError({
+              reason: `Step "${name}" of run ${run.runId} cannot continue thread ${thread.threadId}: no step of this run started it. A step continues a thread that an earlier step of the same run started.`,
+              final: true,
+            });
+            // Like any other refusal to start: a step that takes failure as an answer gets one.
+            return onFailure === "pause"
+              ? Effect.fail(refusal)
+              : Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(refusal) });
+          },
+        );
   /**
    * The turn's result. The engine watches the turn outside the run and wakes the run once it
    * ends, so an engine that stops while an agent works is not held up by it.
@@ -370,7 +406,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       AgentTurn,
       Effect.andThen(
         run.store.stepStarted(run.runId, name, "agent"),
-        start(`${round}`, options.brief, options.thread),
+        start(`${round}`, forBrief(options.brief), options.thread),
       ),
     );
     // Counted from the step's first turn, so corrections do not buy more time.
@@ -378,6 +414,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
     let stopped = false;
     let died = false;
+    let outputError: string | undefined;
     for (let correction = 0; turn.failed === undefined; correction++) {
       const result = yield* ended(turn, startedAt, round, correction);
       if (result.ending !== "completed") {
@@ -400,10 +437,16 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         }
         misfit = text(decoded.failure);
       }
-      problem =
-        misfit === undefined
-          ? "the agent did not return a result: its turn ended with none accepted"
-          : `the agent's result did not fit: ${misfit}`;
+      if (misfit === undefined) {
+        // The server already asked again, as often as it allows. What it recorded is the reason.
+        outputError = result.outputError;
+        problem =
+          result.outputError === undefined
+            ? `the agent did not return a result: ${quiet === undefined ? "its turn ended with none accepted" : `its thread was quiet for ${Duration.format(quiet)} without one`}`
+            : `the agent did not return a result: ${result.outputError}`;
+        break;
+      }
+      problem = `the agent's result did not fit: ${misfit}`;
       if (correction >= CORRECTIONS) break;
       // Back to the same thread: it has the context and only owes the result.
       const corrected = yield* journaled(
@@ -413,9 +456,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         AgentTurn,
         start(
           `${round}/correct/${correction}`,
-          misfit === undefined
-            ? "Your turn ended without an accepted result. Do not redo the work: call `houston_submit_output` now with the result of what you did."
-            : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`houston_submit_output\` again with a corrected result.`,
+          `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`houston_submit_output\` again with a corrected result.`,
           threadOf(turn),
         ),
       );
@@ -464,6 +505,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       return {
         outcome: "failed",
         reason: problem,
+        ...(outputError === undefined ? {} : { outputError }),
         ...(turn.failed === undefined ? { thread: threadOf(turn) } : {}),
       };
     }
@@ -520,13 +562,24 @@ export type AskChoice<Value extends string = string> = {
   readonly requireReason?: boolean;
 };
 
+/** A choice as a file writes it: its description may be untrusted words, quoted on the way in. */
+export type AskChoiceInput<Value extends string = string> = Omit<
+  AskChoice<Value>,
+  "description"
+> & {
+  readonly description?: string | Untrusted;
+};
+
 /** Something to look at before answering, shown on the question. */
 export type AskLink = {
   readonly label: string;
   readonly url: string;
 };
 
-type ChoiceValue<C> = C extends string ? C : C extends AskChoice<infer Value> ? Value : never;
+/** A link as a file writes it: its label may be untrusted words, quoted on the way in. */
+export type AskLinkInput = Omit<AskLink, "label"> & { readonly label: string | Untrusted };
+
+type ChoiceValue<C> = C extends string ? C : C extends AskChoiceInput<infer Value> ? Value : never;
 
 /** What a person answered, and who and when as the server saw it. */
 export type AskAnswer<Choice extends string> = {
@@ -539,7 +592,7 @@ export type AskAnswer<Choice extends string> = {
   readonly answeredAt?: string;
 };
 
-const ASK_OPTIONS = ["title", "choices", "kind", "data", "links", "timeout"];
+const ASK_OPTIONS = ["title", "choices", "kind", "data", "links", "timeout", "humanOnly"];
 const ASK_CHOICE_OPTIONS = ["value", "description", "requireReason"];
 const ASK_LINK_OPTIONS = ["label", "url"];
 
@@ -561,7 +614,7 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
   const { value, description, requireReason } = choice as Record<string, unknown>;
   if (
     typeof value !== "string" ||
-    (description !== undefined && typeof description !== "string") ||
+    (description !== undefined && typeof description !== "string" && !isUntrusted(description)) ||
     (requireReason !== undefined && typeof requireReason !== "boolean")
   ) {
     throw new Error(
@@ -570,7 +623,9 @@ const readChoice = (name: string, choice: unknown): AskChoice => {
   }
   return {
     value,
-    ...(description === undefined || description.trim() === "" ? {} : { description }),
+    ...(description === undefined || `${description}`.trim() === ""
+      ? {}
+      : { description: forTitle(description) }),
     ...(requireReason === true ? { requireReason } : {}),
   };
 };
@@ -579,9 +634,13 @@ const readLink = (name: string, link: unknown): AskLink => {
   if (typeof link === "object" && link !== null) {
     checkOptions(`ask("${name}")'s link`, link, ASK_LINK_OPTIONS);
     const { label, url } = link as Record<string, unknown>;
-    if (typeof label === "string" && label.trim() !== "" && typeof url === "string") {
+    if (
+      (typeof label === "string" || isUntrusted(label)) &&
+      forTitle(label).trim() !== "" &&
+      typeof url === "string"
+    ) {
       const protocol = URL.parse(url)?.protocol;
-      if (protocol === "https:" || protocol === "http:") return { label, url };
+      if (protocol === "https:" || protocol === "http:") return { label: forTitle(label), url };
     }
   }
   throw new Error(`ask("${name}")'s links are \`{ label, url }\`, each with an http or https url.`);
@@ -592,14 +651,19 @@ const readLink = (name: string, link: unknown): AskLink => {
  * is the same facts as the title, for whatever lays the question out. `kind` is one of the
  * workflow's `asks`, which lists filter by; any other kind is asked the same and listed as Other.
  */
-export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
+export const ask = <const Choices extends ReadonlyArray<string | AskChoiceInput>>(
   name: string,
   options: {
-    readonly title: string;
+    readonly title: string | Untrusted;
     readonly choices: Choices;
     readonly kind?: string;
     readonly data?: Schema.Json;
-    readonly links?: ReadonlyArray<AskLink>;
+    readonly links?: ReadonlyArray<AskLinkInput>;
+    /**
+     * Only a person in a Houston client may answer: an MCP tool or the CLI is refused, however
+     * the agent got its credential. Use it for a question whose answer authorises something.
+     */
+    readonly humanOnly?: boolean;
     readonly timeout?: Parameters<typeof waitAs>[2]["timeout"];
   },
 ): Effect.Effect<Option.Option<AskAnswer<ChoiceValue<Choices[number]>>>, never, InRun> =>
@@ -613,6 +677,9 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
     }
     if (options.links !== undefined && !Array.isArray(options.links)) {
       throw new Error(`ask("${name}")'s links are a list of \`{ label, url }\`.`);
+    }
+    if (options.humanOnly !== undefined && typeof options.humanOnly !== "boolean") {
+      throw new Error(`ask("${name}")'s humanOnly is true or false.`);
     }
     const choices = options.choices.map((choice) => readChoice(name, choice));
     const links = (options.links ?? []).map((link) => readLink(name, link));
@@ -637,12 +704,13 @@ export const ask = <const Choices extends ReadonlyArray<string | AskChoice>>(
         returns: returns as unknown as Schema.Codec<AskAnswer<ChoiceValue<Choices[number]>>>,
         timeout: options.timeout,
         request: {
-          title: options.title,
+          title: forTitle(options.title),
           // Plain values, so a client that knows no `choiceDetails` still offers every choice.
           choices: values,
           ...(described.length === 0 ? {} : { choiceDetails: described }),
           ...(links.length === 0 ? {} : { links }),
           ...(kind === undefined ? {} : { kind }),
+          ...(options.humanOnly === true ? { humanOnly: true } : {}),
           ...(options.data === undefined ? {} : { data: options.data }),
         },
       }),

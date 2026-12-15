@@ -34,6 +34,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
   type AuthEnvironmentScope,
   type ScheduledTaskListResult,
   AuthSessionId,
@@ -3041,7 +3042,13 @@ export const layerWsRpc = (
             ),
             Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
             // The label names it to others; the session tells its own client the answer is its own.
-            Effect.map((label) => ({ label, sessionId: currentSessionId })),
+            // A session that holds the terminal scope is a person's own client: an agent's MCP or
+            // CLI session never does.
+            Effect.map((label) => ({
+              label,
+              sessionId: currentSessionId,
+              interactive: currentSession.scopes.includes(AuthTerminalOperateScope),
+            })),
             Effect.flatMap((answeredBy) =>
               workflows.answer(
                 input.runId,
@@ -3066,8 +3073,10 @@ export const layerWsRpc = (
         [WS_METHODS.houstonWorkflowApprovals]: (_input) => workflowDefinitions.approvals,
         [WS_METHODS.houstonWorkflowApprovalDetail]: (input) =>
           workflowDefinitions.approvalDetail(input.name),
+        [WS_METHODS.houstonWorkflowRequestApproval]: (input) =>
+          workflowDefinitions.requestApproval(input.name, input.hash),
         [WS_METHODS.houstonWorkflowApprove]: (input) =>
-          workflowDefinitions.approve(input.name, input.hash),
+          workflowDefinitions.approve(input.name, input.hash, input.code),
         [WS_METHODS.houstonWorkflowRevoke]: (input) => workflowDefinitions.revoke(input.name),
         [WS_METHODS.houstonTerminalShells]: Effect.fn("ws.houstonTerminalShells")(function* () {
           return yield* HoustonTerminalShells.detectTerminalShells({

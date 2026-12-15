@@ -1,4 +1,4 @@
-// Agent steps in a linked environment: the same three operations, as that environment's T3 tools.
+// Agent steps in a linked environment: the same three operations, as that environment's Houston tools.
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
@@ -14,7 +14,6 @@ import {
 } from "@houston-app/shared/path";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import type * as Schema from "effect/Schema";
@@ -35,7 +34,7 @@ import {
 // only ceiling on what it starts there is the access the link was paired with.
 const LIMITS = { runtimeMode: "full-access", interactionMode: "default" } as const;
 
-// T3 Connect's edge drops a request that is idle for about 100 s, so a wait goes out in pieces.
+// A relay between linked environments may drop a request that is idle for about 100 s, so a wait goes out in pieces.
 const WAIT_PIECE = Duration.seconds(50);
 
 /** The link is gone or the thread is: asking again cannot help. */
@@ -260,17 +259,31 @@ export const make = Effect.gen(function* () {
   const result = Effect.fn("WorkflowAgentLinks.result")(function* (
     turn: AgentTurn,
     environment: string,
-    options?: { readonly quiet?: Duration.Duration | undefined },
+    options?: {
+      readonly quiet?: Duration.Duration | undefined;
+      readonly owesOutput?: boolean | undefined;
+    },
   ): Effect.fn.Return<AgentResult, WorkflowAgentError> {
     const ended = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
-    /** The result a later turn submits, or nothing once the thread has been quiet. */
+    interface Owed {
+      /** The newest turn working toward the result, which the wait followed. */
+      readonly turnId: string;
+      readonly output?: Schema.Json;
+      readonly outputError?: string;
+    }
+    /**
+     * The result the environment settles for a turn: the agent's output, or the error it recorded
+     * after re-prompting an agent that ended without one. Without `quiet` the wait goes on until
+     * one exists; with it, once the thread has been quiet for that long the turn has neither.
+     */
     const owed = Effect.fn("WorkflowAgentLinks.owed")(function* (
-      turnId: string,
-      quiet: Duration.Duration,
+      firstTurnId: string,
+      quiet: Duration.Duration | undefined,
     ) {
-      let left = Duration.toMillis(quiet);
+      let left = quiet === undefined ? Infinity : Duration.toMillis(quiet);
+      let turnId = firstTurnId;
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
-      let counted = turnId;
+      let counted = firstTurnId;
       while (true) {
         const piece = Math.min(left, Duration.toMillis(WAIT_PIECE));
         const waited = yield* call(
@@ -284,9 +297,17 @@ export const make = Effect.gen(function* () {
             timeoutMs: piece,
           },
         );
-        if (waited.output !== undefined) return Option.some(waited.output);
+        turnId = waited.runId ?? turnId;
+        if (waited.output !== undefined || waited.outputError !== undefined) {
+          return {
+            turnId,
+            ...(waited.output === undefined ? {} : { output: waited.output }),
+            ...(waited.outputError === undefined ? {} : { outputError: waited.outputError }),
+          } satisfies Owed;
+        }
         // An environment that does not know `untilOutput` answers at once: nothing to wait on.
-        if (!waited.timedOut) return Option.none<Schema.Json>();
+        if (!waited.timedOut) return { turnId } satisfies Owed;
+        if (quiet === undefined) continue;
         left -= piece;
         if (left > 0) continue;
         const read = yield* call(
@@ -300,7 +321,7 @@ export const make = Effect.gen(function* () {
           },
         );
         const latest = read.recentRuns[0];
-        if (latest === undefined || latest.runId === counted) return Option.none<Schema.Json>();
+        if (latest === undefined || latest.runId === counted) return { turnId } satisfies Owed;
         // Quiet is counted from the thread's last turn: one under way, or one not yet counted.
         if (ended.has(latest.status)) counted = latest.runId;
         left = Duration.toMillis(quiet);
@@ -333,15 +354,22 @@ export const make = Effect.gen(function* () {
       // The read lists only the newest runs; an older turn's status is the one the wait gave.
       const status = read.recentRuns.find((run) => run.runId === turnId)?.status ?? waited.status;
       if (status === "completed") {
-        const output =
-          waited.output !== undefined || options?.quiet === undefined
-            ? Option.fromUndefinedOr(waited.output)
-            : yield* owed(turnId, options.quiet);
+        const settled: Owed =
+          waited.output !== undefined || waited.outputError !== undefined
+            ? {
+                turnId,
+                ...(waited.output === undefined ? {} : { output: waited.output }),
+                ...(waited.outputError === undefined ? {} : { outputError: waited.outputError }),
+              }
+            : options?.owesOutput === true
+              ? yield* owed(turnId, options.quiet)
+              : { turnId };
         return {
           ending: "completed",
           detail: "",
-          reply: yield* reply({ ...turn, turnId }, environment),
-          ...(Option.isNone(output) ? {} : { output: output.value }),
+          reply: yield* reply({ ...turn, turnId: settled.turnId }, environment),
+          ...(settled.output === undefined ? {} : { output: settled.output }),
+          ...(settled.outputError === undefined ? {} : { outputError: settled.outputError }),
         };
       }
       if (

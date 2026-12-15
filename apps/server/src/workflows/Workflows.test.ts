@@ -11,6 +11,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
@@ -20,7 +21,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
-import { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
+import {
+  Issue as IssueView,
+  PullRequest as PullRequestView,
+  WebhookRequestView,
+} from "../houston/workflows/untrustedSchemas.ts";
+import { daily, every, Tick, webhook } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
 import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
 import {
@@ -451,6 +457,32 @@ const control = [
         }),
       ),
   ),
+  /** Asks something only a person's own client may answer. */
+  workflow("human-gate", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+    Effect.gen(function* () {
+      yield* sleep("settle", "1 minute");
+      const answer = yield* ask("ship", {
+        title: "Ship it?",
+        choices: ["Ship", "Hold"],
+        humanOnly: true,
+      });
+      return Option.isSome(answer) ? answer.value.choice : "none";
+    }),
+  ),
+  /** Tries to speak into a thread that no step of the run started. */
+  workflow(
+    "foreign-thread",
+    { version: 1, payload: Schema.Struct({ thread: Schema.String }), returns: Schema.String },
+    (payload) =>
+      Effect.gen(function* () {
+        const sent = yield* agent.try("sneak", {
+          brief: "Do something else.",
+          thread: { threadId: payload.thread },
+          returns: Schema.Struct({ head: Schema.String }),
+        });
+        return sent.outcome === "done" ? "sent" : sent.reason;
+      }),
+  ),
   /** Gives the job to a second agent when the first one fails, and says how it went. */
   workflow(
     "fallback",
@@ -481,7 +513,9 @@ const control = [
         });
         if (second.outcome === "failed") return yield* stop(second.reason);
         const where = payload.thread === true ? ` in ${first.thread?.threadId ?? "no thread"}` : "";
-        return `${second.value.head} after: ${first.reason}${where}`;
+        const server =
+          first.outputError === undefined ? "" : ` [outputError: ${first.outputError}]`;
+        return `${second.value.head} after: ${first.reason}${where}${server}`;
       }),
   ),
 ];
@@ -723,6 +757,13 @@ const fakeAgents = () => {
     },
     /** The turn of `runId` with this key, once it has been started. */
     started: (runId: string, key: string) => Deferred.await(turn(`${runId}/${key}`).started),
+    /** The turn of `runId` with this key if it has been started by now, else nothing. */
+    startedNow: (runId: string, key: string) => {
+      const known = turns.get(`${runId}/${key}`);
+      return known === undefined || !Deferred.isDoneUnsafe(known.started)
+        ? Effect.void
+        : Deferred.await(known.started);
+    },
     end: (runId: string, key: string, result: Partial<AgentResult>) =>
       Deferred.succeed(turn(`${runId}/${key}`).ended, {
         ending: "completed" as const,
@@ -755,16 +796,17 @@ const triggered = [
     "inbound",
     {
       version: 1,
-      payload: WebhookRequest,
+      payload: WebhookRequestView,
       triggers: [
         webhook("push", {
           key: (request) =>
-            request.headers["x-delivery"] ??
-            (JSON.parse(request.body) as { readonly delivery?: string }).delivery,
+            request.headers["x-delivery"]?.raw ??
+            (JSON.parse(request.body.raw) as { readonly delivery?: string }).delivery,
         }),
       ],
     },
-    (request) => (request.body === "ping" ? skip("only a ping") : Effect.succeed(request.body)),
+    (request) =>
+      request.body.raw === "ping" ? skip("only a ping") : Effect.succeed(request.body.raw),
   ),
 ];
 
@@ -903,7 +945,7 @@ const triage = workflow(
   "triage",
   {
     version: 1,
-    payload: Issue,
+    payload: IssueView,
     returns: Schema.String,
     triggers: [issues.opened({ project: PROJECT, labels: ["bug"] })],
   },
@@ -1126,7 +1168,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.scoped(Effect.provide(use, engineOf(registered))),
       Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
     );
-  return { counts, failures, latch, boot, agents, forge, clock, database, memory };
+  return { counts, failures, latch, boot, agents, forge, clock, database, memory, all };
 });
 
 /** The store the engine writes to, for a test to leave what a crash would have left. */
@@ -1530,6 +1572,64 @@ it.effect("a cancelled run ends, and two steps with one name pause their run", (
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a question for a person takes an answer only from a person's own client", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("human-gate", {}, { idempotencyKey: "h1" });
+        // Sent before the question is asked, as an agent could, it answers nothing once it is.
+        const early = yield* workflows.signal(
+          { runId, wait: "ship" },
+          { choice: "Ship" },
+          { id: "early" },
+        );
+        assert.equal(early, "buffered");
+        yield* TestClock.adjust("2 minutes");
+        yield* workflows.waitFor(runId, (run) => run.status === "waiting");
+        const viaTool = yield* Effect.exit(
+          workflows.signal({ runId, wait: "ship" }, { choice: "Ship" }, { id: "tool" }),
+        );
+        assert.isTrue(Exit.isFailure(viaTool));
+        assert.include(String(Exit.isFailure(viaTool) ? viaTool.cause : ""), "asks for a person");
+        const viaCli = yield* Effect.exit(
+          workflows.answer(runId, "ship", { choice: "Ship" }, { label: "cli", interactive: false }),
+        );
+        assert.isTrue(Exit.isFailure(viaCli));
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+        yield* workflows.answer(
+          runId,
+          "ship",
+          { choice: "Hold" },
+          { label: "Theo's laptop", sessionId: "s1", interactive: true },
+        );
+        assert.equal((yield* workflows.waitFor(runId, status("completed"))).result, "Hold");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a step cannot send to a thread that no step of its run started", () =>
+  Effect.gen(function* () {
+    const { boot, agents } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "foreign-thread",
+          { thread: "thread-of-a-person" },
+          { idempotencyKey: "foreign" },
+        );
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.include(String(done.result), "cannot continue thread thread-of-a-person");
+        assert.include(String(done.result), "no step of this run started it");
+        assert.equal(agents.interrupted.length, 0);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect(
   "an agent returns checked data, a person answers, and a later step continues the thread",
   () =>
@@ -1561,16 +1661,13 @@ it.effect(
             (write.outputSchema?.properties as Record<string, unknown> | undefined)?.commits,
             { anyOf: [{ type: "number", exclusiveMinimum: 0 }, { type: "null" }] },
           );
-          // It ended its turn without a result: the same thread is asked for it, not for the work.
-          yield* agents.end(runId, "write/0", { reply: "done" });
-          const correction = yield* agents.started(runId, "write/0/correct/0");
-          assert.equal(correction.thread, "thread-1");
-          assert.include(correction.prompt, "without an accepted result");
-          // What it then submitted does not fit, and it is told so, not that nothing came.
-          yield* agents.end(runId, "write/0/correct/0", { output: { branch: 1 } });
-          const misfit = yield* agents.started(runId, "write/0/correct/1");
+          // The server took what it submitted, but the step's own schema refuses it: the same
+          // thread is told why and asked again for the result, not for the work.
+          yield* agents.end(runId, "write/0", { output: { branch: 1 } });
+          const misfit = yield* agents.started(runId, "write/0/correct/0");
+          assert.equal(misfit.thread, "thread-1");
           assert.include(misfit.prompt, "The result you submitted does not fit: Expected string");
-          yield* agents.end(runId, "write/0/correct/1", {
+          yield* agents.end(runId, "write/0/correct/0", {
             output: { branch: "fix/1" },
             reply: "Pushed fix/1.",
           });
@@ -1583,7 +1680,7 @@ it.effect(
             [written?.result, written?.said],
             [{ branch: "fix/1" }, "Pushed fix/1."],
           );
-          // Asked three times on its issue's thread, the step touched the issue once.
+          // Asked twice on its issue's thread, the step touched the issue once.
           assert.deepStrictEqual(
             detail.references.map(({ key, steps, origin }) => ({ key, steps, origin })),
             [{ key: "https://github.com/me/app/issues/9", steps: ["write"], origin: "step" }],
@@ -1689,6 +1786,33 @@ it.effect(
           yield* workflows.signal({ runId, wait: "merge" }, { choice: "Leave" }, { id: "a2" });
           const stopped = yield* workflows.waitFor(runId, status("stopped"));
           assert.equal(stopped.detail, "left");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a step whose agent owes a result the server gave up on pauses with the server's reason and asks for nothing itself",
+  () =>
+    Effect.gen(function* () {
+      const { boot, agents } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "fix",
+            { project: "p1" },
+            { idempotencyKey: "oe" },
+          );
+          yield* agents.started(runId, "write/0");
+          const message =
+            "The result was rejected 5 times, which reaches the limit of 5 rejected submissions per run, so the run takes no more.";
+          yield* agents.end(runId, "write/0", { outputError: message });
+          const paused = yield* workflows.waitFor(runId, status("paused"));
+          assert.include(paused.detail ?? "", "the agent did not return a result");
+          assert.include(paused.detail ?? "", message);
+          // The server already asked as often as it allows: no second prompt from the step.
+          assert.isUndefined(yield* agents.startedNow(runId, "write/0/correct/0"));
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -2450,7 +2574,10 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
         assert.deepStrictEqual(others, []);
         const done = yield* workflows.waitFor(run!.runId, status("completed"));
         assert.equal(done.result, "#2");
-        assert.deepStrictEqual(forge.comments, ["2: Looking at Issue 2."]);
+        // The title is the tracker's words, so a template carries it as an attributed block.
+        assert.equal(forge.comments.length, 1);
+        assert.include(forge.comments[0], "2: Looking at ");
+        assert.include(forge.comments[0], "<<<HOUSTON-UNTRUSTED from issue title>>>\nIssue 2\n");
         // The issue that started the run is the one its step commented on.
         assert.deepStrictEqual(
           (yield* workflows.get(run!.runId)).references.map(
@@ -2617,7 +2744,7 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
       "review",
       {
         version: 1,
-        payload: PullRequest,
+        payload: PullRequestView,
         returns: Schema.Number,
         triggers: [pullRequests.opened({ project: PROJECT })],
       },
@@ -2747,7 +2874,7 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
   Effect.gen(function* () {
     const definition = workflow(
       "skip-issue",
-      { version: 1, payload: Issue, triggers: [issues.opened({ project: PROJECT })] },
+      { version: 1, payload: IssueView, triggers: [issues.opened({ project: PROJECT })] },
       (issue) =>
         Effect.gen(function* () {
           yield* step("comment", { returns: Schema.Void }, issues.comment(issue, "Checking."));
@@ -2842,7 +2969,7 @@ it.effect("a request to a hook starts a run, its retry is the same run, and a ba
       }),
     );
     // The token is in the secret store alone: not in a table, and not under the hook's own id.
-    const entries = [...memory.entries];
+    const entries = [...memory.entries].filter(([name]) => name !== "workflow-hook-index");
     assert.lengthOf(entries, 1);
     assert.match(entries[0]![0], /^workflow-hook-[0-9a-f]{32}$/);
     assert.equal(entries[0]![1], token);
@@ -2865,6 +2992,56 @@ it.effect("a request to a hook starts a run, its retry is the same run, and a ba
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a hook that disappears from the files has its token deleted from the secret store", () =>
+  Effect.gen(function* () {
+    const { boot, memory, all } = yield* harness();
+    const withoutHook = all.filter((definition) => definition.name !== "inbound");
+    yield* boot(Effect.void);
+    const hookEntries = () =>
+      [...memory.entries.keys()].filter((name) => /^workflow-hook-[0-9a-f]{32}$/.test(name));
+    assert.lengthOf(hookEntries(), 1);
+    // A server restarted on files that no longer define the hook.
+    yield* boot(Effect.void, withoutHook);
+    assert.lengthOf(hookEntries(), 0);
+    assert.lengthOf([...memory.entries.keys()], 0);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a hook whose token cannot be read is reported once, however many engines are built",
+  () =>
+    Effect.gen(function* () {
+      const { boot, memory } = yield* harness();
+      memory.failWith = "keyring locked";
+      const told: Array<string> = [];
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel === "Warn") told.push(String(Array.isArray(message) ? message[0] : message));
+      });
+      const quietly = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+      yield* quietly(boot(Effect.void));
+      yield* quietly(boot(Effect.void));
+      yield* quietly(boot(Effect.void));
+      assert.deepStrictEqual(
+        told.filter((line) => line.includes("webhook is not served")),
+        ["A workflow webhook is not served: its token is unavailable"],
+      );
+      // Once it reads again the hook is served, and a later failure is told again.
+      memory.failWith = null;
+      yield* boot(
+        Effect.gen(function* () {
+          assert.lengthOf(yield* (yield* Workflows.Workflows).hooks, 1);
+        }),
+      );
+      memory.failWith = "keyring locked again";
+      yield* quietly(boot(Effect.void));
+      assert.lengthOf(
+        told.filter((line) => line.includes("webhook is not served")),
+        2,
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a hook starts sixty runs a minute; a retry of one it started still answers", () =>
@@ -3530,23 +3707,42 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
         assert.include(owed.result as string, "may still be at work");
 
         // One that did the work and never gave its result is not given the job again: it may
-        // have acted on it already.
+        // have acted on it already. The step does not ask for it either: the server did.
         const silent = yield* workflows.start(
           "fallback",
           { project: "p1", thread: true },
           { idempotencyKey: "q" },
         );
-        for (const key of ["first/0", "first/0/correct/0", "first/0/correct/1"]) {
-          yield* agents.started(silent.runId, key);
-          yield* agents.end(silent.runId, key, {});
-        }
+        yield* agents.started(silent.runId, "first/0");
+        yield* agents.end(silent.runId, "first/0", {});
         yield* agents.end(silent.runId, "first/1", { output: { head: "twice" } });
         yield* agents.end(silent.runId, "second/0", { output: { head: "vwx" } });
         const once = yield* workflows.waitFor(silent.runId, status("completed", "paused"));
         assert.match(
           once.result as string,
-          /^vwx after: the agent did not return a result: .* in thread-\d+$/,
+          /^vwx after: the agent did not return a result: its turn ended with none accepted in thread-\d+$/,
         );
+        assert.isUndefined(yield* agents.startedNow(silent.runId, "first/0/correct/0"));
+
+        // The server says why there is no result, and the step passes that on as data.
+        const refused = yield* workflows.start(
+          "fallback",
+          { project: "p1", thread: true },
+          { idempotencyKey: "e" },
+        );
+        yield* agents.started(refused.runId, "first/0");
+        yield* agents.end(refused.runId, "first/0", {
+          outputError:
+            "The run ended 2 times without calling houston_submit_output, which reaches the limit of 2 turns without a submission, so it records no result.",
+        });
+        yield* agents.end(refused.runId, "second/0", { output: { head: "err" } });
+        const said = yield* workflows.waitFor(refused.runId, status("completed", "paused"));
+        assert.include(
+          said.result as string,
+          "the agent did not return a result: The run ended 2 times",
+        );
+        assert.include(said.result as string, "[outputError: The run ended 2 times");
+        assert.isUndefined(yield* agents.startedNow(refused.runId, "first/0/correct/0"));
 
         // A correction that cannot be sent leaves the failure with the thread the work is in.
         const unasked = yield* workflows.start(
@@ -3556,7 +3752,7 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
         );
         agents.unstartable(unasked.runId, "first/0/correct/0");
         yield* agents.started(unasked.runId, "first/0");
-        yield* agents.end(unasked.runId, "first/0", {});
+        yield* agents.end(unasked.runId, "first/0", { output: { head: 1 } });
         yield* agents.end(unasked.runId, "second/0", { output: { head: "yz" } });
         const kept = yield* workflows.waitFor(unasked.runId, status("completed", "paused"));
         assert.match(kept.result as string, /could not be asked again: .* in thread-\d+$/);
@@ -3914,14 +4110,16 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
           yield* updateWhen("north-1", "signal"),
           yield* updateWhen("asked-1", "answer"),
         ];
-        yield* park(10, 300);
+        // A whole list beside 120 runs is twelve times one beside 10, so it cannot pass as one
+        // run's update; more runs only make the case slower to set up, past the timeout on Windows.
+        yield* park(10, 120);
         const manyOthers = [
           yield* updateWhen("north-2", "signal"),
           yield* updateWhen("asked-2", "answer"),
         ];
         for (const [index, few] of fewOthers.entries()) {
           const many = manyOthers[index] ?? 0;
-          assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 300`);
+          assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 120`);
         }
       }).pipe(Effect.scoped),
     );

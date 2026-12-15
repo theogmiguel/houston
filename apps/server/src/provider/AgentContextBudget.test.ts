@@ -48,6 +48,7 @@ import { PullRequestReviewGuideService } from "../pullRequest/PullRequestReviewG
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { ScheduledTaskService } from "../scheduledTasks/ScheduledTaskService.ts";
 import { Workflows } from "../workflows/Workflows.ts";
+import { WorkflowDefinitions } from "../workflows/WorkflowRuntime.ts";
 import { SecretRequests } from "../secrets/SecretRequests.ts";
 import { HoustonReadOnlyThreads } from "../houston/sideThreads.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -78,6 +79,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(PeerLinkRequests)({}),
   Layer.mock(PeerLinks)({}),
   Layer.mock(Workflows)({}),
+  Layer.mock(WorkflowDefinitions)({}),
   Layer.mock(PreviewAutomationBroker)({}),
   Layer.mock(PreviewBrowser)({}),
   Layer.mock(PreviewManager)({}),

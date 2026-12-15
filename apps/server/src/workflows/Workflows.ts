@@ -107,6 +107,11 @@ export class Workflows extends Context.Service<
         readonly answeredBy?: string | undefined;
         /** The client session that sent it, where one did. A name is shared; this is not. */
         readonly answeredBySession?: string | undefined;
+        /**
+         * Whether a person's own Houston client sent it, as the session's scopes show. A question
+         * asked with `humanOnly` takes no other answer.
+         */
+        readonly interactive?: boolean | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**
@@ -118,7 +123,12 @@ export class Workflows extends Context.Service<
       name: string,
       value: Schema.Json,
       /** Who answered, as the server knows them; kept with the answer. */
-      answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
+      answeredBy?: {
+        readonly label: string;
+        readonly sessionId?: string | undefined;
+        /** Whether the answering session is a person's own client. See `signal`. */
+        readonly interactive?: boolean | undefined;
+      },
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
     readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;
@@ -182,6 +192,11 @@ export class Workflows extends Context.Service<
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;
     /**
+     * Whether `token` opens the hook `hookId`, answered in the same time for a hook that does not
+     * exist, so a sender learns nothing before it is trusted enough to be read.
+     */
+    readonly verifyHook: (hookId: string, token: string) => Effect.Effect<boolean>;
+    /**
      * Start the run a request to a hook asks for. Nothing, for a hook or token that is not known.
      * `deliveryId` names the delivery when its carrier vouches for one, so its retry is one run.
      * A hook starts a bounded number of new runs a minute and is busy past that.
@@ -244,6 +259,9 @@ export const disabled = Workflows.of({
   questions: Effect.succeed([]),
   unfinished: Effect.succeed([]),
   hooks: Effect.succeed([]),
+  verifyHook: Effect.fn("Workflows.verifyHook")(function* () {
+    return yield* Effect.succeed(false);
+  }),
   deliver: Effect.fn("Workflows.deliver")(function* () {
     return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
   }),

@@ -1,5 +1,6 @@
 // The author-facing primitives. A workflow body is replayed after a restart, so anything that
 // touches the world goes through `step`; these are all a body may use.
+import { forTitle, isUntrusted, type Untrusted } from "../houston/workflows/untrusted.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -551,6 +552,12 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     request: options.request !== undefined,
     schemaJson: WorkflowStore.jsonText(schema),
   };
+  // A signal that came before the question was asked is not a person's answer to it.
+  const humanOnly =
+    typeof options.request === "object" &&
+    options.request !== null &&
+    !Array.isArray(options.request) &&
+    (options.request as Schema.JsonObject).humanOnly === true;
   const codec = Schema.toCodecJson(options.returns);
   const decode = Schema.decodeEffect(codec);
   const fits = (value: Schema.Json) => Effect.result(decode(value));
@@ -564,6 +571,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     wake: ReturnType<typeof wakeOf>,
     token: DurableDeferred.Token,
   ) {
+    if (humanOnly) return;
     const passed = new Set<string>();
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);
@@ -784,11 +792,11 @@ export const skip = (reason: string): Effect.Effect<never, WorkflowStop> =>
 
 /** Name the run in lists. Defaults to the workflow's name and the run's key. */
 export const title = (
-  value: string,
+  value: string | Untrusted,
   ...rest: ReadonlyArray<never>
 ): Effect.Effect<void, never, InRun> => {
   // Files are not type-checked, so `title("name", text)` would title the run "name".
-  if (typeof value !== "string" || rest.length > 0) {
+  if ((typeof value !== "string" && !isUntrusted(value)) || rest.length > 0) {
     throw new Error("title takes only the text, as in title(`Release ${name}`), and no step name.");
   }
   return Effect.flatMap(RunContext, (current) => {
@@ -797,13 +805,13 @@ export const title = (
     while (current.names.has(`title/${n}`)) n++;
     const name = `title/${n}`;
     return Effect.flatMap(claim(name), (run) =>
-      Activity.make({ name, execute: run.store.runTitle(run.runId, value) }),
+      Activity.make({ name, execute: run.store.runTitle(run.runId, forTitle(value)) }),
     );
   }).pipe(Effect.orDie);
 };
 
 /**
- * Tag the run, for finding it among the others: `t3 workflow list --tag` and `runs({ tag })`.
+ * Tag the run, for finding it among the others: `houston workflow list --tag` and `runs({ tag })`.
  * Calling it again replaces the tags.
  */
 export const tags = (
@@ -834,7 +842,7 @@ export const tags = (
 /**
  * Say what the run is about: an issue or pull request a trigger or listing gave, `{ threadId }`,
  * or a web address. Lists show it and link to it, and `runs({ subject })` and
- * `t3 workflow list --subject` find the run by it. Calling it again replaces the subject.
+ * `houston workflow list --subject` find the run by it. Calling it again replaces the subject.
  */
 export const subject = (
   value: SubjectInput,
@@ -886,6 +894,12 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   /** How long a paused run rests before it is resumed by itself, per pause in a row. */
   readonly resumeAfter: ReadonlyArray<Duration.Input>;
   readonly triggers: ReadonlyArray<ScheduleTrigger | WebhookTrigger | OpenedTrigger>;
+  /**
+   * Set by the runtime, never by a file: the file was revoked or removed while runs of this
+   * workflow had not ended. It then has no triggers and starts no run, and stays only so those
+   * runs can finish.
+   */
+  readonly draining?: boolean;
   /** The kinds of question it asks, each with the label a list shows, in the order to show them. */
   readonly asks: AskKinds;
   /** How many of its runs may go on at once; undefined for no limit. */

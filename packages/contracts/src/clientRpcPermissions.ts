@@ -29,6 +29,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // there, as a terminal does.
   [WS_METHODS.workflowsSaveDefinition]: AuthTerminalOperateScope,
   [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowRequestApproval]: AuthTerminalOperateScope,
   [WS_METHODS.houstonWorkflowApprove]: AuthTerminalOperateScope,
   [WS_METHODS.houstonWorkflowRevoke]: AuthTerminalOperateScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,

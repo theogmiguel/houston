@@ -399,6 +399,15 @@ export class WorkflowStore extends Context.Service<
       environment: string | null,
       turnId: string,
     ) => Effect.Effect<void>;
+    /**
+     * Whether a step of this run started `threadId`, or continued a thread of the run's own: the
+     * only threads a step may send to.
+     */
+    readonly runOwnsThread: (
+      runId: string,
+      threadId: string,
+      environment: string | undefined,
+    ) => Effect.Effect<boolean>;
     /** The threads of agent steps still running in this run, with each step's own turn. */
     readonly runningThreads: (runId: string) => Effect.Effect<ReadonlyArray<RunningThread>>;
     readonly waitAt: (address: SignalAddress) => Effect.Effect<WaitRow | undefined>;
@@ -1367,6 +1376,17 @@ export const make = Effect.gen(function* () {
           WHERE run_id = ${runId} AND name = ${name}
         `,
         );
+      },
+    ),
+    runOwnsThread: Effect.fn("WorkflowStore.runOwnsThread")(
+      function* (runId, threadId, environment) {
+        const rows = yield* sql<{ found: number }>`
+        SELECT 1 AS found FROM workflow_steps
+        WHERE run_id = ${runId} AND thread_id = ${threadId}
+          AND COALESCE(environment_id, '') = ${environment ?? ""}
+        LIMIT 1
+      `.pipe(Effect.orDie);
+        return rows.length > 0;
       },
     ),
     runningThreads: Effect.fn("WorkflowStore.runningThreads")(function* (runId) {

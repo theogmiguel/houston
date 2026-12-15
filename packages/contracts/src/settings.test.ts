@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { AuthSettingsWriteScope, AuthTerminalOperateScope, mcpClientScopes } from "./auth.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
@@ -20,6 +21,7 @@ import {
   globalIdleCompaction,
   idleCompactionPatch,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveCompactStaleThreadsOnWake,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -913,5 +915,40 @@ describe("ServerSettings agent memory pressure stop", () => {
       expect(() => decodeServerSettings({ agentMemoryPressureStop: value })).toThrow();
       expect(() => decodeServerSettingsPatch({ agentMemoryPressureStop: value })).toThrow();
     }
+  });
+});
+
+describe("workflow settings", () => {
+  it("leave webhooks and tracker polling off until a person turns them on", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.workflowsEnabled).toBe(false);
+    expect(settings.workflowWebhooksEnabled).toBe(false);
+    expect(settings.workflowForgePollingEnabled).toBe(false);
+    // No cap above the project's own default mode until a person sets one.
+    expect(settings.workflowMaxRuntimeMode).toBeNull();
+  });
+
+  it("need the terminal scope an agent's MCP or CLI session never holds", () => {
+    for (const patch of [
+      { workflowsEnabled: true },
+      { workflowWebhooksEnabled: true },
+      { workflowForgePollingEnabled: true },
+      { workflowSkippedRunsKept: 5 },
+      { workflowMaxRuntimeMode: "full-access" },
+    ] as const) {
+      expect(requiredScopesForServerSettingsPatch(patch)).toEqual([
+        AuthSettingsWriteScope,
+        AuthTerminalOperateScope,
+      ]);
+    }
+    for (const access of ["read-only", "approval-required", "auto", "full-access"] as const) {
+      expect(mcpClientScopes(access)).not.toContain(AuthTerminalOperateScope);
+    }
+  });
+
+  it("leave other settings on the settings scope alone", () => {
+    expect(requiredScopesForServerSettingsPatch({ newWorktreesStartFromOrigin: false })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
   });
 });

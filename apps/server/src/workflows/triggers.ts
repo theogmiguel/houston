@@ -5,7 +5,11 @@ import * as Schema from "effect/Schema";
 
 import { parseTimeOfDay } from "../scheduledTasks/Schedule.ts";
 import { checkOptions, durationOf } from "./options.ts";
-import type { Issue, PullRequest } from "./WorkflowForge.ts";
+import type {
+  Issue,
+  PullRequest,
+  WebhookRequestView,
+} from "../houston/workflows/untrustedSchemas.ts";
 
 /** The time a scheduled run was due, which is not the time it started. */
 export const Tick = Schema.Struct({ scheduledAt: Schema.String });
@@ -35,7 +39,7 @@ export interface ScheduleTrigger {
 export interface WebhookTrigger {
   readonly kind: "webhook";
   readonly name: string;
-  readonly key: ((request: WebhookRequest) => string | undefined) | undefined;
+  readonly key: ((request: WebhookRequestView) => string | undefined) | undefined;
 }
 /** New issues or pull requests of a project, which the engine looks for by itself. */
 export interface OpenedTrigger {
@@ -119,14 +123,14 @@ export const daily = (
 };
 
 /**
- * A run for each request to this workflow's hook URL (`t3 workflow hooks` prints it). The run
+ * A run for each request to this workflow's hook URL (`houston workflow hooks` prints it). The run
  * decides what the request means, `stop` included. Two requests for which `key` gives the same
  * text are one run, which is how a sender's retries are told from new deliveries.
  */
 export const webhook = (
   name: string,
-  options?: { readonly key?: (request: WebhookRequest) => string | undefined },
-): Trigger<WebhookRequest> => {
+  options?: { readonly key?: (request: WebhookRequestView) => string | undefined },
+): Trigger<WebhookRequestView> => {
   checkOptions(`webhook("${name}")`, options, ["key"]);
   return { kind: "webhook", name, key: options?.key };
 };

@@ -317,6 +317,7 @@ it.effect("a turn that ended without its result is waited past until a later tur
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
           quiet: Duration.minutes(5),
+          owesOutput: true,
         }),
       ),
       there.layer,
@@ -345,11 +346,110 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", {
           quiet: Duration.minutes(5),
+          owesOutput: true,
         }),
       ),
       there.layer,
     ).pipe(Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     assert.deepStrictEqual(result, { ending: "completed", detail: "", reply: "" });
+  }),
+);
+
+const resultOf = (
+  there: ReturnType<typeof peer>,
+  options?: {
+    readonly quiet?: Duration.Duration | undefined;
+    readonly owesOutput?: boolean | undefined;
+  },
+) =>
+  Effect.provide(
+    Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+      links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b", options),
+    ),
+    there.layer,
+  );
+const SUBMITTED_NOTHING =
+  "The run ended 2 times without calling houston_submit_output, which reaches the limit of 2 turns without a submission, so it records no result.";
+
+it.effect("a turn whose result the environment gave up on returns why, with or without quiet", () =>
+  Effect.gen(function* () {
+    for (const quiet of [undefined, Duration.minutes(5)]) {
+      const there = peer({
+        houston_thread_wait: [
+          { ...waited, timedOut: false },
+          // The environment re-prompted the agent, which ended again: its settled answer.
+          { ...waited, runId: "turn-2", timedOut: false, outputError: SUBMITTED_NOTHING },
+        ],
+        houston_thread_read: [
+          run("completed"),
+          page([assistant(3, "turn-2", "Still working on it.")]),
+        ],
+      });
+      const result = yield* resultOf(there, { quiet, owesOutput: true }).pipe(
+        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      );
+      assert.deepStrictEqual(result, {
+        ending: "completed",
+        detail: "",
+        reply: "Still working on it.",
+        outputError: SUBMITTED_NOTHING,
+      });
+      // One wait for the turn and one for its result: it never asks again once the error is there.
+      assert.lengthOf(
+        there.calls.filter((call) => call.tool === "houston_thread_wait"),
+        2,
+      );
+    }
+  }),
+);
+
+it.effect("an error already on the turn's own wait is returned without waiting for more", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      houston_thread_wait: [{ ...waited, timedOut: false, outputError: SUBMITTED_NOTHING }],
+      houston_thread_read: [run("completed"), page([])],
+    });
+    const result = yield* resultOf(there, { owesOutput: true });
+    assert.equal(result.outputError, SUBMITTED_NOTHING);
+    assert.lengthOf(
+      there.calls.filter((call) => call.tool === "houston_thread_wait"),
+      1,
+    );
+  }),
+);
+
+it.effect(
+  "without quiet a turn that owes a result is waited for until the environment settles it",
+  () =>
+    Effect.gen(function* () {
+      const there = peer({
+        houston_thread_wait: [
+          { ...waited, timedOut: false },
+          // Nothing yet, twice: the environment is still waiting for the agent's later turn.
+          { ...waited, timedOut: true },
+          { ...waited, timedOut: true },
+          { ...waited, timedOut: false, output: { head: "abc" } },
+        ],
+        houston_thread_read: [run("completed"), page([])],
+      });
+      const result = yield* resultOf(there, { owesOutput: true });
+      assert.deepStrictEqual(result.output, { head: "abc" });
+      assert.isUndefined(result.outputError);
+    }),
+);
+
+it.effect("a turn that was not asked for a result is not waited on for one", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      houston_thread_wait: [{ ...waited, timedOut: false }],
+      houston_thread_read: [run("completed"), page([assistant(1, "turn-1", "Hello.")])],
+    });
+    const result = yield* resultOf(there);
+    assert.deepStrictEqual(result, { ending: "completed", detail: "", reply: "Hello." });
+    assert.lengthOf(
+      there.calls.filter((call) => call.tool === "houston_thread_wait"),
+      1,
+    );
   }),
 );
 

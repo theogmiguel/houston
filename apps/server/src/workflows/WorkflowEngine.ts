@@ -82,6 +82,7 @@ import {
   WorkflowRunNotFoundError,
   Workflows,
 } from "./Workflows.ts";
+import { withUntrusted } from "../houston/workflows/untrusted.ts";
 import { WorkflowHookTokens } from "../houston/workflows/hookTokens.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@houston-app/shared/observability";
@@ -119,8 +120,10 @@ const DELIVERY_HEADERS = [
   "webhook-id",
   "idempotency-key",
 ];
-// The relay's limit for one hook, kept here too: a hook's URL can be called without the relay.
+// How many runs one hook starts in a minute: a sender that loops cannot fill the run list.
 const HOOK_RUNS_PER_MINUTE = 60;
+/** Hooks whose missing token was already reported: a new engine is built at every change to the files. */
+const hooksWithoutToken = new Set<string>();
 const CANCEL_WAITS = Duration.seconds(30);
 const decodeTurnWatch = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnWatch));
 const encodeTurnEnd = Schema.encodeEffect(Schema.toCodecJson(TurnEnd));
@@ -374,6 +377,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (earlier === undefined && (yield* store.runPruned(name, options.idempotencyKey))) {
         return yield* new WorkflowInputError({
           problem: `The run of ${name} under this key was skipped and has since been deleted, so it is not started again. Give the start a key of its own.`,
+        });
+      }
+      // A revoked or removed file's workflow stays only so its unfinished runs can end.
+      if (definition.draining === true) {
+        return yield* new WorkflowInputError({
+          problem: `Workflow ${name}@${definition.version} starts no new runs: its file was revoked or removed while runs of it had not ended, so it stays only for them to finish. Approve the file again to start runs.`,
         });
       }
       const payloadCodec = Schema.toCodecJson(definition.payload);
@@ -695,13 +704,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const token = yield* hookTokens.token(hookId, yield* random.uuidV4()).pipe(Effect.result);
       // Without its token in the secret store a hook has no URL to serve, so it is left out.
       if (Result.isFailure(token)) {
-        yield* Effect.logWarning("A workflow webhook is not served: its token is unavailable", {
-          workflow: definition.name,
-          hook: trigger.name,
-          reason: token.failure.message,
-        });
+        // Told once per hook until its token reads again, not at every engine that is built.
+        if (!hooksWithoutToken.has(hookId)) {
+          hooksWithoutToken.add(hookId);
+          yield* Effect.logWarning("A workflow webhook is not served: its token is unavailable", {
+            workflow: definition.name,
+            hook: trigger.name,
+            reason: token.failure.message,
+          });
+        }
         return [];
       }
+      hooksWithoutToken.delete(hookId);
       return [
         {
           hookId,
@@ -714,20 +728,45 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ];
     }),
   )).flat();
+  // A hook that is gone leaves no token in the secret store. A store that cannot be used now is
+  // tried again at the next engine.
+  yield* hookTokens
+    .retain(
+      latestDefinitions.flatMap((definition) =>
+        definition.triggers.flatMap((trigger) =>
+          trigger.kind === "webhook" ? [hookIdOf(definition.name, trigger.name)] : [],
+        ),
+      ),
+    )
+    .pipe(
+      Effect.catch((error) =>
+        // A store that cannot be read is already told of by each hook that wants a token.
+        Effect.logDebug("A workflow webhook's old token could not be deleted", {
+          reason: error.message,
+        }),
+      ),
+    );
   const hookStarts = new Map<string, ReadonlyArray<number>>();
+  // What an unknown hook id is compared against, so it takes the same steps as a known one.
+  const decoyToken = yield* random.uuidV4();
+  const verifyHook: Workflows["Service"]["verifyHook"] = Effect.fn("Workflows.verifyHook")(
+    function* (hookId, token) {
+      const hook = hooks.find((candidate) => candidate.hookId === hookId);
+      // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
+      const equal = yield* constantTimeEquals(token, hook?.token ?? decoyToken).pipe(
+        Effect.provideService(Digest.Digest, digest),
+        Effect.orElseSucceed(() => false),
+      );
+      return hook !== undefined && equal;
+    },
+  );
   const deliver: Workflows["Service"]["deliver"] = Effect.fn("Workflows.deliver")(
     function* (delivery) {
       const hook = hooks.find((candidate) => candidate.hookId === delivery.hookId);
-      // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
-      const known =
-        hook !== undefined &&
-        (yield* constantTimeEquals(delivery.token, hook.token).pipe(
-          Effect.provideService(Digest.Digest, digest),
-          Effect.orElseSucceed(() => false),
-        ));
+      const known = hook !== undefined && (yield* verifyHook(delivery.hookId, delivery.token));
       if (!known) return Option.none();
       const authored = yield* Effect.try({
-        try: () => hook.trigger.key?.(delivery.request),
+        try: () => hook.trigger.key?.(withUntrusted("webhook request", delivery.request)),
         catch: (error) =>
           new WorkflowInputError({
             problem: `The key of hook ${hook.name} could not be read from the request: ${text(error)}`,
@@ -1201,6 +1240,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     );
     return answer === undefined ? undefined : { expired: false, value: answer };
   };
+  /** Whether the question is one only a person's own client may answer. */
+  const isHumanOnly = (wait: { readonly request_json: string | null }) => {
+    if (wait.request_json === null) return false;
+    const request = WorkflowStore.jsonValue(wait.request_json);
+    return (
+      typeof request === "object" &&
+      request !== null &&
+      !Array.isArray(request) &&
+      (request as Schema.JsonObject).humanOnly === true
+    );
+  };
   const notForQueue = (name: string) =>
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
@@ -1232,6 +1282,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // that opened since the sender was checked is still seen here.
       if (!grant && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
+      }
+      if (isHumanOnly(wait) && options.interactive !== true) {
+        return yield* new WorkflowInputError({
+          problem: `${wait.name} of run ${wait.run_id} asks for a person: it takes an answer only from a Houston client a person is using, never from an MCP tool or the CLI. Answer it in the Houston app.`,
+        });
       }
       const answered = yield* answerOf(wait, value, sender);
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
@@ -1309,7 +1364,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         id: `answer:${wait.token}`,
         ...(answeredBy === undefined
           ? {}
-          : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
+          : {
+              answeredBy: answeredBy.label,
+              answeredBySession: answeredBy.sessionId,
+              interactive: answeredBy.interactive,
+            }),
       });
     },
   );
@@ -1337,6 +1396,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     let woken = 0;
     for (const wait of yield* store.waitsOn(address.channel, address.workflow)) {
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+      // A question for a person is answered by one, not by a message to the channel it listens on.
+      if (isHumanOnly(wait)) continue;
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
       const woke = { expired: false, value };
@@ -1525,6 +1586,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           .map((row) => ({ workflow: row.workflow, version: Number(row.version) })),
       ],
     ),
+    verifyHook,
     deliver,
     signal,
     answer,
@@ -1563,7 +1625,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             problem: `No run ${filter.before} to list after.`,
           });
         }
-        // One ordered list, so a page ends where the next begins. As in `t3 workflow list`, a
+        // One ordered list, so a page ends where the next begins. As in `houston workflow list`, a
         // skipped run no other run invoked is listed only when asked for by status.
         const rows = yield* store.runsWhere({
           status: filter.status,

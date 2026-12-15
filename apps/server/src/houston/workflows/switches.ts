@@ -16,7 +16,8 @@ const enabled = (
   read: (current: { readonly [key: string]: unknown }) => unknown,
 ) =>
   settings.getSettings.pipe(
-    Effect.map((current) => read(current) !== false),
+    // Only an explicit `true` turns a switch on: a missing value is off, as the defaults are.
+    Effect.map((current) => read(current) === true),
     // A setting that cannot be read leaves the feature off: it is the safe side of the switch.
     Effect.orElseSucceed(() => false),
   );
@@ -71,6 +72,10 @@ export const guardWebhooks = (
     deliver: Effect.fn("WorkflowSwitches.deliver")(function* (delivery) {
       const allowed = yield* on;
       return allowed ? yield* service.deliver(delivery) : Option.none();
+    }),
+    verifyHook: Effect.fn("WorkflowSwitches.verifyHook")(function* (hookId, token) {
+      const allowed = yield* on;
+      return allowed ? yield* service.verifyHook(hookId, token) : false;
     }),
     // The URLs are not offered either: they would lead nowhere.
     hooks: Effect.flatMap(on, (allowed) => (allowed ? service.hooks : Effect.succeed([]))),

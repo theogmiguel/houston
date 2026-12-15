@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@houston-app/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
+import * as WorkflowRuntime from "../../../workflows/WorkflowRuntime.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -26,6 +27,16 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
+        if (input.action === "approvals" || input.action === "approval") {
+          const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+          if (input.action === "approvals") return { approvals: yield* definitions.approvals };
+          const file = yield* required(input.file, "file");
+          return {
+            approval: yield* definitions
+              .approvalDetail(file)
+              .pipe(Effect.mapError((error) => invalid(error.message))),
+          };
+        }
         if (input.action === "questions") {
           const questions = yield* workflows.questions.pipe(Effect.mapError(refused));
           return {
@@ -62,6 +73,19 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
     McpToolAccess.writesOwnerWork("start or change workflow runs, or list their hooks", (input) =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
+        if (input.action === "request_approval" || input.action === "revoke_approval") {
+          const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+          const file = yield* required(input.file, "file");
+          if (input.action === "revoke_approval") {
+            return { approvalRevoked: yield* definitions.revoke(file) };
+          }
+          const hash = yield* required(input.hash, "hash");
+          return {
+            approvalRequest: yield* definitions
+              .requestApproval(file, hash)
+              .pipe(Effect.mapError((error) => invalid(error.message))),
+          };
+        }
         // A hook's path ends in its secret token, which stays in the secret store.
         if (input.action === "hooks") {
           const hooks = yield* workflows.hooks.pipe(Effect.mapError(refused));
