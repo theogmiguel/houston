@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -70,6 +71,37 @@ export const makeProvider = (cwd: string, supportsMcpTools: boolean) =>
     const provider = {
       accepted: [] as Array<string>,
       turns,
+      /** Reports a provider-native subagent of the newest turn in the given status. */
+      subagent: (status: "running" | "completed" | "cancelled") =>
+        Effect.gen(function* () {
+          const turn = turns.at(-1)!;
+          const at = yield* DateTime.now;
+          yield* Queue.offer(events, {
+            type: "subagent.updated",
+            driver,
+            subagent: {
+              id: NodeId.make("subagent:helper"),
+              threadId: turn.threadId,
+              runId: turn.runId,
+              parentNodeId: turn.rootNodeId,
+              origin: "provider_native",
+              createdBy: "agent",
+              driver,
+              providerInstanceId: instanceId,
+              providerThreadId: turn.providerThread.id,
+              childThreadId: null,
+              nativeTaskRef: null,
+              prompt: "Look something up",
+              title: null,
+              model: null,
+              status,
+              result: null,
+              startedAt: now,
+              completedAt: status === "running" ? null : at,
+              updatedAt: at,
+            },
+          });
+        }),
       /** Ends the newest turn the provider accepted, the way a provider reports its end. */
       finish: (status: "completed" | "failed" | "interrupted" | "cancelled") =>
         Effect.gen(function* () {
