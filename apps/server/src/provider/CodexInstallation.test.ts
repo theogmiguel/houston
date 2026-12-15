@@ -10,10 +10,12 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
@@ -218,6 +220,63 @@ const compileNative = Effect.fn("test.compileNative")(function* (
   );
   expect(yield* compiler.exitCode).toBe(0);
 }, Effect.scoped);
+
+it.effect("recognizes an installed Codex after a temporary local probe failure clears", () =>
+  Effect.gen(function* () {
+    let available = false;
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(999),
+          stdin: Sink.drain,
+          stdout:
+            available && ChildProcess.isStandardCommand(command) && command.args[0] === "--version"
+              ? Stream.fromIterable([new TextEncoder().encode("codex-cli 0.156.1\n")])
+              : Stream.empty,
+          stderr: Stream.empty,
+          all: Stream.empty,
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(available ? 0 : 1)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: ChildProcessSpawner.ExitCode(available ? 0 : 1),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      ),
+    );
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const h = yield* makeHarness({
+      local: { version: "0.156.1" },
+      platform,
+      spawner,
+    });
+    if (platform === "win32") {
+      yield* h.fs.writeFileString(
+        path.join(path.dirname(h.localBinaryPath), "codex-code-mode-host.exe"),
+        "stub",
+      );
+    }
+    expect(Option.isNone(yield* h.installation.resolve().pipe(Effect.option))).toBe(true);
+
+    available = true;
+    yield* TestClock.adjust("10 minutes");
+    const recovered = Option.getOrNull(yield* h.installation.resolve().pipe(Effect.option));
+    expect(recovered).toMatchObject({
+      source: "local",
+      version: "0.156.1",
+    });
+    const normalizePath = (p: string) =>
+      platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+    expect(normalizePath(yield* h.fs.realPath(recovered!.executablePath))).toBe(
+      normalizePath(yield* h.fs.realPath(h.localBinaryPath)),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 it.effect("rechecks compatibility after the local executable is replaced", () =>
   Effect.gen(function* () {

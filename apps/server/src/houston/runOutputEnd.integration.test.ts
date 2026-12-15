@@ -49,6 +49,7 @@ it.effect(
         assert.include(provider.accepted[1]!, SUBMIT_OUTPUT_TOOL);
         assert.include(provider.accepted[1]!, JSON.stringify(schema));
         assert.include(provider.accepted[1]!, "ended without calling");
+        assert.equal(provider.accepted[1]!.split(JSON.stringify(schema)).length - 1, 1);
 
         const accepted = yield* threads.submitRunOutput({
           threadId: thread.threadId,
@@ -163,6 +164,51 @@ it.effect("the reactor records the error when a run is stopped, with no one wait
       );
       assert.equal(runById(settled, 1).outputError?.kind, "run_ended");
       assert.equal(settled.runs.length, 1);
+    }),
+  ),
+);
+
+it.effect("a run that ended while its subagent worked is settled when the subagent ends", () =>
+  run("run-output-subagent-ended", (thread, provider) =>
+    Effect.gen(function* () {
+      yield* reacting;
+      yield* thread.startRunning("Review the change", schema);
+      yield* provider.subagent("running");
+      yield* thread.until((current) => current.subagents.some((task) => task.status === "running"));
+      yield* thread.endRun("completed");
+      assert.isUndefined(runById(yield* thread.projection, 1).outputError);
+      assert.equal((yield* thread.projection).runs.length, 1);
+
+      yield* provider.subagent("cancelled");
+      const asked = yield* thread.until((current) => current.runs.length === 2);
+      assert.equal(runById(asked, 2).outputOfRunId, runById(asked, 1).id);
+    }),
+  ),
+);
+
+it.effect("a run that ended while a later run was queued is settled when that run ends", () =>
+  run("run-output-later-run-ended", (thread) =>
+    Effect.gen(function* () {
+      yield* reacting;
+      yield* thread.startRunning("Review the change", schema);
+      yield* thread.send("Something else", { dispatchMode: { type: "queue_after_active" } });
+      yield* thread.endRun("completed");
+      yield* thread.until((current) =>
+        current.runs.some(
+          (candidate) => candidate.ordinal === 2 && candidate.status === "starting",
+        ),
+      );
+      yield* thread.worker.drain();
+      yield* thread.until((current) =>
+        current.runs.some((candidate) => candidate.ordinal === 2 && candidate.status === "running"),
+      );
+      const waiting = yield* thread.projection;
+      assert.isUndefined(runById(waiting, 1).outputError);
+      assert.equal(waiting.runs.length, 2);
+
+      yield* thread.endRun("completed");
+      const asked = yield* thread.until((current) => current.runs.length === 3);
+      assert.equal(runById(asked, 3).outputOfRunId, runById(asked, 1).id);
     }),
   ),
 );
@@ -528,6 +574,52 @@ it.effect("a continuation of a run that already has its result is not asked for 
         runId: cut.id,
         timeoutMs: 5_000,
         untilOutput: true,
+      });
+      assert.isFalse(waited.timedOut);
+      assert.deepEqual(waited.outputRun?.output?.value, { verdict: "merge" });
+    }),
+  ),
+);
+
+it.effect(
+  "a run that failed on a usage limit records its error at once, and its continuation is not asked for a result",
+  () =>
+    run("run-output-usage-limit", (thread) =>
+      Effect.gen(function* () {
+        yield* reacting;
+        yield* thread.startRunning("Review the change", schema);
+        const failed = yield* thread.endRun("failed", "usage_limit");
+        const settled = yield* thread.until(
+          (current) => runById(current, 1).outputError !== undefined,
+        );
+        assert.equal(runById(failed, 1).status, "failed");
+        assert.equal(runById(settled, 1).outputError?.kind, "run_ended");
+
+        const second = runById(yield* continueRun(thread, runById(settled, 1)), 2);
+        assert.isUndefined(second.outputSchema);
+        assert.isUndefined(second.outputOfRunId);
+        assert.equal((yield* thread.projection).runs.length, 2);
+      }),
+    ),
+);
+
+it.effect("a wait that did not ask to wait for the result still carries it", () =>
+  run("run-output-plain-wait", (thread) =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const running = yield* thread.startRunning("Review the change", schema);
+      yield* threads.submitRunOutput({
+        threadId: thread.threadId,
+        commandId: CommandId.make("submit:plain-wait"),
+        json: '{"verdict":"merge"}',
+      });
+      yield* thread.endRun("completed");
+
+      const waited = yield* threads.waitForThread({
+        projectId: thread.projectId,
+        threadId: thread.threadId,
+        runId: running.runs[0]!.id,
+        timeoutMs: 5_000,
       });
       assert.isFalse(waited.timedOut);
       assert.deepEqual(waited.outputRun?.output?.value, { verdict: "merge" });
