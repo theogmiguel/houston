@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the database, trace and secrets files.
 // The houston.slack.* methods through the real `/ws` handlers and scope table, and the tokens'
 // absence from every file, log, trace, reply and stream event, Socket Mode errors included.
+import * as WorkflowRuntime from "../../workflows/WorkflowRuntime.ts";
+import * as Workflows from "../../workflows/Workflows.ts";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -221,6 +223,8 @@ const layerUnusedRpcServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+  Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
+  Layer.mock(Workflows.Workflows)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(SecretResolver.SecretResolver)({}),
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),

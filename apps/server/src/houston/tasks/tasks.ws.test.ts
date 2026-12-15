@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - lays out a channel directory beside the base dir.
 // The houston.tasks.* methods through the real `/ws` handlers and the real scope table.
+import * as WorkflowRuntime from "../../workflows/WorkflowRuntime.ts";
+import * as Workflows from "../../workflows/Workflows.ts";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -210,6 +212,8 @@ const layerUnusedRpcServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+  Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
+  Layer.mock(Workflows.Workflows)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(SecretResolver.SecretResolver)({}),
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),

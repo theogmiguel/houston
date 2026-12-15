@@ -216,6 +216,34 @@ import {
   HoustonAgentToolsStatusInput,
   HoustonAgentToolsStatusResult,
 } from "./houston/agentTools.ts";
+import {
+  HoustonWorkflowApprovalDetail,
+  HoustonWorkflowApprovalDetailInput,
+  HoustonWorkflowApprovalError,
+  HoustonWorkflowApprovalResult,
+  HoustonWorkflowApprovals,
+  HoustonWorkflowApprovalsInput,
+  HoustonWorkflowApproveInput,
+  HoustonWorkflowRevokeInput,
+} from "./houston/workflows.ts";
+import {
+  WorkflowAnswerInput,
+  WorkflowRequestError,
+  WorkflowDefinitionChangeResult,
+  WorkflowDefinitionDeleteInput,
+  WorkflowDefinitionFiles,
+  WorkflowDefinitionGetInput,
+  WorkflowDefinitionSaveInput,
+  WorkflowRunCancelInput,
+  WorkflowRunDetail,
+  WorkflowRunGetInput,
+  WorkflowRunResumeInput,
+  WorkflowRunsAbout,
+  WorkflowRunsAboutInput,
+  WorkflowCounts,
+  WorkflowRunsUpdate,
+  WorkflowRunsSubscribeInput,
+} from "./workflow.ts";
 import { HoustonThreadMemoryInput, HoustonThreadMemorySample } from "./houston/threadMemory.ts";
 import { HoustonPreviewBrowserHost } from "./houston/previewBrowserHost.ts";
 import {
@@ -736,6 +764,20 @@ export const WS_METHODS = {
   houstonTasksSettingsGet: "houston.tasks.settings.get",
   houstonTasksSettingsSet: "houston.tasks.settings.set",
   houstonDatabaseReclaim: "houston.database.reclaim",
+  workflowsSubscribe: "workflows.subscribe",
+  workflowsCounts: "workflows.counts",
+  workflowsGet: "workflows.get",
+  workflowsAbout: "workflows.about",
+  workflowsAnswer: "workflows.answer",
+  workflowsResume: "workflows.resume",
+  workflowsCancel: "workflows.cancel",
+  workflowsGetDefinition: "workflows.getDefinition",
+  workflowsSaveDefinition: "workflows.saveDefinition",
+  workflowsDeleteDefinition: "workflows.deleteDefinition",
+  houstonWorkflowApprovals: "houston.workflow.approvals",
+  houstonWorkflowApprovalDetail: "houston.workflow.approvalDetail",
+  houstonWorkflowApprove: "houston.workflow.approve",
+  houstonWorkflowRevoke: "houston.workflow.revoke",
   houstonTerminalShells: "houston.terminal.shells",
   houstonAgentToolsDiscoverNative: "houston.agentTools.discoverNative",
   houstonAgentToolsRules: "houston.agentTools.rules",
@@ -1171,6 +1213,89 @@ const WsHoustonDatabaseReclaimRpc = Rpc.make(WS_METHODS.houstonDatabaseReclaim, 
   payload: Schema.Struct({}),
   success: HoustonDatabaseReclaimResult,
   error: Schema.Union([HoustonDatabaseReclaimError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
+  payload: WorkflowRunsSubscribeInput,
+  success: WorkflowRunsUpdate,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsWorkflowsCountsRpc = Rpc.make(WS_METHODS.workflowsCounts, {
+  payload: WorkflowRunsSubscribeInput,
+  success: WorkflowCounts,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsWorkflowsGetRpc = Rpc.make(WS_METHODS.workflowsGet, {
+  payload: WorkflowRunGetInput,
+  success: WorkflowRunDetail,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
+  payload: WorkflowRunsAboutInput,
+  success: WorkflowRunsAbout,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
+  payload: WorkflowAnswerInput,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsResumeRpc = Rpc.make(WS_METHODS.workflowsResume, {
+  payload: WorkflowRunResumeInput,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsCancelRpc = Rpc.make(WS_METHODS.workflowsCancel, {
+  payload: WorkflowRunCancelInput,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsGetDefinitionRpc = Rpc.make(WS_METHODS.workflowsGetDefinition, {
+  payload: WorkflowDefinitionGetInput,
+  success: WorkflowDefinitionFiles,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsWorkflowsSaveDefinitionRpc = Rpc.make(WS_METHODS.workflowsSaveDefinition, {
+  payload: WorkflowDefinitionSaveInput,
+  success: WorkflowDefinitionChangeResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefinition, {
+  payload: WorkflowDefinitionDeleteInput,
+  success: WorkflowDefinitionChangeResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsHoustonWorkflowApprovalsRpc = Rpc.make(WS_METHODS.houstonWorkflowApprovals, {
+  payload: HoustonWorkflowApprovalsInput,
+  success: HoustonWorkflowApprovals,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsHoustonWorkflowApprovalDetailRpc = Rpc.make(WS_METHODS.houstonWorkflowApprovalDetail, {
+  payload: HoustonWorkflowApprovalDetailInput,
+  success: HoustonWorkflowApprovalDetail,
+  error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonWorkflowApproveRpc = Rpc.make(WS_METHODS.houstonWorkflowApprove, {
+  payload: HoustonWorkflowApproveInput,
+  success: HoustonWorkflowApprovalResult,
+  error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
+});
+
+const WsHoustonWorkflowRevokeRpc = Rpc.make(WS_METHODS.houstonWorkflowRevoke, {
+  payload: HoustonWorkflowRevokeInput,
+  success: HoustonWorkflowApprovalResult,
+  error: Schema.Union([HoustonWorkflowApprovalError, EnvironmentAuthorizationError]),
 });
 
 const WsHoustonTerminalShellsRpc = Rpc.make(WS_METHODS.houstonTerminalShells, {
@@ -3427,6 +3552,20 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonTasksSettingsGetRpc,
   WsHoustonTasksSettingsSetRpc,
   WsHoustonDatabaseReclaimRpc,
+  WsWorkflowsSubscribeRpc,
+  WsWorkflowsCountsRpc,
+  WsWorkflowsGetRpc,
+  WsWorkflowsAboutRpc,
+  WsWorkflowsAnswerRpc,
+  WsWorkflowsResumeRpc,
+  WsWorkflowsCancelRpc,
+  WsWorkflowsGetDefinitionRpc,
+  WsWorkflowsSaveDefinitionRpc,
+  WsWorkflowsDeleteDefinitionRpc,
+  WsHoustonWorkflowApprovalsRpc,
+  WsHoustonWorkflowApprovalDetailRpc,
+  WsHoustonWorkflowApproveRpc,
+  WsHoustonWorkflowRevokeRpc,
   WsHoustonTerminalShellsRpc,
   WsHoustonAgentToolsDiscoverNativeRpc,
   WsHoustonAgentToolsRulesRpc,

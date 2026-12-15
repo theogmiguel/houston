@@ -47,6 +47,7 @@ import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";
 import { PullRequestReviewGuideService } from "../pullRequest/PullRequestReviewGuideService.ts";
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { ScheduledTaskService } from "../scheduledTasks/ScheduledTaskService.ts";
+import { Workflows } from "../workflows/Workflows.ts";
 import { SecretRequests } from "../secrets/SecretRequests.ts";
 import { HoustonReadOnlyThreads } from "../houston/sideThreads.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -76,6 +77,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(PeerForwarding)({}),
   Layer.mock(PeerLinkRequests)({}),
   Layer.mock(PeerLinks)({}),
+  Layer.mock(Workflows)({}),
   Layer.mock(PreviewAutomationBroker)({}),
   Layer.mock(PreviewBrowser)({}),
   Layer.mock(PreviewManager)({}),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Etag from "effect/http/Etag";
@@ -22,12 +23,26 @@ import {
 } from "./ScheduledTaskService.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 import { WEBHOOK_MAX_BODY_BYTES } from "./webhookRoute.ts";
 import * as WebhookRoute from "./webhookRoute.ts";
 
 class WebhookTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.webhooks) {}
 
 const environmentId = EnvironmentId.make("env-1");
+const workflowDeliveries: Array<Parameters<Workflows.Workflows["Service"]["deliver"]>[0]> = [];
+const hooks = Layer.mock(Workflows.Workflows)({
+  deliver: (delivery) =>
+    Effect.sync(() => {
+      workflowDeliveries.push(delivery);
+      return delivery.token === "tok" ? Option.some({ runId: "run-1" }) : Option.none();
+    }).pipe(
+      Effect.filterOrFail(
+        () => delivery.token !== "busy",
+        () => new Workflows.WorkflowHookBusyError({ hook: "push" }),
+      ),
+    ),
+});
 const handlerFor = (
   trigger: (
     request: WebhookTriggerRequest,
@@ -37,6 +52,7 @@ const handlerFor = (
     HttpApiBuilder.layer(WebhookTestApi).pipe(
       Layer.provide(WebhookRoute.layer),
       Layer.provide(Layer.mock(ScheduledTaskService)({ triggerWebhook: trigger })),
+      Layer.provide(hooks),
       Layer.provide(Layer.mock(ServerSecretStore.ServerSecretStore)({})),
       Layer.provide(
         Layer.mock(ServerEnvironment.ServerEnvironment)({
@@ -61,6 +77,29 @@ const post = (
 ) => new Request(`http://env.local${path}`, { method: "POST", body, headers });
 
 describe("webhook route", () => {
+  it("a workflow's hook starts a run and never reaches the scheduled tasks", async () => {
+    let tasks = 0;
+    const { handler, dispose } = handlerFor(() => {
+      tasks += 1;
+      return Effect.succeed({ _tag: "not_found" });
+    });
+    const send = (token: string) =>
+      handler(post(`/api/hooks/wf-inbound.push/${token}?a=1`, "hello", { "X-Delivery": "d1" }));
+    const accepted = await send("tok");
+    expect(accepted.status).toBe(202);
+    expect(await accepted.json()).toEqual({ runId: "run-1" });
+    expect((await send("wrong")).status).toBe(404);
+    const busy = await send("busy");
+    expect([busy.status, busy.headers.get("retry-after")]).toEqual([429, "60"]);
+    expect(await busy.json()).toEqual({ error: "rate_limited" });
+    expect(tasks).toBe(0);
+    expect(workflowDeliveries[0]).toMatchObject({
+      hookId: "wf-inbound.push",
+      request: { method: "POST", query: "a=1", body: "hello", headers: { "x-delivery": "d1" } },
+    });
+    await dispose();
+  });
+
   it("maps service outcomes to status codes and names each outcome", async () => {
     const deliveryId = ScheduledTaskWebhookDeliveryId.make("delivery:1");
     const cases: ReadonlyArray<[WebhookTriggerResult, number, string]> = [

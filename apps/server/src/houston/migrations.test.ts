@@ -53,6 +53,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [36, "CommandReadIndexes"],
   [37, "MessageOrdinalIndex"],
   [38, "LayoutThreadRailPosition"],
+  [39, "Workflows"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -1266,7 +1267,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 38 and ends without the table",
+    "a file database at the main track's head applies 18 to 39 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1295,6 +1296,7 @@ describe("the grids removal migration", () => {
               [36, "CommandReadIndexes"],
               [37, "MessageOrdinalIndex"],
               [38, "LayoutThreadRailPosition"],
+              [39, "Workflows"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
@@ -2190,6 +2192,54 @@ describe("the layout thread rail position migration", () => {
           ["young", null],
         ],
       );
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the workflows migration", () => {
+  const WORKFLOW_TABLES = [
+    "workflow_runs",
+    "workflow_steps",
+    "workflow_waits",
+    "workflow_mail",
+    "workflow_marks",
+    "workflow_signals",
+    "workflow_triggers",
+    "workflow_store",
+    "workflow_run_references",
+    "workflow_pool_places",
+    "workflow_opened_run_receipts",
+    "workflow_run_result_previews",
+    "houston_workflow_approvals",
+  ];
+
+  it.effect("creates every workflow table and runs again without changing them", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const tables = (yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%workflow%'
+      `).map((row) => row.name);
+      for (const table of WORKFLOW_TABLES) assert.include(tables, table);
+      yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 39`;
+      assert.deepEqual(yield* runHoustonMigrations(), [[39, "Workflows"]]);
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+
+  it.effect("keeps no webhook secret and no hook table", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const table of WORKFLOW_TABLES) {
+        const columns = (yield* sql<{ readonly name: string }>`
+          SELECT name FROM pragma_table_info(${table})
+        `).map((row) => row.name);
+        for (const column of columns) {
+          assert.notMatch(column, /hook|secret/i, `${table}.${column} would hold a secret`);
+        }
+      }
+      const hooks = yield* sql`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'workflow_hooks'
+      `;
+      assert.deepEqual(hooks, []);
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
 });

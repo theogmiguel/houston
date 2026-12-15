@@ -1746,6 +1746,9 @@ export function threadShellFromProjection(
     ...(projection.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
+    ...(projection.thread.workflowRun === undefined
+      ? {}
+      : { workflowRun: projection.thread.workflowRun }),
     // Houston: the renderer finds a source's side threads by this record.
     ...(projection.thread.side === undefined ? {} : { side: projection.thread.side }),
     latestRunId: latestRun?.id ?? null,
@@ -2029,6 +2032,9 @@ function shellFromState(input: {
     ...(input.state.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: input.state.thread.delegatedFrom }),
+    ...(input.state.thread.workflowRun === undefined
+      ? {}
+      : { workflowRun: input.state.thread.workflowRun }),
     // Houston: the renderer finds a source's side threads by this record.
     ...(input.state.thread.side === undefined ? {} : { side: input.state.thread.side }),
     latestRunId: input.state.latestRunId,
