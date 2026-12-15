@@ -579,3 +579,25 @@ it.effect("a continuation of a run that already has its result is not asked for 
     }),
   ),
 );
+
+it.effect(
+  "a run that failed on a usage limit records its error at once, and its continuation is not asked for a result",
+  () =>
+    run("run-output-usage-limit", (thread) =>
+      Effect.gen(function* () {
+        yield* reacting;
+        yield* thread.startRunning("Review the change", schema);
+        const failed = yield* thread.endRun("failed", "usage_limit");
+        const settled = yield* thread.until(
+          (current) => runById(current, 1).outputError !== undefined,
+        );
+        assert.equal(runById(failed, 1).status, "failed");
+        assert.equal(runById(settled, 1).outputError?.kind, "run_ended");
+
+        const second = runById(yield* continueRun(thread, runById(settled, 1)), 2);
+        assert.isUndefined(second.outputSchema);
+        assert.isUndefined(second.outputOfRunId);
+        assert.equal((yield* thread.projection).runs.length, 2);
+      }),
+    ),
+);
