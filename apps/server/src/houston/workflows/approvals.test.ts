@@ -906,7 +906,7 @@ it.effect(
         [`const socket = new WebSocket("wss://example.com");`, ["network"]],
         [`const get = globalThis.fetch;`, ["network"]],
         [`import { exec } from "node:child_process"; fetch("x");`, ["network", "processes"]],
-        [`const loaded = process.getBuiltinModule("node:net");`, ["computed"]],
+        [`const wrap = process.binding("tcp_wrap");`, ["computed"]],
         // Reading a file or a path reaches nowhere, and another object's `fetch` is its own.
         [`import { readFile } from "node:fs/promises"; import path from "node:path";`, []],
         [`const rows = await store.fetch("key");`, []],
