@@ -693,6 +693,8 @@ function openCodeRuntimePermissionRules(
     if (recordString(access, "type") === "fullAccess") {
       rules.push({ permission: "external_directory", pattern: "*", action: "allow" });
     }
+    // Houston: any run may hand back the result it was asked for, which writes only its own run.
+    rules.push({ permission: "houston_houston_submit_output", pattern: "*", action: "allow" });
     // Houston: a task planner or reviewer may call its own submit, and no other Houston tool.
     if (runtimePolicy.houstonTaskSubmitTool !== undefined) {
       rules.push({

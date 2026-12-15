@@ -810,6 +810,13 @@ function preserveRunRecordedFields(
     current.restartCancelledBackgroundWork !== undefined
       ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
       : {}),
+    // Only a submission or a rejection sets these, so a lifecycle write holding an older copy of
+    // the run must not put an answered run back.
+    ...(current.output === undefined ? {} : { output: current.output }),
+    ...(current.outputRejections === undefined
+      ? {}
+      : { outputRejections: current.outputRejections }),
+    ...(current.outputError === undefined ? {} : { outputError: current.outputError }),
   };
 }
 
@@ -935,6 +942,33 @@ export function applyToProjection(
                 restartCancelledBackgroundWork: event.payload.restartCancelledBackgroundWork,
               }
             : run,
+        ),
+      };
+    case "run.output-submitted":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId ? { ...run, output: event.payload.output } : run,
+        ),
+      };
+    case "run.output-rejected":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId
+            ? {
+                ...run,
+                outputRejections: event.payload.rejections,
+                ...(event.payload.error === undefined ? {} : { outputError: event.payload.error }),
+              }
+            : run,
+        ),
+      };
+    case "run.output-failed":
+      return {
+        ...base,
+        runs: base.runs.map((run) =>
+          run.id === event.payload.runId ? { ...run, outputError: event.payload.error } : run,
         ),
       };
     case "run-attempt.created":
@@ -1162,6 +1196,12 @@ const encodeCheckpointCapturedAt = Schema.encodeEffect(
 const encodeRunPayload = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2RunJsonSchema));
 const encodeRestartCancelledBackgroundWork = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.restartCancelledBackgroundWork),
+);
+const encodeRunOutput = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.output),
+);
+const encodeRunOutputError = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.outputError),
 );
 const encodeRunAttemptPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunAttemptJsonSchema),
@@ -2069,6 +2109,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       END
     `;
 
+    // Written only by their own events, so whatever a lifecycle write carries is older than the record.
+    const keepRecordedRunResult = (payload: Statement.Fragment, path: string) => sql`
+      CASE
+        WHEN json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
+        THEN json_set(
+          ${payload},
+          ${path},
+          json_extract(orchestration_v2_projection_runs.payload_json, ${path})
+        )
+        ELSE ${payload}
+      END
+    `;
+
     type ApplyProjectionEvent = (
       event: OrchestrationV2DomainEvent,
       encodedPayloadJson?: string,
@@ -2202,9 +2255,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 status = excluded.status,
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
-                payload_json = ${keepRecordedRunField(
-                  keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                  "$.restartCancelledBackgroundWork",
+                payload_json = ${keepRecordedRunResult(
+                  keepRecordedRunResult(
+                    keepRecordedRunResult(
+                      keepRecordedRunField(
+                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                        "$.restartCancelledBackgroundWork",
+                      ),
+                      "$.output",
+                    ),
+                    "$.outputRejections",
+                  ),
+                  "$.outputError",
                 )}
             `;
               break;
@@ -2221,6 +2283,48 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 '$.restartCancelledBackgroundWork',
                 json(${workJson})
               )
+              WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
+            `;
+              break;
+            }
+            case "run.output-submitted": {
+              // Only this field changes, so a concurrent lifecycle write is never regressed.
+              const outputJson = yield* encodeRunOutput(event.payload.output);
+              yield* sql`
+              UPDATE orchestration_v2_projection_runs
+              SET payload_json = json_set(payload_json, '$.output', json(${outputJson}))
+              WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
+            `;
+              break;
+            }
+            case "run.output-rejected": {
+              // Only these fields change, so a concurrent lifecycle write is never regressed.
+              if (event.payload.error === undefined) {
+                yield* sql`
+                UPDATE orchestration_v2_projection_runs
+                SET payload_json = json_set(payload_json, '$.outputRejections', ${event.payload.rejections})
+                WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
+              `;
+              } else {
+                const errorJson = yield* encodeRunOutputError(event.payload.error);
+                yield* sql`
+                UPDATE orchestration_v2_projection_runs
+                SET payload_json = json_set(
+                  payload_json,
+                  '$.outputRejections', ${event.payload.rejections},
+                  '$.outputError', json(${errorJson})
+                )
+                WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
+              `;
+              }
+              break;
+            }
+            case "run.output-failed": {
+              // Only this field changes, so a concurrent lifecycle write is never regressed.
+              const errorJson = yield* encodeRunOutputError(event.payload.error);
+              yield* sql`
+              UPDATE orchestration_v2_projection_runs
+              SET payload_json = json_set(payload_json, '$.outputError', json(${errorJson}))
               WHERE run_id = ${event.payload.runId} AND thread_id = ${event.threadId}
             `;
               break;

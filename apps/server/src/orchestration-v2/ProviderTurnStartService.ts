@@ -60,6 +60,7 @@ import {
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as TurnStartReads from "./TurnStartReads.ts";
 import * as TraceContext from "../houston/observability/TraceContext.ts";
+import { isOutputReprompt, isProviderCommand, outputInstructions } from "../houston/runOutput.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import {
   isRestartNoteContinuation,
@@ -904,13 +905,22 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const userText = projectComposerContextForProvider({
+      const messageText = projectComposerContextForProvider({
         text: message.text,
         records: message.context?.records ?? [],
       });
       // Codex and Claude parse /goal from the prompt, so it goes verbatim and history waits a turn.
       const goalDriver = session.driver === "codex" || session.driver === "claudeAgent";
       const goalCommand = goalDriver && parseGoalCommand(message) !== null;
+      // Part of the user text, so every way a turn starts carries it, after the user's own words.
+      // The server's re-prompt is the exception: it restates the schema and the tool itself.
+      const userText =
+        run.outputSchema === undefined ||
+        goalCommand ||
+        isProviderCommand(message) ||
+        isOutputReprompt(message.text, run.outputSchema)
+          ? messageText
+          : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
@@ -1664,6 +1674,7 @@ export const layer: Layer.Layer<
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           yield* start({
             ...(noteContinuation ? promptedInput : turnInput),
+            ...(run.outputSchema === undefined ? {} : { requiresHoustonMcp: true as const }),
             message: {
               ...turnInput.message,
               text: goalCommand ? userText : withInlineContext(context, userText),

@@ -9,7 +9,9 @@ import {
   CheckpointScopeId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -1311,6 +1313,113 @@ const restartCancelledWorkSurvivesStaleRunUpdate = Effect.gen(function* () {
   const updated = (yield* store.getThreadProjection(threadId)).runs[0];
   assert.equal(updated?.status, "completed");
   assert.deepEqual(updated?.restartCancelledBackgroundWork, work);
+});
+
+/** The events of a run that was asked for a result, in the order the server writes them. */
+const runResultEvents = (input: {
+  readonly name: string;
+  readonly run: OrchestrationV2Run;
+  readonly occurredAt: DateTime.Utc;
+}) => {
+  const event = (name: string, type: string, payload: unknown) =>
+    ({
+      id: EventId.make(`event:${input.name}:${name}`),
+      type,
+      threadId: input.run.threadId,
+      runId: input.run.id,
+      providerInstanceId,
+      occurredAt: input.occurredAt,
+      payload,
+    }) as unknown as OrchestrationV2DomainEvent;
+  const asked = { ...input.run, outputSchema: { type: "object" }, outputOfRunId: input.run.id };
+  return [
+    event("asked", "run.updated", asked),
+    event("rejected", "run.output-rejected", { runId: input.run.id, rejections: 1 }),
+    event("failed", "run.output-failed", {
+      runId: input.run.id,
+      error: {
+        kind: "not_submitted",
+        message: "The run ended 2 times without calling houston_submit_output",
+        limit: 2,
+        failedAt: "2026-12-13T00:00:00.000Z",
+      },
+    }),
+    // A lifecycle writer holds the run as it was before the result events.
+    event("stale", "run.updated", { ...asked, status: "completed", completedAt: input.occurredAt }),
+  ];
+};
+
+const runResultReplaysAgree = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = yield* addRolledBackRecoveryCandidate("run-result-replay");
+  const before = yield* store.getThreadProjection(threadId);
+  const events = runResultEvents({
+    name: "run-result-replay",
+    run: before.runs[0]!,
+    occurredAt: yield* DateTime.now,
+  });
+
+  const replayed = events.reduce(ProjectionStore.applyToProjection, before).runs[0]!;
+  for (const event of events) yield* store.apply(event);
+  const stored = (yield* store.getThreadProjection(threadId)).runs[0]!;
+
+  for (const projected of [replayed, stored]) {
+    assert.deepEqual(projected.outputSchema, { type: "object" });
+    assert.equal(projected.outputOfRunId, before.runs[0]!.id);
+    assert.equal(projected.outputRejections, 1);
+    assert.equal(projected.outputError?.kind, "not_submitted");
+    assert.equal(projected.outputError?.limit, 2);
+    assert.isUndefined(projected.output);
+    assert.equal(projected.status, "completed");
+  }
+});
+
+const runResultSurvivesStaleRunUpdate = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = yield* addRolledBackRecoveryCandidate("run-result-stale-update");
+  const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  const now = yield* DateTime.now;
+  const event = (name: string, type: string, payload: unknown) =>
+    store.apply({
+      id: EventId.make(`event:run-result-stale-update:${name}`),
+      type,
+      threadId,
+      runId: run.id,
+      providerInstanceId,
+      occurredAt: now,
+      payload,
+    } as never);
+  yield* event("asked", "run.updated", { ...run, outputSchema: { type: "object" } });
+  yield* event("rejected", "run.output-rejected", { runId: run.id, rejections: 1 });
+  const output = { value: { verdict: "merge" }, submittedAt: "2026-12-13T00:00:00.000Z" };
+  yield* event("submitted", "run.output-submitted", { runId: run.id, output });
+  const error = {
+    message: "The result was rejected 5 times",
+    rejections: 5,
+    limit: 5,
+    failedAt: "2026-12-13T00:00:00.000Z",
+  };
+  yield* event("exhausted", "run.output-rejected", { runId: run.id, rejections: 5, error });
+
+  // Lifecycle writers hold the run as it was when the turn started, before any of it.
+  yield* event("stale", "run.updated", {
+    ...run,
+    outputSchema: { type: "object" },
+    output: { value: { verdict: "older" }, submittedAt: "2026-12-12T00:00:00.000Z" },
+    outputRejections: 1,
+    status: "completed",
+    completedAt: now,
+  });
+
+  const stored = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  assert.equal(stored.status, "completed");
+  assert.deepEqual(stored.output, output);
+  assert.equal(stored.outputRejections, 5);
+  assert.deepEqual(stored.outputError, error);
+  const [read] = (yield* store.getThreadRecords(threadId, ["runs"], { runIds: [run.id] })).runs;
+  assert.deepEqual(read?.output, output);
+  assert.equal(read?.outputRejections, 5);
+  assert.deepEqual(read?.outputError, error);
 });
 
 const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
@@ -4564,6 +4673,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   it.effect(
     "keeps restart-cancelled work through a stale run.updated",
     () => restartCancelledWorkSurvivesStaleRunUpdate,
+  );
+  it.effect(
+    "keeps a run's result, rejections and error through a stale run.updated",
+    () => runResultSurvivesStaleRunUpdate,
+  );
+
+  it.effect(
+    "applies a run's result events the same in memory as in the stored projection",
+    () => runResultReplaysAgree,
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>
     Effect.gen(function* () {

@@ -2216,6 +2216,7 @@ export const CLAUDE_READ_ONLY_HOUSTON_MCP_ALLOWED_TOOLS: ReadonlyArray<string> =
   "mcp__houston__houston_theme_read",
   "mcp__houston__html_preview",
   "mcp__houston__html_render",
+  "mcp__houston__houston_submit_output",
 ];
 
 // Houston waits can block for an hour; exceed Claude's default 60 s timeout.

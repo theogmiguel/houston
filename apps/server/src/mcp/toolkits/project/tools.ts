@@ -166,6 +166,12 @@ const ThreadLaunchTool = Tool.make("houston_thread_launch", {
       }),
     ),
     attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
+    outputSchema: Schema.optional(
+      Schema.Record(Schema.String, Schema.Json).annotate({
+        description:
+          "JSON Schema for a result the first turn must return as data, read back as `output` from `houston_thread_wait`. Needs `message`.",
+      }),
+    ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     workspace: Schema.optional(
       HoustonLayoutLaunchTarget.annotate({
