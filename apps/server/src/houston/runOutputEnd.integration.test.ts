@@ -184,7 +184,6 @@ it.effect("a run that ended while its subagent worked is settled when the subage
       assert.equal(runById(asked, 2).outputOfRunId, runById(asked, 1).id);
     }),
   ),
-  { timeout: 20_000 },
 );
 
 it.effect("a run that ended while a later run was queued is settled when that run ends", () =>
@@ -195,7 +194,9 @@ it.effect("a run that ended while a later run was queued is settled when that ru
       yield* thread.send("Something else", { dispatchMode: { type: "queue_after_active" } });
       yield* thread.endRun("completed");
       yield* thread.until((current) =>
-        current.runs.some((candidate) => candidate.ordinal === 2 && candidate.status === "starting"),
+        current.runs.some(
+          (candidate) => candidate.ordinal === 2 && candidate.status === "starting",
+        ),
       );
       yield* thread.worker.drain();
       yield* thread.until((current) =>
@@ -210,7 +211,6 @@ it.effect("a run that ended while a later run was queued is settled when that ru
       assert.equal(runById(asked, 3).outputOfRunId, runById(asked, 1).id);
     }),
   ),
-  { timeout: 20_000 },
 );
 
 it.effect(

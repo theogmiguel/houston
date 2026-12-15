@@ -132,7 +132,9 @@ const compile = (schema: OutputSchema): Result.Result<CompiledSchema, unknown> =
         // of this submission, not a defect that skips the rejection count.
         check: (value) =>
           Effect.suspend(() => decode(value, { errors: "all", onExcessProperty: "error" })).pipe(
-            Effect.catchDefect((defect) => Effect.fail(new OutputDecoderThrew({ message: causeText(defect) }))),
+            Effect.catchDefect((defect) =>
+              Effect.fail(new OutputDecoderThrew({ message: causeText(defect) })),
+            ),
             Effect.result,
           ),
       };
