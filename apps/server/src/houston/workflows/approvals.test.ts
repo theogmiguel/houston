@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
-import { relativeSpecifiers } from "./approvals.ts";
+import { absoluteSpecifiers, relativeSpecifiers } from "./approvals.ts";
 
 it("every relative import form a workflow file can use is found, and packages are not", () => {
   const source = `
@@ -20,5 +20,18 @@ it("every relative import form a workflow file can use is found, and packages ar
     "./reexport.ts",
     "./lazy.ts",
     "./cjs.js",
+  ]);
+});
+
+it("an absolute import is named by the path it reads, not by how the string escapes it", () => {
+  const source = [
+    'import "C:\\\\Users\\\\me\\\\outside.ts";',
+    "import other from 'D:\\\\work\\\\other.ts';",
+    'import { x } from "/home/me/outside.ts";',
+  ].join("\n");
+  assert.deepStrictEqual(absoluteSpecifiers(source), [
+    "C:\\Users\\me\\outside.ts",
+    "D:\\work\\other.ts",
+    "/home/me/outside.ts",
   ]);
 });

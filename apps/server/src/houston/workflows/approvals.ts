@@ -47,8 +47,13 @@ const SignedJson = Schema.fromJsonString(
 const ABSOLUTE_SPECIFIER =
   /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'])((?:file:|\/|[A-Za-z]:[\\/])[^"'\r\n]*)\1/g;
 
+// `"C:\\Users"` in the source names `C:\Users`: a backslash escape stands for the character after it.
+const STRING_ESCAPE = /\\(.)/g;
+
 export const absoluteSpecifiers = (source: string): ReadonlyArray<string> => [
-  ...new Set([...source.matchAll(ABSOLUTE_SPECIFIER)].map((match) => match[2]!)),
+  ...new Set(
+    [...source.matchAll(ABSOLUTE_SPECIFIER)].map((match) => match[2]!.replace(STRING_ESCAPE, "$1")),
+  ),
 ];
 
 const BundleJson = Schema.fromJsonString(Schema.Array(HoustonWorkflowBundleFile));
