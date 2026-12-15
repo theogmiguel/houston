@@ -756,15 +756,19 @@ export const layerWithOptions = (
           );
       /**
        * A provider that restores its conversation on the next turn is released after the setting's
-       * idle time; one that cannot keeps the long default so its conversation stays alive.
+       * idle time, or after its own `idleTimeoutMs` when it declares one; one that cannot keeps the
+       * long default so its conversation stays alive.
        */
       const idleTimeoutForSession = (
         runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
       ): Effect.Effect<number> =>
         runtime.canResumeAfterRestart === true
-          ? resumableIdleTimeoutOverrideMs === undefined
-            ? configuredResumableIdleTimeoutMs
-            : Effect.succeed(resumableIdleTimeoutOverrideMs)
+          ? resumableIdleTimeoutOverrideMs !== undefined
+            ? Effect.succeed(resumableIdleTimeoutOverrideMs)
+            : runtime.idleTimeoutMs !== undefined
+              ? // A provider that does useful work while idle names how long that work lasts.
+                Effect.succeed(Math.max(1, runtime.idleTimeoutMs))
+              : configuredResumableIdleTimeoutMs
           : Effect.succeed(idleTimeoutMs);
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {

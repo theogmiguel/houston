@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -70,8 +71,42 @@ export const makeProvider = (cwd: string, supportsMcpTools: boolean) =>
     const provider = {
       accepted: [] as Array<string>,
       turns,
+      /** Reports a provider-native subagent of the newest turn in the given status. */
+      subagent: (status: "running" | "completed" | "cancelled") =>
+        Effect.gen(function* () {
+          const turn = turns.at(-1)!;
+          const at = yield* DateTime.now;
+          yield* Queue.offer(events, {
+            type: "subagent.updated",
+            driver,
+            subagent: {
+              id: NodeId.make("subagent:helper"),
+              threadId: turn.threadId,
+              runId: turn.runId,
+              parentNodeId: turn.rootNodeId,
+              origin: "provider_native",
+              createdBy: "agent",
+              driver,
+              providerInstanceId: instanceId,
+              providerThreadId: turn.providerThread.id,
+              childThreadId: null,
+              nativeTaskRef: null,
+              prompt: "Look something up",
+              title: null,
+              model: null,
+              status,
+              result: null,
+              startedAt: now,
+              completedAt: status === "running" ? null : at,
+              updatedAt: at,
+            },
+          });
+        }),
       /** Ends the newest turn the provider accepted, the way a provider reports its end. */
-      finish: (status: "completed" | "failed" | "interrupted" | "cancelled") =>
+      finish: (
+        status: "completed" | "failed" | "interrupted" | "cancelled",
+        failureClass: "provider_error" | "usage_limit" = "provider_error",
+      ) =>
         Effect.gen(function* () {
           const turn = turns.at(-1)!;
           const providerTurn = {
@@ -100,7 +135,7 @@ export const makeProvider = (cwd: string, supportsMcpTools: boolean) =>
                   failureItemOrdinal: 1,
                   status,
                   failure: {
-                    class: "provider_error",
+                    class: failureClass,
                     message: "The provider failed.",
                     code: null,
                     retryable: null,
@@ -283,7 +318,10 @@ export const driveThread = (name: string, cwd: string, provider: Provider) =>
      * Ends the run that is running the way its provider reports it, and lets the server finish
      * its end of it: the checkpoint that completes a run.
      */
-    const endRun = (status: "completed" | "failed" | "interrupted" | "cancelled") =>
+    const endRun = (
+      status: "completed" | "failed" | "interrupted" | "cancelled",
+      failureClass?: "provider_error" | "usage_limit",
+    ) =>
       Effect.gen(function* () {
         const ending = (yield* projection).runs.findLast((candidate) =>
           ["starting", "running", "waiting"].includes(candidate.status),
@@ -291,7 +329,7 @@ export const driveThread = (name: string, cwd: string, provider: Provider) =>
         const statusOf = (current: OrchestrationV2ThreadProjection) =>
           current.runs.find((candidate) => candidate.id === ending.id)?.status ?? "";
         const ended = ["completed", "failed", "interrupted", "cancelled"];
-        yield* provider.finish(status);
+        yield* provider.finish(status, failureClass);
         // A completed turn waits for its checkpoint, which the effect worker takes.
         yield* until((current) => ["waiting", ...ended].includes(statusOf(current)));
         yield* worker.drain();

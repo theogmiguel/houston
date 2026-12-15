@@ -491,6 +491,12 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 provider,
                 candidateVersion,
               );
+            // A provider whose latest version comes only from a verified source must not update
+            // against a stale or unreachable lookup.
+            const unverifiedLatest =
+              targetVersion === undefined &&
+              fresh.requireVerifiedLatestVersion === true &&
+              candidateVersion === null;
             const command =
               targetVersion !== undefined
                 ? makeTargetedProviderUpdateAction(fresh, targetVersion)
@@ -501,7 +507,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 ? !command ||
                   advisory?.recommendedVersion !== targetVersion ||
                   advisory.status !== "supported"
-                : advisory?.status === "broken" || advisory?.status === "unsupported";
+                : unverifiedLatest ||
+                  advisory?.status === "broken" ||
+                  advisory?.status === "unsupported";
             if (rejected || (!command && !managedUpdate)) {
               return yield* finish(
                 makeUpdateState({
@@ -511,7 +519,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   message:
                     targetVersion !== undefined
                       ? "This version is no longer recommended or this installer cannot install a specific version. Refresh provider settings."
-                      : "The latest provider version is incompatible with this Houston release. Review provider settings.",
+                      : unverifiedLatest
+                        ? "Could not verify the latest provider version. Check the network connection and try again."
+                        : "The latest provider version is incompatible with this Houston release. Review provider settings.",
                 }),
               );
             }

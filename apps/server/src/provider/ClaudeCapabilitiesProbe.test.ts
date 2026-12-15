@@ -124,3 +124,40 @@ it.effect("keeps the aliases the SDK reports for a command", () =>
     assert.equal(byName.get("review")?.aliases, undefined);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("keeps slash commands whose argument hint Claude Code sends as an array", () =>
+  Effect.gen(function* () {
+    // Claude Code 2.1.80 sends a plugin's unquoted `argument-hint: [setup|restore|status]` this way.
+    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+      () =>
+        ({
+          initializationResult: () =>
+            Promise.resolve({
+              commands: [
+                { name: "review", description: "Review code", argumentHint: "" },
+                {
+                  name: "mem:backup-setup",
+                  description: "Backup",
+                  argumentHint: ["setup|restore|status"],
+                },
+              ],
+            }),
+          close: () => undefined,
+        }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    const fileSystem = yield* FileSystem.FileSystem;
+    const workspace = yield* fileSystem.makeTempDirectoryScoped();
+    const snapshot = yield* probeClaudeWorkspaceSnapshot(
+      yield* decodeClaudeSettings({ binaryPath: "claude" }),
+      { skills: [], slashCommands: [] } as unknown as ServerProvider,
+      workspace,
+      { PATH: process.env.PATH, HOME: workspace },
+    );
+    assert.deepEqual(
+      snapshot.slashCommands.map((command) => command.name),
+      ["compact", "review", "mem:backup-setup"],
+    );
+    assert.strictEqual(snapshot.slashCommandsPending, false);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
