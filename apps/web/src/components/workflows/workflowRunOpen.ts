@@ -1,6 +1,6 @@
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
@@ -62,32 +62,37 @@ export function useWorkflowRunRouteSync(): void {
   const shown = useOpenWorkflowRun(key);
   const navigate = useNavigate();
   const lastShown = useRef(shown);
-  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- the address is an external store: a link or the back button changes it outside React
-  useEffect(() => {
-    if (key === null) return;
-    if (fromAddress !== null) openWorkflowRun(key, fromAddress);
-    else if (lastShown.current !== null && shown === lastShown.current) openWorkflowRun(key, null);
-    // Only the address changing is read here: `shown` changing is the effect below's.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, fromAddress]);
-  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- the address is an external store the pane's own open and close must write
-  useEffect(() => {
-    const changed = lastShown.current !== shown;
-    lastShown.current = shown;
-    if (!changed || ref === null || shown === fromAddress) return;
+  // Only the address changing runs this; what the pane shows is read, not reacted to.
+  const followAddress = useEffectEvent((threadKey: string, run: string | null) => {
+    if (run !== null) openWorkflowRun(threadKey, run);
+    else if (lastShown.current !== null && shown === lastShown.current) {
+      openWorkflowRun(threadKey, null);
+    }
+  });
+  // Only the pane changing runs this; what the address already says is read, not reacted to.
+  const writeAddress = useEffectEvent((run: string | null, thread: typeof ref) => {
+    const changed = lastShown.current !== run;
+    lastShown.current = run;
+    if (!changed || thread === null || run === fromAddress) return;
     void navigate({
       to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(ref),
+      params: buildThreadRouteParams(thread),
       // The thread route declares only `workflowRun`; the parent layout's keys travel along untouched.
       search: (previous): { workflowRun?: string } => {
         const { workflowRun: _replaced, ...rest } = previous;
-        return (shown === null ? rest : { ...rest, workflowRun: shown }) as {
+        return (run === null ? rest : { ...rest, workflowRun: run }) as {
           workflowRun?: string;
         };
       },
       replace: true,
     });
-    // `fromAddress` is read to see what the address already says, not to react to it.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  });
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- the address is an external store: a link or the back button changes it outside React
+  useEffect(() => {
+    if (key !== null) followAddress(key, fromAddress);
+  }, [key, fromAddress]);
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- the address is an external store the pane's own open and close must write
+  useEffect(() => {
+    writeAddress(shown, ref);
   }, [shown, ref]);
 }
