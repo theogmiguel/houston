@@ -49,6 +49,7 @@ it.effect(
         assert.include(provider.accepted[1]!, SUBMIT_OUTPUT_TOOL);
         assert.include(provider.accepted[1]!, JSON.stringify(schema));
         assert.include(provider.accepted[1]!, "ended without calling");
+        assert.equal(provider.accepted[1]!.split(JSON.stringify(schema)).length - 1, 1);
 
         const accepted = yield* threads.submitRunOutput({
           threadId: thread.threadId,

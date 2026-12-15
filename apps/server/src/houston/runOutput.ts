@@ -340,6 +340,10 @@ export const outputReprompt = (schema: OutputSchema): string =>
     `If this turn also ends without it, the run records an error and no result.`,
   ].join("\n");
 
+/** Whether a message is the server's own re-prompt, which already carries the schema and the tool. */
+export const isOutputReprompt = (text: string, schema: OutputSchema): boolean =>
+  text === outputReprompt(schema);
+
 type OutputRun = Pick<
   OrchestrationV2Run,
   "id" | "ordinal" | "status" | "outputSchema" | "output" | "outputError" | "outputOfRunId"
