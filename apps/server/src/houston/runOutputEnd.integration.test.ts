@@ -602,3 +602,27 @@ it.effect(
       }),
     ),
 );
+
+it.effect("a wait that did not ask to wait for the result still carries it", () =>
+  run("run-output-plain-wait", (thread) =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const running = yield* thread.startRunning("Review the change", schema);
+      yield* threads.submitRunOutput({
+        threadId: thread.threadId,
+        commandId: CommandId.make("submit:plain-wait"),
+        json: '{"verdict":"merge"}',
+      });
+      yield* thread.endRun("completed");
+
+      const waited = yield* threads.waitForThread({
+        projectId: thread.projectId,
+        threadId: thread.threadId,
+        runId: running.runs[0]!.id,
+        timeoutMs: 5_000,
+      });
+      assert.isFalse(waited.timedOut);
+      assert.deepEqual(waited.outputRun?.output?.value, { verdict: "merge" });
+    }),
+  ),
+);
