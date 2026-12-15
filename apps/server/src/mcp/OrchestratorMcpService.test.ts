@@ -25,6 +25,7 @@ import {
   ProviderTurnId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -4502,6 +4503,68 @@ describe("OrchestratorMcpService thread lookup", () => {
       assert.equal(sends, 0);
     }),
   );
+
+  it.effect("returns the stored head, note and tail of a trimmed command", () => {
+    const threadId = ThreadId.make("thread:trimmed-read");
+    const itemId = TurnItemId.make("item:trimmed-read");
+    const output = `${"h".repeat(2_048)}[output trimmed: was 20000 bytes, removed 15904 bytes]${"t".repeat(2_048)}`;
+    const page = {
+      items: [
+        {
+          position: 1,
+          visibility: "local" as const,
+          sourceThreadId: threadId,
+          sourceItemId: itemId,
+          item: {
+            id: itemId,
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed" as const,
+            title: "Command",
+            startedAt: null,
+            completedAt: null,
+            updatedAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
+            type: "command_execution" as const,
+            input: "pnpm test",
+            output,
+            outputTrimmed: {
+              originalBytes: 20_000,
+              trimmedAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
+            },
+          },
+        },
+      ],
+      totalItems: 1,
+      hasMore: false,
+    };
+    return Effect.gen(function* () {
+      const sent = yield* Ref.make(0);
+      return yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const read = yield* mcp.readThread(client, { threadId });
+        assert.equal(read.items.length, 1);
+        const text = read.items[0]!.text ?? "";
+        assert.include(text, "$ pnpm test");
+        assert.include(text, "[output trimmed: was 20000 bytes");
+        assert.isTrue(text.startsWith(`$ pnpm test\n${"h".repeat(2_048)}`));
+        assert.isTrue(text.endsWith("t".repeat(2_048)));
+      }).pipe(
+        Effect.provide(
+          service([liveThreadShell(threadId)], sent, {
+            getTimelinePage: () => Effect.succeed(page),
+            getProjectThreadRecords: () =>
+              Effect.succeed(idleThreadProjection(liveThreadShell(threadId))),
+          }),
+        ),
+      );
+    });
+  });
 
   it.effect("keeps the plain message for an id that matches nothing", () =>
     Effect.gen(function* () {

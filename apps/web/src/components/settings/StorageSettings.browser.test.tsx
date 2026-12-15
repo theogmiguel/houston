@@ -8,6 +8,8 @@ const state = vi.hoisted(() => ({
   settings: {} as typeof DEFAULT_SERVER_SETTINGS,
   targets: [] as Array<{ environmentId: string; settings: typeof DEFAULT_SERVER_SETTINGS }>,
   run: vi.fn(),
+  update: vi.fn(),
+  threadOutputRetention: true,
   report: null as StorageCleanupReport | null,
 }));
 
@@ -45,6 +47,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
             storageCleanup: true,
             storageCleanupRun: true,
             settledWorktreeCleanup: true,
+            ...(state.threadOutputRetention ? { threadOutputRetention: true } : {}),
           },
         },
       },
@@ -62,7 +65,7 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   ...(await original()),
   useScopedSettings: (() => state.settings) as never,
   useScopedSettingsMixed: () => false,
-  useUpdateScopedSettings: () => vi.fn(),
+  useUpdateScopedSettings: () => state.update,
   useClearScopedSettings: () => vi.fn(),
 }));
 vi.mock(import("./settingsLayout"), async (original) => ({
@@ -104,6 +107,7 @@ function setup() {
       worktreeUnchanged: false,
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
+      trimOutputAfterDays: null,
     },
     projectSettingsOverrides: {},
   };
@@ -112,7 +116,9 @@ function setup() {
     settings: state.settings,
   }));
   state.report = null;
+  state.threadOutputRetention = true;
   state.run.mockReset();
+  state.update.mockReset();
 }
 
 function setRetentionValues(
@@ -234,4 +240,33 @@ it("settles mixed retention statuses independently across selected machines", as
   await screen.rerender(panel());
   await advance(300);
   await expect.element(screen.getByTestId("logs-retention-status")).not.toBeInTheDocument();
+});
+
+it("offers output retention only where the server advertises it, and switches it on at 30 days", async () => {
+  setup();
+  await using screen = await render(panel());
+  const label = "Trim command output of settled threads";
+  await expect.element(screen.getByRole("switch", { name: label })).toBeInTheDocument();
+  await expect
+    .element(screen.getByText(/Trimmed output cannot be restored and does not come back/))
+    .toBeInTheDocument();
+  await expect.element(screen.getByText(/Pinned threads keep theirs/)).toBeInTheDocument();
+  await expect.element(screen.getByText(/Turning this off stops future trims/)).toBeInTheDocument();
+
+  // The unit test loads no CSS, so the styled span has no box; a DOM click is the event.
+  const element = await screen.getByRole("switch", { name: label }).element();
+  await act(async () => (element as HTMLElement).click());
+  expect(state.update).toHaveBeenCalledWith({ storageCleanup: { trimOutputAfterDays: 30 } });
+
+  state.settings = {
+    ...state.settings,
+    storageCleanup: { ...state.settings.storageCleanup, trimOutputAfterDays: 30 },
+  };
+  await screen.rerender(panel());
+  const daysInput = await screen.getByRole("textbox", { name: `${label} in days` }).element();
+  expect((daysInput as HTMLInputElement).value).toBe("30");
+
+  state.threadOutputRetention = false;
+  await screen.rerender(panel());
+  await expect.element(screen.getByRole("switch", { name: label })).not.toBeInTheDocument();
 });

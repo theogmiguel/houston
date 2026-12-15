@@ -186,6 +186,13 @@ const renderScenariosProject = {
           if (!directory) throw new Error("HOUSTON_RENDER_REPORT_DIR is not set");
           await NodeFSP.writeFile(`${directory}/${scenario}.json`, json);
         },
+        // Retention scenarios write their before/after images for a human to look at.
+        writeCapture: async ({ page }, name: string) => {
+          const directory = process.env.HOUSTON_CAPTURE_DIR;
+          if (!directory) throw new Error("HOUSTON_CAPTURE_DIR is not set");
+          await NodeFSP.mkdir(directory, { recursive: true });
+          await page.screenshot({ path: `${directory}/${name}.png` });
+        },
       },
     },
   },

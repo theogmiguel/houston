@@ -13,6 +13,7 @@ import {
   createCommandReadIndexes,
   createMessageOrdinalIndexes,
   createProjectionReadIndexes,
+  createRetentionReadIndexes,
   createShellReadModels,
   createTimelineReadIndexes,
   createTurnStartReadModels,
@@ -1506,6 +1507,35 @@ const LimitWindows = Effect.gen(function* () {
   `;
 });
 
+// Output retention keeps its totals in one row and one record per examined thread, at the
+// settled_at it was examined, so a pass reads a thread again only after it settles again. The
+// record's version says what the examination covered; a later slice bumps it to read old records
+// again. The settled-thread index lives in the read-model list so a shell rebuild recreates it.
+const ThreadOutputRetention = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS houston_thread_output_retention_state (
+      id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+      total_items INTEGER NOT NULL DEFAULT 0,
+      total_bytes_saved INTEGER NOT NULL DEFAULT 0,
+      total_output_bytes INTEGER NOT NULL DEFAULT 0,
+      last_run_at TEXT
+    )
+  `;
+  yield* sql`
+    INSERT INTO houston_thread_output_retention_state (id) VALUES (1)
+    ON CONFLICT (id) DO NOTHING
+  `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS houston_thread_output_retention_scanned (
+      thread_id TEXT PRIMARY KEY,
+      settled_at TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1
+    ) WITHOUT ROWID
+  `;
+  yield* createRetentionReadIndexes;
+});
+
 const houstonMigrationEntries = [
   [1, "ReviewFilesViewed", ReviewFilesViewed],
   [2, "TasksBacklog", TasksBacklog],
@@ -1543,6 +1573,7 @@ const houstonMigrationEntries = [
   [36, "CommandReadIndexes", createCommandReadIndexes],
   [37, "MessageOrdinalIndex", createMessageOrdinalIndexes],
   [38, "LayoutThreadRailPosition", LayoutThreadRailPosition],
+  [39, "ThreadOutputRetention", ThreadOutputRetention],
 ] as const;
 
 /** Every Houston migration id this build knows, for callers that must not run beside an older schema. */

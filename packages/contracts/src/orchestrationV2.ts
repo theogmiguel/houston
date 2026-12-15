@@ -1704,6 +1704,30 @@ export const OrchestrationV2ModelSwitch = Schema.Struct({
 });
 export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
+/**
+ * Houston: output retention removed the middle of this item's output. `originalBytes` is the
+ * serialized output before the trim; the removed middle cannot be fetched back. Clients key on
+ * this marker, never on the shape of the output, which for a tool can itself be a summary.
+ */
+const OrchestrationV2OutputTrimmedFields = {
+  outputTrimmed: Schema.optional(
+    Schema.Struct({
+      originalBytes: NonNegativeInt,
+      trimmedAt: Schema.DateTimeUtc,
+    }),
+  ),
+} as const;
+
+/** The JSON encoding of the marker: the same fields with timestamps as ISO strings. */
+const OrchestrationV2OutputTrimmedJsonFields = {
+  outputTrimmed: Schema.optional(
+    Schema.Struct({
+      originalBytes: NonNegativeInt,
+      trimmedAt: Schema.DateTimeUtcFromString,
+    }),
+  ),
+} as const;
+
 const OrchestrationV2TurnItemBaseFields = {
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
   deferredWork: Schema.optionalKey(
@@ -1890,6 +1914,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     exitCode: Schema.optional(Schema.Int),
     /** Set when the command is a monitor, so background work lists it as a monitor. */
     monitor: Schema.optional(Schema.Boolean),
+    ...OrchestrationV2OutputTrimmedFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2039,6 +2064,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
+    ...OrchestrationV2OutputTrimmedFields,
   }),
 ]);
 export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
@@ -2752,6 +2778,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     exitCode: Schema.optional(Schema.Int),
     /** Set when the command is a monitor, so background work lists it as a monitor. */
     monitor: Schema.optional(Schema.Boolean),
+    ...OrchestrationV2OutputTrimmedJsonFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2894,6 +2921,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     output: Schema.optional(Schema.Unknown),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
+    ...OrchestrationV2OutputTrimmedJsonFields,
   }),
 ]);
 export type OrchestrationV2TurnItemJson = typeof OrchestrationV2TurnItemJson.Type;

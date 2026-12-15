@@ -232,6 +232,7 @@ export const make = Effect.gen(function* () {
       threadAutoSettlement: true,
       storageCleanup: true,
       storageCleanupRun: true,
+      threadOutputRetention: true,
       databaseStorage: true,
       databaseReclaim: true,
       mcpApprovalCodes: true,

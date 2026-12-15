@@ -697,6 +697,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     ).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("decodes output retention off by default and persists a chosen day count", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const readPersisted = fileSystem
+          .readFileString(serverConfig.settingsPath)
+          .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings))));
+
+        // The decoding default keeps it off for a settings file that never carried the key.
+        assert.equal((yield* serverSettings.getSettings).storageCleanup.trimOutputAfterDays, null);
+        yield* serverSettings.updateSettings({ storageCleanup: { trimOutputAfterDays: 30 } });
+        assert.equal((yield* readPersisted).storageCleanup.trimOutputAfterDays, 30);
+        yield* serverSettings.updateSettings({ storageCleanup: { trimOutputAfterDays: null } });
+        assert.equal((yield* readPersisted).storageCleanup.trimOutputAfterDays, null);
+      }),
+    ).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("preserves model when switching providers via textGenerationModelSelection", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;

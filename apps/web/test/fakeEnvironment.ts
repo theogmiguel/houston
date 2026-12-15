@@ -16,6 +16,7 @@ import {
   RuntimeRequestId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2CommandOutputError,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadBoundedSnapshot,
   ProjectId,
@@ -65,6 +66,8 @@ import type {
 } from "@houston-app/client-runtime/connection";
 import type { WsRpcProtocolClient } from "@houston-app/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@houston-app/shared/keybindings";
+import { deepMerge } from "@houston-app/shared/Struct";
+import { normalizeTerminalOutput } from "@houston-app/shared/terminalOutput";
 import { APP_VERSION } from "~/branding";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -241,6 +244,9 @@ export interface FakeThread {
   readonly supportsActiveSteering?: boolean;
   /** The active provider thread's context window usage, for the composer and details meters. */
   readonly contextUsage?: ThreadTokenUsageSnapshot;
+  /** Settling state the shell and projection report; a settled thread is eligible for retention. */
+  readonly settledOverride?: "settled" | "active" | null;
+  readonly settledAt?: DateTime.Utc | null;
 }
 
 /** The thread's latest run left these files changed: a ready checkpoint the composer summarises. */
@@ -265,6 +271,29 @@ export function withPendingChanges(
     capturedAt: AT,
   };
   return { ...thread, checkpoints: [checkpoint] };
+}
+
+/** A finished command item, with the stored output a settled thread would hold. */
+export function commandItem(
+  threadId: ThreadId,
+  runId: RunId,
+  id: string,
+  ordinal: number,
+  fields: {
+    readonly input?: string;
+    readonly output?: string;
+    readonly exitCode?: number;
+    readonly outputTrimmed?: { readonly originalBytes: number; readonly trimmedAt: DateTime.Utc };
+  },
+): OrchestrationV2TurnItem {
+  return {
+    ...base(threadId, runId, id, ordinal),
+    type: "command_execution",
+    input: fields.input ?? "pnpm test",
+    ...(fields.output === undefined ? {} : { output: fields.output }),
+    ...(fields.exitCode === undefined ? {} : { exitCode: fields.exitCode }),
+    ...(fields.outputTrimmed === undefined ? {} : { outputTrimmed: fields.outputTrimmed }),
+  } satisfies OrchestrationV2TurnItem;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -421,8 +450,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdAt: AT,
     updatedAt: AT,
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
+    settledOverride: thread.settledOverride ?? null,
+    settledAt: thread.settledAt ?? null,
     lastVisitedAt: AT,
     deletedAt: null,
   };
@@ -489,8 +518,8 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       createdAt: AT,
       updatedAt: AT,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
+      settledOverride: thread.settledOverride ?? null,
+      settledAt: thread.settledAt ?? null,
       lastVisitedAt: AT,
       deletedAt: null,
     },
@@ -671,6 +700,35 @@ function publishServerConfig(): void {
 
 const handlers: Record<string, (input: never) => unknown> = {
   // Recorded for assertions; still unanswered, like every state-changing call.
+  [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input: {
+    readonly threadId: ThreadId;
+    readonly itemId: TurnItemId;
+  }) => {
+    const item = storedItem(input.threadId, input.itemId);
+    return Effect.succeed({ item });
+  },
+  // A finished command's stored output, as the real hub serves it for a settled row.
+  [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input: {
+    readonly threadId: ThreadId;
+    readonly itemId: TurnItemId;
+  }) => {
+    const item = storedItem(input.threadId, input.itemId);
+    if (item === null || item.type !== "command_execution") {
+      return Stream.fail(
+        new OrchestrationV2CommandOutputError({
+          threadId: input.threadId,
+          message: "No such command.",
+        }),
+      );
+    }
+    const output = normalizeTerminalOutput(item.output ?? "");
+    return Stream.make({
+      kind: "replace" as const,
+      text: output.text,
+      truncated: output.truncated,
+      running: false,
+    });
+  },
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (input: never) => {
     const command = input as OrchestrationV2Command;
     dispatchedCommands.push(command);
@@ -896,6 +954,10 @@ const handlers: Record<string, (input: never) => unknown> = {
         }),
   [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
 };
+
+const storedItem = (threadId: ThreadId, itemId: TurnItemId): OrchestrationV2TurnItem | null =>
+  threads.find((thread) => thread.id === threadId)?.items.find((item) => item.id === itemId) ??
+  null;
 
 // Unanswered calls stay pending, like a server that has not replied yet.
 const client = new Proxy(handlers, {
@@ -1153,6 +1215,37 @@ export function advertiseCapabilities(extra: Record<string, unknown>): Disposabl
     [Symbol.dispose]: () => {
       globalThis.fetch = baseFetch;
       configEnvironment.capabilities = baseConfigCapabilities;
+      publishServerConfig();
+    },
+  };
+}
+
+/**
+ * Replaces settings the fake environment serves, e.g. `{ storageCleanup: { trimOutputAfterDays: 30 } }`.
+ * Call after `installFakeEnvironment`; disposing restores the previous values.
+ */
+export function setFakeSettings(patch: Record<string, unknown>): Disposable {
+  const settings = serverConfig.settings as unknown as Record<string, unknown>;
+  const before = new Map<string, unknown>();
+  // Deep-merge nested settings: replacing `storageCleanup` whole would leave its other rows
+  // with undefined values, a state the product cannot reach.
+  for (const [key, value] of Object.entries(patch)) {
+    before.set(key, settings[key]);
+    const current = settings[key];
+    settings[key] =
+      typeof current === "object" &&
+      current !== null &&
+      !Array.isArray(current) &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+        ? deepMerge(current as Record<string, unknown>, value as Record<string, unknown>)
+        : value;
+  }
+  publishServerConfig();
+  return {
+    [Symbol.dispose]: () => {
+      for (const [key, value] of before) settings[key] = value;
       publishServerConfig();
     },
   };

@@ -149,6 +149,7 @@ import { layerSlack } from "./houston/slack/layer.ts";
 import * as SlackRunMessages from "./houston/slack/RunMessages.ts";
 import * as HoustonSlackStore from "./houston/slack/Store.ts";
 import * as HoustonNativeSessionHistory from "./houston/nativeSessionHistory.ts";
+import * as ThreadOutputRetention from "./houston/threadOutputRetention.ts";
 import * as SlackWebApi from "./houston/slack/WebApi.ts";
 import { layerMergeQueue } from "./houston/mergeQueue/layer.ts";
 import * as InferenceDiscovery from "./houston/inference/InferenceDiscovery.ts";
@@ -674,6 +675,7 @@ const layerInferenceServices = InferenceGatewayAccess.layer.pipe(
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+  ThreadOutputRetention.layer,
   DatabaseStorage.layer.pipe(Layer.provide(ProjectionMaintenance.layer)),
   layerThreadPullRequestWorker,
   KeepAwake.layer,
