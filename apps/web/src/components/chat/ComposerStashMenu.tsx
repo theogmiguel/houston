@@ -15,6 +15,19 @@ import { type PromptStashEntry } from "../../promptStashStore";
 
 const SNIPPET_MAX_CHARS = 90;
 
+// The drawer portals out of its composer, so DOM ancestry cannot name the form it serves.
+const drawerForms = new WeakMap<Element, RefObject<HTMLFormElement | null>>();
+
+/** Whether an open stash drawer closes on Escape pressed at this target. */
+export function stashDrawerTakesEscape(drawer: Element, target: Element) {
+  return (
+    target === target.ownerDocument.body ||
+    !!target.closest('[data-prompt-stash-badge="true"]') ||
+    drawer.contains(target) ||
+    !!drawerForms.get(drawer)?.current?.contains(target)
+  );
+}
+
 function missingImageCount(entry: PromptStashEntry): number {
   return entry.droppedImageNames.length + (entry.unreadableImageNames?.length ?? 0);
 }
@@ -79,19 +92,23 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     const drawer = drawerRef.current;
     if (!drawer) return;
     const target = event.target;
-    if (
-      !(target instanceof Node) ||
-      (target !== document.body &&
-        !(target instanceof Element && target.closest('[data-prompt-stash-badge="true"]')) &&
-        !drawer.contains(target) &&
-        !composerFormRef.current?.querySelector('textarea, [role="textbox"]')?.contains(target))
-    ) {
+    if (!(target instanceof Node)) return;
+    // Escape from any composer control (such as the Stop voice button) closes the drawer,
+    // because dictation leaves Escape to it; other keys stay with the composer's controls.
+    if (event.key === "Escape") {
+      if (target instanceof Element && stashDrawerTakesEscape(drawer, target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
       return;
     }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
+    if (
+      target !== document.body &&
+      !(target instanceof Element && target.closest('[data-prompt-stash-badge="true"]')) &&
+      !drawer.contains(target) &&
+      !composerFormRef.current?.querySelector('textarea, [role="textbox"]')?.contains(target)
+    ) {
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -130,17 +147,20 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     }
   });
 
-  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- subscribes capture-phase pointerdown and keydown listeners for outside close and keyboard navigation
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- registers the drawer's form and subscribes capture-phase pointerdown and keydown listeners for outside close and keyboard navigation
   useEffect(() => {
+    const drawer = drawerRef.current;
+    if (drawer) drawerForms.set(drawer, composerFormRef);
     const onPointerDown = (event: PointerEvent) => closeOnOutsidePointer(event);
     const onKeyDown = (event: KeyboardEvent) => handleKeyDown(event);
     document.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      if (drawer) drawerForms.delete(drawer);
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, []);
+  }, [composerFormRef]);
 
   return (
     <div

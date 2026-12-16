@@ -198,7 +198,15 @@ const escapeStopKeybindings: ResolvedKeybindingsConfig = [
   },
 ];
 
-function StopChat(props: { stops: string[]; composerMenuOpen?: boolean; floatingLayer?: boolean }) {
+function StopChat(props: {
+  stops: string[];
+  composerMenuOpen?: boolean;
+  floatingLayer?: boolean;
+  stashDrawer?: boolean;
+  mcpFullscreen?: boolean;
+  threadFindActive?: boolean;
+  closeThreadFind?: () => void;
+}) {
   useChatShortcuts({
     enabled: true,
     keybindings: escapeStopKeybindings,
@@ -207,13 +215,15 @@ function StopChat(props: { stops: string[]; composerMenuOpen?: boolean; floating
       ...shortcutContext,
       composerMenuOpen: props.composerMenuOpen === true,
     }),
-    threadFindActive: false,
+    threadFindActive: props.threadFindActive === true,
     composerRef: { current: null },
     branchToolbarRef: { current: null },
-    closeThreadFind: () => {},
+    closeThreadFind: props.closeThreadFind ?? (() => {}),
     commands: { "thread.stop": () => void props.stops.push("stop") },
     fallback: () => undefined,
   });
+  if (props.stashDrawer) return <div data-composer-stash-drawer="true" />;
+  if (props.mcpFullscreen) return <div data-mcp-app-fullscreen />;
   return props.floatingLayer ? <div data-slot="menu-popup" data-open /> : null;
 }
 
@@ -241,6 +251,38 @@ it("leaves Escape to an open popover instead of stopping the thread", async () =
 
   await userEvent.keyboard("{Escape}");
 
+  expect(stops).toEqual([]);
+});
+
+it.each([
+  ["stash drawer", { stashDrawer: true }],
+  ["fullscreen MCP app", { mcpFullscreen: true }],
+] as const)("leaves Escape to an open %s instead of stopping the thread", async (_name, layer) => {
+  const stops: string[] = [];
+  await using _screen = await render(<StopChat stops={stops} {...layer} />, options);
+
+  await userEvent.keyboard("{Escape}");
+
+  expect(stops).toEqual([]);
+});
+
+it("closes thread find on Escape without stopping the thread", async () => {
+  const stops: string[] = [];
+  let closes = 0;
+  await using _screen = await render(
+    <StopChat
+      stops={stops}
+      threadFindActive
+      closeThreadFind={() => {
+        closes += 1;
+      }}
+    />,
+    options,
+  );
+
+  await userEvent.keyboard("{Escape}");
+
+  expect(closes).toBe(1);
   expect(stops).toEqual([]);
 });
 
