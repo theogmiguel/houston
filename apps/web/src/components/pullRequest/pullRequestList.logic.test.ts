@@ -25,6 +25,7 @@ import {
   mergePullRequestDiffStats,
   partitionPullRequestsWithPriority,
   pullRequestAuthorChoices,
+  pullRequestFilterSearchQuery,
   selectedPullRequestAuthor,
   pullRequestLabelChoices,
   rankPullRequestMatches,
@@ -857,6 +858,20 @@ describe("filter picker choices", () => {
     expect(selectedPullRequestAuthor(loaded, [], "juliana")?.actor.login).toBe("juliana");
     expect(selectedPullRequestAuthor(loaded, hosted, "JULIUS")?.count).toBe(4);
     expect(selectedPullRequestAuthor(loaded, hosted, undefined)).toBeUndefined();
+  });
+
+  it("matches an author typed with a leading @ while keeping @me for the host", () => {
+    const loaded = [
+      { actor: actor("julius", "Julius"), count: 4, mergedCount: 3 },
+      { actor: actor("theo"), count: 1, mergedCount: 0 },
+    ];
+
+    expect(
+      pullRequestAuthorChoices(loaded, [], "@jul").map((choice) => choice.actor.login),
+    ).toEqual(["julius"]);
+    expect(pullRequestFilterSearchQuery("authors", "@jul")).toBe("jul");
+    expect(pullRequestFilterSearchQuery("authors", " @ME ")).toBe("@ME");
+    expect(pullRequestFilterSearchQuery("labels", "@size")).toBe("@size");
   });
 
   it("puts the host's authors after the first loaded matches rather than after all of them", () => {

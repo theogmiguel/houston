@@ -21,6 +21,7 @@ import type {
 } from "@houston-app/contracts";
 
 import { isStalePullRequestReply } from "@houston-app/client-runtime/pull-request-reply";
+import { pullRequestLoginQuery } from "@houston-app/client-runtime/pull-request-reviewers";
 import { toSortableTimestamp } from "@houston-app/client-runtime/state/thread-sort";
 import type { PullRequestListSort } from "./pullRequestListPreferences";
 
@@ -143,12 +144,20 @@ export function collectPullRequestListFacets(
 /** How many loaded matches come before the host's answers. */
 const HOSTED_CHOICE_ROOM = 15;
 
+export function pullRequestFilterSearchQuery(
+  kind: "authors" | "labels" | "references",
+  query: string,
+): string {
+  const trimmed = query.trim().slice(0, 100);
+  return kind === "authors" ? pullRequestLoginQuery(trimmed) : trimmed;
+}
+
 export function pullRequestAuthorChoices(
   facets: ReadonlyArray<PullRequestAuthorFacet>,
   hosted: ReadonlyArray<PullRequestActor>,
   query: string,
 ): ReadonlyArray<PullRequestAuthorFacet> {
-  const needle = normalize(query);
+  const needle = normalize(pullRequestLoginQuery(query));
   const loaded = facets.filter(
     (facet) =>
       needle === null ||
