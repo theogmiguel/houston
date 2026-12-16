@@ -1460,6 +1460,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerMenuItems.length === 0 &&
       !isComposerMenuLoading
     );
+  const dismissComposerMenu = useStableCallback(() => {
+    dismissComposerTrigger(composerTrigger);
+    composerMenuOpenRef.current = false;
+  });
   const composerMenuSearchKey = composerTrigger
     ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
     : null;
@@ -2268,6 +2272,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
+    menuOpen: composerMenuOpen,
+    dismissMenu: dismissComposerMenu,
     disabled: dictationDisabled,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
