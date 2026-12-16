@@ -47,6 +47,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   pullRequestAuthorChoices,
+  pullRequestFilterSearchQuery,
   selectedPullRequestAuthor,
   pullRequestLabelChoices,
   pullRequestLabelColor,
@@ -256,10 +257,11 @@ function useHostedFilterOptions(
 ) {
   const typed = query.trim().slice(0, 100);
   const sent = useDebouncedValue(typed, OPTION_SEARCH_DEBOUNCE_MS);
+  const hostQuery = pullRequestFilterSearchQuery(kind, sent);
   const hosted = usePullRequestFilterOptions(
     scope.map(({ environmentId, input }) => ({
       environmentId,
-      input: { ...input, kind, ...(sent ? { query: sent } : {}) },
+      input: { ...input, kind, ...(hostQuery ? { query: hostQuery } : {}) },
     })),
   );
   // Until the search catches up with the typing, the host's answers are for older text.
