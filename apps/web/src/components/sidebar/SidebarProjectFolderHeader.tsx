@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/m
 import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { ChevronDownIcon, SquarePenIcon } from "lucide-react";
 import { memo } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { cn } from "~/lib/utils";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
@@ -46,16 +47,25 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const { group, collapsed, hiddenThreads } = props;
   const rowId = sidebarFolderRowId(group.projectKey);
-  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const localLastVisitedAt = useUiStateStore(
+    useShallow((state) =>
+      collapsed
+        ? hiddenThreads.map(
+            (thread) =>
+              state.threadLastVisitedAtById[
+                scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+              ],
+          )
+        : [],
+    ),
+  );
   const dot = collapsed
     ? resolveSidebarFolderDot(
-        hiddenThreads.map((thread) => ({
+        hiddenThreads.map((thread, index) => ({
           ...thread,
           lastVisitedAt: resolveThreadLastVisitedAt(
             thread.lastVisitedAt,
-            localLastVisitedAtById[
-              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
-            ],
+            localLastVisitedAt[index],
           ),
         })),
       )
