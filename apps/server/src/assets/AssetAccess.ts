@@ -692,21 +692,18 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       break;
     }
     case "project-favicon": {
-      const normalizedRoot = yield* workspacePaths.normalizeWorkspaceRoot(input.resource.cwd).pipe(
-        Effect.asSome,
-        // A removed project has no icon; the fallback marker is the answer, not a failed request.
-        Effect.catchIf(
-          Schema.is(WorkspacePaths.WorkspaceRootNotExistsError),
-          () => Effect.succeedNone,
-        ),
-        Effect.mapError(
-          (cause) =>
-            new AssetWorkspaceRootNormalizationError({
-              resource: input.resource,
-              cause,
-            }),
-        ),
-      );
+      // A removed project has no icon; the fallback marker is the answer, not a failed request.
+      const normalizedRoot = yield* workspacePaths
+        .normalizeWorkspaceRootIfExists(input.resource.cwd)
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new AssetWorkspaceRootNormalizationError({
+                resource: input.resource,
+                cause,
+              }),
+          ),
+        );
       if (Option.isNone(normalizedRoot)) {
         claims = {
           version: 1,
@@ -723,7 +720,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       // A lookup in a half-cloned checkout would cache a miss that outlives the clone.
       // Once it lands, a miss cached before (by enrichment) is stale too.
       if (input.projectCheckout === "cloned") yield* faviconResolver.invalidate(workspaceRoot);
-      const faviconPath =
+      const favicon =
         input.projectCheckout === "pending"
           ? null
           : yield* faviconResolver
@@ -737,6 +734,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
                     }),
                 ),
               );
+      const faviconPath = favicon?._tag === "Found" ? favicon.path : null;
       const isExternalOverride =
         faviconPath !== null &&
         input.projectFaviconPath !== undefined &&

@@ -4,6 +4,7 @@ import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as HostProcess from "@houston-app/shared/HostProcess";
@@ -39,6 +40,29 @@ it.layer(layerTest)("WorkspacePathsLive", (it) => {
 
         expect(resolved).toBe(missingPath);
         expect(stat.type).toBe("Directory");
+      }),
+    );
+  });
+
+  describe("normalizeWorkspaceRootIfExists", () => {
+    it.effect("returns none for a missing root and still fails on a non-directory root", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir();
+        const missingPath = path.join(cwd, "missing");
+        const filePath = path.join(cwd, "file.txt");
+        yield* fileSystem.writeFileString(filePath, "not a directory");
+
+        expect(yield* workspacePaths.normalizeWorkspaceRootIfExists(missingPath)).toEqual(
+          Option.none(),
+        );
+        expect(yield* workspacePaths.normalizeWorkspaceRootIfExists(cwd)).toEqual(Option.some(cwd));
+        const error = yield* workspacePaths
+          .normalizeWorkspaceRootIfExists(filePath)
+          .pipe(Effect.flip);
+        expect(error._tag).toBe("WorkspaceRootNotDirectoryError");
       }),
     );
   });
