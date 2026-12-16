@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 
 import { workspaceAreaProps } from "../lib/workspaceFocus";
-import { useAtomMount } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -48,8 +48,10 @@ import { Button, InlineButton } from "~/components/ui/button";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import {
   TerminalFloatingToolbar,
+  TerminalLoadingState,
   terminalDrawerFrameClassName,
 } from "~/components/ui/terminal-drawer-placeholder";
+import { useT } from "~/i18n/useT";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { readTextFromClipboard, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
@@ -487,6 +489,12 @@ interface TerminalLaunchLocation {
   readonly runtimeEnv?: Record<string, string>;
 }
 
+type TerminalSurfaceStatus = "loading" | "ready" | "error";
+
+function hasTerminalSessionState(session: TerminalSessionState): boolean {
+  return session.version > 0 || session.error !== null;
+}
+
 export function TerminalViewport(props: TerminalViewportProps) {
   const sessionKey = JSON.stringify([
     props.threadRef.environmentId,
@@ -522,6 +530,8 @@ function TerminalSessionViewport({
   const autoFocusedRef = useRef(false);
   const terminalRef = useRef<GhosttyTerminalSurface | null>(null);
   const visibleRef = useRef(visible);
+  const [surfaceStatus, setSurfaceStatus] = useState<TerminalSurfaceStatus>("loading");
+  const t = useT();
   const environmentId = threadRef.environmentId;
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const hasTerminalWriteAccess = useEffectEvent(() =>
@@ -588,6 +598,7 @@ function TerminalSessionViewport({
   // Attaching starts with the viewport, while the WASM surface is still loading;
   // the surface reads the session itself, so output chunks never re-render here.
   useAtomMount(terminalSessionAtom);
+  const sessionAttached = useAtomValue(terminalSessionAtom, hasTerminalSessionState);
   const readTerminalSession = useEffectEvent(() => appAtomRegistry.get(terminalSessionAtom));
   const subscribeTerminalSession = useEffectEvent(
     (listener: (session: TerminalSessionState) => void) =>
@@ -1105,6 +1116,7 @@ function TerminalSessionViewport({
       const cleanups = setupCleanups;
       setupCleanups = [];
       setupTerminal = null;
+      setSurfaceStatus("ready");
       return () => {
         for (const cleanup of cleanups.toReversed()) cleanup();
         if (terminalRef.current === terminal) terminalRef.current = null;
@@ -1130,6 +1142,7 @@ function TerminalSessionViewport({
         const message =
           error instanceof Error ? error.message : "Unable to initialize libghostty-vt";
         mount.textContent = `${message}. Close and reopen the terminal to retry.`;
+        setSurfaceStatus("error");
       });
 
     return () => {
@@ -1168,23 +1181,36 @@ function TerminalSessionViewport({
       containerRef.current = null;
     };
   };
+  const loadingLabel =
+    surfaceStatus === "loading"
+      ? t("Loading terminal…")
+      : surfaceStatus === "ready" && !sessionAttached
+        ? t("Connecting…")
+        : null;
   return (
-    <div
-      ref={attachContainer}
-      tabIndex={-1}
-      className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
-      onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes(COMPOSER_MENTION_DRAG_TYPE)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-      }}
-      onDrop={(event) => {
-        const mention = event.dataTransfer.getData(COMPOSER_MENTION_DRAG_TYPE);
-        if (mention.length === 0 || !canWriteTerminal()) return;
-        event.preventDefault();
-        void writeTerminal(`${mention} `);
-      }}
-    />
+    <div className="relative h-full w-full overflow-hidden bg-(--terminal-background)">
+      <div
+        ref={attachContainer}
+        tabIndex={-1}
+        className="relative h-full w-full"
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes(COMPOSER_MENTION_DRAG_TYPE)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        }}
+        onDrop={(event) => {
+          const mention = event.dataTransfer.getData(COMPOSER_MENTION_DRAG_TYPE);
+          if (mention.length === 0 || !canWriteTerminal()) return;
+          event.preventDefault();
+          void writeTerminal(`${mention} `);
+        }}
+      />
+      {loadingLabel !== null ? (
+        <div className="pointer-events-none absolute inset-0">
+          <TerminalLoadingState label={loadingLabel} tone="terminal" />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

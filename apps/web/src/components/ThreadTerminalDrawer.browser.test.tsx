@@ -1,13 +1,20 @@
-import { EMPTY_TERMINAL_SESSION_STATE } from "@houston-app/client-runtime/state/terminal";
+import {
+  EMPTY_TERMINAL_SESSION_STATE,
+  type TerminalSessionState,
+} from "@houston-app/client-runtime/state/terminal";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@houston-app/contracts";
+import type { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render } from "../../test/render";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
 import { LazyThreadTerminalDrawer } from "./terminal/LazyThreadTerminalDrawer";
 
 const fixture = vi.hoisted(() => ({
   statusByThreadId: new Map<string, "running" | "exited">(),
+  versionByThreadId: new Map<string, number>(),
   pendingSurfaces: [] as Array<() => void>,
+  sessionAtoms: new Map<string, Atom.Writable<TerminalSessionState>>(),
 }));
 
 // Every surface method is a no-op; `then` stays undefined so awaiting the surface resolves to it.
@@ -28,18 +35,22 @@ vi.mock("~/terminal/ghostty/surface", () => ({
 }));
 vi.mock("../state/terminalSessions", async () => {
   const Atom = await import("effect/reactivity/Atom");
-  const sessions = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.family((threadId: ThreadId) =>
-      Atom.make({
-        ...EMPTY_TERMINAL_SESSION_STATE,
-        status: fixture.statusByThreadId.get(threadId) ?? "closed",
-        version: 1,
-      }),
-    ),
-  );
   return {
-    attachedTerminalSessionAtom: (environmentId: EnvironmentId, terminal: { threadId: ThreadId }) =>
-      sessions(environmentId)(terminal.threadId),
+    attachedTerminalSessionAtom: (
+      _environmentId: EnvironmentId,
+      terminal: { threadId: ThreadId },
+    ) => {
+      const key = terminal.threadId;
+      const existing = fixture.sessionAtoms.get(key);
+      if (existing) return existing;
+      const atom = Atom.make<TerminalSessionState>({
+        ...EMPTY_TERMINAL_SESSION_STATE,
+        status: fixture.statusByThreadId.get(key) ?? "closed",
+        version: fixture.versionByThreadId.get(key) ?? 1,
+      });
+      fixture.sessionAtoms.set(key, atom);
+      return atom;
+    },
   };
 });
 vi.mock("../state/session", () => ({
@@ -73,24 +84,26 @@ function Drawer(props: {
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
 }) {
   return (
-    <ThreadTerminalDrawer
-      threadRef={props.threadRef}
-      threadId={props.threadRef.threadId}
-      cwd="/repo"
-      height={240}
-      terminalIds={["term-1"]}
-      activeTerminalId="term-1"
-      terminalGroups={[{ id: "group-1", terminalIds: ["term-1"] }]}
-      activeTerminalGroupId="group-1"
-      onSplitTerminal={() => {}}
-      onSplitTerminalVertical={() => {}}
-      onNewTerminal={() => {}}
-      onActiveTerminalChange={() => {}}
-      onCloseTerminal={props.onCloseTerminal}
-      onHeightChange={() => {}}
-      onAddTerminalContext={() => {}}
-      keybindings={[]}
-    />
+    <AppAtomRegistryProvider>
+      <ThreadTerminalDrawer
+        threadRef={props.threadRef}
+        threadId={props.threadRef.threadId}
+        cwd="/repo"
+        height={240}
+        terminalIds={["term-1"]}
+        activeTerminalId="term-1"
+        terminalGroups={[{ id: "group-1", terminalIds: ["term-1"] }]}
+        activeTerminalGroupId="group-1"
+        onSplitTerminal={() => {}}
+        onSplitTerminalVertical={() => {}}
+        onNewTerminal={() => {}}
+        onActiveTerminalChange={() => {}}
+        onCloseTerminal={props.onCloseTerminal}
+        onHeightChange={() => {}}
+        onAddTerminalContext={() => {}}
+        keybindings={[]}
+      />
+    </AppAtomRegistryProvider>
   );
 }
 
@@ -107,8 +120,16 @@ function setup() {
     [original.threadId, "exited"],
     [other.threadId, "running"],
   ]);
+  fixture.versionByThreadId = new Map();
   fixture.pendingSurfaces = [];
+  fixture.sessionAtoms = new Map();
   return { original, other };
+}
+
+async function resolvePendingSurface() {
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
 }
 
 it("closes an exited terminal on its own thread after navigating to one reusing its ID", async () => {
@@ -119,14 +140,45 @@ it("closes an exited terminal on its own thread after navigating to one reusing 
   );
   using _timers = fakeTimers();
   // The exit is seen once the surface loads, and its close waits for the next task.
-  await act(async () => {
-    fixture.pendingSurfaces.shift()?.();
-  });
+  await resolvePendingSurface();
   await screen.rerender(<Drawer threadRef={other} onCloseTerminal={onCloseTerminal} />);
   await act(async () => {
     vi.runOnlyPendingTimers();
   });
   expect(onCloseTerminal.mock.calls).toEqual([["term-1", original]]);
+});
+
+it("shows loading until the surface resolves and the first session snapshot arrives", async () => {
+  const { other } = setup();
+  fixture.statusByThreadId.set(other.threadId, "running");
+  fixture.versionByThreadId.set(other.threadId, 0);
+  await using screen = await render(<Drawer threadRef={other} onCloseTerminal={() => {}} />);
+
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Loading terminal…");
+
+  await resolvePendingSurface();
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Connecting…");
+
+  const sessionAtom = fixture.sessionAtoms.get(other.threadId)!;
+  await act(async () => {
+    appAtomRegistry.set(sessionAtom, {
+      ...appAtomRegistry.get(sessionAtom),
+      status: "running",
+      version: 1,
+    });
+  });
+  await expect.element(screen.getByRole("status")).not.toBeInTheDocument();
+});
+
+it("keeps loading an idle session with no output until its surface is ready", async () => {
+  const { other } = setup();
+  fixture.statusByThreadId.set(other.threadId, "running");
+  await using screen = await render(<Drawer threadRef={other} onCloseTerminal={() => {}} />);
+
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Loading terminal…");
+
+  await resolvePendingSurface();
+  await expect.element(screen.getByRole("status")).not.toBeInTheDocument();
 });
 
 it("holds an open drawer's height while its code loads", async () => {
