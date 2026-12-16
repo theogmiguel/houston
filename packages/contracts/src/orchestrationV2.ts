@@ -4196,6 +4196,8 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
         item: ForwardCompatibleUnion(OrchestrationV2TurnItem.members, "type"),
       })),
     ),
+    /** Checkpoints of the runs on this page; absent from older servers. */
+    checkpoints: Schema.optionalKey(Schema.Array(OrchestrationV2Checkpoint)),
     nextCursor: Schema.NullOr(TrimmedNonEmptyString),
     hasMoreHistory: Schema.Boolean,
     idTable: IdTableMarker,

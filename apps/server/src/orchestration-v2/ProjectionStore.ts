@@ -1,5 +1,5 @@
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
-import { projectTurnItemForWire } from "./WireProjection.ts";
+import { projectCheckpointForWire, projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import { makeThreadFind } from "./ThreadFind.ts";
@@ -2092,6 +2092,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       OR item.payload_json LIKE '%"viewedImagePath"%'
       OR item.payload_json LIKE '%"toolName":"%delegate_task"%')`;
 
+    // A todo list outlives its run: a long thread holds one per old run, and counting it as live
+    // work carries that run's nodes, subagents, turns and checkpoints into every window.
+    const todoListOfSettledRun = (row: Statement.Fragment) => sql`(
+      ${row}.kind = 'todo_list' AND ${row}.run_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs AS todo_run
+        WHERE todo_run.run_id = ${row}.run_id
+          AND todo_run.status IN ('queued','preparing','starting','running','waiting')
+      ))`;
+
     // Start from the few owned provider threads; a thread can have a large settled node history.
     const nodesOwningProviderThreads = (threadId: ThreadId) => sql`
       SELECT owner.node_id
@@ -3569,6 +3578,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               UNION
               SELECT node_id FROM orchestration_v2_projection_nodes AS live
               WHERE thread_id = ${threadId} AND status IN ('pending','starting','running','waiting')
+                AND NOT ${todoListOfSettledRun(sql`live`)}
               UNION
               SELECT root_node_id FROM orchestration_v2_projection_run_attempts
               WHERE thread_id = ${threadId} AND (
@@ -4052,7 +4062,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT payload_json FROM orchestration_v2_projection_plans AS plan
                 WHERE plan.thread_id = ${threadId}
                   AND (
-                    plan.status = 'active'
+                    (plan.status = 'active' AND NOT ${todoListOfSettledRun(sql`plan`)})
                     OR plan.plan_id = ${latestTodoList?.plan_id ?? null}
                     OR plan.plan_id IN (
                       SELECT value FROM json_each(${cohortPlanIds})
@@ -6648,11 +6658,46 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ...row,
               position,
             }));
+            const returnedItems = conversationOnly
+              ? pageItems.filter((row) => isConversationHistoryItem(row.item))
+              : pageItems;
+            const pageRunIds = new Set<string>();
+            const pageCheckpointIds = new Set<string>();
+            for (const row of returnedItems) {
+              if (row.visibility !== "local" && row.sourceThreadId !== threadId) continue;
+              if (row.item.runId !== null) pageRunIds.add(String(row.item.runId));
+              if (row.item.type === "checkpoint") {
+                pageCheckpointIds.add(String(row.item.checkpointId));
+              }
+            }
+            const checkpointRows =
+              pageRunIds.size === 0 && pageCheckpointIds.size === 0
+                ? []
+                : yield* sql<PayloadRow>`
+            SELECT payload_json FROM orchestration_v2_projection_checkpoints
+            WHERE thread_id = ${threadId}
+              AND (
+                ${
+                  pageRunIds.size === 0
+                    ? sql`0`
+                    : sql`run_id IN (SELECT value FROM json_each(${encodeIdList([...pageRunIds])}))`
+                }
+                OR ${
+                  pageCheckpointIds.size === 0
+                    ? sql`0`
+                    : sql`checkpoint_id IN (SELECT value FROM json_each(${encodeIdList([...pageCheckpointIds])}))`
+                }
+              )
+            ORDER BY scope_id ASC, ordinal_within_scope ASC
+          `;
+            const checkpoints = (yield* decodeRows(
+              decodeCheckpointPayload,
+              threadId,
+            )(checkpointRows)).map(projectCheckpointForWire);
             return {
               snapshotSequence,
-              items: conversationOnly
-                ? pageItems.filter((row) => isConversationHistoryItem(row.item))
-                : pageItems,
+              items: returnedItems,
+              checkpoints,
               nextCursor: bounded.hasMoreHistory ? bounded.nextCursor : page.nextCursor,
               hasMoreHistory: bounded.hasMoreHistory || page.hasMoreHistory,
             };
