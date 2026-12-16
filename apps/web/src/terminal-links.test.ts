@@ -148,6 +148,28 @@ describe("extractTerminalLinks", () => {
     ]);
   });
 
+  // regression: Orca #68658 icon glyph variation selectors turned absolute paths relative
+  it.each([
+    ["\u25B6\uFE0F/abs/path/example.js", 2],
+    ["\u00A0\uFE0E/abs/path/example.js", 2],
+  ])("starts a path link after a leading icon variation selector %s", (line, start) => {
+    expect(extractTerminalLinks(line)).toEqual([
+      {
+        kind: "path",
+        text: "/abs/path/example.js",
+        start,
+        end: line.length,
+      },
+    ]);
+  });
+
+  it("keeps a relative path that starts with a non-selector combining mark", () => {
+    const path = "\u0301src/main.ts";
+    expect(extractTerminalLinks(`see ${path}`)).toEqual([
+      { kind: "path", text: path, start: 4, end: 4 + path.length },
+    ]);
+  });
+
   it("finds Windows absolute paths with forward slashes", () => {
     const line = "see C:/Users/someone/project/src/file.ts:42 for details";
     const path = "C:/Users/someone/project/src/file.ts:42";
@@ -296,6 +318,11 @@ describe("resolvePathLinkTarget", () => {
     expect(
       resolvePathLinkTarget("C:/Users/julius/project/src/main.ts:12", "C:\\Users\\julius\\project"),
     ).toBe("C:/Users/julius/project/src/main.ts:12");
+  });
+
+  it("resolves a path after an icon variation selector without folding it into cwd", () => {
+    const [link] = extractTerminalLinks("\u25B6\uFE0F/abs/path/example.js");
+    expect(resolvePathLinkTarget(link?.text ?? "", "/workspace")).toBe("/abs/path/example.js");
   });
 
   // regression: #13408 terminal links kept a trailing colon
