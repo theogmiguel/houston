@@ -8,7 +8,12 @@ import {
 } from "@houston-app/contracts/houston/layoutWorkspaces";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { createLayoutState, showLayoutContent, type LayoutTabContent } from "./layoutModel";
+import {
+  createLayoutState,
+  selectFocusedWorkspace,
+  showLayoutContent,
+  type LayoutTabContent,
+} from "./layoutModel";
 import { tabContentToRecord as toRecordContent } from "./layoutRecords";
 import { LAYOUT_CONFLICT_ATTEMPTS, LAYOUT_PUSH_DEBOUNCE_MS, startLayoutSync } from "./layoutSync";
 import { useLayoutStore } from "./layoutStore";
@@ -381,6 +386,70 @@ describe("layout sync", () => {
       .getState()
       .layout.workspaces.flatMap((w) => w.columns.flatMap((c) => c.panes.flatMap((p) => p.tabs)));
     expect(local.filter((tab) => tab.id === "a-tm")).toHaveLength(1);
+    stop();
+  });
+
+  it("shows a thread moved into another workspace at once even when another workspace has an unsent edit", async () => {
+    const server = fakeServer([record("x", 0, "tb"), record("y", 1, "ta"), record("z", 2, "tz")]);
+    const stop = start(server);
+    // A new thread starts in another workspace, leaving a local edit waiting for the debounce.
+    store.getState().focusWorkspace("z");
+    store.getState().openKeptTab(chat("new"));
+    // The server moves thread B from workspace x into workspace y, which already holds A's pane.
+    const x = server.records.get("x")!;
+    const y = server.records.get("y")!;
+    const movingTab = x.columns[0]!.panes[0]!.tabs[0]!;
+    server.records.set("x", { ...x, columns: [], revision: x.revision + 1 });
+    server.records.set("y", {
+      ...y,
+      revision: y.revision + 1,
+      columns: [
+        ...y.columns,
+        {
+          id: "y-c2",
+          width: 1,
+          panes: [{ id: "y-p2", size: 1, activeTabId: movingTab.id, tabs: [movingTab] }],
+        },
+      ],
+    });
+    server.emit();
+    await settle();
+
+    const threadIdsIn = (workspaceId: string) =>
+      store
+        .getState()
+        .layout.workspaces.find((workspace) => workspace.id === workspaceId)!
+        .columns.flatMap((column) => column.panes.flatMap((pane) => pane.tabs))
+        .flatMap((tab) =>
+          tab.content.kind === "chat" &&
+          tab.content.target.kind === "server" &&
+          tab.content.target.threadRef.environmentId === "local"
+            ? [tab.content.target.threadRef.threadId]
+            : [],
+        );
+    expect(threadIdsIn("x")).toEqual([]);
+    expect(threadIdsIn("y")).toEqual(["ta", "tb"]);
+    expect(threadIdsIn("z")).toEqual(["tz", "new"]);
+    // Focusing A or B keeps both in workspace y's layout.
+    store.getState().focusTab("y-t");
+    expect(selectFocusedWorkspace(store.getState().layout).id).toBe("y");
+    expect(threadIdsIn("y")).toEqual(["ta", "tb"]);
+    store.getState().focusTab(movingTab.id);
+    expect(selectFocusedWorkspace(store.getState().layout).id).toBe("y");
+    expect(threadIdsIn("y")).toEqual(["ta", "tb"]);
+    // The server keeps the move, and the waiting local edit in workspace z still reaches it.
+    expect(server.records.get("x")!.columns).toEqual([]);
+    expect(
+      server.records
+        .get("y")!
+        .columns.flatMap((column) =>
+          column.panes.flatMap((pane) => pane.tabs.map((tab) => tab.id)),
+        ),
+    ).toContain(movingTab.id);
+    expect(
+      server.calls.filter((call) => call.startsWith("put:x@") || call.startsWith("put:y@")),
+    ).toEqual([]);
+    expect(server.calls).toContain("put:z@1");
     stop();
   });
 

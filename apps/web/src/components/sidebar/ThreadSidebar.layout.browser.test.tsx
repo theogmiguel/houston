@@ -545,7 +545,14 @@ describe("ThreadSidebar workspaces", () => {
         { name: "From", chats: ["t1", "t2"] },
         { name: "To", chats: ["t3"] },
       ],
-      [liveThread("t1"), liveThread("t2"), liveThread("t3")],
+      [
+        {
+          ...liveThread("t1", "project-2"),
+          runtime: { status: "running", activeRunId: null, lastError: null } as never,
+        },
+        liveThread("t2"),
+        liveThread("t3", "project-1"),
+      ],
     );
     const before = useLayoutStore.getState().layout;
     const focusedBefore = before.focusedWorkspaceId;
@@ -580,6 +587,22 @@ describe("ThreadSidebar workspaces", () => {
     });
     // The target's threads had no stored order, so it was numbered before the thread joined it.
     expect(moves.reorders).toEqual([before.workspaces[1]!.id]);
+    const targetId = before.workspaces[1]!.id;
+    const movedTab = findLayoutTabByContent(useLayoutStore.getState().layout, chat("t1"));
+    const targetTab = findLayoutTabByContent(useLayoutStore.getState().layout, chat("t3"));
+    expect(movedTab?.workspace.id).toBe(targetId);
+    expect(targetTab?.workspace.id).toBe(targetId);
+    // Focusing either thread keeps both in the target workspace's layout.
+    useLayoutStore.getState().focusTab(movedTab!.tab.id);
+    expect(useLayoutStore.getState().layout.focusedWorkspaceId).toBe(targetId);
+    expect(findLayoutTabByContent(useLayoutStore.getState().layout, chat("t3"))?.workspace.id).toBe(
+      targetId,
+    );
+    useLayoutStore.getState().focusTab(targetTab!.tab.id);
+    expect(useLayoutStore.getState().layout.focusedWorkspaceId).toBe(targetId);
+    expect(findLayoutTabByContent(useLayoutStore.getState().layout, chat("t1"))?.workspace.id).toBe(
+      targetId,
+    );
     expect(useLayoutStore.getState().layout.focusedWorkspaceId).toBe(focusedBefore);
     // The lifted card has finished settling, so it cannot reach into the next test's rail.
     await vi.waitFor(() => expect(document.querySelector("[data-thread-drag-lift]")).toBeNull());

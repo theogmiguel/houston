@@ -1,3 +1,5 @@
+import { scopeThreadRef } from "@houston-app/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@houston-app/contracts";
 import {
   createEmptyWorkspaceOnServer,
   moveThreadToWorkspaceOnServer,
@@ -5,6 +7,9 @@ import {
   type ThreadRef,
 } from "../../layout/threadWorkspaceCommands";
 import type { HoustonLayoutThreadMoveResult } from "@houston-app/contracts/houston/layoutWorkspaces";
+import { findLayoutTabByContent } from "../../layout/layoutModel";
+import { useLayoutStore } from "../../layout/layoutStore";
+import { moveLayoutChatToWorkspaceAction } from "../../layout/layoutWorkspaceActions";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 /** Where an arriving thread sits among its new workspace's rows, shown before the server agrees. */
@@ -39,6 +44,22 @@ function explain(title: string, description: string): void {
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Moves the thread's open chat tab into its new workspace now, before the layout stream catches up. */
+function placeOpenChatInWorkspace(thread: ThreadRef, workspaceId: string): void {
+  const content = {
+    kind: "chat",
+    target: {
+      kind: "server",
+      threadRef: scopeThreadRef(
+        EnvironmentId.make(thread.environmentId),
+        ThreadId.make(thread.threadId),
+      ),
+    },
+  } as const;
+  if (findLayoutTabByContent(useLayoutStore.getState().layout, content) === null) return;
+  moveLayoutChatToWorkspaceAction(content, workspaceId);
+}
 
 /**
  * Moves a thread, its children and their open tabs to another workspace without taking the user
@@ -77,6 +98,7 @@ export async function moveThreadToWorkspaceWithFeedback(
     explain("Cannot move this thread", messageOf(error));
     return false;
   }
+  placeOpenChatInWorkspace(move.thread, target.workspaceId);
   const named = move.threadTitle === null ? "The thread" : `“${move.threadTitle}”`;
   const undo =
     previous.workspaceId === null
@@ -92,11 +114,13 @@ export async function moveThreadToWorkspaceWithFeedback(
                   workspaceId: previous.workspaceId!,
                   paneId: previous.paneId,
                   index: previous.index,
-                }).catch((error: unknown) =>
-                  explain(
-                    `Cannot move back to “${move.nameOf(previous.workspaceId!)}”`,
-                    messageOf(error),
-                  ),
+                }).then(
+                  () => placeOpenChatInWorkspace(move.thread, previous.workspaceId!),
+                  (error: unknown) =>
+                    explain(
+                      `Cannot move back to “${move.nameOf(previous.workspaceId!)}”`,
+                      messageOf(error),
+                    ),
                 );
               },
             },
