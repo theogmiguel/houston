@@ -97,6 +97,9 @@ const withService = <A, E>(
       readonly started: Deferred.Deferred<void>;
       readonly release: Deferred.Deferred<void>;
     };
+    readonly workspaceRootRefusal?: (
+      workspaceRoot: string,
+    ) => ProjectService.ProjectWorkspaceRootError | null;
   },
   body: (harness: Harness) => Effect.Effect<A, E>,
 ) =>
@@ -160,6 +163,10 @@ const withService = <A, E>(
             }),
         }),
         Layer.mock(ProjectService.ProjectService)({
+          assertWorkspaceRootAllowed: (workspaceRoot) => {
+            const refusal = options.workspaceRootRefusal?.(workspaceRoot);
+            return refusal === null || refusal === undefined ? Effect.void : Effect.fail(refusal);
+          },
           create: (input) =>
             Effect.gen(function* () {
               if (options.gateCreate !== undefined) {
@@ -331,6 +338,35 @@ describe("ProjectRequests", () => {
         expect(harness.created).toHaveLength(0);
         expect(harness.cards.get(id)?.projectRequestStatus).toBe("cancelled");
       }),
+    ),
+  );
+
+  it.live("a folder in the managed worktrees area is refused before any card", () =>
+    withService(
+      {
+        workspaceRootRefusal: (workspaceRoot) =>
+          new ProjectService.ProjectWorkspaceRootError({
+            workspaceRoot,
+            notice: {
+              kind: "managed-worktrees-directory",
+              message:
+                "This folder holds Houston's worktrees of Houston. Start threads in that project.",
+              owningProjectId: ProjectId.make("project:owner"),
+              owningProjectTitle: "Houston",
+            },
+          }),
+      },
+      (harness) =>
+        Effect.gen(function* () {
+          const error = yield* request(harness.service, {
+            workspaceRoot: harness.existing,
+          }).pipe(Effect.flip);
+          expect(error.code).toBe("invalid_request");
+          expect(error.message).toBe(
+            "This folder holds Houston's worktrees of Houston. Start threads in that project.",
+          );
+          expect(harness.cards.size).toBe(0);
+        }),
     ),
   );
 

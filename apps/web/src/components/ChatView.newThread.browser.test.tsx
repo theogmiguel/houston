@@ -1,6 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@houston-app/client-runtime/environment";
-import { ThreadId } from "@houston-app/contracts";
+import { ProjectId, ThreadId, type OrchestrationProjectShell } from "@houston-app/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -186,6 +186,59 @@ it(
     const style = getComputedStyle(overlay);
     expect(style.backgroundImage).toBe("none");
     expect(style.animationName).toBe("none");
+  },
+  APP_BOOT_TEST_TIMEOUT_MS,
+);
+
+it(
+  "shows the worktree-root notice in the composer with a link to the owning project",
+  async () => {
+    const ownerId = ProjectId.make("project-owner");
+    const owner: OrchestrationProjectShell = {
+      id: ownerId,
+      title: "Owner",
+      workspaceRoot: "/workspace/owner",
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const notice = {
+      kind: "managed-worktrees-directory" as const,
+      message: "This folder holds Houston's worktrees of Owner. Start threads in that project.",
+      owningProjectId: ownerId,
+      owningProjectTitle: "Owner",
+    };
+    using _environment = installFakeEnvironment([], {
+      projectWorktreeRootNotice: notice,
+      additionalProjects: [owner],
+    });
+    await using _viewport = await viewport(1440);
+    await using _app = await openNewThread();
+
+    const banner = await vi.waitFor(
+      () => {
+        const found = document.querySelector<HTMLElement>("[data-composer-banner-stack]");
+        expect(found?.textContent).toContain(notice.message);
+        return found!;
+      },
+      { timeout: 5_000 },
+    );
+    const link = banner.querySelector<HTMLAnchorElement>("[data-worktree-root-owner-link]");
+    expect(link?.textContent).toBe("Open Owner");
+    expect(link?.getAttribute("href")).toContain("/projects/");
+
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await userEvent.keyboard("Start a thread here");
+    const submit = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.getAttribute("aria-label") === "Submit message",
+      );
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(submit.disabled).toBe(false);
   },
   APP_BOOT_TEST_TIMEOUT_MS,
 );

@@ -13,6 +13,7 @@ import {
   RunId,
   ThreadId,
 } from "@houston-app/contracts";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
@@ -31,6 +32,7 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as ServerConfig from "../../../config.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as WorktreeRootGuard from "../../../project/WorktreeRootGuard.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProjectRequests from "../../../houston/projects/ProjectRequests.ts";
@@ -70,6 +72,10 @@ const clientLaunchHarness = (input: {
   readonly thread?: OrchestrationV2ThreadShell;
   /** Records projects a full-access approval path creates. */
   readonly createdProjects?: Array<Project.ProjectCreateInput>;
+  /** Where Settings places managed worktrees, for the root guard. */
+  readonly worktreesDirectory?: string;
+  /** Projects the root guard can name as the owner of those worktrees. */
+  readonly worktreeProjects?: ReadonlyArray<WorktreeRootGuard.WorktreeRootProject>;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -87,6 +93,9 @@ const clientLaunchHarness = (input: {
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
+      ...(input.worktreesDirectory === undefined
+        ? {}
+        : { worktreesDirectory: input.worktreesDirectory }),
       ...(input.defaultRuntimeMode === undefined
         ? {}
         : { defaultRuntimeMode: input.defaultRuntimeMode }),
@@ -190,6 +199,34 @@ const clientLaunchHarness = (input: {
       },
     }),
     Layer.mock(Project.ProjectService)({
+      assertWorkspaceRootAllowed: (workspaceRoot) =>
+        Effect.gen(function* () {
+          const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+          const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+          const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+          const path = yield* Effect.serviceOption(Path.Path);
+          if (
+            Option.isNone(config) ||
+            Option.isNone(settings) ||
+            Option.isNone(fileSystem) ||
+            Option.isNone(path)
+          ) {
+            return;
+          }
+          const notice = yield* WorktreeRootGuard.resolveWorktreeRootNotice(
+            {
+              config: config.value,
+              settings: settings.value,
+              fileSystem: fileSystem.value,
+              path: path.value,
+              home: yield* HostProcess.HomeDirectory,
+            },
+            { workspaceRoot, projects: input.worktreeProjects ?? [] },
+          );
+          if (notice !== null) {
+            return yield* new Project.ProjectWorkspaceRootError({ workspaceRoot, notice });
+          }
+        }),
       create: (createInput) => {
         input.createdProjects?.push(createInput);
         return Effect.succeed({
@@ -949,6 +986,48 @@ const callingThread = (input: {
     activeRunId: RunId.make("run:approval"),
     pendingBackgroundTasks: [],
   }) as unknown as OrchestrationV2ThreadShell;
+
+it.effect("refuses a project root inside the managed worktrees directory and names the owner", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "houston-mcp-worktree-guard-" });
+    const configured = path.join(root, "worktrees");
+    const ownerRoot = path.join(root, "houston");
+    const candidate = path.join(configured, "houston");
+    yield* fs.makeDirectory(ownerRoot, { recursive: true });
+    yield* fs.makeDirectory(candidate, { recursive: true });
+    const createdProjects: Array<Project.ProjectCreateInput> = [];
+    const ownerId = ProjectId.make("project:owner");
+    const harness = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched: [],
+      createdProjects,
+      worktreesDirectory: configured,
+      worktreeProjects: [{ id: ownerId, title: "Houston", workspaceRoot: ownerRoot }],
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+          Layer.provide(harness.dependencies),
+        ),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("houston_project_create", {
+        title: "Houston",
+        workspaceRoot: candidate,
+        reason: "The folder holds the repository.",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(harness.dependencies));
+
+    expect(result.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: "This folder holds Houston's worktrees of Houston. Start threads in that project.",
+    });
+    expect(createdProjects).toHaveLength(0);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("full access adds the project without asking", () =>
   Effect.gen(function* () {

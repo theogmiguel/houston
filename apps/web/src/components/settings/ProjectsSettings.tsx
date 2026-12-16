@@ -2,6 +2,7 @@ import { EnvironmentId } from "@houston-app/contracts";
 import { ChevronRightIcon, LayersIcon } from "lucide-react";
 
 import { Button } from "../ui/button";
+import { WorktreeRootNotice } from "../WorktreeRootNotice";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -79,6 +80,9 @@ export function ProjectsSettings() {
           >
             {groups.map((group) => {
               const count = overrideCount(group);
+              const flaggedMember = group.memberProjects.find(
+                (member) => member.worktreeRootNotice != null,
+              );
               return (
                 <SettingsRow
                   key={group.projectKey}
@@ -105,7 +109,16 @@ export function ProjectsSettings() {
                       </Button>
                     </div>
                   }
-                />
+                >
+                  {flaggedMember?.worktreeRootNotice != null ? (
+                    <div className="pb-2">
+                      <WorktreeRootNotice
+                        notice={flaggedMember.worktreeRootNotice}
+                        environmentId={flaggedMember.environmentId}
+                      />
+                    </div>
+                  ) : null}
+                </SettingsRow>
               );
             })}
           </SettingsSection>

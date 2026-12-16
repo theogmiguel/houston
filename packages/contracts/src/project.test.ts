@@ -4,8 +4,10 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import { ProjectId } from "./baseSchemas.ts";
 
 import {
+  Project,
   ProjectFaviconPath,
   ReceivedProjectIcon,
   StoredProjectIcon,
@@ -93,6 +95,38 @@ describe("project RPC errors", () => {
   });
 });
 
+effectIt.effect(
+  "decodes a worktree root notice on projects and shells and accepts its absence",
+  () =>
+    Effect.gen(function* () {
+      const notice = {
+        kind: "managed-worktrees-directory" as const,
+        message: "This folder holds Houston's worktrees of Houston. Start threads in that project.",
+        owningProjectId: ProjectId.make("project-owner"),
+        owningProjectTitle: "Houston",
+      };
+      const base = {
+        id: "project-1",
+        title: "Stray",
+        workspaceRoot: "/state/worktrees/houston",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+      const project = yield* decodeProject({
+        ...base,
+        deletedAt: null,
+        worktreeRootNotice: notice,
+      });
+      assert.deepEqual(project.worktreeRootNotice, notice);
+      const flagged = yield* decodeProjectShell({ ...base, worktreeRootNotice: notice });
+      assert.deepEqual(flagged.worktreeRootNotice, notice);
+      const normal = yield* decodeProjectShell(base);
+      assert.isUndefined(normal.worktreeRootNotice);
+    }),
+);
+
 describe("shared project payloads", () => {
   it("preserves omitted, false, and null values through RPC envelopes", () => {
     const create = decodeProjectCreatePayload({
@@ -144,6 +178,7 @@ effectIt.effect("project favicon paths accept only supported image files", () =>
 const decodeStoredIcon = Schema.decodeUnknownEffect(StoredProjectIcon);
 const decodeReceivedIcon = Schema.decodeUnknownEffect(ReceivedProjectIcon);
 const decodeProjectShell = Schema.decodeUnknownEffect(OrchestrationProjectShell);
+const decodeProject = Schema.decodeEffect(Project);
 
 effectIt.effect("reads monograms stored in the pre-v2 fallback shape", () =>
   Effect.gen(function* () {

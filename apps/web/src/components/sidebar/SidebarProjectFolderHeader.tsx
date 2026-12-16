@@ -11,6 +11,7 @@ import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MOTION_DISCLOSURE_ROTATE, MOTION_FEEDBACK_OPACITY } from "../ui/motion-recipes";
 import { SidebarStatusGlyph } from "./SidebarStatusGlyph";
+import { WorktreeRootNotice } from "../WorktreeRootNotice";
 
 const FOLDER_GLYPH_STATE = {
   attention: "needs",
@@ -46,6 +47,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const { group, collapsed, hiddenThreads } = props;
   const rowId = sidebarFolderRowId(group.projectKey);
+  const flaggedMember =
+    group.memberProjects.find((member) => member.worktreeRootNotice != null) ??
+    (group.worktreeRootNotice != null ? group : null);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const dot = collapsed
     ? resolveSidebarFolderDot(
@@ -121,6 +125,15 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           <TooltipPopup>New thread in {group.displayName}</TooltipPopup>
         </Tooltip>
       </span>
+      {flaggedMember?.worktreeRootNotice != null ? (
+        <div className="px-2 pb-1.5">
+          <WorktreeRootNotice
+            notice={flaggedMember.worktreeRootNotice}
+            environmentId={flaggedMember.environmentId}
+            compact
+          />
+        </div>
+      ) : null}
     </li>
   );
 });

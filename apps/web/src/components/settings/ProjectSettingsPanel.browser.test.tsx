@@ -220,6 +220,15 @@ function setup() {
   useComposerDraftStore.setState({ clearProjectDraftThreadId: state.clearDraft });
 }
 
+function projectKeyFor(projectId: string) {
+  return buildSidebarProjectSnapshots({
+    projects: state.projects,
+    settings: DEFAULT_CLIENT_SETTINGS,
+    primaryEnvironmentId: primaryId,
+    resolveEnvironmentLabel: (id) => id,
+  }).find((group) => group.memberProjects.some((member) => member.id === projectId))!.projectKey;
+}
+
 function projectKey() {
   return buildSidebarProjectSnapshots({
     projects: state.projects,
@@ -229,8 +238,8 @@ function projectKey() {
   })[0]!.projectKey;
 }
 
-async function mountPanel(search: Omit<SettingsScopeSearch, "project"> = {}) {
-  const key = projectKey();
+async function mountPanel(search: Omit<SettingsScopeSearch, "project"> = {}, projectId?: string) {
+  const key = projectId === undefined ? projectKey() : projectKeyFor(projectId);
   const rootRoute = createRootRoute();
   const settingsRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -336,6 +345,108 @@ async function expectProjectAccessDeniedToast(title: string) {
   );
   expect(state.toast).toHaveBeenCalledOnce();
 }
+
+describe("worktree root notice", () => {
+  it("shows the notice with a link to the owning project and hides it for a normal project", async () => {
+    setup();
+    const ownerId = ProjectId.make("project-owner");
+    const flaggedId = ProjectId.make("project-flagged");
+    const base = state.projects[0]!;
+    const repo = (name: string) => ({
+      canonicalKey: `github.com/example/${name}`,
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: `https://github.com/example/${name}.git`,
+      },
+    });
+    const notice = {
+      kind: "managed-worktrees-directory" as const,
+      message: "This folder holds Houston's worktrees of Owner. Start threads in that project.",
+      owningProjectId: ownerId,
+      owningProjectTitle: "Owner",
+    };
+    const flagged: Project = {
+      ...base,
+      id: flaggedId,
+      title: "Stray",
+      workspaceRoot: "/state/worktrees/shared-repo",
+      repositoryIdentity: repo("stray"),
+      worktreeRootNotice: notice,
+    };
+    const owner: Project = {
+      ...base,
+      id: ownerId,
+      title: "Owner",
+      workspaceRoot: "/work/owner",
+      repositoryIdentity: repo("owner"),
+    };
+    state.projects = [flagged, owner];
+
+    {
+      await using screen = await mountPanel({}, flaggedId);
+      expect(screen.container.querySelector("[data-worktree-root-notice]")?.textContent).toContain(
+        notice.message,
+      );
+      const link = screen.container.querySelector<HTMLAnchorElement>(
+        "[data-worktree-root-owner-link]",
+      );
+      expect(link?.textContent).toBe("Open Owner");
+      expect(link?.getAttribute("href")).toContain("/projects/");
+    }
+
+    state.projects = [{ ...flagged, worktreeRootNotice: undefined }, owner];
+    await using normal = await mountPanel({}, flaggedId);
+    expect(normal.container.querySelector("[data-worktree-root-notice]")).toBeNull();
+  });
+
+  it("shows the notice in the projects list with a link to the owning project", async () => {
+    setup();
+    const ownerId = ProjectId.make("project-owner");
+    const flaggedId = ProjectId.make("project-flagged");
+    const base = state.projects[0]!;
+    const repo = (name: string) => ({
+      canonicalKey: `github.com/example/${name}`,
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: `https://github.com/example/${name}.git`,
+      },
+    });
+    const notice = {
+      kind: "managed-worktrees-directory" as const,
+      message: "This folder holds Houston's worktrees of Owner. Start threads in that project.",
+      owningProjectId: ownerId,
+      owningProjectTitle: "Owner",
+    };
+    state.projects = [
+      {
+        ...base,
+        id: flaggedId,
+        title: "Stray",
+        workspaceRoot: "/state/worktrees/shared-repo",
+        repositoryIdentity: repo("stray"),
+        worktreeRootNotice: notice,
+      },
+      {
+        ...base,
+        id: ownerId,
+        title: "Owner",
+        workspaceRoot: "/work/owner",
+        repositoryIdentity: repo("owner"),
+      },
+    ];
+
+    await using screen = await mountSettings({});
+    expect(screen.container.querySelector("[data-worktree-root-notice]")?.textContent).toContain(
+      notice.message,
+    );
+    expect(
+      screen.container.querySelector<HTMLAnchorElement>("[data-worktree-root-owner-link]")
+        ?.textContent,
+    ).toBe("Open Owner");
+  });
+});
 
 describe("project organization", () => {
   it("archives the checkout on every machine while one machine is picked", async () => {

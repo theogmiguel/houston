@@ -26,6 +26,7 @@ import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
+import { WorktreeRootNotice } from "../WorktreeRootNotice";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
@@ -365,6 +366,15 @@ function ProjectDetail({
             Can't find a setting? Keep this project picked above and hop to any other settings page.
           </AlertDescription>
         </Alert>
+        {group.memberProjects
+          .filter((member) => member.worktreeRootNotice != null)
+          .map((member) => (
+            <WorktreeRootNotice
+              key={`worktree-root:${member.environmentId}:${member.id}`}
+              notice={member.worktreeRootNotice!}
+              environmentId={member.environmentId}
+            />
+          ))}
         <SettingsSection id="project-overview" title="Project" hideTitle>
           {!canEditGroup ? (
             <p className="px-3 py-2 text-sm text-muted-foreground sm:px-4">
