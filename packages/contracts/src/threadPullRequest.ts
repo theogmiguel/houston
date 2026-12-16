@@ -83,6 +83,11 @@ export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   failedChecks: Schema.Array(TrimmedNonEmptyString),
+  /**
+   * Identity of each failed check run already reported, so a rerun of the same check
+   * on the same head is news again even when the head did not move.
+   */
+  failedCheckRuns: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   passed: Schema.Boolean,
   passedChecks: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
