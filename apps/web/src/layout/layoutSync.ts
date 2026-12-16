@@ -271,6 +271,75 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
     if (adopt || (timer === null && differsFromServer())) adoptServer();
   }
 
+  const contentOf = (record: HoustonLayoutWorkspaceRecord): string =>
+    layoutRecordContentKey(record);
+
+  const serverChanged = (previous: Map<string, HoustonLayoutWorkspaceRecord>): boolean => {
+    const before = [...previous.values()].toSorted((a, b) => a.position - b.position);
+    const after = serverOrder();
+    if (orderKey(before) !== orderKey(after)) return true;
+    return after.some((record) => {
+      const old = previous.get(record.id);
+      return old === undefined || contentOf(old) !== contentOf(record);
+    });
+  };
+
+  /**
+   * Takes the server's copy of every workspace this window did not edit locally while a local edit
+   * waits to be sent. Without this, the stale local copy of a workspace the server changed (such as
+   * the source and target of a thread move) looks like a local edit and is sent back, undoing the
+   * server's change; edits this window does hold stay put for the next push.
+   */
+  const mergeServerChanges = (previous: Map<string, HoustonLayoutWorkspaceRecord>): void => {
+    const current = store.getState().layout;
+    const localRecords = layoutStateToRecords(current, known(), now());
+    const merged: HoustonLayoutWorkspaceRecord[] = [];
+    const taken = new Set<string>();
+    const take = (record: HoustonLayoutWorkspaceRecord) => {
+      if (taken.has(record.id)) return;
+      taken.add(record.id);
+      merged.push(record);
+    };
+    for (const local of localRecords) {
+      const before = previous.get(local.id);
+      const next = server.get(local.id);
+      if (next === undefined) {
+        // A workspace the window removed stays removed unless it also changed locally.
+        if (before !== undefined && contentOf(local) === contentOf(before)) continue;
+        take(local);
+        continue;
+      }
+      const localEdited = before === undefined || contentOf(local) !== contentOf(before);
+      const nextChanged = before === undefined || contentOf(next) !== contentOf(before);
+      take(nextChanged && !localEdited ? next : local);
+    }
+    for (const next of serverOrder()) {
+      if (taken.has(next.id)) continue;
+      const before = previous.get(next.id);
+      if (before !== undefined && contentOf(next) === contentOf(before)) {
+        // A workspace the window removed locally while the server left it alone.
+        continue;
+      }
+      take(next);
+    }
+    const unchanged =
+      merged.length === localRecords.length &&
+      merged.every(
+        (record, index) =>
+          record.id === localRecords[index]!.id &&
+          contentOf(record) === contentOf(localRecords[index]!),
+      );
+    if (unchanged) return;
+    const records = merged.map((record, position) => ({ ...record, position }));
+    const layout = layoutStateFromRecords(records, current, ghostIdsOf(current));
+    applying = true;
+    try {
+      store.getState().setLayoutFromServer(layout);
+    } finally {
+      applying = false;
+    }
+  };
+
   /** True when a workspace moved on the server that this window has also edited, unsent. */
   const supersedesLocalEdit = (previous: Map<string, HoustonLayoutWorkspaceRecord>): boolean => {
     const wanted = new Map(desired().map((record) => [record.id, record]));
@@ -306,18 +375,25 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
     loaded = true;
     const previous = server;
     server = new Map(snapshot.workspaces.map((record) => [record.id, record]));
-    if (!firstSnapshot && (timer !== null || running) && supersedesLocalEdit(previous)) {
-      // The server changed a workspace this window had edited and not yet sent, such as a tab
-      // that moved with its thread: the edit was computed from older state, so it is dropped.
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
+    if (!firstSnapshot && (timer !== null || running)) {
+      if (supersedesLocalEdit(previous)) {
+        // The server changed a workspace this window had edited and not yet sent, such as a tab
+        // that moved with its thread: the edit was computed from older state, so it is dropped.
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (running) changedWhileRunning = false;
+        adoptServer();
+        return;
       }
-      if (running) changedWhileRunning = false;
-      adoptServer();
+      // Unsent local changes keep priority over the server's other changes, but a workspace this
+      // window did not touch takes the server's copy so the next push does not send stale tabs
+      // back and undo a move.
+      if (serverChanged(previous)) mergeServerChanges(previous);
       return;
     }
-    // Unsent local changes keep priority; the push uses the revisions just learned.
+    // No local change is waiting; follow the server.
     if (timer !== null || running) return;
     if (firstSnapshot) adoptServer(true);
     else if (differsFromServer()) adoptServer();
