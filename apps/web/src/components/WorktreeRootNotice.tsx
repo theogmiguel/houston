@@ -7,7 +7,7 @@ import { Link } from "@tanstack/react-router";
 import { TriangleAlertIcon } from "lucide-react";
 import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { Alert, AlertDescription } from "./ui/alert";
-import { Button } from "./ui/button";
+import { Button, InlineButton } from "./ui/button";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useProjects } from "~/state/entities";
 
@@ -54,14 +54,17 @@ export function WorktreeRootOwnerLink({
     );
   }
   return (
-    <Link
-      to="/projects/$projectKey"
-      params={{ projectKey: ownerKey }}
-      data-worktree-root-owner-link=""
-      className="w-fit font-medium underline underline-offset-2"
+    <InlineButton
+      render={
+        <Link
+          to="/projects/$projectKey"
+          params={{ projectKey: ownerKey }}
+          data-worktree-root-owner-link=""
+        />
+      }
     >
       {label}
-    </Link>
+    </InlineButton>
   );
 }
 
