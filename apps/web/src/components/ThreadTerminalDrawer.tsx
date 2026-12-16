@@ -48,7 +48,7 @@ import { Button, InlineButton } from "~/components/ui/button";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import {
   TerminalFloatingToolbar,
-  TerminalLoadingState,
+  TerminalLoadingOverlay,
   terminalDrawerFrameClassName,
 } from "~/components/ui/terminal-drawer-placeholder";
 import { useT } from "~/i18n/useT";
@@ -1205,11 +1205,7 @@ function TerminalSessionViewport({
           void writeTerminal(`${mention} `);
         }}
       />
-      {loadingLabel !== null ? (
-        <div className="pointer-events-none absolute inset-0">
-          <TerminalLoadingState label={loadingLabel} tone="terminal" />
-        </div>
-      ) : null}
+      {loadingLabel !== null ? <TerminalLoadingOverlay label={loadingLabel} /> : null}
     </div>
   );
 }

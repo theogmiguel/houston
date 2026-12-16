@@ -45,6 +45,15 @@ export function TerminalLoadingState({
   );
 }
 
+/** The loading status laid over an attached terminal surface without taking pointer events. */
+export function TerminalLoadingOverlay({ label }: { readonly label: string }) {
+  return (
+    <div className="pointer-events-none absolute inset-0">
+      <TerminalLoadingState label={label} tone="terminal" />
+    </div>
+  );
+}
+
 /** The docked drawer's frame, shown at the drawer's height while its code loads. */
 export function TerminalDrawerPlaceholder({
   ref,
