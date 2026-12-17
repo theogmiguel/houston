@@ -39,7 +39,7 @@ const HTML_EXTENSION = /^\.html?$/;
 const MARKDOWN_EXTENSION = /^\.(md|markdown|mdown|mkd|mdx)$/;
 const MERMAID_EXTENSION = /^\.(mmd|mermaid)$/;
 const TEXT_EXTENSION =
-  /^\.(txt|log|json|jsonc|jsonl|ndjson|yaml|yml|toml|ini|conf|config|env|csv|tsv|xml|css|scss|sass|less|js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|rb|go|rs|swift|kt|kts|java|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|sql|graphql|gql|vue|svelte|r|lua|ex|exs|erl|hs|clj|dart|diff|patch|lock|properties|gradle)$/;
+  /^\.(txt|log|json|jsonc|jsonl|ndjson|yaml|yml|toml|ini|conf|config|cfg|env|csv|tsv|xml|css|scss|sass|less|js|jsx|mjs|cjs|ts|tsx|mts|cts|py|pyi|rb|go|rs|swift|kt|kts|java|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|sql|graphql|gql|vue|svelte|r|lua|ex|exs|erl|hs|clj|dart|scala|groovy|fs|mli|elm|cljs|edn|tex|bib|rst|adoc|org|ninja|gn|bp|mak|diff|patch|lock|properties|gradle)$/;
 const TEXT_FILE_NAME =
   /^(dockerfile|makefile|gemfile|rakefile|license|readme|\.gitignore|\.gitattributes|\.editorconfig|\.env)(\.|$)/i;
 const PATH_SEPARATOR = /[\\/]/;
