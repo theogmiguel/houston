@@ -314,6 +314,21 @@ describe("reorderLayoutWorkspace", () => {
     expect(moved.workspaces.at(-1)).toBe(empty);
     expect(moved.workspaces[1]!.id).toBe(state.workspaces[0]!.id);
   });
+
+  it("reorders kept empty workspaces and allows dropping after them", () => {
+    let state = twoWorkspaces();
+    state = createLayoutWorkspaceNamed(state, "EmptyKept").state;
+    const [first, second, emptyKept] = listLayoutWorkspaces(state);
+    expect(isBlankLayoutWorkspace(emptyKept!)).toBe(true);
+    expect(emptyKept!.keepWhenEmpty).toBe(true);
+
+    const movedEmptyFirst = reorderLayoutWorkspace(state, emptyKept!.id, first!.id, "before");
+    expect(order(movedEmptyFirst)).toEqual(["EmptyKept", null, "Second"]);
+
+    const movedAfterEmpty = reorderLayoutWorkspace(state, first!.id, emptyKept!.id, "after");
+    expect(order(movedAfterEmpty)).toEqual(["Second", "EmptyKept", null]);
+    expect(second).toBeDefined();
+  });
 });
 
 describe("moveLayoutChatToWorkspace", () => {

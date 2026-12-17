@@ -43,6 +43,7 @@ import {
 import {
   selectFocusedLayoutGhostId,
   selectFocusedTab,
+  workspaceIconKey,
   type LayoutWorkspace,
 } from "../../layout/layoutModel";
 import { chatTargetThreadRef } from "../../layout/layoutThreadRef";
@@ -162,6 +163,7 @@ import type { NeedsYouEntry } from "./needsYouSection";
 import { buildNeedsYouEntries, isNeedsYouThread } from "./needsYouSection";
 import {
   WORKSPACE_GAP_ATTRIBUTE,
+  WORKSPACE_PINNED_ATTRIBUTE,
   WORKSPACE_REORDER_ATTRIBUTE,
   useWorkspaceReorderDrag,
   type WorkspaceReorderDrag,
@@ -221,7 +223,6 @@ import {
   SIDEBAR_GROUP_CHEVRON_CLS,
   SIDEBAR_GROUP_CHEVRON_EXPANDED_CLS,
   SIDEBAR_GROUP_COUNT_CLS,
-  SIDEBAR_GROUP_EMPTY_CLS,
   SIDEBAR_GROUP_EDITOR_CLS,
   SIDEBAR_GROUP_EDITOR_LINE_CLS,
   SIDEBAR_GROUP_HEADING_CLS,
@@ -1984,8 +1985,8 @@ export interface RailOrder {
 /** The height of the gap a drag opens when the dragged card's own height is unknown, a typical two-line card. */
 const RAIL_GAP_DEFAULT_PX = 52;
 
-/** The height of the gap a workspace drag opens when the lifted heading's own height is unknown: a 24px heading row. */
-const WORKSPACE_GAP_DEFAULT_PX = 24;
+/** The height of the gap a workspace drag opens when the lifted heading's own height is unknown: a 28px heading row. */
+const WORKSPACE_GAP_DEFAULT_PX = 28;
 
 /** One layout workspace: its heading, then the threads whose chat tab it holds. */
 function SidebarWorkspaceGroupRow({
@@ -2235,6 +2236,7 @@ function SidebarWorkspaceGroupRow({
       data-workspace-key={workspaceId}
       data-drop-over={isDropTarget || undefined}
       {...{ [WORKSPACE_REORDER_ATTRIBUTE]: "" }}
+      {...(section.pinned ? { [WORKSPACE_PINNED_ATTRIBUTE]: "" } : {})}
     >
       <div
         ref={headerRef}
@@ -2338,7 +2340,7 @@ function SidebarWorkspaceGroupRow({
               >
                 {section.icon ? (
                   <span data-workspace-icon="" className="inline-grid shrink-0 place-items-center">
-                    <WorkspaceIconGlyph icon={section.icon} className="size-3.5" />
+                    <WorkspaceIconGlyph icon={section.icon} className="size-4.5" />
                   </span>
                 ) : null}
                 <span data-workspace-name="" className={sidebarGroupNameCls(open)}>
@@ -2351,22 +2353,9 @@ function SidebarWorkspaceGroupRow({
                     className="size-3 shrink-0 text-secondary-label"
                   />
                 ) : null}
-                {threads.length === 0 && section.empty ? (
+                {collapsed && threads.some((thread) => isNeedsYouThread(thread, nowIso)) ? (
                   <span className={SIDEBAR_ROW_TRAILING_CLS} data-heading-trailing="">
-                    <span className={SIDEBAR_GROUP_EMPTY_CLS}>{t("empty")}</span>
-                  </span>
-                ) : collapsed ? (
-                  <span className={SIDEBAR_ROW_TRAILING_CLS} data-heading-trailing="">
-                    {threads.some((thread) => isNeedsYouThread(thread, nowIso)) ? (
-                      <span
-                        aria-hidden
-                        className={SIDEBAR_NEEDS_YOU_DOT_CLS}
-                        data-needs-you-dot=""
-                      />
-                    ) : null}
-                    <span className={SIDEBAR_GROUP_COUNT_CLS} data-heading-count="">
-                      {threads.length}
-                    </span>
+                    <span aria-hidden className={SIDEBAR_NEEDS_YOU_DOT_CLS} data-needs-you-dot="" />
                   </span>
                 ) : null}
               </TooltipTrigger>
@@ -2537,6 +2526,7 @@ function sameWorkspaceSection(
     previous.pinned === next.pinned &&
     previous.hidden === next.hidden &&
     previous.empty === next.empty &&
+    workspaceIconKey(previous.icon) === workspaceIconKey(next.icon) &&
     sameThreadRowList(previous.threads, next.threads) &&
     sameThreadRowList(previous.needsYouThreads, next.needsYouThreads)
   );

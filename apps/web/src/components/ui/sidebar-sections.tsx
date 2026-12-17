@@ -20,16 +20,16 @@ import { SIDEBAR_ROW_SURFACE_CLS } from "./sidebar-rail-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
 
 /**
- * The project row is the tree's only bold row; a workspace row is a 24px regular, muted line, one step
+ * The project row is the tree's only bold row; a workspace row is a 28px regular, muted line, one step
  * in. A button fills its row, so the row's whole width toggles it; the actions overlay the right
- * edge and the count (when collapsed) sits there until they appear.
+ * edge.
  */
 export const SIDEBAR_GROUP_HEADING_CLS =
-  "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-lg py-0 pr-2 pl-3 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-(--control-radius) py-0 pr-2 pl-3 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** The workspace heading's row: the toggle and its actions share one hover, selection and drop fill. */
 export const SIDEBAR_GROUP_HEADING_ROW_CLS =
-  "group/workspace relative mx-1 flex h-6 items-center rounded-lg transition-colors duration-(--motion-feedback) ease-standard hover:bg-sidebar-row-hover";
+  "group/workspace relative mx-1 flex h-7 items-center rounded-(--control-radius) transition-colors duration-(--motion-feedback) ease-standard hover:bg-sidebar-row-hover";
 
 /** The new-workspace area's fill and ring while a drag is over it. */
 const SIDEBAR_NEW_WORKSPACE_DROP_CLS =
@@ -65,7 +65,8 @@ export function SidebarNewWorkspaceDropArea({
   );
 }
 
-export const SIDEBAR_GROUP_NAME_CLS = "min-w-0 truncate text-xs font-normal text-secondary-label";
+export const SIDEBAR_GROUP_NAME_CLS =
+  "min-w-0 truncate text-xs font-normal text-secondary-label transition-colors duration-(--motion-feedback) ease-standard group-hover/workspace:text-sidebar-foreground";
 
 /** The name of the workspace on screen takes primary ink, collapsed or not. */
 export const SIDEBAR_GROUP_NAME_ON_SCREEN_CLS = "text-sidebar-foreground";
@@ -83,12 +84,12 @@ export const SIDEBAR_GROUP_COUNT_CLS =
 export const SIDEBAR_ROW_TRAILING_CLS =
   "ms-auto flex shrink-0 items-center transition-opacity duration-(--motion-feedback) ease-standard group-hover/workspace:opacity-0 group-has-focus-visible/workspace:opacity-0";
 
-/** Six pixels of amber before a count: something inside waits on the user. */
-export const SIDEBAR_NEEDS_YOU_DOT_CLS = "mr-1.5 size-1.5 shrink-0 rounded-full bg-warning";
+/** Six pixels of amber on a collapsed workspace: something inside waits on the user. */
+export const SIDEBAR_NEEDS_YOU_DOT_CLS = "size-1.5 shrink-0 rounded-full bg-warning";
 
-/** A row's actions overlay its right edge, 3px in, instead of taking row width. */
+/** A row's actions overlay its right edge, 4px in, instead of taking row width. */
 export const SIDEBAR_ROW_ACTIONS_CLS =
-  "absolute inset-y-0 right-0.75 flex shrink-0 items-center gap-0.5";
+  "absolute inset-y-0 right-1 flex shrink-0 items-center gap-0.5";
 
 /**
  * A workspace's thread cards, with 4px between cards. On desktop each card hangs from a guide
@@ -131,11 +132,11 @@ export const SIDEBAR_GROUP_CHEVRON_BOX_CLS =
 
 /** The heading's chevron: the only control that collapses and expands the group. */
 export const SIDEBAR_GROUP_CHEVRON_BUTTON_CLS =
-  "inline-grid size-3.5 shrink-0 cursor-pointer place-items-center rounded-(--r-badge) text-secondary-label outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "inline-grid size-3.5 shrink-0 cursor-pointer place-items-center rounded-(--r-badge) text-secondary-label transition-colors duration-(--motion-feedback) ease-standard outline-none group-hover/workspace:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** The heading's name: it shows the workspace in the main area. */
 export const SIDEBAR_GROUP_LABEL_BUTTON_CLS =
-  "flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 export const SIDEBAR_GROUP_CHEVRON_CLS =
   "size-3 transition-transform duration-(--motion-disclosure) ease-standard";
@@ -146,12 +147,12 @@ export const SIDEBAR_GROUP_CHEVRON_EXPANDED_CLS = "rotate-90";
 export const SIDEBAR_EMPTY_ACTION_CLS =
   "inline-flex h-6 cursor-pointer items-center rounded-(--r-ctl) border border-(--line-strong) px-2 text-xs text-foreground hover:bg-sidebar-row-hover max-phone:h-11 max-phone:px-4 max-phone:text-sm";
 export const SIDEBAR_GROUP_ACTION_CLS =
-  "inline-grid size-5 shrink-0 cursor-pointer place-items-center rounded-(--r-badge) text-secondary-label opacity-0 transition-opacity duration-(--motion-feedback) ease-standard hover:bg-(--sel) hover:text-foreground group-hover/workspace:opacity-100 group-has-focus-visible/workspace:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "inline-grid size-6 shrink-0 cursor-pointer place-items-center rounded-(--r-badge) text-secondary-label opacity-0 transition-opacity duration-(--motion-feedback) ease-standard hover:bg-(--sel) hover:text-foreground group-hover/workspace:opacity-100 group-has-focus-visible/workspace:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** A heading row grows while its name is edited, so the hint or refusal fits under the field. */
-export const SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS = "h-auto min-h-6";
+export const SIDEBAR_GROUP_HEADING_ROW_EDITING_CLS = "h-auto min-h-7";
 export const SIDEBAR_GROUP_EDITOR_CLS = "flex min-w-0 flex-1 flex-col";
-export const SIDEBAR_GROUP_EDITOR_LINE_CLS = "h-6 cursor-default";
+export const SIDEBAR_GROUP_EDITOR_LINE_CLS = "h-7 cursor-default";
 
 /** The hint or refusal under a heading being renamed, starting under the name past the chevron. */
 export const SIDEBAR_GROUP_RENAME_MESSAGE_CLS = "pr-2 pb-1 pl-7.5";

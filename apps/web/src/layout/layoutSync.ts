@@ -248,11 +248,17 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
       const order = wanted.filter((record) => server.has(record.id)).map((record) => record.id);
       if (!adopt && order.length > 1 && orderKey(serverOrder()) !== order.join("\u0000")) {
         try {
-          await deps.reorder(order);
-          order.forEach((id, position) => {
-            const stored = server.get(id);
-            if (stored !== undefined) server.set(id, { ...stored, position });
-          });
+          const reordered = await deps.reorder(order);
+          if (Array.isArray(reordered) && reordered.length > 0) {
+            for (const record of reordered as ReadonlyArray<HoustonLayoutWorkspaceRecord>) {
+              if (record && typeof record.id === "string") server.set(record.id, record);
+            }
+          } else {
+            order.forEach((id, position) => {
+              const stored = server.get(id);
+              if (stored !== undefined) server.set(id, { ...stored, position });
+            });
+          }
         } catch (error) {
           report(
             `The workspace order (${order.length} workspaces) was not saved: ${errorText(error)}`,
@@ -305,7 +311,20 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
     const firstSnapshot = !loaded;
     loaded = true;
     const previous = server;
-    server = new Map(snapshot.workspaces.map((record) => [record.id, record]));
+    // A multi-workspace reorder emits one stream event per workspace; keep the higher revision per
+    // id so an intermediate stream snapshot never rolls back a revision we already received from
+    // the reorder RPC response.
+    server = new Map(
+      snapshot.workspaces.map((record) => {
+        const knownRecord = previous.get(record.id);
+        return [
+          record.id,
+          knownRecord !== undefined && knownRecord.revision > record.revision
+            ? knownRecord
+            : record,
+        ];
+      }),
+    );
     if (!firstSnapshot && (timer !== null || running) && supersedesLocalEdit(previous)) {
       // The server changed a workspace this window had edited and not yet sent, such as a tab
       // that moved with its thread: the edit was computed from older state, so it is dropped.

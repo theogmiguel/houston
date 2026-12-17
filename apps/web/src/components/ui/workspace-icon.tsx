@@ -60,7 +60,7 @@ export function WorkspaceMonogram(props: {
   );
 }
 
-/** A workspace's icon. A Lucide name Lucide no longer has draws nothing. */
+/** A workspace's icon. A Lucide icon sits in a softly tinted badge of its color; an unknown name draws a fallback. */
 export function WorkspaceIconGlyph(props: { icon: HoustonLayoutWorkspaceIcon; className: string }) {
   const { icon } = props;
   switch (icon.kind) {
@@ -69,7 +69,7 @@ export function WorkspaceIconGlyph(props: { icon: HoustonLayoutWorkspaceIcon; cl
         <span
           aria-hidden
           className={cn(
-            "inline-grid place-items-center text-headline leading-none",
+            "inline-grid shrink-0 place-items-center text-xs leading-none",
             props.className,
           )}
         >
@@ -79,15 +79,26 @@ export function WorkspaceIconGlyph(props: { icon: HoustonLayoutWorkspaceIcon; cl
     case "monogram":
       return <WorkspaceMonogram text={icon.text} color={icon.color} className={props.className} />;
     case "lucide": {
-      const className = cn(props.className, workspaceIconColorClassName(icon.color));
-      const placeholder = <span aria-hidden className={className} />;
-      // A chunk that fails to load leaves the icon's space empty instead of failing the sidebar.
+      const colorClass = workspaceIconColorClassName(icon.color);
+      const glyphClass = "size-[70%]";
+      const placeholder = <span aria-hidden className={glyphClass} />;
+      // A chunk that fails to load leaves the badge empty instead of failing the sidebar.
       return (
-        <RenderErrorBoundary fallback={placeholder} resetKeys={[icon.name]}>
-          <Suspense fallback={placeholder}>
-            <LucideGlyph name={icon.name} className={className} />
-          </Suspense>
-        </RenderErrorBoundary>
+        <span
+          aria-hidden
+          className={cn(
+            "inline-grid shrink-0 place-items-center rounded-[25%]",
+            props.className,
+            colorClass,
+          )}
+          style={{ backgroundColor: "color-mix(in srgb, currentColor 13%, transparent)" }}
+        >
+          <RenderErrorBoundary fallback={placeholder} resetKeys={[icon.name]}>
+            <Suspense fallback={placeholder}>
+              <LucideGlyph name={icon.name} className={glyphClass} />
+            </Suspense>
+          </RenderErrorBoundary>
+        </span>
       );
     }
   }
@@ -108,7 +119,6 @@ export function workspaceIconColor(
 export function WorkspaceBranch({
   last,
   onScreen,
-  icon,
   children,
   closed = false,
   ...rest
@@ -117,10 +127,9 @@ export function WorkspaceBranch({
   closed?: boolean;
   last: boolean;
   onScreen: boolean;
-  icon: HoustonLayoutWorkspaceIcon | undefined;
+  icon?: HoustonLayoutWorkspaceIcon | undefined;
   children: ReactNode;
 }) {
-  const color = workspaceIconColor(icon);
   return (
     <div
       data-workspace-branch=""
@@ -133,9 +142,8 @@ export function WorkspaceBranch({
         aria-hidden
         data-workspace-rail=""
         className={cn(
-          "pointer-events-none absolute -start-1.75 -top-1 bottom-0 hidden w-1.75 group-first/branch:-top-0.5 sm:block",
-          color ? workspaceIconColorClassName(color) : "text-sidebar-foreground",
-          color ? (onScreen ? "opacity-80" : "opacity-45") : onScreen ? "opacity-40" : "opacity-20",
+          "pointer-events-none absolute -start-1.75 -top-1 bottom-0 hidden w-1.75 text-sidebar-foreground group-first/branch:-top-0.5 sm:block",
+          onScreen ? "opacity-40" : "opacity-20",
         )}
       >
         {last ? null : <span className="absolute inset-y-0 start-0 w-px bg-current" />}

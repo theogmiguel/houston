@@ -406,4 +406,58 @@ describe("layout sync", () => {
     expect(server.calls).toEqual(["put:a@1"]);
     stop();
   });
+
+  it("does not revert workspace order when a partial reorder stream snapshot arrives with stale revisions", async () => {
+    const a = record("a", 0, "ta");
+    const b = record("b", 1, "tb");
+    const server = fakeServer([a, b]);
+    const listeners = server.listeners;
+    const stop = startLayoutSync({
+      store,
+      watchServer: server.watch,
+      put: server.put,
+      reorder: async (ids) => {
+        server.calls.push(`reorder:${ids.join(",")}`);
+        return ids.map((id, position) => {
+          const current = server.records.get(id)!;
+          const next = { ...current, position, revision: current.revision + 1 };
+          server.records.set(id, next);
+          return next;
+        });
+      },
+      delete: server.delete,
+      now: () => NOW,
+      report: (message) => reports.push(message),
+    });
+
+    // Move workspace b before a locally and flush the reorder RPC.
+    const layout = store.getState().layout;
+    store.setState({
+      layout: {
+        ...layout,
+        workspaces: [layout.workspaces[1]!, layout.workspaces[0]!, ...layout.workspaces.slice(2)],
+      },
+    });
+    await stop.flush();
+    expect(server.calls).toEqual(["reorder:b,a"]);
+    expect(
+      store
+        .getState()
+        .layout.workspaces.slice(0, 2)
+        .map((w) => w.id),
+    ).toEqual(["b", "a"]);
+
+    // Simulate the first of two per-workspace upserted stream events arriving after reorder:
+    // b already has position=0 (rev 2), while a still has its old position=0 (rev 1).
+    const partial = [a, { ...b, position: 0, revision: 2 }];
+    for (const listener of listeners) listener({ workspaces: partial, loaded: true });
+
+    expect(
+      store
+        .getState()
+        .layout.workspaces.slice(0, 2)
+        .map((w) => w.id),
+    ).toEqual(["b", "a"]);
+    stop();
+  });
 });
