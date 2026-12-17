@@ -75,6 +75,7 @@ export const LAYOUT_KEYBINDING_COMMANDS = [
   "layout.focusFirstColumn",
   "layout.focusLastColumn",
   "layout.cycleColumnWidth",
+  "layout.arrangeEvenly",
   "layout.centerColumn",
   "layout.pullLeft",
   "layout.pullRight",

@@ -91,6 +91,34 @@ describe("runLayoutCommand", () => {
     expect(focusedChatId()).toBe("three");
   });
 
+  it("arranges every pane of the focused workspace evenly", () => {
+    threeColumns();
+    const layout = useLayoutStore.getState().layout;
+    const workspace = selectFocusedWorkspace(layout);
+    useLayoutStore.setState({
+      layout: {
+        ...layout,
+        workspaces: layout.workspaces.map((candidate) =>
+          candidate.id === workspace.id
+            ? {
+                ...candidate,
+                columns: candidate.columns.map((column, index) => ({
+                  ...column,
+                  width: [0.6, 0.2, 0.4][index]!,
+                })),
+              }
+            : candidate,
+        ),
+      },
+    });
+    runLayoutCommand("layout.arrangeEvenly");
+    const widths = selectFocusedWorkspace(useLayoutStore.getState().layout).columns.map(
+      (column) => column.width,
+    );
+    for (const width of widths) expect(width).toBeCloseTo(1.2 / 3);
+    expect(useLayoutStore.getState().hint).toBeNull();
+  });
+
   it("hints where a moved pane landed", () => {
     threeColumns();
     runLayoutCommand("layout.moveLeft");

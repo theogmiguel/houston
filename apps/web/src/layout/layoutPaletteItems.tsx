@@ -9,6 +9,7 @@ import {
   ChevronFirstIcon,
   ChevronLastIcon,
   Columns2Icon,
+  Columns3Icon,
   KeyboardIcon,
   LayoutGridIcon,
   Maximize2Icon,
@@ -83,6 +84,12 @@ export const LAYOUT_ENTRIES: ReadonlyArray<{
     title: "Column width ⅓ ½ ⅔",
     icon: RulerIcon,
     searchTerms: ["resize"],
+  },
+  {
+    command: "layout.arrangeEvenly",
+    title: "Arrange panes evenly",
+    icon: Columns3Icon,
+    searchTerms: ["even", "equal", "arrange", "same width", "same height"],
   },
   { command: "layout.centerColumn", title: "Center column", icon: MoveHorizontalIcon },
   {
