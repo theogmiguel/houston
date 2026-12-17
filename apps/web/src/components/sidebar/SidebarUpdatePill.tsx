@@ -420,9 +420,9 @@ export function SidebarUpdateRow({
             <span className="min-w-0 flex-1 truncate">{model.pillLabel}</span>
           </button>
           {model.pillTone === "error" && !hasNotes && state?.message?.trim() ? (
-            <p className="break-words px-0.5 text-xs leading-4 text-destructive">
-              {state.message.trim()}
-            </p>
+            <Alert variant="error">
+              <AlertDescription>{state.message.trim()}</AlertDescription>
+            </Alert>
           ) : null}
         </div>
       )}

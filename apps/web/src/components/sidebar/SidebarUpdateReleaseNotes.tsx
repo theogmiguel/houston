@@ -7,6 +7,7 @@ import {
 } from "../desktopUpdate.logic";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { openDesktopUpdateReleaseNotes } from "../desktopUpdate.toast";
+import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 
 type DesktopUpdateShell = Pick<HostBridge, "openExternal">;
@@ -127,7 +128,9 @@ export function SidebarUpdateReleaseNotes({
           {overview.join(" · ")}
         </p>
         {errorMessage ? (
-          <p className="mt-2 break-words text-xs leading-4 text-destructive">{errorMessage}</p>
+          <Alert className="mt-2" variant="error">
+            <AlertDescription>{errorMessage}</AlertDescription>
+          </Alert>
         ) : null}
       </div>
       <div className="min-h-0 max-h-[min(28rem,calc(100vh-6rem))] overflow-y-auto pt-3.5">
