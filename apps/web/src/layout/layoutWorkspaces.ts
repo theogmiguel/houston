@@ -115,6 +115,15 @@ export function renameLayoutWorkspaceChecked(
   return { state: renameLayoutWorkspace(state, workspaceId, name), refusal: null };
 }
 
+/** The unfocused placeholder workspace at the bottom of the stack, which is not a real workspace. */
+function isTrailingBlankWorkspace(workspace: LayoutWorkspace): boolean {
+  return (
+    isBlankLayoutWorkspace(workspace) &&
+    workspace.keepWhenEmpty !== true &&
+    !isEmptyWorkspaceRetained(workspace.id)
+  );
+}
+
 /**
  * Swap a workspace with the one below (1) or above (-1) without moving focus. The empty workspace
  * at the bottom stays there.
@@ -127,7 +136,12 @@ export function moveLayoutWorkspaceById(
   const index = state.workspaces.findIndex((workspace) => workspace.id === workspaceId);
   const workspace = state.workspaces[index];
   const other = state.workspaces[index + delta];
-  if (!workspace || !other || isBlankLayoutWorkspace(workspace) || isBlankLayoutWorkspace(other)) {
+  if (
+    !workspace ||
+    !other ||
+    isTrailingBlankWorkspace(workspace) ||
+    isTrailingBlankWorkspace(other)
+  ) {
     return state;
   }
   const workspaces = [...state.workspaces];
@@ -266,10 +280,10 @@ export function reorderLayoutWorkspace(
   if (workspaceId === targetId) return state;
   const moving = state.workspaces.find((workspace) => workspace.id === workspaceId);
   const target = state.workspaces.find((workspace) => workspace.id === targetId);
-  if (!moving || !target || isBlankLayoutWorkspace(moving)) return state;
+  if (!moving || !target || isTrailingBlankWorkspace(moving)) return state;
   const rest = state.workspaces.filter((workspace) => workspace.id !== workspaceId);
   let index = rest.indexOf(target) + (side === "after" ? 1 : 0);
-  if (isBlankLayoutWorkspace(rest.at(-1)!)) index = Math.min(index, rest.length - 1);
+  if (isTrailingBlankWorkspace(rest.at(-1)!)) index = Math.min(index, rest.length - 1);
   const workspaces = [...rest.slice(0, index), moving, ...rest.slice(index)];
   return workspaces.every((workspace, i) => workspace === state.workspaces[i])
     ? state
