@@ -107,6 +107,21 @@ no limit windows cannot be held this way and are named in the setting's descript
 is held only while it reports limits. One provider account used from two channels, or from the Windows Subsystem for Linux
 backend, is tracked separately by each server, so a limit seen in one is not known to the other.
 
+**Failover** (Settings ▸ Labs) is the other answer to a limit: instead of holding, the thread
+continues on a fallback provider instance and model you choose in **Settings ▸ Providers**. It
+applies to a usage limit and to an expired sign-in, not to a transport error, which keeps its
+retry. At the configured share of the usage window (90% by default) the agent on the primary
+writes a handoff note and the thread switches before the limit stops a turn; a hard limit or an
+expired sign-in switches at once. The thread carries its context: the native session when the
+provider and window allow it, otherwise the note or Houston's recent-conversation handoff, and
+the original transcript stays readable. The switch and the return are shown in the thread's
+timeline, and the model chip marks a thread running on its fallback. After the primary resets,
+the thread returns to it at the next boundary - your next message or a new sub-agent - never in
+the middle of a turn. When the fallback is also limited, the thread holds until either account
+resets and tries no third target. A fallback on the primary's own account is refused. New
+sub-agents inherit the policy at creation, and a thread can override or turn it off in **Thread
+details**.
+
 ## Load
 
 **Hold new sub-agents under load**, in **Settings ▸ Threads**, makes new sub-agent work wait

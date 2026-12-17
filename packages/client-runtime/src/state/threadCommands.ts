@@ -32,6 +32,7 @@ import {
   startAside,
   markThreadUnread,
   setThreadTag,
+  setThreadFailover,
   mergeThreadBack,
   promoteQueuedRun,
   resumeThreadQueue,
@@ -192,6 +193,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     setAutoSettle: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-auto-settle",
       execute: setThreadAutoSettle,
+      scheduler,
+      concurrency,
+    }),
+    setFailover: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-failover",
+      execute: setThreadFailover,
       scheduler,
       concurrency,
     }),

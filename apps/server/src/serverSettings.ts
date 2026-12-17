@@ -24,9 +24,14 @@ import {
   globalIdleCompaction,
   withIdleCompaction,
 } from "@houston-app/contracts";
+import {
+  stampFailoverSetAt,
+  validateFailoverSettingsPatch,
+} from "./houston/failover/FailoverSettings.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
@@ -145,6 +150,15 @@ const normalizeServerSettings = (
         }),
     ),
   );
+
+/**
+ * The server always sends the failover block once the feature ships, so a fresh install can
+ * turn it on; the block stays absent on disk until a save writes it.
+ */
+const withFailoverBlock = (settings: ServerSettings): ServerSettings =>
+  settings.failover === undefined
+    ? { ...settings, failover: { enabled: false, providers: {} } }
+    : settings;
 
 export function redactServerSettingsForClient(settings: ServerSettings): ServerSettings {
   const redacted = mapSettingsSecrets(settings, (secret) =>
@@ -330,7 +344,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const writeSemaphore = yield* Semaphore.make(1);
-  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+  const getSettings = Ref.get(currentSettingsRef).pipe(
+    Effect.map(resolveTextGenerationProvider),
+    Effect.map(withFailoverBlock),
+  );
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
@@ -341,6 +358,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         Effect.flatMap(normalizeServerSettings),
         Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
         Effect.map(resolveTextGenerationProvider),
+        Effect.map(withFailoverBlock),
       ),
     );
 
@@ -351,14 +369,23 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     getSettings,
     updateSettings: (patch) =>
       updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        Effect.gen(function* () {
+          yield* validateFailoverSettingsPatch("test settings", patch);
+          const patched = applyServerSettingsPatch(currentSettings, patch);
+          return stampFailoverSetAt(patched, patch, DateTime.formatIso(DateTime.nowUnsafe()));
+        }),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
+          yield* validateFailoverSettingsPatch("test settings", patch);
           const patched = applyServerSettingsPatch(currentSettings, patch);
-          return applyProviderInstanceMutation(patched, mutation);
+          return stampFailoverSetAt(
+            applyProviderInstanceMutation(patched, mutation),
+            patch,
+            DateTime.formatIso(DateTime.nowUnsafe()),
+          );
         }),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
@@ -817,9 +844,11 @@ const make = Effect.gen(function* () {
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
   const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(
-      managedProviders.applyLimits(managed.applyLocks(settings)),
-      managedProviders.isDriverAllowed,
+    withFailoverBlock(
+      resolveTextGenerationProvider(
+        managedProviders.applyLimits(managed.applyLocks(settings)),
+        managedProviders.isDriverAllowed,
+      ),
     );
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
@@ -1585,7 +1614,9 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* ensureTerminalShellAvailable(patch);
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-          return applyServerSettingsPatch(current, patch);
+          yield* validateFailoverSettingsPatch(settingsPath, patch);
+          const patched = applyServerSettingsPatch(current, patch);
+          return stampFailoverSetAt(patched, patch, DateTime.formatIso(DateTime.nowUnsafe()));
         }),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
@@ -1594,8 +1625,13 @@ const make = Effect.gen(function* () {
           yield* ensureTerminalShellAvailable(patch);
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+          yield* validateFailoverSettingsPatch(settingsPath, patch);
           const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
+          return stampFailoverSetAt(
+            applyProviderInstanceMutation(patched, mutation),
+            patch,
+            DateTime.formatIso(DateTime.nowUnsafe()),
+          );
         }),
       ),
     updateProjectMcpServer: (projectId, name, server) =>

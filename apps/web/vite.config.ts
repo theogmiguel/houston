@@ -3,6 +3,8 @@ import * as NodeFSP from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite config runs before any Effect runtime.
 import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite config runs before any Effect runtime.
+import * as NodePath from "node:path";
 
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
@@ -110,6 +112,7 @@ const browserTestProject = {
   optimizeDeps: {
     include: [
       "vite-plus/test/browser",
+      "effect/Layer",
       "@base-ui/react/autocomplete",
       "@dnd-kit/core",
       "@dnd-kit/modifiers",
@@ -380,9 +383,14 @@ export default defineConfig(() => {
       warmup: {
         clientFiles: ["./src/main.tsx"],
       },
-      ...(configuredCaptureDir
-        ? { fs: { allow: [import.meta.dirname, configuredCaptureDir] } }
-        : {}),
+      // Browser-mode tests import the workspace packages' sources, which sit above apps/web.
+      fs: {
+        allow: [
+          import.meta.dirname,
+          NodePath.resolve(import.meta.dirname, "../.."),
+          ...(configuredCaptureDir ? [configuredCaptureDir] : []),
+        ],
+      },
       ...(devProxyTarget
         ? {
             // Share prefixes with the backend catch-all so the proxy and 404 lists cannot drift.

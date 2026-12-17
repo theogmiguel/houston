@@ -2545,9 +2545,15 @@ const make = Effect.gen(function* () {
           ...input,
           target: { ...input.target, environmentId },
         });
-        return yield* input.mode === "wait"
-          ? awaitTask(scope, taskId, input.timeoutMs)
-          : readTask(scope, taskId, false, true);
+        const result =
+          input.mode === "wait"
+            ? yield* awaitTask(scope, taskId, input.timeoutMs)
+            : yield* readTask(scope, taskId, false, true);
+        // Instance ids are per environment, so the parent's policy cannot resolve there.
+        return {
+          ...result,
+          failoverNote: "failover policy not carried to another environment",
+        };
       }
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope, "delegate_task");

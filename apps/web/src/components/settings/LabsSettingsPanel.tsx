@@ -8,6 +8,7 @@ import { searchableSetting } from "./settingsSearch";
 import { ComposerFeaturesSection } from "./SettingsPanels";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import { FailoverLabsRow } from "./ProviderFailoverSection";
 
 /** Optional features that are off by default. */
 export function LabsSettingsPanel() {
@@ -22,6 +23,7 @@ export function LabsSettingsPanel() {
         <SimlockHostsRow />
       </SettingsSection>
       <SettingsSection id="labs-chat" title="Chat">
+        <FailoverLabsRow />
         <PromptSuggestionsRow />
         <ToolCallVisibilityRow />
       </SettingsSection>

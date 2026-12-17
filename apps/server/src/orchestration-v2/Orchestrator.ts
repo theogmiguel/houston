@@ -65,6 +65,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type ThreadFailoverOverride,
   latestProviderTurnForAttempt,
   parseGoalCommand,
   orchestrationV2RunWorkStartedAt,
@@ -119,6 +120,12 @@ import {
 } from "../houston/runOutput.ts";
 import { LimitWindowRegistry } from "../houston/runStart/LimitWindowRegistry.ts";
 import { stoppedThreadAdmission } from "../houston/runStart/StoppedThreadAdmission.ts";
+import {
+  checkFailoverTarget,
+  inheritedThreadFailover,
+  resolveFailoverPolicy,
+  type FailoverInstance,
+} from "../houston/failover/HoustonFailoverPolicy.ts";
 import * as ThreadMemory from "../houston/memory/ThreadMemory.ts";
 import {
   backgroundWorkHoldsCompletion,
@@ -694,6 +701,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
+    case "thread.failover.set":
     case "provider-session.detach":
     case "message.dispatch":
     case "notification.delivery.accept":
@@ -4242,6 +4250,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.runtime-mode.set"
           | "thread.interaction-mode.set"
           | "thread.model-selection.set"
+          | "thread.failover.set"
           | "provider.switch";
       }
     >,
@@ -4263,6 +4272,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: `Thread ${command.threadId} is deleted.`,
       });
+    }
+    if (command.type === "thread.failover.set") {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      if (settings.failover === undefined || !settings.failover.enabled) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Failover is turned off in Settings ▸ Labs.",
+        });
+      }
+      if (thread.archivedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} is archived.`,
+        });
+      }
+      if (command.override === "target") {
+        const target = command.target;
+        if (target === undefined) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "A failover target is required when the override is target.",
+          });
+        }
+        if (target.instanceId === thread.providerInstanceId) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Fallback instance ${target.instanceId} is the same as the primary instance ${thread.providerInstanceId}. Choose another instance.`,
+          });
+        }
+        const registered = new Set(yield* providerAdapters.list().pipe(mapDispatchError(command)));
+        if (!registered.has(target.instanceId)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Fallback instance ${target.instanceId} is not registered in this environment.`,
+          });
+        }
+        if (!resolveProjectProviderInstanceEnabled(settings, thread.projectId, target.instanceId)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Fallback instance ${target.instanceId} is turned off for this project.`,
+          });
+        }
+      }
     }
     if (
       command.type === "thread.pull-request.watch" &&
@@ -5148,6 +5206,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             modelSelection: command.modelSelection,
             updatedAt: now,
           };
+        case "thread.failover.set": {
+          const override: ThreadFailoverOverride =
+            command.override === "target" && command.target !== undefined
+              ? { kind: "target", target: command.target }
+              : command.override === "none"
+                ? { kind: "none" }
+                : { kind: "inherit" };
+          return {
+            ...thread,
+            failover: {
+              override,
+              overrideSetAt: DateTime.formatIso(now),
+              active: thread.failover?.active ?? null,
+              pending: thread.failover?.pending ?? null,
+              // A policy change clears a declined run; a newer run does too.
+              declined: null,
+              returnRequested: thread.failover?.returnRequested ?? false,
+            },
+            updatedAt: now,
+          };
+        }
       }
     })();
     if (
@@ -5201,6 +5280,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.marked-unread" as const;
         case "thread.metadata.update":
         case "thread.title.regeneration.complete":
+        case "thread.failover.set":
           return "thread.metadata-updated" as const;
         case "thread.pull-request.link":
         case "thread.pull-request.unlink":
@@ -9918,6 +9998,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.projectId !== undefined && command.projectId !== parentProjection.thread.projectId
           ? command.projectId
           : undefined;
+      // A child inherits its parent's effective policy as a snapshot: its own record names the
+      // fallback, so a later parent change does not move an already started child.
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      const childProjectId = otherProjectId ?? parentProjection.thread.projectId;
+      const orchestrationCapable = new Set(
+        yield* providerAdapters.list().pipe(mapDispatchError(command)),
+      );
+      const failoverInstances: ReadonlyArray<FailoverInstance> = [...orchestrationCapable].map(
+        (instanceId) => ({
+          instanceId,
+          enabled: resolveProjectProviderInstanceEnabled(settings, childProjectId, instanceId),
+          orchestrationCapable: true,
+        }),
+      );
+      const parentFailover = resolveFailoverPolicy({
+        settings: settings.failover,
+        override: parentProjection.thread.failover?.override,
+        primaryInstanceId: parentProjection.thread.providerInstanceId,
+        instances: failoverInstances,
+      });
+      const childFailover = inheritedThreadFailover({
+        parent: parentFailover,
+        at: DateTime.formatIso(now),
+      });
+      if (childFailover?.override.kind === "target") {
+        const refusal = checkFailoverTarget({
+          primaryInstanceId: command.modelSelection.instanceId,
+          target: childFailover.override.target,
+          instances: failoverInstances,
+        });
+        if (refusal !== null) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: refusal.message,
+          });
+        }
+      }
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -9933,6 +10051,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(childFailover === undefined ? {} : { failover: childFailover }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
         // The parent's checkout and pull request belong to its own repository.
         ...(otherProjectId === undefined
@@ -15995,6 +16114,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
       case "thread.model-selection.set":
+      case "thread.failover.set":
       case "provider.switch":
         if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
           // Houston: a side thread stays on a provider that enforces read-only.
