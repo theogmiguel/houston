@@ -217,6 +217,49 @@ function StopChat(props: { stops: string[]; composerMenuOpen?: boolean; floating
   return props.floatingLayer ? <div data-slot="menu-popup" data-open /> : null;
 }
 
+const recorderChatKeybindings: ResolvedKeybindingsConfig = [
+  {
+    command: "chat.new",
+    shortcut: {
+      key: "k",
+      metaKey: false,
+      ctrlKey: true,
+      shiftKey: false,
+      altKey: false,
+      modKey: false,
+    },
+  },
+];
+
+function RecorderChat(props: { commands: string[] }) {
+  useChatShortcuts({
+    enabled: true,
+    keybindings: recorderChatKeybindings,
+    scriptKeybindings: [],
+    getShortcutContext: () => shortcutContext,
+    threadFindActive: false,
+    composerRef: { current: null },
+    branchToolbarRef: { current: null },
+    closeThreadFind: () => {},
+    commands: { "chat.new": () => void props.commands.push("new") },
+    fallback: () => undefined,
+  });
+  return <input aria-label="Shortcut recorder" data-keybinding-capture="" />;
+}
+
+it("leaves a chat shortcut to a focused shortcut recorder", async () => {
+  const commands: string[] = [];
+  await using screen = await render(<RecorderChat commands={commands} />, options);
+
+  await userEvent.click(screen.getByLabelText("Shortcut recorder"));
+  await userEvent.keyboard("{Control>}k{/Control}");
+  expect(commands).toEqual([]);
+
+  (document.activeElement as HTMLElement | null)?.blur();
+  await userEvent.keyboard("{Control>}k{/Control}");
+  expect(commands).toEqual(["new"]);
+});
+
 it("stops the running thread on Escape", async () => {
   const stops: string[] = [];
   await using _screen = await render(<StopChat stops={stops} />, options);
