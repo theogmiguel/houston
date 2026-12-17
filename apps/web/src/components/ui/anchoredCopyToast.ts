@@ -3,7 +3,10 @@ import { anchoredToastManager } from "./toast";
 
 export const ANCHORED_COPY_TOAST_TIMEOUT_MS = 1000;
 
-export function showAnchoredCopySuccessToast(ref: RefObject<HTMLButtonElement | null>) {
+export function showAnchoredCopySuccessToast(
+  ref: RefObject<HTMLButtonElement | null>,
+  title = "Copied!",
+) {
   if (!ref.current) return;
   anchoredToastManager.add({
     data: {
@@ -13,7 +16,7 @@ export function showAnchoredCopySuccessToast(ref: RefObject<HTMLButtonElement | 
       anchor: ref.current,
     },
     timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
-    title: "Copied!",
+    title,
   });
 }
 

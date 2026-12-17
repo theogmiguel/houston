@@ -309,6 +309,9 @@ it after they restart. Suggestions appear on devices with a mouse or trackpad.
 Version, update check, install, release notes and open source licenses. See
 [Updating Houston](updating.md).
 
+**Invite someone** copies a short message with the download link for you to send yourself.
+Houston sends nothing.
+
 ## Archive
 
 Archived threads, with restore and delete.
