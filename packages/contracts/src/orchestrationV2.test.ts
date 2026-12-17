@@ -12,6 +12,7 @@ import {
   latestProviderTurnForAttempt,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2ProviderCapabilities,
+  OrchestrationV2RestartCancelledBackgroundWork,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
@@ -41,6 +42,21 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("decodes unverified cancelled background work", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2RestartCancelledBackgroundWork);
+    expect(
+      decode({
+        kind: "unverified",
+        label: "Codex cannot report background work",
+        cause: "idle_release",
+      }),
+    ).toEqual({
+      kind: "unverified",
+      label: "Codex cannot report background work",
+      cause: "idle_release",
+    });
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),

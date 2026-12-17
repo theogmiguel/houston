@@ -1440,6 +1440,8 @@ it.effect.each([
           state,
           idleTimeoutMs: 1_000,
           capabilities: ExclusiveCapabilities,
+          // The fake reports no pending work, so expiry follows the idle window alone.
+          hasPendingBackgroundWork: Effect.succeed(false),
           eventStreamsStarted,
           eventStreamsEnded,
         }),
@@ -2866,7 +2868,15 @@ it.effect.each(["session metadata", "session status changes", "provider work"] a
           [],
         );
         assert.equal((yield* Ref.get(state)).closeCount, 1);
-      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+          }),
+        ),
+      );
     }),
 );
 
@@ -2905,6 +2915,7 @@ it.effect.each([
         layerTest({
           state,
           idleTimeoutMs: 30 * 60_000,
+          hasPendingBackgroundWork: Effect.succeed(false),
           ...(resumable ? { canResumeAfterRestart: true } : {}),
           // A short resumable setting must not shorten a non-resumable session's wait.
           ...(resumable
@@ -2950,6 +2961,7 @@ it.effect("ProviderSessionManagerV2 keeps an idle session for the time its runti
         layerTest({
           state,
           idleTimeoutMs: 60_000,
+          hasPendingBackgroundWork: Effect.succeed(false),
           canResumeAfterRestart: true,
           runtimeIdleTimeoutMs: 30 * 60_000,
         }),
@@ -2995,6 +3007,7 @@ it.effect(
           layerTest({
             state,
             idleTimeoutMs: 30 * 60_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
             canResumeAfterRestart: true,
             serverSettingsLayer: ServerSettings.layerTest({
               releaseIdleAgentSessionsAfter: Duration.minutes(4),
@@ -3090,6 +3103,7 @@ it.effect("ProviderSessionManagerV2 resumes a released session on the next turn"
           state,
           idleTimeoutMs: 30 * 60_000,
           resumableIdleTimeoutMs: 500,
+          hasPendingBackgroundWork: Effect.succeed(false),
           canResumeAfterRestart: true,
         }),
       ),
@@ -3760,6 +3774,152 @@ it.effect(
             idleTimeoutMs: 60_000,
             maxIdlePinMs: 120_000,
             hasPendingBackgroundWork: Effect.die("probe failed"),
+            capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 pins a runtime with no background-work probe to the cap and records unverified work",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-no-probe");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isTrue(
+          yield* manager.isLive(providerSessionId),
+          "a runtime with no probe counts as pending work and is pinned past the first window",
+        );
+
+        yield* TestClock.adjust(Duration.seconds(121));
+        assert.isFalse(
+          yield* manager.isLive(providerSessionId),
+          "the pin releases the session at the cap",
+        );
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs
+            .find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork?.map((work) => [
+              work.kind,
+              work.label,
+              work.cause,
+              work.awaited,
+            ]),
+          [["unverified", "Codex cannot report background work", "idle_release", undefined]],
+          "the cap release records one unverified entry on the current run",
+        );
+        assert.lengthOf(
+          yield* Ref.get(effects),
+          0,
+          "unverified work may not exist, so it queues no continuation",
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            backgroundTasksEndWithProcess: false,
+            capturedEffects: effects,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 releases at the first window when a probe reports no pending work",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-probe-false");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isFalse(
+          yield* manager.isLive(providerSessionId),
+          "a probe returning false keeps the first-window release",
+        );
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.isUndefined(
+          projection.runs.find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork,
+          "no work was pending, so nothing is recorded",
+        );
+        assert.lengthOf(yield* Ref.get(effects), 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            backgroundTasksEndWithProcess: false,
+            hasPendingBackgroundWork: Effect.succeed(false),
             capturedEffects: effects,
           }),
         ),
@@ -6736,7 +6896,15 @@ it.effect(
         assert.equal((yield* Ref.get(state)).closeCount, 1);
       });
 
-      yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })));
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+          }),
+        ),
+      );
     }),
 );
 

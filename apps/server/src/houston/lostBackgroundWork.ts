@@ -33,14 +33,16 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
   input: {
     readonly threadId: ThreadId;
     readonly providerThreadId: ProviderThreadId;
-    readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+    readonly tasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+    /** Pre-shaped cancelled work, such as an unverified entry for a runtime with no probe. */
+    readonly cancelledWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
     /** Why the work is lost: a process exit, or Houston releasing an idle session. */
     readonly cause: NonNullable<OrchestrationV2RestartCancelledBackgroundWork["cause"]>;
     /** The release time: a run requested later belongs to a message the user sent afterwards. */
     readonly notAfter?: DateTime.Utc;
   },
 ) {
-  if (input.tasks.length === 0) return;
+  if ((input.tasks?.length ?? 0) === 0 && (input.cancelledWork?.length ?? 0) === 0) return;
   const runs = yield* deps.readRuns(input.threadId);
   const notAfter = input.notAfter;
   const run = latestStartedRun(
@@ -52,9 +54,13 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
   if (run === undefined) return;
   const recorded = run.restartCancelledBackgroundWork ?? [];
   const recordedIds = new Set(recorded.map((work) => work.id));
-  const lost = input.tasks
-    .map((task) => ({ ...cancelledRosterTaskWork(task), cause: input.cause }))
-    .filter((work) => !recordedIds.has(work.id));
+  const lost = [
+    ...(input.tasks ?? []).map((task) => ({
+      ...cancelledRosterTaskWork(task),
+      cause: input.cause,
+    })),
+    ...(input.cancelledWork ?? []).map((work) => ({ ...work, cause: input.cause })),
+  ].filter((work) => !recordedIds.has(work.id));
   if (lost.length === 0) return;
   // One wake per user message: a continuation of a run already released for idleness must not
   // wake again, even though its own release is recorded.

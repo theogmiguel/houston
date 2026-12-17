@@ -194,7 +194,11 @@ export function isRestartNoteSource(
  * user message.
  */
 export function isAwaitedWork(work: Pick<Work, "kind" | "awaited">): boolean {
-  return work.awaited === true || (work.kind !== "shell" && work.kind !== "monitor");
+  // Unverified work may not exist: it waits for the next user message and never wakes the agent.
+  return (
+    work.kind !== "unverified" &&
+    (work.awaited === true || (work.kind !== "shell" && work.kind !== "monitor"))
+  );
 }
 
 export function runOutcome(
