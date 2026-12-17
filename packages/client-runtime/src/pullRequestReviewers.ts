@@ -3,13 +3,24 @@ import type {
   PullRequestReviewerCandidateList,
 } from "@houston-app/contracts";
 
+const LEADING_AT = /^@/;
+
+/**
+ * People copy `@login` from a host, so login pickers accept it too; `@me` stays the host's
+ * signed-in viewer alias, while a lone `@` searches for nothing.
+ */
+export function pullRequestLoginQuery(query: string): string {
+  const trimmed = query.trim();
+  return trimmed.toLowerCase() === "@me" ? trimmed : trimmed.replace(LEADING_AT, "");
+}
+
 // Loaded rows retain the request state updated by mutations.
 export function mergeReviewerCandidates(
   loaded: ReadonlyArray<PullRequestReviewerCandidate>,
   searched: ReadonlyArray<PullRequestReviewerCandidate>,
   query: string,
 ): ReadonlyArray<PullRequestReviewerCandidate> {
-  const needle = query.trim().toLowerCase();
+  const needle = pullRequestLoginQuery(query).toLowerCase();
   const key = (candidate: PullRequestReviewerCandidate) => `${candidate.kind}:${candidate.id}`;
   const known = new Set(loaded.map(key));
   const hostMatches = new Set(searched.map(key));
@@ -36,7 +47,7 @@ export interface ReviewerSearchInput {
 
 /** What to ask the host for, or null when the loaded page already answers the query. */
 export function hostReviewerQuery(input: ReviewerSearchInput): string | null {
-  const debounced = input.debouncedQuery.trim();
+  const debounced = pullRequestLoginQuery(input.debouncedQuery);
   return input.searchable && input.loaded?.truncated === true && debounced.length > 0
     ? debounced
     : null;
@@ -67,7 +78,7 @@ export function reviewerCandidateView(
   readonly searchError: string | null;
   readonly truncation: ReviewerTruncation | null;
 } {
-  const query = input.query.trim();
+  const query = pullRequestLoginQuery(input.query);
   const hostQuery = hostReviewerQuery(input);
   // Only once the debounce has caught up, or rows matching the previous text would linger.
   const searched = hostQuery !== null && hostQuery === query;
