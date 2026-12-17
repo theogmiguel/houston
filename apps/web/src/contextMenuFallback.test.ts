@@ -157,6 +157,10 @@ class FakeDocument {
     return new FakeElement(tagName);
   }
 
+  createElementNS(_namespace: string, tagName: string) {
+    return new FakeElement(tagName);
+  }
+
   addEventListener(type: string, listener: FakeListener) {
     const existing = this.listeners.get(type) ?? [];
     existing.push(listener);
@@ -236,5 +240,32 @@ describe("showContextMenuFallback", () => {
     renameButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     await expect(selectionPromise).resolves.toBe("rename");
+  });
+
+  it("renders icons for thread menu and layout tab menu entries", () => {
+    const iconEntries = [
+      { id: "hand-off", label: "Hand off", icon: "arrow-up-right" },
+      { id: "fork", label: "Fork thread", icon: "git-fork" },
+      { id: "split-right", label: "Split right", icon: "panel-right" },
+      { id: "split-down", label: "Split down", icon: "panel-bottom" },
+      { id: "new-column", label: "Move to a new column", icon: "columns-2" },
+      { id: "new-workspace", label: "Move to a new workspace", icon: "layers-2" },
+      { id: "fill", label: "Fill the window", icon: "maximize" },
+      { id: "find", label: "Find in thread", icon: "search" },
+      { id: "copy-link", label: "Copy link", icon: "link" },
+      { id: "close", label: "Close", icon: "x" },
+      { id: "close-others", label: "Close others", icon: "copy-x" },
+    ] as const;
+
+    void showContextMenuFallback(iconEntries);
+
+    for (const entry of iconEntries) {
+      const button = findButton(entry.label);
+      expect(button, `missing button for ${entry.label}`).toBeDefined();
+      expect(
+        button?.querySelectorAll("svg").length,
+        `missing svg icon "${entry.icon}" for ${entry.label}`,
+      ).toBe(1);
+    }
   });
 });
