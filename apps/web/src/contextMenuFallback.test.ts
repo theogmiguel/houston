@@ -255,6 +255,12 @@ describe("showContextMenuFallback", () => {
       { id: "copy-link", label: "Copy link", icon: "link" },
       { id: "close", label: "Close", icon: "x" },
       { id: "close-others", label: "Close others", icon: "copy-x" },
+      { id: "workspace-icon", label: "Workspace icon…", icon: "smile" },
+      { id: "move-up", label: "Move workspace up", icon: "arrow-up" },
+      { id: "move-down", label: "Move workspace down", icon: "arrow-down" },
+      { id: "hide", label: "Hide workspace", icon: "eye-off" },
+      { id: "new-workspace", label: "New workspace", icon: "plus" },
+      { id: "hidden-workspaces", label: "Show hidden workspaces", icon: "eye" },
     ] as const;
 
     void showContextMenuFallback(iconEntries);
