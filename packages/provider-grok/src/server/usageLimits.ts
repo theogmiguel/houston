@@ -93,7 +93,7 @@ export function grokUsageResponseToLimits(
 const GROK_CREDENTIAL_KEY =
   /^\s*(?:\[\[?\s*)?["']?(?:auth|grok_com_config|endpoints)["']?\s*[.\]=]/m;
 
-const readGrokCredential = Effect.fn("readGrokCredential")(function* (
+export const readGrokCredential = Effect.fn("readGrokCredential")(function* (
   environment: NodeJS.ProcessEnv,
 ) {
   // Houston's ACP adapter explicitly selects API-key auth when this variable is set.

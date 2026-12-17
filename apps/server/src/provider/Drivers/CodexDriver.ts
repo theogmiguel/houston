@@ -57,6 +57,8 @@ import {
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
 import { codexUsageReader } from "./codexUsage.ts";
+import { withProviderAccount } from "@houston-app/provider-core/server/providerAccount";
+import { readCodexAccountIdentity } from "../../houston/providerAccount/CodexAccountIdentity.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -68,6 +70,8 @@ const DRIVER_KIND = ProviderDriverKind.make("codex");
 const CODEX_STANDALONE_HOME_PATTERN = /^(.*)\/packages\/standalone\//is;
 
 const DRIVE_LETTER = /^[a-z]:$/i;
+
+const readAccount = readCodexAccountIdentity;
 
 function codexStandaloneHome(commandPath: string): string | null {
   // Slash replacement preserves indices; Unicode lowercasing can change the path length.
@@ -133,6 +137,7 @@ export const CodexDriver: ProviderDriver<
   },
   configSchema: CodexSettings,
   defaultConfig: (): CodexSettings => decodeCodexSettings({}),
+  readAccount,
   usage: codexUsageReader,
   create: Effect.fn("CodexDriver.create")(function* ({
     instanceId,
@@ -256,6 +261,14 @@ export const CodexDriver: ProviderDriver<
           currentCatalog,
           (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
           { concurrent: true },
+        ).pipe(
+          Effect.flatMap((snapshot) =>
+            readAccount({
+              auth: snapshot.auth,
+              config: effectiveConfig,
+              environment,
+            }).pipe(Effect.map((account) => withProviderAccount(snapshot, account))),
+          ),
         ),
       ),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

@@ -921,6 +921,40 @@ it.layer(
       );
     });
 
+    it("stores no account or workspace inventory in the status cache", () => {
+      const provider = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        status: "ready",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        auth: { status: "authenticated" },
+        account: { id: "opaque-account-digest", email: "dev@example.com" },
+        checkedAt: "2026-04-14T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+        workspaceSnapshots: [],
+      } as const satisfies ServerProvider;
+      const cached = ProviderRegistry.providerStatusCacheSnapshot(provider);
+      assert.isFalse("account" in cached);
+      assert.isFalse("workspaceSnapshots" in cached);
+      assert.deepStrictEqual(cached, {
+        instanceId: provider.instanceId,
+        driver: provider.driver,
+        status: provider.status,
+        enabled: provider.enabled,
+        installed: provider.installed,
+        version: provider.version,
+        auth: provider.auth,
+        checkedAt: provider.checkedAt,
+        models: provider.models,
+        slashCommands: provider.slashCommands,
+        skills: provider.skills,
+      });
+    });
+
     it("does not bring back models the installed CLI is too old to run", () => {
       const pendingProvider = {
         instanceId: ProviderInstanceId.make("claudeAgent"),

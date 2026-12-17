@@ -1,10 +1,12 @@
 import { Toolbar } from "@base-ui/react/toolbar";
 import type { TimestampFormat } from "@houston-app/contracts/settings";
 import { type ProviderInstanceId } from "@houston-app/contracts";
+import { providerAccountLabel } from "@houston-app/contracts/houston/providerAccount";
 import { memo, useState } from "react";
 import { StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { REDACTED_EMAIL_MASK } from "../settings/RedactedSensitiveText";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import {
@@ -181,10 +183,17 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const isSelected = props.selectedInstanceId === entry.instanceId;
             const isHovered = hoveredInstanceId === entry.instanceId;
             const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
-            const label =
+            // The account rides beside the instance name: two instances of one driver differ by it.
+            // Settings hides the email until revealed, so the picker shows its redacted form too;
+            // the plan and organization stay visible.
+            const accountLabel = providerAccountLabel(entry.snapshot.account, {
+              formatEmail: () => REDACTED_EMAIL_MASK,
+            });
+            const label = `${
               entry.snapshot.inference === "local"
                 ? `${entry.displayName} · Local`
-                : entry.displayName;
+                : entry.displayName
+            } · ${accountLabel}`;
             const reason =
               unavailableInstanceReason(entry, timestampFormat) ??
               (isContextDisabled ? "Unavailable in this thread" : null);
@@ -247,7 +256,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                       className={MODEL_PICKER_SIDEBAR_NAME_TEXT_CLS}
                       data-model-picker-provider-name="true"
                     >
-                      {entry.displayName}
+                      {label}
                     </span>
                     {reason !== null ? (
                       <small

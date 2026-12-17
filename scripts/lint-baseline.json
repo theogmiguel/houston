@@ -53,7 +53,7 @@
   "apps/web/src/components/settings/AuthorizedClientsSettings.browser.test.tsx": 2,
   "apps/web/src/components/settings/FoldedSettingsSection.tsx": 2,
   "apps/web/src/components/settings/KeybindingsSettings.tsx": 3,
-  "apps/web/src/components/settings/ProviderAuthenticationSection.tsx": 1,
+  "apps/web/src/components/settings/ProviderAccountSummary.tsx": 1,
   "apps/web/src/components/settings/ProviderInstanceCard.tsx": 1,
   "apps/web/src/components/settings/RedactedSensitiveText.tsx": 11,
   "apps/web/src/components/settings/SavedEnvironmentRows.tsx": 1,

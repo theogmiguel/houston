@@ -21,6 +21,8 @@ import {
 } from "./status.ts";
 import { grokUsageReader } from "./usage.ts";
 import { readGrokAccount } from "./usageLimits.ts";
+import { readGrokAccountIdentity } from "./GrokAccountIdentity.ts";
+import { withProviderAccount } from "@houston-app/provider-core/server/providerAccount";
 import { makeManagedServerProvider } from "@houston-app/provider-core/server/managedProvider";
 import {
   defaultProviderContinuationIdentity,
@@ -108,6 +110,7 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
   },
   configSchema: GrokSettings,
   defaultConfig: (): GrokSettings => decodeGrokSettings({}),
+  readAccount: readGrokAccountIdentity,
   usage: grokUsageReader,
   create: Effect.fn("GrokDriver.create")(function* ({
     instanceId,
@@ -186,6 +189,11 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
           ),
       ),
       Effect.map(stampIdentity),
+      Effect.flatMap((snapshot) =>
+        readGrokAccountIdentity({ auth: snapshot.auth, environment }).pipe(
+          Effect.map((account) => withProviderAccount(snapshot, account)),
+        ),
+      ),
       Effect.provideService(HttpClient.HttpClient, httpClient),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
