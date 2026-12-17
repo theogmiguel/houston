@@ -44,9 +44,13 @@ own while its thread is idle, Houston records the background work it took with i
 that was waiting on that work gets a message naming it so the agent can restart what it still
 needs. Houston records the same when it releases an idle agent session with background tasks
 still running: the message says Houston released the idle session instead of saying the process
-exited. **Settings ▸ Maintenance ▸ Continue threads after restarts** turns these messages off
-along with the one sent after a restart; work nobody waited on is mentioned with the next
-message instead.
+exited. A dev server an agent left running is work outside that task list: while it listens, it
+keeps the idle session open, up to the session's pin limit, and Houston records it if the
+release stops it. On Windows Houston cannot attribute a listening port to the agent that
+started it, so work outside the task list is not checked there and an idle session can be
+released with a dev server still running. **Settings ▸ Maintenance ▸ Continue threads after
+restarts** turns these messages off along with the one sent after a restart; work nobody waited
+on is mentioned with the next message instead.
 
 After **Stop**, **Resume** in the composer asks the agent to continue with "Continue where
 you left off." When the provider had not yet received the stopped message, Resume sends
