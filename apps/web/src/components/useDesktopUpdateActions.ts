@@ -101,6 +101,13 @@ export async function installLocalUpdate(
       reportError("Update not started", getDesktopUpdateActionRefusal(result.state, "install"));
       return false;
     }
+    if (result.state.errorContext === "install") {
+      reportError(
+        "Could not install update",
+        getDesktopUpdateActionError(result, "install") ?? "The update could not be installed.",
+      );
+      return false;
+    }
     // A failed quit or relaunch can arrive after this call; watch the state for it.
     watchDesktopUpdateInstallFailure(baselineMessage);
     return true;

@@ -45,12 +45,14 @@ import { useReducedMotion } from "../../hooks/useReducedMotion";
 
 function resolveSidebarUpdatePresentation({
   action,
+  failed,
   offersEverything,
   run,
   isDownloading,
   showCheckIcon,
 }: {
   readonly action: ReturnType<typeof resolveDesktopUpdateButtonAction>;
+  readonly failed: boolean;
   readonly offersEverything: boolean;
   readonly run: UpdateEverythingRun | null;
   readonly isDownloading: boolean;
@@ -69,9 +71,11 @@ function resolveSidebarUpdatePresentation({
           ? "downloaded"
           : action === "download"
             ? "available"
-            : offersEverything
-              ? "everything"
-              : "idle";
+            : failed
+              ? "idle"
+              : offersEverything
+                ? "everything"
+                : "idle";
 
   return {
     iconStatus,
@@ -185,8 +189,11 @@ export function useSidebarUpdate() {
       isChecking: state?.status === "checking",
       prefersReducedMotion,
     });
+  const pillCopy = resolveSidebarUpdatePillCopy(state, action);
+  const failed = pillCopy.tone === "error";
   const { iconStatus, showUpdateDetails } = resolveSidebarUpdatePresentation({
     action,
+    failed,
     offersEverything,
     run,
     isDownloading,
@@ -217,7 +224,7 @@ export function useSidebarUpdate() {
 
   const handleAction = async () => {
     if (isInteractionDisabled) return;
-    if (action === "none" && offersEverything) {
+    if (action === "none" && offersEverything && !failed) {
       openUpdateEverything();
       return;
     }
@@ -269,7 +276,6 @@ export function useSidebarUpdate() {
     );
   };
 
-  const pillCopy = resolveSidebarUpdatePillCopy(state, action);
   const pillLabel = pillCopy.label ?? (offersEverything ? everything.summary : null);
   const visible =
     (isDesktopHost || offersEverything || isRunningEverything) &&
@@ -318,7 +324,6 @@ export function useSidebarUpdate() {
         }
       : undefined;
 
-  const failed = pillCopy.tone === "error";
   // What the update button says, in words, for its name and tooltip.
   const summary = !visible
     ? null
@@ -397,22 +402,29 @@ export function SidebarUpdateRow({
         />
       ) : null}
       {offersNotesAction ? null : (
-        <button
-          type="button"
-          aria-label={rowActionLabel ?? undefined}
-          aria-disabled={model.isInteractionDisabled || undefined}
-          className={cn(
-            "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-headline leading-4.5 font-medium outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
-            model.pillTone === "error"
-              ? "bg-destructive/12 text-destructive"
-              : "bg-sidebar-control-surface text-sidebar-foreground hover:bg-sidebar-row-hover",
-            model.isInteractionDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
-          )}
-          onClick={() => void model.handleAction()}
-        >
-          {model.statusIcon}
-          <span className="min-w-0 flex-1 truncate">{model.pillLabel}</span>
-        </button>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <button
+            type="button"
+            aria-label={rowActionLabel ?? undefined}
+            aria-disabled={model.isInteractionDisabled || undefined}
+            className={cn(
+              "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-headline leading-4.5 font-medium outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
+              model.pillTone === "error"
+                ? "bg-destructive/12 text-destructive"
+                : "bg-sidebar-control-surface text-sidebar-foreground hover:bg-sidebar-row-hover",
+              model.isInteractionDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+            )}
+            onClick={() => void model.handleAction()}
+          >
+            {model.statusIcon}
+            <span className="min-w-0 flex-1 truncate">{model.pillLabel}</span>
+          </button>
+          {model.pillTone === "error" && !hasNotes && state?.message?.trim() ? (
+            <p className="break-words px-0.5 text-xs leading-4 text-destructive">
+              {state.message.trim()}
+            </p>
+          ) : null}
+        </div>
       )}
       {offersEverythingAction ? (
         <div className="flex justify-end">
