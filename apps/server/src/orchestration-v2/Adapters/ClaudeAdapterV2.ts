@@ -3545,6 +3545,66 @@ function claudePendingBackgroundTasksFromRoster(
   );
 }
 
+/** A one-shot ScheduleWakeup is not a Claude task, so Houston owns its roster id per thread. */
+const CLAUDE_SCHEDULE_WAKEUP_TASK_ID = "claude-schedule-wakeup";
+
+const CLAUDE_SCHEDULE_WAKEUP_LABEL_MAX_CHARS = 80;
+
+const CLAUDE_SCHEDULE_WAKEUP_WHITESPACE = /\s+/g;
+
+/** A ScheduleWakeup call in flight: its input decides the label and whether the loop stops. */
+type ClaudeScheduleWakeupCall = {
+  readonly nativeThreadId: string;
+  readonly prompt: string | undefined;
+  readonly reason: string | undefined;
+  readonly delaySeconds: number | undefined;
+  readonly stop: boolean;
+};
+
+/** The wake prompt as the agent will submit it, whitespace-normalized for exact matching. */
+function claudeScheduleWakeupPrompt(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const text = value.replaceAll(CLAUDE_SCHEDULE_WAKEUP_WHITESPACE, " ").trim();
+  return text.length === 0 ? undefined : text;
+}
+
+/** Roster labels are bounded; a long prompt can only lose characters here, never for matching. */
+function claudeScheduleWakeupLabel(value: string | undefined): string | undefined {
+  const text = claudeScheduleWakeupPrompt(value);
+  if (text === undefined || text.length <= CLAUDE_SCHEDULE_WAKEUP_LABEL_MAX_CHARS) return text;
+  // Half an emoji serializes to a lone surrogate, which provider JSON parsers reject.
+  const last = text.charCodeAt(CLAUDE_SCHEDULE_WAKEUP_LABEL_MAX_CHARS - 2);
+  const end =
+    last >= 0xd800 && last <= 0xdbff
+      ? CLAUDE_SCHEDULE_WAKEUP_LABEL_MAX_CHARS - 2
+      : CLAUDE_SCHEDULE_WAKEUP_LABEL_MAX_CHARS - 1;
+  return `${text.slice(0, end)}…`;
+}
+
+/** The roster label names when the wake fires, then the prompt the agent waits with. */
+function claudeScheduleWakeupDescription(input: {
+  readonly firesAt: number;
+  readonly prompt: string | undefined;
+  readonly reason: string | undefined;
+}): string {
+  const waited =
+    claudeScheduleWakeupLabel(input.prompt) ??
+    claudeScheduleWakeupLabel(input.reason) ??
+    "scheduled wake-up";
+  return `Wake-up at ${DateTime.formatIso(DateTime.makeUnsafe(input.firesAt))}: ${waited}`;
+}
+
+/** The wake turn submits the stored prompt as its user message; nothing else identifies it. */
+function claudeScheduleWakeupTurnMatches(turn: string, prompt: string): boolean {
+  const text = turn.replaceAll(CLAUDE_SCHEDULE_WAKEUP_WHITESPACE, " ").trim();
+  return text.startsWith(prompt);
+}
+
+function claudeScheduleWakeupStructuredOutput(output: ClaudeNativeToolOutput): object | undefined {
+  const value = claudeNativeToolOutputValue(output);
+  return typeof value === "object" && value !== null ? value : undefined;
+}
+
 function parseClaudeBackgroundTaskEntry(
   entry: unknown,
   monitorTasks: ReadonlyMap<string, unknown>,
@@ -5598,6 +5658,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const awaitedBackgroundTasksByNativeThread = yield* Ref.make(
           new Map<string, Set<string>>(),
         );
+        // The armed one-shot ScheduleWakeup's bounded prompt per provider thread: a user turn that
+        // starts with it is the wake firing (S1a's stand-in for the SDK's wake-turn hook).
+        const scheduledWakeupPromptsByNativeThread = yield* Ref.make(new Map<string, string>());
         // Wake eligibility is separate from the Waiting roster. It survives empty
         // background_tasks_changed levels (SDK: empty level can precede task_notification) and
         // is consumed when the first idle notification is buffered/offered so duplicates cannot
@@ -5624,6 +5687,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const backgroundMovesByToolUseId = new Map<string, Fiber.Fiber<void>>();
         const subagentToolCalls = new Map<string, ActiveClaudeToolCall>();
         const pendingSubagentLaunchesByToolUseId = new Map<string, PendingClaudeSubagentLaunch>();
+        // A ScheduleWakeup call's result names its fire time; its input names the wake prompt.
+        const scheduleWakeupCallsByToolUseId = new Map<string, ClaudeScheduleWakeupCall>();
         const settledTurnByNativeThread = new Map<string, ActiveClaudeTurnContext>();
         const subagentStopOutcomes = new Map<
           string,
@@ -6158,26 +6223,37 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             nativeThreadId: string,
             tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
           ) {
+            // The SDK level lists only live tasks, never a session cron, so a scheduled wake-up
+            // must survive the replace that clears and rebuilds every other entry.
+            const scheduledWakeupTask = rosterForNativeThread(
+              yield* Ref.get(pendingBackgroundTasksByNativeThread),
+              nativeThreadId,
+            ).get(CLAUDE_SCHEDULE_WAKEUP_TASK_ID);
+            const nextTasks =
+              scheduledWakeupTask === undefined ||
+              tasks.some((task) => task.taskId === CLAUDE_SCHEDULE_WAKEUP_TASK_ID)
+                ? tasks
+                : [...tasks, scheduledWakeupTask];
             yield* Ref.update(pendingBackgroundTasksByNativeThread, (current) => {
               const updated = new Map(current);
-              if (tasks.length === 0) {
+              if (nextTasks.length === 0) {
                 updated.delete(nativeThreadId);
               } else {
                 updated.set(
                   nativeThreadId,
-                  new Map(tasks.map((task) => [task.taskId, task] as const)),
+                  new Map(nextTasks.map((task) => [task.taskId, task] as const)),
                 );
               }
               return updated;
             });
-            yield* rememberOpaqueTasks(tasks);
-            if (tasks.length > 0) {
+            yield* rememberOpaqueTasks(nextTasks);
+            if (nextTasks.length > 0) {
               yield* markWakeEligibleOpaqueBackgroundTasks(
                 nativeThreadId,
-                tasks.map((task) => task.taskId),
+                nextTasks.map((task) => task.taskId),
               );
             }
-            const listed = new Set(tasks.map((task) => task.taskId));
+            const listed = new Set(nextTasks.map((task) => task.taskId));
             yield* Ref.update(awaitedBackgroundTasksByNativeThread, (current) => {
               const awaited = current.get(nativeThreadId);
               if (awaited === undefined) return current;
@@ -6243,6 +6319,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
             yield* clearNativeThreadTaskIdSet(awaitedBackgroundTasksByNativeThread, nativeThreadId);
             yield* endClaudeMonitorTasks((_taskId, task) => task.nativeThreadId === nativeThreadId);
+            // A scheduled wake-up runs inside the process, so it dies with that process's roster.
+            yield* Ref.update(scheduledWakeupPromptsByNativeThread, (current) => {
+              if (!current.has(nativeThreadId)) return current;
+              const updated = new Map(current);
+              updated.delete(nativeThreadId);
+              return updated;
+            });
+            for (const [toolUseId, call] of scheduleWakeupCallsByToolUseId) {
+              if (call.nativeThreadId === nativeThreadId) {
+                scheduleWakeupCallsByToolUseId.delete(toolUseId);
+              }
+            }
           });
 
         const forgetAbsorbedWake = (nativeThreadId: string) =>
@@ -9356,6 +9444,124 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           yield* emitProviderThreadRoster({ nativeThreadId, providerThread: baseThread, status });
         });
 
+        const clearScheduledWakeup = Effect.fnUntraced(function* (nativeThreadId: string) {
+          yield* Ref.update(scheduledWakeupPromptsByNativeThread, (current) => {
+            if (!current.has(nativeThreadId)) return current;
+            const updated = new Map(current);
+            updated.delete(nativeThreadId);
+            return updated;
+          });
+          return yield* clearPendingBackgroundTask(nativeThreadId, CLAUDE_SCHEDULE_WAKEUP_TASK_ID);
+        });
+
+        const scheduleWakeup = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly firesAt: number;
+          readonly prompt: string | undefined;
+          readonly reason: string | undefined;
+        }) {
+          yield* upsertPendingBackgroundTask(input.nativeThreadId, {
+            taskId: CLAUDE_SCHEDULE_WAKEUP_TASK_ID,
+            kind: "background_task",
+            description: claudeScheduleWakeupDescription(input),
+          });
+          // A one-shot wake-up is the agent waiting, so its loss is awaited work.
+          yield* addTaskIdsToNativeThreadSet(
+            awaitedBackgroundTasksByNativeThread,
+            input.nativeThreadId,
+            [CLAUDE_SCHEDULE_WAKEUP_TASK_ID],
+          );
+          const prompt =
+            claudeScheduleWakeupPrompt(input.prompt) ?? claudeScheduleWakeupPrompt(input.reason);
+          yield* Ref.update(scheduledWakeupPromptsByNativeThread, (current) => {
+            const updated = new Map(current);
+            if (prompt === undefined) updated.delete(input.nativeThreadId);
+            else updated.set(input.nativeThreadId, prompt);
+            return updated;
+          });
+        });
+
+        // A stop ends the dynamic loop; anything else re-arms it at the fire time its result names.
+        const applyScheduledWakeupResult = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly call: ClaudeScheduleWakeupCall;
+          readonly output: ClaudeNativeToolOutput;
+        }) {
+          const structured = claudeScheduleWakeupStructuredOutput(input.output);
+          if (
+            input.call.stop ||
+            (structured !== undefined && Reflect.get(structured, "stopped") === true)
+          ) {
+            return yield* clearScheduledWakeup(input.nativeThreadId);
+          }
+          const scheduledFor =
+            structured === undefined ? undefined : Reflect.get(structured, "scheduledFor");
+          const firesAt =
+            typeof scheduledFor === "number" && Number.isFinite(scheduledFor)
+              ? scheduledFor
+              : DateTime.toEpochMillis(yield* DateTime.now) + (input.call.delaySeconds ?? 0) * 1000;
+          yield* scheduleWakeup({
+            nativeThreadId: input.nativeThreadId,
+            firesAt,
+            prompt: input.call.prompt,
+            reason: input.call.reason,
+          });
+          return true;
+        });
+
+        // Reads the call's input before the result arrives, then its result for the fire time.
+        const trackClaudeScheduleWakeupCalls = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly message: SDKMessage;
+          readonly activeContext: ActiveClaudeTurnContext | null;
+        }) {
+          for (const toolUse of claudeToolUseBlocksFromAssistantMessage(input.message)) {
+            if (toolUse.name !== "ScheduleWakeup") continue;
+            const toolInput = claudeNativeToolInputFromUnknown(toolUse.input);
+            const delaySeconds = inputRecordValue(toolInput, "delaySeconds");
+            scheduleWakeupCallsByToolUseId.set(toolUse.id, {
+              nativeThreadId: input.nativeThreadId,
+              prompt: firstStringInputField(toolInput, ["prompt"]),
+              reason: firstStringInputField(toolInput, ["reason"]),
+              delaySeconds: typeof delaySeconds === "number" ? delaySeconds : undefined,
+              stop: inputRecordValue(toolInput, "stop") === true,
+            });
+          }
+          let rosterChanged = false;
+          for (const { toolResult, output } of claudeToolResultEntriesFromMessage(input.message)) {
+            const call = scheduleWakeupCallsByToolUseId.get(toolResult.tool_use_id);
+            if (call === undefined) continue;
+            scheduleWakeupCallsByToolUseId.delete(toolResult.tool_use_id);
+            // A rejected call armed nothing, so it must not pin the session.
+            if (isClaudeToolResultError(toolResult)) continue;
+            const changed = yield* applyScheduledWakeupResult({
+              nativeThreadId: input.nativeThreadId,
+              call,
+              output,
+            });
+            rosterChanged = changed || rosterChanged;
+          }
+          if (!rosterChanged) return;
+          yield* emitRosterUpdate(input.nativeThreadId, input.activeContext);
+        });
+
+        // The wake turn starts with the stored prompt; a user turn that does is the fire.
+        const trackScheduledWakeupTurn = Effect.fnUntraced(function* (input: {
+          readonly nativeThreadId: string;
+          readonly message: SDKMessage;
+          readonly activeContext: ActiveClaudeTurnContext | null;
+        }) {
+          if (input.message.type !== "user") return;
+          const content = input.message.message.content;
+          if (typeof content !== "string") return;
+          const prompt = (yield* Ref.get(scheduledWakeupPromptsByNativeThread)).get(
+            input.nativeThreadId,
+          );
+          if (prompt === undefined || !claudeScheduleWakeupTurnMatches(content, prompt)) return;
+          yield* clearScheduledWakeup(input.nativeThreadId);
+          yield* emitRosterUpdate(input.nativeThreadId, input.activeContext);
+        });
+
         const applyBackgroundTaskRosterMessage = Effect.fnUntraced(function* (input: {
           readonly nativeThreadId: string;
           readonly message: SDKMessage;
@@ -9531,6 +9737,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           // Track before routing: idle-wake Monitors report tasks before replaying their tool calls.
           yield* trackClaudeMonitorCalls(message);
+          // A scheduled wake-up arms, stops or fires before anything routes its frames.
+          const scheduleWakeupContext = yield* Ref.get(activeTurn);
+          yield* trackClaudeScheduleWakeupCalls({
+            nativeThreadId: liveQuery.nativeThreadId,
+            message,
+            activeContext: scheduleWakeupContext,
+          });
+          yield* trackScheduledWakeupTurn({
+            nativeThreadId: liveQuery.nativeThreadId,
+            message,
+            activeContext: scheduleWakeupContext,
+          });
           // Update before routing because the idle wake gate reads this.
           if (
             message.type === "system" &&
