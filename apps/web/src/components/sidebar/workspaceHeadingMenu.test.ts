@@ -57,4 +57,18 @@ describe("workspaceHeadingMenuItems", () => {
     expect(hiddenWorkspaceIdFromAction("show-workspace:w9")).toBe("w9");
     expect(hiddenWorkspaceIdFromAction("rename")).toBeNull();
   });
+
+  it("assigns an icon to every top-level workspace menu entry", () => {
+    const unpinned = workspaceHeadingMenuItems({
+      ...base,
+      hiddenWorkspaces: [{ id: "w9", name: "Archive" }],
+    });
+    expect(unpinned.every((item) => typeof item.icon === "string" && item.icon.length > 0)).toBe(
+      true,
+    );
+    expect(unpinned.find((item) => item.id === "toggle-pin")?.icon).toBe("pin");
+
+    const pinned = workspaceHeadingMenuItems({ ...base, pinned: true });
+    expect(pinned.find((item) => item.id === "toggle-pin")?.icon).toBe("pin-off");
+  });
 });

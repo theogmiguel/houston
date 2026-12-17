@@ -28,30 +28,38 @@ export function workspaceHeadingMenuItems(input: {
 }): ReadonlyArray<ContextMenuItem<WorkspaceHeadingMenuAction>> {
   const t = input.translate ?? ((source: string) => source);
   const items: ContextMenuItem<WorkspaceHeadingMenuAction>[] = [
-    { id: "new-thread", label: t("New thread") },
-    { id: "rename", label: t("Rename workspace") },
-    { id: "icon", label: t("Workspace icon…") },
+    { id: "new-thread", label: t("New thread"), icon: "message-square-plus" },
+    { id: "rename", label: t("Rename workspace"), icon: "pencil" },
+    { id: "icon", label: t("Workspace icon…"), icon: "smile" },
     {
       id: "toggle-pin",
       label: input.pinned ? t("Unpin workspace") : t("Pin workspace"),
+      icon: input.pinned ? "pin-off" : "pin",
       separatorBefore: true,
     },
-    { id: "move-up", label: t("Move workspace up"), disabled: !input.canMoveUp },
-    { id: "move-down", label: t("Move workspace down"), disabled: !input.canMoveDown },
-    { id: "hide", label: t("Hide workspace") },
-    { id: "delete", label: t("Delete workspace…"), destructive: true },
+    { id: "move-up", label: t("Move workspace up"), icon: "arrow-up", disabled: !input.canMoveUp },
+    {
+      id: "move-down",
+      label: t("Move workspace down"),
+      icon: "arrow-down",
+      disabled: !input.canMoveDown,
+    },
+    { id: "hide", label: t("Hide workspace"), icon: "eye-off" },
+    { id: "delete", label: t("Delete workspace…"), icon: "trash", destructive: true },
     {
       id: "close-ready",
       label: t("Close all ready"),
+      icon: "circle-check",
       disabled: input.readyCount === 0,
       separatorBefore: true,
     },
-    { id: "new-workspace", label: t("New workspace"), separatorBefore: true },
+    { id: "new-workspace", label: t("New workspace"), icon: "plus", separatorBefore: true },
   ];
   if (input.hiddenWorkspaces.length > 0) {
     items.push({
       id: "hidden-workspaces",
       label: t("Show hidden workspaces"),
+      icon: "eye",
       children: input.hiddenWorkspaces.map((workspace) => ({
         id: `${SHOW_WORKSPACE_PREFIX}${workspace.id}`,
         label: workspace.name,

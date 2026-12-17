@@ -353,7 +353,6 @@ function ThreadCardRow({
     onCloseThread: onClose,
     onHoldThread: (snoozedUntil) => onHold({ snoozedUntil }),
     onSetAutoSettle: onSetAutoClose,
-    showAutoSettle: false,
     onReopenThread: onReopen,
     onWakeThread: onWake,
   });
