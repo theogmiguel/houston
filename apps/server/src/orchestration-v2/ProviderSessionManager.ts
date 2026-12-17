@@ -2881,6 +2881,14 @@ export const layerWithOptions = (
               lastSessionStatus = event.providerSession.status;
               if (lastSessionStatus === "stopped") stoppedByProvider = true;
             }
+            // A turn or thread settling is not progress: a failed turn on a live process
+            // keeps the pin it had, so work it leaves running stays capped from the
+            // original pin instead of gaining a fresh budget. Running turns and work
+            // events still restart the budget.
+            const settledTurnOrThread =
+              (event.type === "provider_turn.updated" && event.providerTurn.status !== "running") ||
+              (event.type === "provider_thread.updated" &&
+                event.providerThread.status !== "active");
             return observeActivity(
               entry.runtime.providerSessionId,
               event.type === "turn.terminal"
@@ -2891,7 +2899,9 @@ export const layerWithOptions = (
                   )
                 : metadataOnly
                   ? Effect.void
-                  : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
+                  : settledTurnOrThread
+                    ? touchActivity(entry.runtime.providerSessionId)
+                    : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
             ).pipe(
               Effect.andThen(
                 event.type === "provider_session.updated"

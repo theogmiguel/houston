@@ -13412,6 +13412,59 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("keeps the roster and probe on a failed live turn", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-failed-live-turn"),
+            text: "Run the build in the background.",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(wakeTaskStarted);
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-00000000f001",
+            result: "Provider error.",
+            subtype: "error_during_execution",
+            isError: true,
+            errors: ["Provider error."],
+            terminalReason: "api_error",
+          }),
+        );
+        yield* harness.awaitTerminal(1);
+
+        const settledThread = providerThreadRosterEvents(harness.events).at(-1)?.providerThread;
+        assert.deepEqual(settledThread?.pendingBackgroundTasks ?? [], [
+          {
+            taskId: WAKE_TASK_ID,
+            description: WAKE_TASK_DESCRIPTION,
+            kind: "command",
+          },
+        ]);
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+        assert.isFalse(harness.events.some((event) => event.type === "background_work.lost"));
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
   describe("background-work probes for finished work", () => {
     const taskStarted = (input: {
       readonly taskId: string;
