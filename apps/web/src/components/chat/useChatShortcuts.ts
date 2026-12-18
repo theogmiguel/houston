@@ -12,8 +12,9 @@ import { getTerminalFocusOwner, type TerminalFocusOwner } from "../../lib/termin
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import {
+  ESCAPE_LAYER_SELECTOR,
   shouldTypeToFocusComposer,
-  TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
+  threadFindTakesEscape,
 } from "./composerFocusRedirect";
 import { composerShortcutCommands } from "./composerShortcuts";
 
@@ -74,8 +75,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     // Escape closes an open menu or popover before it reaches a shortcut such as Stop.
     if (
       event.key === "Escape" &&
-      (shortcutContext.composerMenuOpen ||
-        document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+      (shortcutContext.composerMenuOpen || document.querySelector(ESCAPE_LAYER_SELECTOR) !== null)
     ) {
       return;
     }
@@ -115,7 +115,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     )
       return;
     const context = input.getShortcutContext(event.target);
-    if (context.terminalFocus || context.previewFocus || context.modelPickerOpen) return;
+    if (!threadFindTakesEscape(context)) return;
     event.preventDefault();
     input.closeThreadFind();
   });

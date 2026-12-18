@@ -4,8 +4,14 @@ import { use, useEffect, useRef, type RefObject } from "react";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
 import { BackgroundThreadContext } from "../components/chat/backgroundThread";
+import {
+  ESCAPE_LAYER_SELECTOR,
+  threadFindTakesEscape,
+} from "../components/chat/composerFocusRedirect";
+import { stashDrawerTakesEscape } from "../components/chat/ComposerStashMenu";
 import { useClientSettings } from "../hooks/useSettings";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
+import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 
 const HOLD_THRESHOLD_MS = 300;
@@ -37,6 +43,10 @@ type ShortcutInput = {
   disabled: boolean;
   terminalOpen: boolean;
   modelPickerOpen: boolean;
+  /** An inline composer menu (mentions, commands) owns Escape while it is open. */
+  menuOpen?: boolean;
+  /** Closes the inline composer menu when Escape reaches dictation with it open. */
+  dismissMenu?: () => void;
   subscribeKeys?: (handlers: DictationKeyHandlers) => () => void;
   previewFocus?: boolean;
   ownsFocus?: () => boolean;
@@ -62,6 +72,32 @@ function ownsShortcut(id: symbol) {
   const windowOwner = entries.find(([, read]) => read().ownsWindowShortcuts === true);
   if (windowOwner) return windowOwner[0] === id;
   return entries.find(([, read]) => !read().targetRef && !read().ownsFocus)?.[0] === id;
+}
+
+// An open drawer, menu or find bar that does not host this editor dismisses on Escape first.
+// Find bars only take Escape from their own chat pane and focus context, as useChatShortcuts
+// does, and the stash drawer only from the targets it handles.
+function openLayerOutside(
+  target: Element,
+  own: HTMLElement | null | undefined,
+  modelPickerOpen: boolean,
+) {
+  const doc = target.ownerDocument;
+  const pane = target.closest("[data-side-chat-pane]");
+  const findTakesEscape = threadFindTakesEscape({
+    terminalFocus: getTerminalFocusOwner() !== null,
+    previewFocus: isPreviewFocused(),
+    modelPickerOpen,
+  });
+  return [...doc.querySelectorAll(`${ESCAPE_LAYER_SELECTOR},[data-thread-find-bar]`)].some(
+    (layer) =>
+      !layer.contains(own ?? null) &&
+      !layer.closest("[inert]") &&
+      (!layer.matches("[data-thread-find-bar]") ||
+        (findTakesEscape && layer.closest("[data-side-chat-pane]") === pane)) &&
+      (!layer.matches('[data-composer-stash-drawer="true"]') ||
+        stashDrawerTakesEscape(layer, target)),
+  );
 }
 
 export function useDictationShortcut(input: ShortcutInput) {
@@ -110,6 +146,25 @@ export function useDictationShortcut(input: ShortcutInput) {
         (pressed.current !== null ||
           (speech.state.phase !== "idle" && speech.state.phase !== "error"))
       ) {
+        const target = event.target;
+        if (
+          target instanceof Element &&
+          openLayerOutside(
+            target,
+            current.current.targetRef?.current,
+            current.current.modelPickerOpen,
+          )
+        ) {
+          return;
+        }
+        if (current.current.menuOpen) {
+          const dismissMenu = current.current.dismissMenu;
+          if (!dismissMenu) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          dismissMenu();
+          return;
+        }
         event.preventDefault();
         event.stopImmediatePropagation();
         pressed.current = null;

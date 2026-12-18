@@ -1,5 +1,6 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import {
   compileResolvedKeybindingsConfig,
   DEFAULT_RESOLVED_KEYBINDINGS,
@@ -8,12 +9,17 @@ import type { VoiceInputState } from "@houston-app/client-runtime/voice-input";
 
 import { act, render } from "../../test/render";
 import { BackgroundThreadContext } from "../components/chat/backgroundThread";
+import { ComposerStashMenu } from "../components/chat/ComposerStashMenu";
+import { useChatShortcuts } from "../components/chat/useChatShortcuts";
 import { useDictationShortcut } from "./useDictationShortcut";
 
 const settings = vi.hoisted(() => ({ mode: "toggle" as "toggle" | "hold" | "auto" }));
+const terminalFocus = vi.hoisted(() => ({
+  owner: null as null | "drawer" | "right-panel",
+}));
 vi.mock("../hooks/useSettings", () => ({ useClientSettings: () => settings.mode }));
 vi.mock("../commandPaletteBus", () => ({ isCommandPaletteOpen: () => false }));
-vi.mock("../lib/terminalFocus", () => ({ getTerminalFocusOwner: () => null }));
+vi.mock("../lib/terminalFocus", () => ({ getTerminalFocusOwner: () => terminalFocus.owner }));
 
 function createSpeech() {
   return {
@@ -90,6 +96,238 @@ function setup() {
     ),
   };
 }
+
+function DictationProbe({
+  speech,
+  menuOpen,
+  dismissMenu,
+}: {
+  speech: ReturnType<typeof createSpeech>;
+  menuOpen?: boolean;
+  dismissMenu?: () => void;
+}) {
+  useDictationShortcut({
+    keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
+    speech,
+    disabled: false,
+    terminalOpen: false,
+    modelPickerOpen: false,
+    ...(menuOpen === undefined ? {} : { menuOpen }),
+    ...(dismissMenu === undefined ? {} : { dismissMenu }),
+  });
+  return null;
+}
+
+function recordingSpeech() {
+  const speech = createSpeech();
+  speech.state = { phase: "recording", error: null, errorAction: null };
+  return speech;
+}
+
+function StashComposer({ speech }: { speech: ReturnType<typeof createSpeech> }) {
+  const composerFormRef = useRef<HTMLFormElement>(null);
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <DictationProbe speech={speech} />
+      <button type="button">Thread row</button>
+      <form ref={composerFormRef}>
+        <textarea aria-label="Composer" />
+        <button type="button">Finish voice input</button>
+      </form>
+      {open ? (
+        <ComposerStashMenu
+          composerFormRef={composerFormRef}
+          entries={[]}
+          stashShortcutLabel={null}
+          onRestore={() => {}}
+          onDelete={() => {}}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+it.each([
+  ["textbox", "Composer"],
+  ["button", "Finish voice input"],
+] as const)(
+  "closes the open stash drawer on Escape from the %s before cancelling dictation",
+  async (role, name) => {
+    const speech = recordingSpeech();
+    await using screen = await render(<StashComposer speech={speech} />);
+    const control = screen.getByRole(role, { name }).element() as HTMLElement;
+    await act(async () => control.focus());
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(screen.getByRole("list", { name: "Stashed prompts" }))
+      .not.toBeInTheDocument();
+    expect(speech.cancel).not.toHaveBeenCalled();
+    await act(async () => control.focus());
+    await userEvent.keyboard("{Escape}");
+    expect(speech.cancel).toHaveBeenCalledOnce();
+  },
+);
+
+it("cancels dictation on Escape from a control the open stash drawer does not serve", async () => {
+  const speech = recordingSpeech();
+  await using screen = await render(<StashComposer speech={speech} />);
+  const row = screen.getByRole("button", { name: "Thread row" }).element() as HTMLElement;
+  await act(async () => row.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).toHaveBeenCalledOnce();
+  await expect.element(screen.getByRole("list", { name: "Stashed prompts" })).toBeInTheDocument();
+});
+
+it("leaves Escape to an open find bar unless the terminal has focus", async () => {
+  const speech = recordingSpeech();
+  await using screen = await render(
+    <>
+      <DictationProbe speech={speech} />
+      <div data-thread-find-bar>
+        <input aria-label="Find in thread" />
+      </div>
+      <input aria-label="Thread row" />
+      <div data-terminal-owner="drawer">
+        <textarea aria-label="Terminal" />
+      </div>
+    </>,
+  );
+  const row = screen.getByLabelText("Thread row").element() as HTMLElement;
+  await act(async () => row.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).not.toHaveBeenCalled();
+  const terminal = screen.getByLabelText("Terminal").element() as HTMLElement;
+  terminalFocus.owner = "drawer";
+  try {
+    await act(async () => terminal.focus());
+    await userEvent.keyboard("{Escape}");
+  } finally {
+    terminalFocus.owner = null;
+  }
+  expect(speech.cancel).toHaveBeenCalledOnce();
+});
+
+function FindComposer({ speech }: { speech: ReturnType<typeof createSpeech> }) {
+  const [findOpen, setFindOpen] = useState(true);
+  useChatShortcuts({
+    enabled: true,
+    keybindings: [],
+    scriptKeybindings: [],
+    getShortcutContext: () => ({
+      terminalFocus: false,
+      terminalOpen: false,
+      previewFocus: false,
+      previewOpen: false,
+      isWeb: true,
+      isDesktop: false,
+      modelPickerOpen: false,
+      composerMenuOpen: false,
+    }),
+    threadFindActive: findOpen,
+    composerRef: { current: null },
+    branchToolbarRef: { current: null },
+    closeThreadFind: () => setFindOpen(false),
+    commands: {},
+    fallback: () => undefined,
+  });
+  return (
+    <>
+      <DictationProbe speech={speech} />
+      {findOpen ? (
+        <div data-thread-find-bar>
+          <input aria-label="Find in thread" />
+        </div>
+      ) : null}
+      <input aria-label="Thread row" />
+    </>
+  );
+}
+
+it("closes an open find bar on Escape while keeping dictation recording", async () => {
+  const speech = recordingSpeech();
+  await using screen = await render(<FindComposer speech={speech} />);
+  const findInput = screen.getByLabelText("Find in thread").element() as HTMLElement;
+  await act(async () => findInput.focus());
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByLabelText("Find in thread")).not.toBeInTheDocument();
+  expect(speech.cancel).not.toHaveBeenCalled();
+  const row = screen.getByLabelText("Thread row").element() as HTMLElement;
+  await act(async () => row.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).toHaveBeenCalledOnce();
+});
+
+it("leaves Escape to a fullscreen MCP app before cancelling dictation", async () => {
+  const speech = recordingSpeech();
+  const view = (fullscreen: boolean) => (
+    <>
+      <DictationProbe speech={speech} />
+      {fullscreen ? (
+        <div data-mcp-app-fullscreen>
+          <button type="button">Exit full screen</button>
+        </div>
+      ) : (
+        <textarea aria-label="Composer" />
+      )}
+    </>
+  );
+  await using screen = await render(view(true));
+  const exit = screen.getByRole("button", { name: "Exit full screen" }).element() as HTMLElement;
+  await act(async () => exit.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).not.toHaveBeenCalled();
+  await screen.rerender(view(false));
+  const composer = screen.getByLabelText("Composer").element() as HTMLElement;
+  await act(async () => composer.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).toHaveBeenCalledOnce();
+});
+
+function MenuComposer({ speech }: { speech: ReturnType<typeof createSpeech> }) {
+  const [menuOpen, setMenuOpen] = useState(true);
+  return (
+    <>
+      <DictationProbe speech={speech} menuOpen={menuOpen} dismissMenu={() => setMenuOpen(false)} />
+      {menuOpen ? (
+        <div data-composer-command-drawer="true" role="list" aria-label="Composer menu" />
+      ) : null}
+      <textarea aria-label="Composer" />
+    </>
+  );
+}
+
+it("leaves Escape to the composer's inline menu before cancelling dictation", async () => {
+  const speech = recordingSpeech();
+  await using screen = await render(<MenuComposer speech={speech} />);
+  const composer = screen.getByLabelText("Composer").element() as HTMLElement;
+  await act(async () => composer.focus());
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("list", { name: "Composer menu" })).not.toBeInTheDocument();
+  expect(speech.cancel).not.toHaveBeenCalled();
+  await act(async () => composer.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).toHaveBeenCalledOnce();
+});
+
+function PlainDictation({ speech }: { speech: ReturnType<typeof createSpeech> }) {
+  return (
+    <>
+      <DictationProbe speech={speech} />
+      <textarea aria-label="Composer" />
+    </>
+  );
+}
+
+it("cancels recording on Escape when no layer is open", async () => {
+  const speech = recordingSpeech();
+  await using screen = await render(<PlainDictation speech={speech} />);
+  const composer = screen.getByLabelText("Composer").element() as HTMLElement;
+  await act(async () => composer.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).toHaveBeenCalledOnce();
+});
 
 it("dictates into the focused comment instead of the main composer", async () => {
   const fixture = setup();
