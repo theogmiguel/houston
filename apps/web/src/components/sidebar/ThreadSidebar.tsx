@@ -287,6 +287,8 @@ function threadKeyOf(thread: { environmentId: string; id: string }): string {
   return scopedThreadKey(scopeThreadRef(thread.environmentId as never, thread.id as never));
 }
 
+const loadWorkspaceDeletion = () => import("./workspaceDeletion");
+
 export function ThreadSidebar({
   isPage = false,
 }: {
@@ -380,7 +382,7 @@ export function ThreadSidebar({
   }, [threads, memberships, layout]);
   const deleteWorkspaceAndThreads = useStableCallback(async (section: SidebarWorkspaceSection) => {
     const { deleteWorkspaceThreads, planWorkspaceDeletion, workspaceDeletionMessage } =
-      await import("./workspaceDeletion");
+      await loadWorkspaceDeletion();
     const plan = planWorkspaceDeletion({
       workspaceId: section.workspaceId,
       memberships,
