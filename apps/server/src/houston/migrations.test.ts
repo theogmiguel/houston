@@ -54,6 +54,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [37, "MessageOrdinalIndex"],
   [38, "LayoutThreadRailPosition"],
   [39, "Workflows"],
+  [40, "LayoutWorkspaceDeletedAt"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -905,7 +906,7 @@ describe("the layout workspaces migration copies the grids", () => {
         (yield* sql<{ readonly name: string }>`
           SELECT name FROM pragma_table_info('houston_layout_workspaces') ORDER BY cid
         `).map((column) => column.name),
-        ["id", "position", "record_json", "revision", "created_at", "updated_at"],
+        ["id", "position", "record_json", "revision", "created_at", "updated_at", "deleted_at"],
       );
       assert.deepEqual(
         (yield* sql<{ readonly name: string }>`
@@ -1297,6 +1298,7 @@ describe("the grids removal migration", () => {
               [37, "MessageOrdinalIndex"],
               [38, "LayoutThreadRailPosition"],
               [39, "Workflows"],
+              [40, "LayoutWorkspaceDeletedAt"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);

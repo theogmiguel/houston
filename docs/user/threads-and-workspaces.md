@@ -218,7 +218,10 @@ The **Workspaces** header carries **Filter by project**, the **Hidden workspaces
 **New thread**, **Rename workspace** (`F2`), **Workspace icon…**, **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
-switcher still lists it, and **Hidden workspaces** restores it. The last workspace cannot be
+switcher still lists it, and **Hidden workspaces** restores it. Deleting a workspace deletes its
+active threads after confirmation; its **Closed** and **Archived** threads stay intact, and
+reopening or unarchiving one restores the workspace with its name and icon (dragging a **Closed**
+thread onto another workspace moves it there instead). The last workspace cannot be
 deleted: the sidebar says so in a message. Names are limited in length; a longer name is
 refused with a message naming the limit.
 

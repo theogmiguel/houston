@@ -885,14 +885,29 @@ export function ThreadSidebar({
     })();
   });
 
-  // A shelf row dropped into the rail returns to its workspace without moving the user.
-  const returnShelfThreadFromDrag = (source: ThreadDragSource) => {
+  // A shelf row dropped onto a workspace moves there first (so reopening a closed thread from a
+  // soft-deleted workspace does not restore the old workspace), then wakes or reopens without
+  // moving the user.
+  const returnShelfThreadFromDrag = (
+    source: ThreadDragSource,
+    targetWorkspaceId: string,
+    placement?: { readonly index: number },
+  ) => {
     const thread = threadById.get(source.threadId);
     if (thread === undefined) return false;
     const action = shelfReturnAction(thread, nowIso);
-    if (action === "wake") wakeShelfThread(thread, false);
-    else if (action === "reopen") reopenShelfThread(thread, false);
-    return action !== null;
+    if (action === null) return false;
+    const target = targetWorkspaceId === NEW_WORKSPACE_DROP ? "new-workspace" : targetWorkspaceId;
+    const current = memberships.byThread.get(threadKeyOf(thread))?.workspaceId;
+    const needsMove = target === "new-workspace" || target !== current;
+    void (async () => {
+      if (needsMove) {
+        await moveThreadToWorkspace(thread, target, placement);
+      }
+      if (action === "wake") wakeShelfThread(thread, false);
+      else reopenShelfThread(thread, false);
+    })();
+    return true;
   };
 
   // Shows the thread in its new workspace at once, at the slot the drop chose, and returns what
@@ -976,7 +991,7 @@ export function ThreadSidebar({
         placement === undefined || target === "new-workspace"
           ? undefined
           : placeArrivingThread(threadKeyOf(thread), target, placement.index);
-      void moveThreadToWorkspaceWithFeedback({
+      return moveThreadToWorkspaceWithFeedback({
         thread: { environmentId: thread.environmentId, threadId: thread.id },
         threadTitle: thread.title,
         target:
@@ -992,7 +1007,11 @@ export function ThreadSidebar({
   // A drop calls the move the thread menu calls; a tab without a server thread moves as a tab.
   const dropOnWorkspace = useStableCallback(
     (source: DraggedThread, targetWorkspaceId: string, placement?: { readonly index: number }) => {
-      if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
+      if (
+        !isTabDragSource(source) &&
+        returnShelfThreadFromDrag(source, targetWorkspaceId, placement)
+      )
+        return;
       const sourceKey = dragSourceThreadKey(source);
       if (
         placement !== undefined &&

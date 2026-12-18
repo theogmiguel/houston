@@ -195,15 +195,47 @@ describe("layout sync", () => {
     stop();
   });
 
-  it("recreates a workspace another client deleted", async () => {
-    const server = fakeServer([record("a", 0, "ta")]);
+  it("does not recreate a workspace another client deleted", async () => {
+    const server = fakeServer([record("a", 0, "ta"), record("b", 1, "tb")]);
     const stop = start(server);
     server.records.delete("a");
-    store.getState().openKeptTab(chat("tb"));
+    store.getState().openKeptTab(chat("tc"));
     await settle();
-    expect(server.calls).toEqual(["put:a@1", "put:a@0"]);
-    expect(server.records.has("a")).toBe(true);
+    expect(server.calls).toEqual(["put:a@1"]);
+    expect(server.records.has("a")).toBe(false);
+    expect(store.getState().layout.workspaces.map((w) => w.id)).not.toContain("a");
+    expect(store.getState().layout.workspaces.map((w) => w.id)).toContain("b");
+    expect(reports.join("\n")).toContain("was deleted on the server");
     stop();
+  });
+
+  it("still deletes a removed workspace when an unrelated workspace fails to save", async () => {
+    const server = fakeServer([record("a", 0, "ta"), record("b", 1, "tb")]);
+    const basePut = server.put;
+    const stop = startLayoutSync({
+      store,
+      watchServer: server.watch,
+      put: async (input) => {
+        if (input.workspace.id === "a") throw new Error("server busy");
+        return basePut(input);
+      },
+      reorder: server.reorder,
+      delete: server.delete,
+      now: () => NOW,
+      report: (message) => reports.push(message),
+    });
+    try {
+      store.getState().openKeptTab(chat("tc"));
+      const next = store.getState().layout;
+      store.setState({
+        layout: { ...next, workspaces: next.workspaces.filter((w) => w.id !== "b") },
+      });
+      await settle();
+      expect(server.calls).toContain("delete:b");
+      expect(server.records.has("b")).toBe(false);
+    } finally {
+      stop();
+    }
   });
 
   it("gives up after repeated conflicts, names the workspace and shows the server's copy", async () => {

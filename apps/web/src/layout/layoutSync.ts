@@ -148,7 +148,10 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
       }
       if (result.current === null) {
         server.delete(record.id);
-        expectedRevision = 0;
+        report(
+          `Workspace '${record.name}' (${record.id}) was deleted on the server while a local edit was pending; showing the server's copy.`,
+        );
+        return "gave-up";
       } else {
         server.set(record.id, result.current);
         expectedRevision = result.current.revision;
@@ -206,6 +209,7 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
       ];
       // One tab shows one content across the layout, so a tab moved between workspaces is saved
       // out of its old workspace first; a save the server refuses for that waits for the others.
+      const failedPutIds = new Set<string>();
       let pending = puts;
       let progressed = true;
       while (pending.length > 0 && progressed) {
@@ -214,7 +218,10 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
         for (const record of pending) {
           try {
             const outcome = await putOne(record);
-            if (outcome === "gave-up") adopt = true;
+            if (outcome === "gave-up") {
+              failedPutIds.add(record.id);
+              adopt = true;
+            }
             progressed = true;
           } catch (error) {
             if (isDuplicateContent(error)) {
@@ -223,6 +230,7 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
               report(
                 `Workspace '${record.name}' (${record.id}) was not saved to the server: ${errorText(error)}`,
               );
+              failedPutIds.add(record.id);
               adopt = true;
             }
           }
@@ -233,10 +241,11 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
         report(
           `Workspace '${record.name}' (${record.id}) was not saved: another workspace still shows one of its tabs, and one tab shows one thing across the layout.`,
         );
+        failedPutIds.add(record.id);
         adopt = true;
       }
       for (const record of doomed) {
-        if (adopt) break;
+        if (failedPutIds.has(record.id)) continue;
         try {
           await deps.delete(record.id);
           server.delete(record.id);
