@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 
+import { useT } from "~/i18n/useT";
 import { LazySurfaceBoundary, lazySurface } from "../LazySurface";
 import type ThreadTerminalDrawer from "../ThreadTerminalDrawer";
-import { TerminalDrawerPlaceholder } from "../ui/terminal-drawer-placeholder";
+import { TerminalDrawerPlaceholder, TerminalLoadingState } from "../ui/terminal-drawer-placeholder";
 import {
   chatColumnOf,
   clampDrawerHeight,
@@ -47,11 +48,13 @@ function DrawerPlaceholder({
 }
 
 export function LazyThreadTerminalDrawer(props: ThreadTerminalDrawerProps) {
+  const t = useT();
   return (
     <LazySurfaceBoundary
       surface={drawer}
       props={props}
       label="terminal"
+      loading={<TerminalLoadingState label={t("Loading terminal…")} />}
       renderFrame={(content) =>
         props.mode === "panel" ? (
           content
