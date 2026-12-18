@@ -20,12 +20,12 @@ describe("thread drag overlay", () => {
       { router: false },
     );
     expect(ghosts()).toHaveLength(0);
-    await act(() => beginThreadDragAt(SOURCE, { x: 300, y: 200 }, 1));
+    await act(() => beginThreadDragAt(SOURCE, { x: 120, y: 200 }, 1));
     try {
       expect(ghosts().map((ghost) => ghost.textContent)).toEqual(["Fix the login"]);
       const box = ghosts()[0]!.getBoundingClientRect();
-      expect(box.left).toBeGreaterThan(300);
-      expect(box.left).toBeLessThan(330);
+      expect(box.left).toBeGreaterThan(120);
+      expect(box.left).toBeLessThan(150);
       expect(box.top).toBeGreaterThan(200);
     } finally {
       await act(() => endThreadDrag());
