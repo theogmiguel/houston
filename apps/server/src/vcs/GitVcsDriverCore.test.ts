@@ -4481,6 +4481,39 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("reports changed refs only to the status read whose fetch changed them", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+        const updater = yield* makeTmpDir("git-vcs-driver-updater-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+
+        yield* git(updater, ["clone", remote, "."]);
+        yield* git(updater, ["config", "user.email", "test@test.com"]);
+        yield* git(updater, ["config", "user.name", "Test"]);
+
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const unchanged = yield* driver.statusDetailsRemote(cwd);
+        assert.isNotTrue(unchanged.refsChanged);
+
+        yield* writeTextFile(updater, "remote.txt", "remote\n");
+        yield* git(updater, ["add", "remote.txt"]);
+        yield* git(updater, ["commit", "-m", "remote commit"]);
+        yield* git(updater, ["push", "origin", initialBranch]);
+
+        yield* TestClock.adjust("16 seconds");
+        const changed = yield* driver.statusDetailsRemote(cwd);
+        assert.isTrue(changed.refsChanged);
+        assert.equal(changed.behindCount, 1);
+
+        const reused = yield* driver.statusDetailsRemote(cwd);
+        assert.isNotTrue(reused.refsChanged);
+      }),
+    );
+
     it.effect("does not start Git auto-maintenance from background upstream fetches", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

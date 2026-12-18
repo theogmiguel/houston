@@ -133,6 +133,8 @@ export interface GitRemoteStatusDetails {
   aheadCount: number;
   behindCount: number;
   aheadOfDefaultCount: number;
+  /** This status read ran a fetch that updated at least one ref. */
+  refsChanged?: boolean;
 }
 
 export interface GitPreparedCommitContext {
