@@ -290,3 +290,33 @@ it("moves a <picture>'s color-scheme sources onto its <img>, which the renderer 
     { dataLocalSrc: String.raw`C:\shots\light.png`, dataDarkSrc: "file:///C:/shots/dark.png" },
   ]);
 });
+
+it("opens same-folder file:line links at their line", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = {
+    type: string;
+    tagName?: string;
+    properties?: Record<string, unknown>;
+    children?: Node[];
+  };
+  const anchors = (node: Node): Node[] => [
+    ...(node.tagName === "a" ? [node] : []),
+    ...(node.children ?? []).flatMap(anchors),
+  ];
+  const hrefs = (markdown: string) =>
+    anchors(processor.runSync(processor.parse(markdown)) as Node).map(
+      (anchor) => anchor.properties?.href,
+    );
+
+  expect(hrefs("[Notes](notes.md:12)")).toEqual(["./notes.md:12"]);
+  expect(hrefs("[Docker][docker]\n\n[docker]: Dockerfile:7:3#L9C2")).toEqual([
+    "./Dockerfile:7:3#L9C2",
+  ]);
+  expect(hrefs("[Other](example:12)")).toEqual([undefined]);
+  expect(hrefs("[Win](src/a.ts:4)")).toEqual(["src/a.ts:4"]);
+  expect(hrefs("[External](https://example.com)")).toEqual(["https://example.com"]);
+});
