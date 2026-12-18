@@ -115,6 +115,10 @@ export const waitForHttpReady = Effect.fn("shared.httpReadiness.waitForHttpReady
   );
 
   const result = yield* readinessClient.execute(HttpClientRequest.get(requestUrl)).pipe(
+    // Each attempt is expected to fail or answer 503 while the server starts; a traced request
+    // would record every attempt as a failed `http.client` span in the error log and trace export.
+    // The enclosing span reports the overall timeout once.
+    Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
     Effect.mapError((cause) => (isMadeError(cause) ? cause : fail(cause))),
     Effect.timeoutOption(Duration.millis(timeoutMs)),
   );
