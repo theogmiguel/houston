@@ -21,10 +21,10 @@ import type { ProviderReplayGate } from "@houston-app/provider-testing/replayGat
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
 import {
+  addAcpReplayCompletenessFinalizer,
   type AcpReplayTranscript,
   AcpReplayTranscriptDecodeError,
   decodeAcpReplayTranscript,
-  makeAcpReplayCompletenessAssertion,
   makeAcpReplayRuntime,
 } from "./AcpAdapterV2.testkit.ts";
 
@@ -54,13 +54,15 @@ function layerFxProviderAdapterRegistryReplay(
       const scriptPath = yield* path
         .fromFileUrl(new URL("../../../scripts/acp-replay-agent.ts", import.meta.url))
         .pipe(Effect.orDie);
+      let replayRuntimeStarted = false;
       const adapter = yield* makeFxAdapterV2({
         instanceId: FX_INSTANCE_ID,
         settings: DEFAULT_FX_SETTINGS,
         environment: {},
         selfInvocation: yield* resolveSelfInvocation(),
-        makeRuntime: (runtimeInput) =>
-          makeAcpReplayRuntime({
+        makeRuntime: (runtimeInput) => {
+          replayRuntimeStarted = true;
+          return makeAcpReplayRuntime({
             transcript,
             statusPath,
             scriptPath,
@@ -68,8 +70,8 @@ function layerFxProviderAdapterRegistryReplay(
             fileSystem,
             cancelBehavior: FX_ACP_CANCEL_BEHAVIOR,
             ...(replayGate === undefined ? {} : { replayGate }),
-          })(runtimeInput),
-        assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
+          })(runtimeInput);
+        },
         ...(replayGate === undefined
           ? {}
           : {
@@ -79,6 +81,12 @@ function layerFxProviderAdapterRegistryReplay(
               },
             }),
       });
+      yield* addAcpReplayCompletenessFinalizer(
+        fileSystem,
+        statusPath,
+        transcript,
+        () => replayRuntimeStarted,
+      );
       return [adapter];
     }),
   ).pipe(
