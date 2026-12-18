@@ -16,6 +16,7 @@ import { MCP_APP_MAX_HTML_BYTES } from "@houston-app/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -32,6 +33,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as HoustonProjectFileLoader from "../project/HoustonProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as RecordingTracer from "../observability/testing/RecordingTracer.ts";
 import { assetFileResponse } from "../http.ts";
 import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
@@ -1469,9 +1471,17 @@ describe("AssetAccess", () => {
         prefix: "houston-asset-favicon-removed-",
       });
       const root = path.join(parent, "removed-worktree");
-      const result = yield* issueAssetUrl({ resource: { _tag: "project-favicon", cwd: root } });
+      const recording = RecordingTracer.make();
+      const result = yield* issueAssetUrl({
+        resource: { _tag: "project-favicon", cwd: root },
+      }).pipe(Effect.withTracer(recording.tracer));
       expect(result.relativeUrl).toContain(PROJECT_FAVICON_FALLBACK_MARKER);
       expect(result.sourcePath).toBeUndefined();
+      expect(
+        recording.ended.filter(
+          (span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit),
+        ),
+      ).toEqual([]);
       const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
       const separatorIndex = suffix.indexOf("/");
       expect(

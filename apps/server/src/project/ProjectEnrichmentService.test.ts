@@ -1,15 +1,22 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { RepositoryIdentity } from "@houston-app/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as ProjectEnrichment from "./ProjectEnrichmentService.ts";
+import * as RecordingTracer from "../observability/testing/RecordingTracer.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as ProjectEnrichment from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
+import * as HoustonProjectFileLoader from "./HoustonProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
 const identity = (workspaceRoot: string, version = 1): RepositoryIdentity => ({
@@ -39,10 +46,12 @@ const waitForAvailable = Effect.fn("ProjectEnrichmentServiceTest.waitForAvailabl
   );
 });
 
-const layer = (
+const layer = <R>(
   metadataLayer: Layer.Layer<
     | ProjectFaviconResolver.ProjectFaviconResolver
-    | RepositoryIdentityResolver.RepositoryIdentityResolver
+    | RepositoryIdentityResolver.RepositoryIdentityResolver,
+    never,
+    R
   >,
   options: ProjectEnrichment.ProjectEnrichmentServiceOptions = {},
 ) =>
@@ -60,7 +69,9 @@ it.effect("publishes repository completion while favicon enrichment is still pen
       Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
         invalidate: () => Effect.void,
         resolvePath: (workspaceRoot) =>
-          Deferred.await(releaseFavicon).pipe(Effect.as(`${workspaceRoot}/favicon.svg`)),
+          Deferred.await(releaseFavicon).pipe(
+            Effect.as({ _tag: "Found" as const, path: `${workspaceRoot}/favicon.svg` }),
+          ),
       }),
     );
 
@@ -149,7 +160,7 @@ it.effect(
         }),
         Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
           invalidate: () => Effect.void,
-          resolvePath: () => Effect.succeed(null),
+          resolvePath: () => Effect.succeed({ _tag: "NotFound" as const }),
         }),
       );
 
@@ -209,7 +220,8 @@ it.effect("deduplicates requests, bounds pending work, and reloads invalidated r
       }),
       Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
         invalidate: () => Effect.void,
-        resolvePath: (workspaceRoot) => Effect.succeed(`${workspaceRoot}/favicon.svg`),
+        resolvePath: (workspaceRoot) =>
+          Effect.succeed({ _tag: "Found" as const, path: `${workspaceRoot}/favicon.svg` }),
       }),
     );
 
@@ -273,20 +285,9 @@ it.effect("stops resolving a removed workspace root until it is invalidated", ()
       }),
       Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
         invalidate: () => Effect.void,
-        resolvePath: (workspaceRoot) =>
+        resolvePath: () =>
           Ref.update(faviconCalls, (count) => count + 1).pipe(
-            Effect.andThen(
-              Effect.fail(
-                new ProjectFaviconResolver.ProjectFaviconResolutionError({
-                  operation: "normalize-workspace",
-                  workspaceRoot,
-                  cause: new WorkspacePaths.WorkspaceRootNotExistsError({
-                    workspaceRoot,
-                    normalizedWorkspaceRoot: workspaceRoot,
-                  }),
-                }),
-              ),
-            ),
+            Effect.as({ _tag: "WorkspaceRootMissing" as const }),
           ),
       }),
     );
@@ -317,4 +318,68 @@ it.effect("stops resolving a removed workspace root until it is invalidated", ()
       assert.equal(yield* Ref.get(repositoryCalls), 2);
     }).pipe(Effect.provide(layer(layerMetadata)));
   }),
+);
+
+it.effect("keeps missing workspace root reads quiet and probes once per backoff window", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "houston-enrichment-missing-root-",
+    });
+    const missing = path.join(parent, "removed-worktree");
+    const normalizeCalls = yield* Ref.make(0);
+    const workspacePathsLayer = Layer.effect(
+      WorkspacePaths.WorkspacePaths,
+      Effect.gen(function* () {
+        const real = yield* WorkspacePaths.WorkspacePaths;
+        return WorkspacePaths.WorkspacePaths.of({
+          normalizeWorkspaceRoot: (workspaceRoot, options) =>
+            Ref.update(normalizeCalls, (count) => count + 1).pipe(
+              Effect.andThen(real.normalizeWorkspaceRoot(workspaceRoot, options)),
+            ),
+          normalizeWorkspaceRootIfExists: (workspaceRoot) =>
+            Ref.update(normalizeCalls, (count) => count + 1).pipe(
+              Effect.andThen(real.normalizeWorkspaceRootIfExists(workspaceRoot)),
+            ),
+          resolveRelativePathWithinRoot: real.resolveRelativePathWithinRoot,
+        });
+      }),
+    ).pipe(Layer.provide(WorkspacePaths.layer));
+    const metadataLayer = Layer.merge(
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        resolve: () => Effect.succeed(null),
+      }),
+      ProjectFaviconResolver.layer.pipe(
+        Layer.provide(workspacePathsLayer),
+        Layer.provide(HoustonProjectFileLoader.layer),
+      ),
+    );
+    const recording = RecordingTracer.make();
+    const settle = Effect.forEach(Array.from({ length: 50 }), () => Effect.yieldNow, {
+      discard: true,
+    });
+
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+      for (let pass = 0; pass < 3; pass += 1) {
+        yield* TestClock.adjust("30 seconds");
+        yield* service.getAvailable(missing);
+        yield* settle;
+      }
+      assert.equal(yield* Ref.get(normalizeCalls), 1);
+
+      yield* TestClock.adjust("91 seconds");
+      yield* service.request(missing);
+      yield* settle;
+      assert.equal(yield* Ref.get(normalizeCalls), 2);
+    }).pipe(Effect.provide(layer(metadataLayer)), Effect.withTracer(recording.tracer));
+
+    assert.deepEqual(
+      recording.ended.filter(
+        (span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit),
+      ),
+      [],
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

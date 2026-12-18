@@ -97,10 +97,10 @@ export class ProjectFaviconResolutionError extends Schema.TaggedError<ProjectFav
   }
 }
 
-const isWorkspaceRootNotExistsError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
-
-export const isMissingWorkspaceRoot = (error: ProjectFaviconResolutionError): boolean =>
-  error.operation === "normalize-workspace" && isWorkspaceRootNotExistsError(error.cause);
+export type ProjectFaviconResolution =
+  | { readonly _tag: "Found"; readonly path: string }
+  | { readonly _tag: "NotFound" }
+  | { readonly _tag: "WorkspaceRootMissing" };
 
 export class ProjectFaviconResolver extends Context.Service<
   ProjectFaviconResolver,
@@ -108,7 +108,7 @@ export class ProjectFaviconResolver extends Context.Service<
     readonly resolvePath: (
       cwd: string,
       faviconPath?: string,
-    ) => Effect.Effect<string | null, ProjectFaviconResolutionError>;
+    ) => Effect.Effect<ProjectFaviconResolution, ProjectFaviconResolutionError>;
     /** Forgets cached lookups for a workspace whose files changed, such as a finished clone. */
     readonly invalidate: (cwd: string) => Effect.Effect<void>;
   }
@@ -254,8 +254,8 @@ export const make = Effect.gen(function* () {
   const resolvePathUncached = Effect.fn("ProjectFaviconResolver.resolvePathUncached")(function* (
     cwd: string,
     faviconPath?: string,
-  ): Effect.fn.Return<string | null, ProjectFaviconResolutionError> {
-    const projectCwd = yield* workspacePaths.normalizeWorkspaceRoot(cwd).pipe(
+  ): Effect.fn.Return<ProjectFaviconResolution, ProjectFaviconResolutionError> {
+    const normalizedCwd = yield* workspacePaths.normalizeWorkspaceRootIfExists(cwd).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectFaviconResolutionError({
@@ -265,10 +265,14 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
+    if (Option.isNone(normalizedCwd)) {
+      return { _tag: "WorkspaceRootMissing" };
+    }
+    const projectCwd = normalizedCwd.value;
     if (faviconPath !== undefined) {
       const existing = yield* findExistingFile(projectCwd, [faviconPath], "filesystem");
       if (existing) {
-        return existing;
+        return { _tag: "Found", path: existing };
       }
     }
 
@@ -280,7 +284,7 @@ export const make = Effect.gen(function* () {
         "workspace",
       );
       if (existing) {
-        return existing;
+        return { _tag: "Found", path: existing };
       }
     }
 
@@ -288,15 +292,20 @@ export const make = Effect.gen(function* () {
       findExistingFile(projectCwd, [candidate], "workspace"),
     );
     if (wellKnown) {
-      return wellKnown;
+      return { _tag: "Found", path: wellKnown };
     }
 
-    return yield* firstInOrder(ICON_SOURCE_FILES, (sourceFile) =>
+    const fromSource = yield* firstInOrder(ICON_SOURCE_FILES, (sourceFile) =>
       findIconFromSource(projectCwd, sourceFile),
     );
+    return fromSource ? { _tag: "Found", path: fromSource } : { _tag: "NotFound" };
   });
 
-  const faviconCache = yield* Cache.makeWith<string, string | null, ProjectFaviconResolutionError>(
+  const faviconCache = yield* Cache.makeWith<
+    string,
+    ProjectFaviconResolution,
+    ProjectFaviconResolutionError
+  >(
     (key) => {
       const { cwd, faviconPath } = parseFaviconCacheKey(key);
       return resolvePathUncached(cwd, faviconPath);
@@ -304,8 +313,8 @@ export const make = Effect.gen(function* () {
     {
       capacity: FAVICON_CACHE_CAPACITY,
       timeToLive: Exit.match({
-        onSuccess: (value: string | null) =>
-          value === null ? FAVICON_NEGATIVE_CACHE_TTL : FAVICON_POSITIVE_CACHE_TTL,
+        onSuccess: (value: ProjectFaviconResolution) =>
+          value._tag === "Found" ? FAVICON_POSITIVE_CACHE_TTL : FAVICON_NEGATIVE_CACHE_TTL,
         onFailure: () => Duration.zero,
       }),
     },
@@ -316,17 +325,17 @@ export const make = Effect.gen(function* () {
   )(function* (cwd, faviconPath) {
     const key = faviconCacheKey(cwd, faviconPath);
     const cached = yield* Cache.get(faviconCache, key);
-    if (cached === null) {
-      return null;
+    if (cached._tag !== "Found") {
+      return cached;
     }
 
-    const stats = yield* optionOnNotFound(fileSystem.stat(cached)).pipe(
+    const stats = yield* optionOnNotFound(fileSystem.stat(cached.path)).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectFaviconResolutionError({
             operation: "stat-candidate",
             workspaceRoot: cwd,
-            absolutePath: cached,
+            absolutePath: cached.path,
             cause,
           }),
       ),
