@@ -150,11 +150,6 @@ import {
 import { planForeignThreadAssignments } from "./foreignThreadMembership";
 import { assignThreadWorkspace } from "../../layout/threadWorkspaceCommands";
 import { layoutEnvironmentId } from "../../layout/layoutSyncRuntime";
-import {
-  deleteWorkspaceThreads,
-  planWorkspaceDeletion,
-  workspaceDeletionMessage,
-} from "./workspaceDeletion";
 import { SidebarWorkflowNeeds } from "../workflows/SidebarWorkflowNeeds";
 import { openWorkflowRun } from "../workflows/workflowRunOpen";
 import { type EnvironmentWorkflowNeed, useWorkflowNeeds } from "../../state/workflows";
@@ -384,6 +379,8 @@ export function ThreadSidebar({
     }
   }, [threads, memberships, layout]);
   const deleteWorkspaceAndThreads = useStableCallback(async (section: SidebarWorkspaceSection) => {
+    const { deleteWorkspaceThreads, planWorkspaceDeletion, workspaceDeletionMessage } =
+      await import("./workspaceDeletion");
     const plan = planWorkspaceDeletion({
       workspaceId: section.workspaceId,
       memberships,
