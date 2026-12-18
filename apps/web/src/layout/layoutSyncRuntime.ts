@@ -8,6 +8,7 @@ import type { EnvironmentId } from "@houston-app/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry, subscribeAtomChanges } from "../rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { isPhoneViewport } from "../mobile/usePhone";
@@ -63,15 +64,13 @@ function depsFor(environmentId: EnvironmentId): LayoutSyncDeps {
     },
     report: (message) => {
       console.warn(message);
-      void import("../components/ui/toast").then(({ stackedThreadToast, toastManager }) => {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Workspace sync failed",
-            description: message,
-          }),
-        );
-      });
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: "Workspace sync failed",
+          description: message,
+        }),
+      );
     },
   };
 }
