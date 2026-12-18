@@ -168,6 +168,7 @@ const boxProjects = (seen: Ref.Ref<Seen>) =>
   Layer.merge(
     Layer.mock(ProjectService.ProjectService)({
       getById: () => Effect.succeedNone,
+      assertWorkspaceRootAllowed: () => Effect.void,
       create: (input) =>
         Ref.update(seen, (current) => ({
           ...current,

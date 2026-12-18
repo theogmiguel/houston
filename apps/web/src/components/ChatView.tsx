@@ -20,6 +20,7 @@ import {
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { useComposerSelection } from "./chat/useComposerSelection";
 import { useProjectCloneBanner } from "./chat/useProjectCloneBanner";
+import { worktreeRootNoticeBannerItem } from "./WorktreeRootNotice";
 import { useAttachmentPreviewHandoff } from "./chat/useAttachmentPreviewHandoff";
 import {
   applyOptimisticUserMessagesAction,
@@ -1271,6 +1272,14 @@ export default function ChatView(props: ChatViewProps) {
   const activeProjectScripts = activeProject ? resolveProjectScripts(settings, activeProject) : [];
   const { projectCloneBannerItem, projectCloneSendBlockReason } =
     useProjectCloneBanner(activeProjectRef);
+  const worktreeRootNoticeItem =
+    activeProject?.worktreeRootNotice != null
+      ? worktreeRootNoticeBannerItem({
+          notice: activeProject.worktreeRootNotice,
+          environmentId: activeProject.environmentId,
+          projectId: activeProject.id,
+        })
+      : null;
   const activeProjectDefaultModelSelection =
     !isServerThread && draftFallback
       ? draftFallback.selection
@@ -2917,6 +2926,7 @@ export default function ChatView(props: ChatViewProps) {
     const extensionStatusItems = extensionStatusBanner === null ? [] : [extensionStatusBanner];
     const usageLimitsItems = usageLimitsBanner === null ? [] : [usageLimitsBanner];
     const projectCloneItems = projectCloneBannerItem === null ? [] : [projectCloneBannerItem];
+    const worktreeRootNoticeItems = worktreeRootNoticeItem === null ? [] : [worktreeRootNoticeItem];
     // An approval's feedback goes to that approval; the armed session waits for the next message.
     const freshSessionItems =
       freshSessionAvailable && freshSessionArmed && activePendingApproval === null
@@ -2930,6 +2940,7 @@ export default function ChatView(props: ChatViewProps) {
         ...extensionStatusItems,
         ...usageLimitsItems,
         ...projectCloneItems,
+        ...worktreeRootNoticeItems,
         ...freshSessionItems,
         ...composerSystemBannerItems,
       ];
@@ -2941,6 +2952,7 @@ export default function ChatView(props: ChatViewProps) {
       ...extensionStatusItems,
       ...usageLimitsItems,
       ...projectCloneItems,
+      ...worktreeRootNoticeItems,
       ...freshSessionItems,
       ...composerSystemBannerItems,
       branchMismatchBannerItem({

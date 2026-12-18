@@ -4,8 +4,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
-import { ProjectNotEmptyError } from "./ProjectService.ts";
-import { mutateProjectWithClone } from "./ProjectMutation.ts";
+import { ProjectNotEmptyError, ProjectWorkspaceRootError } from "./ProjectService.ts";
+import { mutateProjectWithClone, projectMutationErrorMessage } from "./ProjectMutation.ts";
 
 const projectId = ProjectId.make("project-1");
 const deletedProject: Project = {
@@ -23,6 +23,23 @@ const deletedProject: Project = {
   updatedAt: "2026-01-01T00:00:00.000Z",
   deletedAt: "2026-01-01T00:00:00.000Z",
 };
+
+describe("projectMutationErrorMessage", () => {
+  it("keeps the refusal message for a worktrees-root project", () => {
+    const notice = {
+      kind: "managed-worktrees-directory" as const,
+      message: "This folder holds Houston's worktrees of Houston. Start threads in that project.",
+      owningProjectId: projectId,
+      owningProjectTitle: "Houston",
+    };
+    const error = new ProjectWorkspaceRootError({
+      workspaceRoot: "/worktrees/houston",
+      notice,
+    });
+    expect(projectMutationErrorMessage(error)).toBe(notice.message);
+    expect(projectMutationErrorMessage(new Error("unexpected"))).toBe("Failed to mutate project.");
+  });
+});
 
 describe("mutateProjectWithClone", () => {
   it.effect("keeps the clone when deletion is rejected", () =>

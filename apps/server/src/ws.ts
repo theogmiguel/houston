@@ -265,7 +265,7 @@ import { repositoriesOf } from "./project/threadRepositories.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
-import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
+import { mutateProjectWithClone, projectMutationErrorMessage } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
@@ -923,32 +923,37 @@ const canReplayPersistedRange = Effect.fnUntraced(function* (
   return true;
 });
 
-const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
-  (projects: ReadonlyArray<OrchestrationProjectShell>) =>
-    Effect.flatMap(ProjectEnrichmentService.ProjectEnrichmentService, (projectEnrichment) =>
-      Effect.forEach(
-        projects,
-        (project) =>
-          projectEnrichment.getAvailable(project.workspaceRoot).pipe(
-            Effect.map((enrichment) => ({
-              project: {
-                ...project,
-                repositoryIdentity: enrichment.repositoryIdentity,
-              },
-              repositoryIdentityResolved: enrichment.repositoryIdentityResolved,
-            })),
-          ),
-        { concurrency: 16 },
-      ).pipe(
-        Effect.map((enriched) => ({
-          projects: enriched.map((entry) => entry.project),
-          resolvedRepositoryIdentityRoots: enriched
-            .filter((entry) => entry.repositoryIdentityResolved)
-            .map((entry) => entry.project.workspaceRoot),
+const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(function* (
+  projectService: ProjectService.ProjectService["Service"],
+  projects: ReadonlyArray<OrchestrationProjectShell>,
+) {
+  const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+  const enriched = yield* Effect.forEach(
+    projects,
+    (project) =>
+      projectEnrichment.getAvailable(project.workspaceRoot).pipe(
+        Effect.map((enrichment) => ({
+          project: {
+            ...project,
+            repositoryIdentity: enrichment.repositoryIdentity,
+          },
+          repositoryIdentityResolved: enrichment.repositoryIdentityResolved,
         })),
       ),
-    ),
-);
+    { concurrency: 16 },
+  );
+  const enrichedProjects = enriched.map((entry) => entry.project);
+  const projectsWithNotices =
+    enrichedProjects.length === 0
+      ? enrichedProjects
+      : yield* projectService.attachWorktreeRootNotices(enrichedProjects);
+  return {
+    projects: projectsWithNotices,
+    resolvedRepositoryIdentityRoots: enriched
+      .filter((entry) => entry.repositoryIdentityResolved)
+      .map((entry) => entry.project.workspaceRoot),
+  };
+});
 
 const isBackgroundWorkBlocksProviderSwitchError = Schema.is(
   BackgroundWorkBlocksProviderSwitchError,
@@ -1284,7 +1289,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const enrichmentChanges = yield* projectEnrichment.subscribeChanges;
     const loadProjectMetadataSnapshot = Effect.fn("ws.orchestrationV2.loadProjectMetadataSnapshot")(
       function* (snapshotSequence: number) {
-        const enriched = yield* enrichProjectShells(yield* projects.listShells());
+        const enriched = yield* enrichProjectShells(projectService, yield* projects.listShells());
         return {
           snapshot: {
             schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
@@ -1314,7 +1319,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         },
       });
       subagentThreadIds = forSubscriber.subagentThreadIds;
-      const enriched = yield* enrichProjectShells(forSubscriber.snapshot.projects);
+      const enriched = yield* enrichProjectShells(projectService, forSubscriber.snapshot.projects);
       return {
         snapshot: {
           ...forSubscriber.snapshot,
@@ -1426,7 +1431,12 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             ]),
           );
           const snapshotSequence = yield* applicationEvents.latestApplicationSequence;
-          const changedProjects = (yield* projects.listShells()).flatMap((project) =>
+          const listedShells = yield* projects.listShells();
+          const shells =
+            listedShells.length === 0
+              ? listedShells
+              : yield* projectService.attachWorktreeRootNotices(listedShells);
+          const changedProjects = shells.flatMap((project) =>
             identities.has(project.workspaceRoot)
               ? [{ ...project, repositoryIdentity: identities.get(project.workspaceRoot) ?? null }]
               : [],
@@ -2307,7 +2317,7 @@ export const layerWsRpc = (
         } as const;
       }).pipe(
         Effect.flatMap((snapshot) =>
-          enrichProjectShells(snapshot.projects).pipe(
+          enrichProjectShells(projectService, snapshot.projects).pipe(
             Effect.map(({ projects }) => ({ ...snapshot, projects })),
           ),
         ),
@@ -3523,10 +3533,7 @@ export const layerWsRpc = (
               (cause) =>
                 new ProjectMutationError({
                   commandId: mutation.commandId,
-                  message:
-                    cause._tag === "ProjectNotEmptyError"
-                      ? cause.message
-                      : "Failed to mutate project.",
+                  message: projectMutationErrorMessage(cause),
                   cause,
                 }),
             ),

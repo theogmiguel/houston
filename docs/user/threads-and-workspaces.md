@@ -42,6 +42,14 @@ folder** opens the setting that chooses the fallback directory.
 explicit **Create folder … and add it** row, kept apart from the results and showing the
 absolute path it would create.
 
+A project's root may be any folder outside Houston's worktrees locations (the configured
+**Settings ▸ Worktrees** folder, the default one and any previous locations). A folder inside a
+worktrees location holds Houston's worktrees of a repository, and a linked worktree itself has a
+`.git` file instead of a `.git` folder; both are refused when adding a project, naming the
+project that owns those worktrees. A project already rooted there shows the same notice in the
+sidebar, in project settings and in its composer, with a link to the owning project. Its threads
+keep working, and nothing on disk is moved or deleted.
+
 An agent in a thread without **Full access** can ask to add a folder instead of being
 refused. The request names the folder and why the agent needs it; approving registers that one
 folder without changing the thread's access, and declining or stopping the run adds nothing.

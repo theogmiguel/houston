@@ -46,11 +46,13 @@ function projectFailure(error: Project.ProjectServiceError) {
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
-      : error._tag === "ProjectNotFoundError"
-        ? "The project was not found."
-        : error._tag === "ProjectConflictError"
-          ? "The workspace is already registered to a project."
-          : "The project is not empty; force=true is required to delete it.";
+      : error._tag === "ProjectWorkspaceRootError"
+        ? error.message
+        : error._tag === "ProjectNotFoundError"
+          ? "The project was not found."
+          : error._tag === "ProjectConflictError"
+            ? "The workspace is already registered to a project."
+            : "The project is not empty; force=true is required to delete it.";
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
 }
 
@@ -353,6 +355,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     ({ workspaceRoot, reason, clientRequestId, ...input }, check, caller) =>
       Effect.gen(function* () {
         const projects = yield* Project.ProjectService;
+        if (workspaceRoot !== undefined) {
+          yield* projects
+            .assertWorkspaceRootAllowed(workspaceRoot)
+            .pipe(Effect.mapError(projectFailure));
+        }
         const createHere = Effect.fn("projectCreate.createHere")(function* (
           root: string | undefined,
         ) {

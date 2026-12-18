@@ -1,5 +1,6 @@
 import { EnvironmentId, ProjectId } from "@houston-app/contracts";
-import { expect, it } from "vite-plus/test";
+import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
+import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -7,6 +8,29 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { SidebarProjectFolderHeader } from "./SidebarProjectFolderHeader";
 
 const environmentId = EnvironmentId.make("env-1");
+const ownerId = ProjectId.make("project-owner");
+
+vi.mock(import("~/state/entities"), async (original) => ({
+  ...(await original()),
+  useProjects: (() => [
+    {
+      id: ownerId,
+      environmentId,
+      title: "Owner",
+      workspaceRoot: "/repos/owner",
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-09-07T00:00:00.000Z",
+      updatedAt: "2026-09-07T00:00:00.000Z",
+    },
+  ]) as never,
+}));
+vi.mock(import("~/hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useClientSettings: ((selector?: (settings: typeof DEFAULT_CLIENT_SETTINGS) => unknown) =>
+    selector ? selector(DEFAULT_CLIENT_SETTINGS) : DEFAULT_CLIENT_SETTINGS) as never,
+}));
 
 const group: SidebarProjectSnapshot = {
   id: ProjectId.make("project-1"),
@@ -58,4 +82,49 @@ it("turns the chevron and reveals its action on their motion roles", async () =>
   expect(revealStyle.transitionProperty).toBe("opacity");
   expect(revealStyle.transitionDuration).toBe("0.1s");
   expect(revealStyle.transitionTimingFunction).toBe("cubic-bezier(0.2, 0, 0, 1)");
+});
+
+it("shows a misplaced project's notice with a link to its owner and hides it for other projects", async () => {
+  const notice = {
+    kind: "managed-worktrees-directory" as const,
+    message: "This folder holds Houston's worktrees of Owner. Start threads in that project.",
+    owningProjectId: ownerId,
+    owningProjectTitle: "Owner",
+  };
+  {
+    await using screen = await render(
+      <ul>
+        <SidebarProjectFolderHeader
+          group={{ ...group, worktreeRootNotice: notice }}
+          collapsed={false}
+          hiddenThreads={[]}
+          onToggle={() => {}}
+          onNewThread={() => {}}
+          onContextMenu={() => {}}
+        />
+      </ul>,
+    );
+    expect(screen.container.querySelector("[data-worktree-root-notice]")?.textContent).toContain(
+      notice.message,
+    );
+    const link = screen.container.querySelector<HTMLAnchorElement>(
+      "[data-worktree-root-owner-link]",
+    );
+    expect(link?.textContent).toBe("Open Owner");
+    expect(link?.getAttribute("href")).toContain("/projects/");
+  }
+
+  await using normal = await render(
+    <ul>
+      <SidebarProjectFolderHeader
+        group={group}
+        collapsed={false}
+        hiddenThreads={[]}
+        onToggle={() => {}}
+        onNewThread={() => {}}
+        onContextMenu={() => {}}
+      />
+    </ul>,
+  );
+  expect(normal.container.querySelector("[data-worktree-root-notice]")).toBeNull();
 });

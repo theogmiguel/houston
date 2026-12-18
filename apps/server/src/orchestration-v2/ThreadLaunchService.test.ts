@@ -190,6 +190,8 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.mock(TerminalManager.TerminalManager)({ close: closeTerminal }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
+      assertWorkspaceRootAllowed: () => Effect.die("unused"),
+      attachWorktreeRootNotices: (projects) => Effect.succeed(projects),
       bootstrap: () => Effect.die("unused"),
       update: () => Effect.die("unused"),
       delete: () => Effect.die("unused"),
