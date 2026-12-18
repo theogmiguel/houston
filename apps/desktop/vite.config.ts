@@ -145,6 +145,7 @@ export default defineConfig({
     setupFiles: [
       "../../packages/shared/src/testing/longTempDir.ts",
       "../../packages/shared/src/testing/providerEnv.ts",
+      "./src/testing/mockElectron.ts",
     ],
   },
 });
