@@ -130,6 +130,7 @@ const layerGit = (harness: RunsHarness) =>
           return false;
         }
       }),
+    isRepository: () => Effect.succeed(true),
     hasRefNamed: () => Effect.succeed(false),
     resolveWorktreeBaseRemote: () => Effect.succeed(null),
     fetchWorktreeBaseCommit: () => Effect.succeed(null),
