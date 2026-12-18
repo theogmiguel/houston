@@ -1,17 +1,31 @@
-// Deleting a workspace deletes the threads that belong to it, through the same path that deletes
-// one thread. The plan is computed from the membership the server reported, so a thread with no
-// open tab, or one archived, is deleted too.
+// Deleting a workspace deletes only the active (non-closed, non-archived) threads that belong to
+// it, through the same path that deletes one thread. Closed and archived threads are preserved and
+// keep their membership so reopening one restores the workspace. Idle subagent children of active
+// threads are read from the server's membership map even when omitted from the shell snapshot.
 import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
+import type { EnvironmentId, ThreadId } from "@houston-app/contracts";
 
-import type { ThreadMembershipState } from "../../layout/threadMembership";
+import {
+  threadRefOfMembershipKey,
+  type ThreadMembershipState,
+} from "../../layout/threadMembership";
 import { resolveThreadRowState } from "../../threads/sidebarModel";
+
+export interface WorkspaceDeletionTarget {
+  readonly environmentId: EnvironmentId;
+  readonly id: ThreadId;
+  readonly title: string;
+}
 
 export interface WorkspaceDeletionPlan {
   /** Children before the parents they follow, so a parent's deletion never meets a missing child. */
-  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly threads: ReadonlyArray<WorkspaceDeletionTarget>;
   readonly running: number;
 }
+
+const isActiveForWorkspaceDeletion = (thread: EnvironmentThreadShell): boolean =>
+  thread.deletedAt === null && thread.archivedAt === null && thread.settledOverride !== "settled";
 
 export function planWorkspaceDeletion(input: {
   readonly workspaceId: string;
@@ -19,21 +33,68 @@ export function planWorkspaceDeletion(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly nowIso: string;
 }): WorkspaceDeletionPlan {
-  const members: EnvironmentThreadShell[] = [];
+  const byKey = new Map<string, EnvironmentThreadShell>();
   for (const thread of input.threads) {
-    if (thread.deletedAt !== null) continue;
+    byKey.set(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)), thread);
+  }
+
+  const activeParents: EnvironmentThreadShell[] = [];
+  const activeParentIds = new Set<string>();
+  const membershipByThreadId = new Map<string, { readonly parentThreadId: string | null }>();
+  for (const [key, entry] of input.memberships.byThread) {
+    if (entry.workspaceId !== input.workspaceId) continue;
+    const { threadId } = threadRefOfMembershipKey(key);
+    membershipByThreadId.set(threadId, entry);
+  }
+
+  for (const thread of input.threads) {
+    if (!isActiveForWorkspaceDeletion(thread)) continue;
     const entry = input.memberships.byThread.get(
       scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
     );
-    if (entry?.workspaceId === input.workspaceId) members.push(thread);
+    if (entry?.workspaceId !== input.workspaceId) continue;
+    if (entry.parentThreadId == null) {
+      activeParents.push(thread);
+      activeParentIds.add(thread.id);
+    }
   }
-  const isChild = (thread: EnvironmentThreadShell) =>
-    input.memberships.byThread.get(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)))
-      ?.parentThreadId != null;
+
+  const belongsToActiveParent = (threadId: string, parentThreadId: string): boolean => {
+    let current: string | null = parentThreadId;
+    const seen = new Set<string>([threadId]);
+    while (current !== null && !seen.has(current)) {
+      if (activeParentIds.has(current)) return true;
+      seen.add(current);
+      current = membershipByThreadId.get(current)?.parentThreadId ?? null;
+    }
+    return false;
+  };
+
+  const activeChildren: WorkspaceDeletionTarget[] = [];
+  const loadedActive: EnvironmentThreadShell[] = [...activeParents];
+  for (const [key, entry] of input.memberships.byThread) {
+    if (entry.workspaceId !== input.workspaceId || entry.parentThreadId == null) continue;
+    const { environmentId, threadId } = threadRefOfMembershipKey(key);
+    if (!belongsToActiveParent(threadId, entry.parentThreadId)) continue;
+    const shell = byKey.get(key);
+    if (shell !== undefined) {
+      if (!isActiveForWorkspaceDeletion(shell)) continue;
+      activeChildren.push(shell);
+      loadedActive.push(shell);
+    } else {
+      activeChildren.push({
+        environmentId: environmentId as EnvironmentId,
+        id: threadId as ThreadId,
+        title: threadId,
+      });
+    }
+  }
+
   return {
-    threads: [...members.filter(isChild), ...members.filter((thread) => !isChild(thread))],
-    running: members.filter((thread) => resolveThreadRowState(thread, input.nowIso) === "running")
-      .length,
+    threads: [...activeChildren, ...activeParents],
+    running: loadedActive.filter(
+      (thread) => resolveThreadRowState(thread, input.nowIso) === "running",
+    ).length,
   };
 }
 
@@ -62,7 +123,7 @@ export async function deleteWorkspaceThreads(input: {
   readonly plan: WorkspaceDeletionPlan;
   /** Resolves to an error message, or null when the thread is gone. */
   readonly deleteThread: (
-    thread: EnvironmentThreadShell,
+    thread: WorkspaceDeletionTarget,
     deletedThreadKeys: ReadonlySet<string>,
   ) => Promise<string | null>;
 }): Promise<string | null> {

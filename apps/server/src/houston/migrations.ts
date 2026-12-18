@@ -1489,6 +1489,13 @@ const LayoutThreadRailPosition = Effect.gen(function* () {
   yield* sql`ALTER TABLE houston_layout_thread_membership ADD COLUMN rail_position INTEGER`;
 });
 
+// Soft-delete timestamp for layout workspaces that still hold closed or archived threads, so
+// reopening one of those threads restores its original workspace with its name and icon.
+const LayoutWorkspaceDeletedAt = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE houston_layout_workspaces ADD COLUMN deleted_at TEXT`;
+});
+
 // Account-level limit windows Houston learned from a limit failure or a provider usage reading.
 // One row per provider instance and scope; `*` is the account and a model slug is a model-only
 // weekly limit. A no-reset row carries the next test-release time.
@@ -1545,6 +1552,7 @@ const houstonMigrationEntries = [
   [37, "MessageOrdinalIndex", createMessageOrdinalIndexes],
   [38, "LayoutThreadRailPosition", LayoutThreadRailPosition],
   [39, "Workflows", createWorkflowTables],
+  [40, "LayoutWorkspaceDeletedAt", LayoutWorkspaceDeletedAt],
 ] as const;
 
 /** Every Houston migration id this build knows, for callers that must not run beside an older schema. */

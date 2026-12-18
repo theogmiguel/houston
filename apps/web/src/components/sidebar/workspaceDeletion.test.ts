@@ -55,6 +55,9 @@ describe("planWorkspaceDeletion", () => {
   const state = memberships([
     ["a", "w1", null],
     ["a-child", "w1", "a"],
+    ["a-idle-subagent", "w1", "a"],
+    ["closed", "w1", null],
+    ["closed-subagent", "w1", "closed"],
     ["archived", "w1", null],
     ["other", "w2", null],
     ["gone", "w1", null],
@@ -62,19 +65,38 @@ describe("planWorkspaceDeletion", () => {
   const threads = [
     thread("a", { runtime: running }),
     thread("a-child"),
+    thread("closed", { settledOverride: "settled" }),
     thread("archived", { archivedAt: NOW }),
     thread("other"),
     thread("gone", { deletedAt: NOW }),
   ];
 
-  it("lists every live thread of the workspace, archived ones included, children first", () => {
+  it("lists active threads and their unloaded subagents, children first, and preserves closed and archived ones", () => {
     const plan = planWorkspaceDeletion({
       workspaceId: "w1",
       memberships: state,
       threads,
       nowIso: NOW,
     });
-    expect(plan.threads.map((entry) => entry.id)).toEqual(["a-child", "a", "archived"]);
+    expect(plan.threads.map((entry) => entry.id)).toEqual(["a-child", "a-idle-subagent", "a"]);
+  });
+
+  it("plans nothing for a workspace that only holds closed or archived threads", () => {
+    const closedOnly = memberships([
+      ["closed", "w3", null],
+      ["closed-subagent", "w3", "closed"],
+      ["archived", "w3", null],
+    ]);
+    const plan = planWorkspaceDeletion({
+      workspaceId: "w3",
+      memberships: closedOnly,
+      threads: [
+        thread("closed", { settledOverride: "settled" }),
+        thread("archived", { archivedAt: NOW }),
+      ],
+      nowIso: NOW,
+    });
+    expect(plan).toEqual({ threads: [], running: 0 });
   });
 
   it("counts the running threads", () => {
