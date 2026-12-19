@@ -46,6 +46,8 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.undo",
   "thread.attentionNext",
   "thread.attentionPrevious",
+  "thread.switchRecent",
+  "thread.switchRecentPrevious",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ] as const;
 

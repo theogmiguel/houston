@@ -1406,5 +1406,7 @@
   "Paste text that starts with an emoji; “{text}” does not.": "Cole um texto que comece com um emoji; “{text}” não começa.",
   "Could not open the workspace icon picker": "Não foi possível abrir o seletor de ícone do workspace",
   "Hand off": "Passar adiante",
-  "Fork thread": "Bifurcar thread"
+  "Fork thread": "Bifurcar thread",
+  "Recent threads": "Threads recentes",
+  "No recent threads": "Nenhuma thread recente"
 }

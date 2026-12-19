@@ -417,6 +417,8 @@ export function commandLabel(command: KeybindingCommand): string {
     return LAYOUT_COMMAND_LABELS[command as LayoutKeybindingCommand];
   if (command === "thread.attentionNext") return "Thread: Next Thread Needing Attention";
   if (command === "thread.attentionPrevious") return "Thread: Previous Thread Needing Attention";
+  if (command === "thread.switchRecent") return "Thread: Switch to Recent Thread";
+  if (command === "thread.switchRecentPrevious") return "Thread: Switch to Recent Thread (Reverse)";
   if (command === "preview.focusUrl") return "Preview: Focus URL";
   if (command === "terminal.next") return "Terminal: Next Terminal";
   if (command === "terminal.previous") return "Terminal: Previous Terminal";

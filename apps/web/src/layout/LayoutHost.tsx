@@ -11,6 +11,7 @@ import { LayoutHints } from "./LayoutHint";
 import { LayoutOnboarding } from "./LayoutOnboarding";
 import { LayoutOverview } from "./LayoutOverview";
 import { LayoutDropZones } from "./DropZones";
+import { ThreadSwitcher } from "../threads/ThreadSwitcher";
 import { LayoutShortcutsOverlay } from "./LayoutShortcutsOverlay";
 import { useThreeFingerSwipe } from "./useThreeFingerSwipe";
 import { LayoutLauncher } from "./LayoutLauncher";
@@ -187,6 +188,7 @@ function LoadedLayoutHost({ threadTarget, atIndex, active, narrow }: LayoutHostP
       <LayoutOnboarding />
       {active ? <LayoutOverview /> : null}
       <LayoutShortcutsOverlay />
+      <ThreadSwitcher />
       <LayoutSurfaceServices />
     </>
   );

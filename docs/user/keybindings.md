@@ -37,6 +37,7 @@ Keybindings are stored by the server, so they apply to the environment you are e
 | `Ctrl+Shift+P`                  | Pin thread                                                                                              |
 | `Ctrl+.` / `Ctrl+Shift+.`       | Next / previous thread needing attention                                                                |
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next thread                                                                                  |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab`   | Switch between recently focused threads (not in a terminal; Ctrl on macOS too)                          |
 | `Ctrl+1` … `Ctrl+9`             | Jump to a thread (desktop app)                                                                          |
 | `Ctrl+Shift+Enter`              | Steer the first queued message                                                                          |
 | `Ctrl+Alt+Enter`                | Start in the background (new thread), or send and start a new thread                                    |
@@ -51,6 +52,20 @@ Keybindings are stored by the server, so they apply to the environment you are e
 | `Ctrl+Shift+C`                  | Copy pull request link or thread reference                                                              |
 | `Ctrl+Shift+K`                  | Copy pull request number                                                                                |
 | `Ctrl+Q`                        | Quit the desktop app, following **Settings ▸ General ▸ Confirmations ▸ Quit shortcut** (not rebindable) |
+
+## Switching between recent threads
+
+Hold `Ctrl` and press `Tab` to list the threads you focused most recently, newest first, up to
+eight, with the previous one selected. Each further `Tab` moves down the list and `Shift+Tab`
+moves up. Release `Ctrl` to open the selected thread, press `Esc` to stay where you are, or click
+a row to open it. The list covers every project and machine; the machine name shows only when
+more than one is connected. Archived and deleted threads are left out.
+
+The shortcut is `Ctrl+Tab` on macOS too, not `Cmd+Tab`, and is rebindable as **Thread: Switch to
+Recent Thread**. It does not fire while a terminal or the browser preview has focus, because a
+terminal program may use `Ctrl+Tab` itself and a page in the preview gives Houston no key
+release; click outside them first. In a web browser, the browser keeps `Ctrl+Tab` for its own
+tabs, so bind another chord there or use the desktop app.
 
 ## Layout
 
