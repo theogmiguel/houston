@@ -1,7 +1,14 @@
 import type { ServerProviderAutoUpdateState } from "@houston-app/contracts";
 
 export const AUTO_UPDATE_DEFAULT_DESCRIPTION =
-  "Installs new versions of this CLI when no run is using the provider. Off by default.";
+  "Installs new versions of this CLI when no run is using the provider.";
+
+/** The all-providers switch does nothing while update checks are off, so it cannot be flipped then. */
+export function isAutoUpdateAllLocked(settings: {
+  readonly enableProviderUpdateChecks: boolean;
+}): boolean {
+  return !settings.enableProviderUpdateChecks;
+}
 
 export interface AutoUpdateFailureDetail {
   readonly command: string | null;

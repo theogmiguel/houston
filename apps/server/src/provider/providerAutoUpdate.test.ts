@@ -8,7 +8,11 @@ import {
   type ServerProviderUpdateState,
   type ServerSettings,
 } from "@houston-app/contracts";
-import { autoUpdateRefusal } from "@houston-app/provider-core/server/maintenanceResolver";
+import {
+  autoUpdateRefusal,
+  makeManualOnlyProviderMaintenanceCapabilities,
+  makeProviderMaintenanceCapabilities,
+} from "@houston-app/provider-core/server/maintenanceResolver";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -19,6 +23,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import type { ProviderMaintenanceCapabilities } from "@houston-app/provider-core/server/maintenanceResolver";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as ProviderAutoUpdate from "./providerAutoUpdate.ts";
@@ -84,6 +89,15 @@ const unsupportedCursor = provider({
   },
 });
 
+const updatableCapabilities = (driver: ProviderDriverKind) =>
+  makeProviderMaintenanceCapabilities({
+    provider: driver,
+    packageName: null,
+    updateExecutable: "provider-cli",
+    updateArgs: ["update"],
+    updateLockKey: driver,
+  });
+
 interface Harness {
   readonly states: ReadonlyArray<{
     readonly instanceId: ProviderInstanceId;
@@ -105,6 +119,8 @@ const makeHarness = Effect.fn("providerAutoUpdate.test.makeHarness")(function* (
   };
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly refreshed?: ServerProvider;
+  /** What the registry reports per driver; a driver not listed can run an update. */
+  readonly maintenance?: Partial<Record<string, ProviderMaintenanceCapabilities>>;
   readonly activeRuns: Ref.Ref<number>;
   readonly update?: Effect.Effect<ServerProviderUpdateState, ServerProviderUpdateError>;
 }) {
@@ -115,6 +131,8 @@ const makeHarness = Effect.fn("providerAutoUpdate.test.makeHarness")(function* (
 
   const registry = Layer.mock(ProviderRegistry.ProviderRegistry)({
     getProviders: Effect.succeed(input.providers),
+    getProviderMaintenanceCapabilitiesForInstance: (_instanceId, driver) =>
+      Effect.succeed(input.maintenance?.[driver] ?? updatableCapabilities(driver)),
     refreshInstance: () =>
       bump("refresh").pipe(Effect.as(input.refreshed ? [input.refreshed] : input.providers)),
     setProviderAutoUpdateState: (change) =>
@@ -249,6 +267,8 @@ describe("provider auto-update", () => {
           Layer.mergeAll(
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed([provider()]),
+              getProviderMaintenanceCapabilitiesForInstance: (_instanceId, driver) =>
+                Effect.succeed(updatableCapabilities(driver)),
               refreshInstance: () => Effect.succeed([provider()]),
               setProviderAutoUpdateState: () => Effect.succeed([]),
             }),
@@ -304,6 +324,43 @@ describe("provider auto-update", () => {
       const seen = yield* harness.read;
       assert.deepStrictEqual(seen.counts, { refresh: 0, update: 0, activeRuns: 0 });
       assert.deepStrictEqual(seen.states, []);
+    }),
+  );
+
+  it.effect("records the refusal, not 'Up to date', when the snapshot lacks it", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        settings: { autoUpdateProviders: true },
+        providers: [
+          provider({
+            instanceId: CURSOR_ID,
+            driver: CURSOR,
+            versionAdvisory: {
+              status: "current",
+              currentVersion: "1.0.0",
+              latestVersion: null,
+              updateCommand: null,
+              canUpdate: false,
+              checkedAt: "2026-04-10T00:00:00.000Z",
+              message: null,
+            },
+          }),
+        ],
+        maintenance: {
+          [CURSOR]: makeManualOnlyProviderMaintenanceCapabilities({
+            provider: CURSOR,
+            packageName: null,
+            manualReason: "Houston has no verified update command for the Cursor CLI",
+          }),
+        },
+        activeRuns: yield* Ref.make(0),
+      });
+      yield* harness.updater.checkOnce;
+      const seen = yield* harness.read;
+      assert.deepStrictEqual(seen.counts, { refresh: 0, update: 0, activeRuns: 0 });
+      assert.strictEqual(seen.states.length, 1);
+      assert.strictEqual(seen.states[0]?.state?.outcome, "unchanged");
+      assert.strictEqual(seen.states[0]?.state?.message, REFUSAL);
     }),
   );
 

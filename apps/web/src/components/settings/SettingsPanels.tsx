@@ -109,6 +109,7 @@ import {
   readLastEnabledProjectGroupingMode,
   rememberEnabledProjectGroupingMode,
 } from "./SettingsPanels.logic";
+import { isAutoUpdateAllLocked } from "./ProviderAutoUpdateRow.logic";
 import {
   PolicyTooltip,
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -2248,6 +2249,7 @@ export function MaintenanceSettingsPanel() {
             <ScopedSwitch
               settingKeys={["autoUpdateProviders"]}
               checked={settings.autoUpdateProviders}
+              disabled={isAutoUpdateAllLocked(settings)}
               onCheckedChange={(checked) =>
                 updateSettings({ autoUpdateProviders: Boolean(checked) })
               }

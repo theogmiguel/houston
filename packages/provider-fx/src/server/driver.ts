@@ -25,7 +25,6 @@ import {
 import { withInstanceIdentity } from "@houston-app/provider-core/server/instanceIdentity";
 import { mergeProviderInstanceEnvironment } from "@houston-app/provider-core/server/instanceEnvironment";
 import { discoverFxSkills } from "./skills.ts";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@houston-app/provider-core/server/maintenanceResolver";
 import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
@@ -33,15 +32,9 @@ import {
 } from "@houston-app/provider-core/server/snapshotSettings";
 import type { ProviderTextGeneration } from "@houston-app/provider-core/server/textGeneration";
 import { FX_DRIVER_KIND } from "./acpSupport.ts";
+import { FX_MAINTENANCE_CAPABILITIES } from "./maintenance.ts";
 
 const decodeFxSettings = Schema.decodeSync(FxSettings);
-// fx installs from its own setup script and updates with `fx upgrade`; there
-// is no npm package to read a latest version from.
-const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
-  provider: FX_DRIVER_KIND,
-  packageName: null,
-  manualReason: "fx updates with `fx upgrade`, which Houston does not run",
-});
 
 // See `supportsTextGeneration` in status.ts.
 const unsupportedTextGeneration: ProviderTextGeneration = (() => {
@@ -107,7 +100,7 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
     const effectiveConfig = { ...config, enabled } satisfies FxSettings;
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<FxSettings>>({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      resolveMaintenance: () => Effect.succeed(FX_MAINTENANCE_CAPABILITIES),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

@@ -10,6 +10,7 @@ import {
   buildCursorCapabilitiesFromSdkModel,
   buildCursorDiscoveredModelsFromSdk,
   buildCursorProviderSnapshot,
+  buildInitialCursorProviderSnapshot,
   checkCursorProviderStatus,
 } from "./status.ts";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
@@ -373,3 +374,46 @@ describe("checkCursorProviderStatus", () => {
     }),
   );
 });
+
+describe("Cursor snapshot auto-update refusal", () => {
+  const REFUSAL =
+    "auto-update unsupported: cursor (Houston has no verified update command for the Cursor CLI)";
+  const enabled = decodeCursorSettings({ enabled: true });
+  const disabled = decodeCursorSettings({ enabled: false });
+
+  it.effect("every snapshot path carries the Cursor-specific refusal", () =>
+    Effect.gen(function* () {
+      const failingCatalog = (failure: unknown) =>
+        CursorSdkCatalog.layerTest(() => Effect.fail(failure as never));
+      const noKey = yield* checkCursorProviderStatus(enabled, {}).pipe(
+        Effect.provide(CursorSdkCatalog.layerTest(() => Effect.die("no key, no catalog"))),
+      );
+      const disabledCheck = yield* checkCursorProviderStatus(disabled, {}).pipe(
+        Effect.provide(CursorSdkCatalog.layerTest(() => Effect.die("disabled, no catalog"))),
+      );
+      const catalogFailed = yield* checkCursorProviderStatus(enabled, {
+        CURSOR_API_KEY: "key",
+      }).pipe(
+        Effect.provide(
+          failingCatalog({ cause: "boom", authenticationFailure: false, planRequired: false }),
+        ),
+      );
+      const snapshots = [
+        yield* buildInitialCursorProviderSnapshot(enabled),
+        yield* buildInitialCursorProviderSnapshot(disabled),
+        buildCursorProviderSnapshot({
+          checkedAt: "2026-04-10T00:00:00.000Z",
+          cursorSettings: enabled,
+          parsed: { version: "1.0.0", status: "ready", auth: { status: "authenticated" } },
+        }),
+        noKey,
+        disabledCheck,
+        catalogFailed,
+      ];
+      for (const snapshot of snapshots) {
+        expect(snapshot.versionAdvisory?.autoUpdateRefusal).toBe(REFUSAL);
+      }
+    }),
+  );
+});
+

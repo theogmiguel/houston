@@ -1,5 +1,6 @@
-import { ProviderDriverKind, TextGenerationError } from "@houston-app/contracts";
+import { TextGenerationError } from "@houston-app/contracts";
 import { KiroSettings } from "../settings.ts";
+import { KIRO_DRIVER_KIND, KIRO_MAINTENANCE_CAPABILITIES } from "./maintenance.ts";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -16,7 +17,6 @@ import { ProviderDriverError } from "@houston-app/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@houston-app/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@houston-app/provider-core/server/pathExpansion";
 import { withInstanceIdentity } from "@houston-app/provider-core/server/instanceIdentity";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@houston-app/provider-core/server/maintenanceResolver";
 import { makeManagedServerProvider } from "@houston-app/provider-core/server/managedProvider";
 import {
   haveProviderSnapshotSettingsChanged,
@@ -31,15 +31,8 @@ import {
   kiroDefaultModelId,
 } from "./status.ts";
 
-const DRIVER_KIND = ProviderDriverKind.make("kiro");
+const DRIVER_KIND = KIRO_DRIVER_KIND;
 const decodeKiroSettings = Schema.decodeSync(KiroSettings);
-// Kiro updates itself in the background (`kiro-cli update` reports only), so
-// Houston offers no one-click update.
-const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
-  provider: DRIVER_KIND,
-  packageName: null,
-  manualReason: "Kiro updates itself in the background and its `update` command only reports",
-});
 
 const unsupportedTextGeneration: ProviderTextGeneration = (() => {
   const unsupported = (operation: string) =>
@@ -105,7 +98,7 @@ export const KiroDriver: ProviderDriver<KiroSettings, KiroDriverEnv> = {
     } satisfies KiroSettings;
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<KiroSettings>>({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      resolveMaintenance: () => Effect.succeed(KIRO_MAINTENANCE_CAPABILITIES),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

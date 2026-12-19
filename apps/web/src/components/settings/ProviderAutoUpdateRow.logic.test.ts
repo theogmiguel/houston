@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { AUTO_UPDATE_DEFAULT_DESCRIPTION, describeAutoUpdate } from "./ProviderAutoUpdateRow.logic";
+import {
+  AUTO_UPDATE_DEFAULT_DESCRIPTION,
+  describeAutoUpdate,
+  isAutoUpdateAllLocked,
+} from "./ProviderAutoUpdateRow.logic";
 
 const REFUSAL =
   "auto-update unsupported: cursor (Houston has no verified update command for the Cursor CLI)";
@@ -38,6 +42,17 @@ describe("describeAutoUpdate", () => {
       result: null,
       failure: null,
     });
+  });
+
+  it("does not call itself off by default while the switch is on", () => {
+    const presentation = describeAutoUpdate({
+      refusal: undefined,
+      allProviders: false,
+      instanceEnabled: true,
+      state: undefined,
+    });
+    expect(presentation.checked).toBe(true);
+    expect(presentation.description).not.toMatch(/off by default/i);
   });
 
   it("reads as on and locked when the all-providers setting covers the instance", () => {
@@ -86,5 +101,12 @@ describe("describeAutoUpdate", () => {
     });
     expect(presentation.result).toContain("waiting for 1 active run");
     expect(presentation.failure).toBeNull();
+  });
+});
+
+describe("isAutoUpdateAllLocked", () => {
+  it("locks the all-providers switch while update checks are off", () => {
+    expect(isAutoUpdateAllLocked({ enableProviderUpdateChecks: false })).toBe(true);
+    expect(isAutoUpdateAllLocked({ enableProviderUpdateChecks: true })).toBe(false);
   });
 });

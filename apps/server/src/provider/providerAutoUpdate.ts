@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { autoUpdateRefusal } from "@houston-app/provider-core/server/maintenanceResolver";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings_ from "../serverSettings.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
@@ -136,6 +137,20 @@ export const makeAutoUpdater = Effect.fn("ProviderAutoUpdate.make")(function* (i
   ) {
     // The refusal is already on the snapshot; there is nothing to try or to report twice.
     if (provider.versionAdvisory?.autoUpdateRefusal !== undefined) return CHECK_INTERVAL;
+
+    // A snapshot built without the driver's capabilities lacks the refusal; the capabilities
+    // decide, so such a provider is never reported as up to date.
+    const refusal = autoUpdateRefusal(
+      provider.driver,
+      yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
+        provider.instanceId,
+        provider.driver,
+      ),
+    );
+    if (refusal !== null) {
+      yield* record(provider, { outcome: "unchanged", message: refusal });
+      return CHECK_INTERVAL;
+    }
 
     const siblings = siblingInstanceIds(provider, yield* providerRegistry.getProviders);
     const busy = yield* input.countActiveRuns(siblings);
