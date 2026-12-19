@@ -19,6 +19,7 @@ import { openLayoutNewTab } from "./layoutActions";
 import { layoutChatRoute } from "./layoutChatRoute";
 import { type LayoutTab, type LayoutWorkspace } from "./layoutModel";
 import { LayoutSurfaceServices } from "./LayoutSurfaceServices";
+import { renamableTabThread } from "./layoutTabRename";
 import { useLayoutStore } from "./layoutStore";
 import {
   buildLayoutTabMenuItems,
@@ -122,6 +123,7 @@ function LoadedLayoutHost({ threadTarget, atIndex, active, narrow }: LayoutHostP
       threadRef !== null && membership !== undefined && membership.parentThreadId === null;
     const items = buildLayoutTabMenuItems(state.layout, tab.id, {
       maximizedTabId: state.maximizedTabId,
+      canRename: renamableTabThread(tab) !== null,
       canCopyLink: link !== null,
       canFindInThread: chat?.findInThread != null,
       canOpenProjectSettings: chat?.openProjectSettings != null,

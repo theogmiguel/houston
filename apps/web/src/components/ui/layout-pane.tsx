@@ -215,17 +215,21 @@ export function LayoutTabShell({
   active,
   ghost,
   first,
+  editing = false,
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLButtonElement> & {
+}: HTMLAttributes<HTMLElement> & {
   active: boolean;
   ghost: boolean;
   first: boolean;
+  /** The title is an input, which a button cannot hold: the shell is a div while it is edited. */
+  editing?: boolean;
 }) {
+  const Shell = editing ? "div" : "button";
   return (
-    <button
-      type="button"
+    <Shell
+      {...(editing ? {} : { type: "button" as const })}
       data-active={active ? "" : undefined}
       data-ghost={ghost ? "" : undefined}
       className={cn(
@@ -258,7 +262,7 @@ export function LayoutTabShell({
           />
         </>
       ) : null}
-    </button>
+    </Shell>
   );
 }
 
