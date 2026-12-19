@@ -1425,5 +1425,13 @@
   "Hand off": "Passar adiante",
   "Fork thread": "Bifurcar thread",
   "Recent threads": "Threads recentes",
-  "No recent threads": "Nenhuma thread recente"
+  "No recent threads": "Nenhuma thread recente",
+  "Merged": "Mesclado",
+  "Checks failing": "Verificações falhando",
+  "Conflicts with the base branch": "Conflitos com o branch base",
+  "Changes requested": "Alterações solicitadas",
+  "Checks running": "Verificações em andamento",
+  "Review requested": "Revisão solicitada",
+  "Review required": "Revisão necessária",
+  "Ready to merge": "Pronto para mesclar"
 }

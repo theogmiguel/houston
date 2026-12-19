@@ -40,6 +40,7 @@ import {
   settlePullRequestOverrides,
   clusterPullRequestStacks,
   pullRequestStackLayerRank,
+  pullRequestWaitingOn,
   withDiffStat,
 } from "./pullRequestList.logic";
 import { INVOLVEMENT_TABS } from "./pullRequestListOptions";
@@ -935,6 +936,36 @@ describe("stacked pull request grouping", () => {
     expect(pullRequestStackLayerRank(draft)).toBe(8);
     expect(pullRequestStackLayerRank(ready)).toBe(6);
     expect(pullRequestStackLayerRank(entry({ number: 6, state: "merged" }))).toBe(9);
+  });
+});
+
+describe("pullRequestWaitingOn", () => {
+  it("names the first blocker that applies", () => {
+    expect(pullRequestWaitingOn(entry({ number: 1, state: "merged" }))).toBe("merged");
+    expect(pullRequestWaitingOn(entry({ number: 2, isDraft: true, checksState: "failing" }))).toBe(
+      "draft",
+    );
+    expect(
+      pullRequestWaitingOn(
+        entry({ number: 3, checksState: "failing", mergeability: "conflicting" }),
+      ),
+    ).toBe("checks-failing");
+    expect(pullRequestWaitingOn(entry({ number: 4, mergeability: "conflicting" }))).toBe(
+      "conflicts",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 5, reviewDecision: "changes-requested" }))).toBe(
+      "changes-requested",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 6, checksState: "pending" }))).toBe(
+      "checks-running",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 7, viewerReviewRequested: true }))).toBe(
+      "review-requested",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 8, reviewDecision: "review-required" }))).toBe(
+      "review-required",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 9, checksState: "passing" }))).toBe("ready");
   });
 });
 

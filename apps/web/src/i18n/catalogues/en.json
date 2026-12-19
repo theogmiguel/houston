@@ -1425,5 +1425,13 @@
   "Hand off": "Hand off",
   "Fork thread": "Fork thread",
   "Recent threads": "Recent threads",
-  "No recent threads": "No recent threads"
+  "No recent threads": "No recent threads",
+  "Merged": "Merged",
+  "Checks failing": "Checks failing",
+  "Conflicts with the base branch": "Conflicts with the base branch",
+  "Changes requested": "Changes requested",
+  "Checks running": "Checks running",
+  "Review requested": "Review requested",
+  "Review required": "Review required",
+  "Ready to merge": "Ready to merge"
 }
