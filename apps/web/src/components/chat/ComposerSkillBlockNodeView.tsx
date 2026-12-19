@@ -22,6 +22,7 @@ export function ComposerSkillBlockNodeView({
   editor,
   getPos,
   name,
+  selected,
 }: NodeViewProps & { readonly name: string }) {
   const t = useT();
   const [opened, setOpened] = useState(false);
@@ -60,8 +61,12 @@ export function ComposerSkillBlockNodeView({
 
   return (
     <NodeViewWrapper
-      className="my-1 overflow-hidden rounded-(--r-ctl) border border-(--border) bg-(--raised)"
+      className={cn(
+        "my-1 overflow-hidden rounded-(--r-ctl) border border-(--border) bg-(--raised)",
+        selected && "border-(--houston) ring-2 ring-(--houston)/40",
+      )}
       data-composer-skill-block={name}
+      data-selected={selected ? "true" : "false"}
       data-expanded={expanded ? "true" : "false"}
     >
       <div

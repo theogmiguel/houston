@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { documentChipKindForFileName } from "~/pierre-icons";
 import { isProviderSkillUserInvocable } from "@houston-app/client-runtime/providerSkills";
+import {
+  COMPOSER_DRAFT_CLIPBOARD_MIME,
+  unwrapSkillBlocks,
+} from "@houston-app/shared/composerSkillBlock";
 import { formatProviderSkillDisplayName } from "@houston-app/shared/inlineSkills";
 import {
   Extension,
@@ -130,6 +134,7 @@ import {
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { ComposerCodeBlockNodeView } from "./chat/ComposerCodeBlockNodeView";
+import { selectAdjacentSkillBlock } from "./chat/composerSkillBlockKeys";
 import { resolveAssistantCitationCommentDismissal } from "./chat/assistantCitationCommentDismissal";
 import { composerCodeBlockHighlight } from "./composerCodeBlockHighlight";
 import { importPastedComposerText } from "./composerInlineTokenPaste";
@@ -1255,6 +1260,25 @@ function ComposerPromptEditorTiptapInner(
               return true;
             }
           }
+          if (
+            (event.key === "Backspace" || event.key === "Delete") &&
+            !event.shiftKey &&
+            !event.altKey &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.isComposing
+          ) {
+            const blockSelection = selectAdjacentSkillBlock(
+              view.state,
+              event.key === "Backspace" ? "backward" : "forward",
+            );
+            if (blockSelection) {
+              event.preventDefault();
+              event.stopPropagation();
+              view.dispatch(view.state.tr.setSelection(blockSelection).scrollIntoView());
+              return true;
+            }
+          }
           // Native tab order skips citation comment buttons inside the editor.
           if (
             event.key === "Tab" &&
@@ -1447,7 +1471,8 @@ function ComposerPromptEditorTiptapInner(
           let text =
             !literalText && importFragment
               ? importPastedComposerText(clipboardData, importFragment)
-              : pastedText;
+              : (!literalText && clipboardData.getData(COMPOSER_DRAFT_CLIPBOARD_MIME)) ||
+                pastedText;
           const tokens = literalText ? [] : collectComposerPromptInlineTokens(`${text}\n`);
           const isChip = (token: (typeof tokens)[number] | undefined) =>
             token?.type === "mention" ||
@@ -1828,10 +1853,12 @@ function ComposerPromptEditorTiptapInner(
     const contextIds = literalText ? [] : Array.from(new Set(collectInlineContextIds(text)));
     const fragment = contextIds.length > 0 ? build?.(contextIds) : null;
     event.preventDefault();
-    clipboardData.setData("text/plain", text);
+    const plainText = unwrapSkillBlocks(text);
+    clipboardData.setData("text/plain", plainText);
+    if (plainText !== text) clipboardData.setData(COMPOSER_DRAFT_CLIPBOARD_MIME, text);
     if (fragment) {
       clipboardData.setData(COMPOSER_CONTEXT_CLIPBOARD_MIME, fragment);
-      clipboardData.setData("text/html", encodeComposerContextClipboardHtml(text, fragment));
+      clipboardData.setData("text/html", encodeComposerContextClipboardHtml(plainText, fragment));
     }
     if (cut) {
       editor

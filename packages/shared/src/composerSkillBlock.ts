@@ -5,6 +5,13 @@
  */
 
 const SKILL_BLOCK_INFO_PREFIX = "skill:";
+
+/**
+ * Clipboard flavour that carries a copied selection with its skill blocks still fenced. The
+ * plain-text flavour holds what a provider would receive, so another app never sees the fence;
+ * a paste inside Houston reads this one to rebuild the collapsed block.
+ */
+export const COMPOSER_DRAFT_CLIPBOARD_MIME = "application/x-houston-composer-draft";
 const NAME_FORBIDDEN_CHAR = /[\s`]/u;
 const FENCE_RUN_AT_LINE_START = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const TRAILING_WHITESPACE = /\s+$/u;

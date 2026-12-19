@@ -3,8 +3,13 @@ import {
   type HoustonSkillBody,
   type ServerProviderSkill,
 } from "@houston-app/contracts";
-import { unwrapSkillBlocks, wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
+import {
+  COMPOSER_DRAFT_CLIPBOARD_MIME,
+  unwrapSkillBlocks,
+  wrapSkillBlock,
+} from "@houston-app/shared/composerSkillBlock";
 import type { Editor } from "@tiptap/core";
+import { NodeSelection } from "@tiptap/pm/state";
 import { createRef, useState } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -288,6 +293,124 @@ describe("a saved draft with an expanded skill", () => {
     await userEvent.click(page.getByRole("button", { name: "done" }));
     expect(block.dataset.expanded).toBe("false");
     expect(serializeEditorDoc(editorIn(screen.container).state.doc).value).toContain("one");
+  });
+});
+
+function skillBlockOf(container: HTMLElement) {
+  return container.querySelector<HTMLElement>('[data-composer-skill-block="tdd"]')!;
+}
+
+/** Tiptap applies a focus position on the next frame, so wait until the caret is really there. */
+async function focusAt(editor: Editor, position: number | "end") {
+  await act(async () => {
+    editor.commands.focus(position);
+  });
+  await expect
+    .poll(() => editor.view.hasFocus() && editor.state.selection.from)
+    .toBe(position === "end" ? editor.state.doc.content.size - 1 : position);
+}
+
+function copySelection(editor: Editor): DataTransfer {
+  const clipboardData = new DataTransfer();
+  editor.view.dom.dispatchEvent(
+    new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }),
+  );
+  return clipboardData;
+}
+
+describe("copying a skill block", () => {
+  it("puts the skill text on the plain flavour and pastes back as a collapsed block", async () => {
+    const saved = `Intro\n${wrapSkillBlock("tdd", "alpha\nbeta")}\nOutro`;
+    let value = "";
+    await using screen = await render(
+      <Harness initial={saved} onValue={(next) => (value = next)} />,
+    );
+    const editor = editorIn(screen.container);
+    await act(async () => {
+      editor.commands.selectAll();
+    });
+    const clipboardData = copySelection(editor);
+
+    expect(clipboardData.getData("text/plain")).toBe("Intro\nalpha\nbeta\nOutro");
+    expect(clipboardData.getData("text/plain")).not.toContain("skill:");
+    expect(clipboardData.getData(COMPOSER_DRAFT_CLIPBOARD_MIME)).toBe(saved);
+
+    await act(async () => {
+      editor.commands.setContent("");
+    });
+    await focusAt(editor, "end");
+    editor.view.dom.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+    );
+    await expect.poll(() => value).toBe(saved);
+    expect(skillBlockOf(screen.container).dataset.expanded).toBe("false");
+  });
+
+  it("leaves a selection without a skill block as plain text only", async () => {
+    await using screen = await render(<Harness initial="just words" />);
+    const editor = editorIn(screen.container);
+    await act(async () => {
+      editor.commands.selectAll();
+    });
+    const clipboardData = copySelection(editor);
+    expect(clipboardData.getData("text/plain")).toBe("just words");
+    expect(clipboardData.getData(COMPOSER_DRAFT_CLIPBOARD_MIME)).toBe("");
+  });
+});
+
+describe("keys next to a collapsed skill block", () => {
+  const below = `${wrapSkillBlock("tdd", "alpha\nbeta")}\n`;
+  const above = `before\n${wrapSkillBlock("tdd", "alpha\nbeta")}`;
+  const endOfBefore = 1 + "before".length;
+
+  const bodyOf = (editor: Editor) => editor.state.doc.child(0).textContent;
+
+  it("selects the block on the first Backspace from the line below, and deletes it on the second", async () => {
+    let value = "";
+    await using screen = await render(
+      <Harness initial={below} onValue={(next) => (value = next)} />,
+    );
+    const editor = editorIn(screen.container);
+    await focusAt(editor, "end");
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+
+    await userEvent.keyboard("{Backspace}");
+    expect(editor.state.selection).toBeInstanceOf(NodeSelection);
+    expect(skillBlockOf(screen.container).dataset.expanded).toBe("false");
+    expect(skillBlockOf(screen.container).dataset.selected).toBe("true");
+    expect(bodyOf(editor)).toBe("alpha\nbeta");
+
+    await userEvent.keyboard("{Backspace}");
+    expect(screen.container.querySelector("[data-composer-skill-block]")).toBeNull();
+    expect(value).not.toContain("skill:tdd");
+  });
+
+  it("selects the block on Delete from the line above instead of pulling its text up", async () => {
+    await using screen = await render(<Harness initial={above} />);
+    const editor = editorIn(screen.container);
+    await focusAt(editor, endOfBefore);
+    await userEvent.keyboard("{Delete}");
+    expect(editor.state.selection).toBeInstanceOf(NodeSelection);
+    expect(editor.state.doc.child(0).textContent).toBe("before");
+    expect(skillBlockOf(screen.container).dataset.expanded).toBe("false");
+  });
+
+  it.each([
+    { key: "ArrowDown", start: endOfBefore },
+    { key: "ArrowRight", start: endOfBefore },
+    { key: "ArrowUp", start: "end" as const },
+    { key: "ArrowLeft", start: "end" as const },
+  ])("$key across the block never edits hidden text", async ({ key, start }) => {
+    const between = `before\n${wrapSkillBlock("tdd", "alpha\nbeta")}\nafter`;
+    await using screen = await render(<Harness initial={between} />);
+    const editor = editorIn(screen.container);
+    await focusAt(editor, start);
+    await userEvent.keyboard(`{${key}}`);
+    await userEvent.keyboard("X");
+    const block = skillBlockOf(screen.container);
+    const bodyText = block.querySelector("code")!.textContent;
+    if (block.dataset.expanded === "false") expect(bodyText).toBe("alpha\nbeta");
+    expect(editor.state.doc.textContent.split("X")).toHaveLength(2);
   });
 });
 
