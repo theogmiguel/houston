@@ -84,3 +84,11 @@ get MCP servers. The add dialog names the agents for the transport you choose.
 this page. A change or a sign-in applies to the next turn: an idle session restarts and resumes
 the same conversation to pick it up. A session still running background work, or serving several
 threads, keeps the tools it started with until it next starts.
+
+## Asking an agent how Houston works
+
+An agent in a thread can look up this documentation with the read-only `houston_help_search`
+tool, so "how do I move a workspace?" or "where do I turn on notifications?" gets the real menu
+or **Settings ▸** path. The pages ship with the app and are read from disk: the search sends
+nothing off the machine, and it needs no setting. It is in both the Lean and Full Houston tool
+profiles.

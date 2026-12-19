@@ -226,6 +226,12 @@ with an integration token, then bind each project to a team or data source and m
 properties), repository conventions, generated change description and pull request text,
 review guides (beta), automatic pull and the default merge method.
 
+**Settings ▸ Source control ▸ Pull requests ▸ Automatically pull** (`defaultAutoPull` in
+`settings.json`) keeps a project's default branch current while its checkout has no local
+changes or commits. It is off by default. The scope picker at the top of the page chooses
+whether the switch applies to every project or only to one; a project's own value overrides the
+default.
+
 ## Worktrees
 
 Worktree location (an absolute folder; empty uses Houston's data folder), whether new

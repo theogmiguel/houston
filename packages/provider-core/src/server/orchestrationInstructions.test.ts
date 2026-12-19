@@ -10,6 +10,7 @@ import {
   houstonOrchestrationPrompt,
   houstonOrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
+import { LEAN_MCP_TOOL_NAMES } from "./mcpToolProfile.ts";
 
 // Long-running work and a cold child both pay for a full context re-read.
 const ORCHESTRATION_RULES = [
@@ -83,6 +84,13 @@ describe("Houston question instructions", () => {
       assert.include(text, "ask through the question tool your provider offers", delivery);
       assert.include(text, "instead of ending your turn with a plain-text question", delivery);
     }
+  });
+
+  it("send questions about Houston itself to the help tool, in the lean profile too", () => {
+    const rule = "call `houston_help_search` and give the path it returns, not one from memory.";
+    assert.include(HOUSTON_ORCHESTRATION_INSTRUCTIONS, rule);
+    assert.include(HOUSTON_LEAN_ORCHESTRATION_INSTRUCTIONS, rule);
+    assert.include(LEAN_MCP_TOOL_NAMES, "houston_help_search");
   });
 
   it("keep every section under the 4,000-byte limit Codex truncates at", () => {

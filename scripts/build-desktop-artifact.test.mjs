@@ -409,6 +409,7 @@ NodeTest.test("missing packaged resources name every required lookup", () => {
     "apps/desktop/prod-resources/icon.png",
     "apps/server/dist/bin.mjs",
     "apps/server/dist/client/index.html",
+    "apps/server/dist/docs/threads-and-workspaces.md",
     "apps/desktop/dist-electron/main.cjs",
   ]);
   NodeAssert.deepEqual(skippedOptional, [
@@ -733,6 +734,7 @@ NodeTest.test("the Windows resources check the server in server.asar, not app.as
   const { missing } = missingPackagedResources({ platform: "win", exists: () => false });
   NodeAssert.ok(missing.includes("server.asar/apps/server/dist/bin.mjs"));
   NodeAssert.ok(missing.includes("server.asar/apps/server/dist/client/index.html"));
+  NodeAssert.ok(missing.includes("server.asar/apps/server/dist/docs/threads-and-workspaces.md"));
   NodeAssert.ok(missing.includes("server.asar/node_modules/node-pty/package.json"));
   NodeAssert.equal(missing.includes("apps/server/dist/bin.mjs"), false);
   NodeAssert.ok(missing.includes("apps/desktop/dist-electron/main.cjs"));
@@ -744,6 +746,7 @@ NodeTest.test("the Windows resources check the server in server.asar, not app.as
   NodeAssert.deepEqual(appOnly.missing, [
     "server.asar/apps/server/dist/bin.mjs",
     "server.asar/apps/server/dist/client/index.html",
+    "server.asar/apps/server/dist/docs/threads-and-workspaces.md",
     "server.asar/node_modules/node-pty/package.json",
   ]);
   const linux = missingPackagedResources({ platform: "linux", exists: () => false });

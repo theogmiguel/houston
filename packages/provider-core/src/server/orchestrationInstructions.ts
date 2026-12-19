@@ -18,6 +18,7 @@ Ordinary coding tasks need no Houston tools.
 - A machine the user names that is not linked ("delegate this to my vps"): call \`houston_environment_link\` with a \`hint\` from their words. Never ask for a pairing code in chat.
 - In your reply, mention a thread by its \`link\`, verbatim. Never a plain title or bare id.
 - A login, token, PIN or pairing code only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. When asked only to schedule, \`schedule_task\` without running its prompt.
+- A user's question about Houston itself (where a setting, menu, shortcut or feature is): call \`houston_help_search\` and give the path it returns, not one from memory.
 - Houston tools may load late. Try the name once before you call it absent.`,
   `## Asking the user
 

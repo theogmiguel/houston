@@ -182,7 +182,10 @@ as a card above the layout.
   **Reopen closed tab** (its rebindable shortcut, or the command palette) brings back the most
   recent one. A workspace's last tab gives way to a launcher; closing that launcher removes the
   workspace only when it is unnamed and holds no threads.
-- **Fill the window** gives the focused pane the whole window, and the same command undoes it.
+- **Fill the window** gives the focused pane the whole window, and the same command undoes it
+  (**Show every pane** in the tab's menu). It is in a tab's right-click menu when the workspace
+  has more than one pane, under **Layout…** in the command palette, and on `Ctrl+Alt+F`
+  (`Cmd+Option+F` on macOS), which is rebindable.
   **Column width** cycles ⅓, ½, ⅔ and full width; **Center column**, **Pull pane into the left
   column** and **Push pane out to its own column** rearrange the strip. Drag the edge between
   two columns or stacked panes to resize them, or double-click it to split their room evenly.
@@ -220,6 +223,9 @@ The **Workspaces** header carries **Filter by project**, the **Hidden workspaces
 **Customize rows…** and holds **New workspace**. A workspace's menu offers
 **New thread**, **Rename workspace** (`F2`), **Workspace icon…**, **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
+You can also drag a workspace heading to reorder it, or run **Move workspace up** and **Move
+workspace down** from **Layout…** in the command palette; [Keybindings](keybindings.md#layout)
+lists their shortcut.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
 switcher still lists it, and **Hidden workspaces** restores it. Deleting a workspace deletes its
 active threads after confirmation; its **Closed** and **Archived** threads stay intact, and
