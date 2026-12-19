@@ -919,7 +919,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({
         title: "Leaner delegated children",
         description:
-          "Delegated children start without the Artifact, Workflow and ScheduleWakeup tools and without Artifacts turned on. Skills, connectors and browser tools stay available.",
+          "Delegated children start without the Artifact, Workflow and ScheduleWakeup tools, without Artifacts turned on and without the claude.ai connectors their task does not name. Skills and browser tools stay available.",
         providerSettingsForm: { control: "switch", clearWhenEmpty: "persist" },
       }),
     ),

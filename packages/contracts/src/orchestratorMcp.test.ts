@@ -10,6 +10,34 @@ const decodeDelegateTaskInput = Schema.decodeUnknownSync(OrchestratorMcpDelegate
 const decodeDelegateTaskResult = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskResult);
 
 describe("orchestrator MCP contracts", () => {
+  it("decodes a connectors list in the record form of target.options into one value", () => {
+    const request = decodeDelegateTaskInput({
+      task: "Read the chat.",
+      target: { options: { connectors: ["Slack", "Google Drive"], effort: "high" } },
+    });
+    expect(request.target?.options).toEqual([
+      { id: "connectors", value: "Slack,Google Drive" },
+      { id: "effort", value: "high" },
+    ]);
+  });
+
+  it('decodes connectors: "all" as a plain option value', () => {
+    const request = decodeDelegateTaskInput({
+      task: "Read the chat.",
+      target: { options: { connectors: "all" } },
+    });
+    expect(request.target?.options).toEqual([{ id: "connectors", value: "all" }]);
+  });
+
+  it("refuses a connector name that holds the list separator, quoting it", () => {
+    expect(() =>
+      decodeDelegateTaskInput({
+        task: "Read the chat.",
+        target: { options: { connectors: ["Slack, Notion"] } },
+      }),
+    ).toThrow(/cannot contain ",".*"Slack, Notion"/s);
+  });
+
   it("decodes cross-provider delegated task requests and durable results", () => {
     const request = decodeDelegateTaskInput({
       task: "Inspect the workspace and report the result.",

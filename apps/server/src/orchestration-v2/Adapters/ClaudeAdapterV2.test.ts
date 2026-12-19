@@ -119,6 +119,10 @@ import * as ProviderEventLoggers from "@houston-app/provider-core/server/Provide
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@houston-app/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
+import {
+  ClaudeConnectorCatalog,
+  claudeConnectorCatalogLayer,
+} from "../../houston/claudeConnectors.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -222,8 +226,12 @@ function makeClaudeTestAppThread(input: {
   readonly now: DateTime.Utc;
   readonly lineage?: OrchestrationV2AppThread["lineage"];
   readonly creationSource?: OrchestrationV2AppThread["creationSource"];
+  readonly delegatedConnectors?: OrchestrationV2AppThread["delegatedConnectors"];
 }): OrchestrationV2AppThread {
   return {
+    ...(input.delegatedConnectors === undefined
+      ? {}
+      : { delegatedConnectors: input.delegatedConnectors }),
     createdBy: "user",
     creationSource: input.creationSource ?? "web",
     id: input.threadId,
@@ -267,6 +275,7 @@ function makeClaudeTestTurnInput(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly lineage?: OrchestrationV2AppThread["lineage"];
   readonly creationSource?: OrchestrationV2AppThread["creationSource"];
+  readonly delegatedConnectors?: OrchestrationV2AppThread["delegatedConnectors"];
 }): ProviderAdapter.ProviderAdapterV2TurnInput {
   return {
     appThread: makeClaudeTestAppThread(input),
@@ -1522,6 +1531,8 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
     readonly relationshipToParent: "subagent" | null;
     readonly creationSource?: OrchestrationV2AppThread["creationSource"];
     readonly launchArgs?: string;
+    readonly delegatedConnectors?: OrchestrationV2AppThread["delegatedConnectors"];
+    readonly environment?: NodeJS.ProcessEnv;
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
@@ -1532,7 +1543,7 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
         input.launchArgs === undefined
           ? input.settings
           : { ...input.settings, launchArgs: input.launchArgs },
-      environment: {},
+      environment: input.environment ?? {},
       attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({
         prefix: "houston-claude-lean-",
       }),
@@ -1601,6 +1612,9 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
           rootThreadId: ThreadId.make("thread-lean-root"),
         },
         ...(input.creationSource === undefined ? {} : { creationSource: input.creationSource }),
+        ...(input.delegatedConnectors === undefined
+          ? {}
+          : { delegatedConnectors: input.delegatedConnectors }),
       }),
     );
     return opened;
@@ -1691,6 +1705,127 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
           "Edit",
         ]);
         assert.isUndefined(opened[0]!.extraArgs?.["disallowedTools"]);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  const lean = { ...DEFAULT_CLAUDE_SETTINGS, leanDelegatedChildren: true };
+
+  it.effect("a child with no connector list starts with claude.ai connectors off", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({ settings: lean, relationshipToParent: "subagent" });
+        assert.lengthOf(opened, 1);
+        assert.isTrue(
+          (opened[0]!.settings as { disableClaudeAiConnectors?: unknown })
+            .disableClaudeAiConnectors,
+        );
+        assert.strictEqual(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("connectors off beat an instance environment that turns them on", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          environment: { ENABLE_CLAUDEAI_MCP_SERVERS: "true" },
+        });
+        assert.strictEqual(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("a root thread, a switched-off child and a native subagent keep connectors", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const root = yield* startTurn({ settings: lean, relationshipToParent: null });
+        const switchedOff = yield* startTurn({
+          settings: DEFAULT_CLAUDE_SETTINGS,
+          relationshipToParent: "subagent",
+        });
+        const native = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          creationSource: "provider",
+        });
+        for (const [options] of [root, switchedOff, native]) {
+          const settings = options!.settings as Record<string, unknown> | undefined;
+          assert.isUndefined(settings?.disableClaudeAiConnectors);
+          assert.isUndefined(settings?.deniedMcpServers);
+          assert.isUndefined(options!.env?.ENABLE_CLAUDEAI_MCP_SERVERS);
+        }
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("a child that named connectors denies only the others", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          delegatedConnectors: { keep: ["Slack"], denied: ["claude.ai Notion"] },
+        });
+        const settings = opened[0]!.settings as Record<string, unknown>;
+        assert.deepEqual(settings.deniedMcpServers, [{ serverName: "claude.ai Notion" }]);
+        assert.isUndefined(settings.disableClaudeAiConnectors);
+        assert.isUndefined(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect('a child that named "all" keeps every connector', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          delegatedConnectors: "all",
+        });
+        const settings = opened[0]!.settings as Record<string, unknown> | undefined;
+        assert.isUndefined(settings?.disableClaudeAiConnectors);
+        assert.isUndefined(settings?.deniedMcpServers);
+        assert.isUndefined(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("keeps servers the launch arguments already deny beside the connectors it denies", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          launchArgs: `--settings '{"deniedMcpServers":[{"serverName":"filesystem"}]}'`,
+          delegatedConnectors: { keep: ["Slack"], denied: ["claude.ai Notion"] },
+        });
+        const settings = opened[0]!.settings as { deniedMcpServers?: unknown };
+        assert.deepEqual(settings.deniedMcpServers, [
+          { serverName: "filesystem" },
+          { serverName: "claude.ai Notion" },
+        ]);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("keeps launch-argument MCP restrictions when connectors are switched off", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          launchArgs: `--strict-mcp-config --settings '{"deniedMcpServers":[{"serverName":"filesystem"}]}'`,
+        });
+        const settings = opened[0]!.settings as {
+          deniedMcpServers?: unknown;
+          disableClaudeAiConnectors?: unknown;
+        };
+        assert.deepEqual(settings.deniedMcpServers, [{ serverName: "filesystem" }]);
+        assert.isTrue(settings.disableClaudeAiConnectors);
+        assert.isTrue("strict-mcp-config" in (opened[0]!.extraArgs ?? {}));
       }).pipe(provideTestLayers),
     ),
   );
@@ -4320,6 +4455,59 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ),
           ),
         ),
+    );
+
+    it.effect("a session's init tells the connector catalog which claude.ai connectors exist", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const catalog = yield* ClaudeConnectorCatalog;
+          const harness = yield* makeWakeHarnessWithOptions({
+            mcp: mcpWith([], []),
+          });
+          yield* runTurn(harness, {
+            attempt: "attempt-connector-catalog-1",
+            ordinal: 1,
+            init: initWith(
+              [
+                { name: "claude.ai Slack", status: "connected" },
+                { name: "claude.ai Notion", status: "connected" },
+                { name: "github", status: "connected" },
+              ],
+              "00000000-0000-4000-8000-000000000b01",
+            ),
+            result: makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000000b02",
+              result: "Done.",
+            }),
+          });
+          assert.deepEqual(yield* catalog.servers, ["claude.ai Notion", "claude.ai Slack"]);
+
+          // A child that started with connectors off lists none, which leaves the catalog alone.
+          yield* runTurn(harness, {
+            attempt: "attempt-connector-catalog-2",
+            ordinal: 2,
+            init: initWith(
+              [{ name: "github", status: "connected" }],
+              "00000000-0000-4000-8000-000000000b03",
+            ),
+            result: makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000000b04",
+              result: "Done again.",
+            }),
+          });
+          assert.deepEqual(yield* catalog.servers, ["claude.ai Notion", "claude.ai Slack"]);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              claudeConnectorCatalogLayer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
     );
 
     const AUTH_URL =

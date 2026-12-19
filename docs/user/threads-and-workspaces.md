@@ -529,9 +529,21 @@ in another project works in that project's folder, or in a new worktree of it st
 current commit, and still reports to its parent.
 
 **Settings ▸ Providers ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
-a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools and without the
-Artifact environment switch; skills, connectors and browser tools stay available. Root threads,
-side threads and Claude's own native subagents are unchanged.
+a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools, without the
+Artifact environment switch and without your claude.ai connectors (chat, docs and tracker
+connectors, whose tool names and instructions otherwise open every child's first request).
+Skills, Houston's own tools, the project's MCP servers and browser tools stay available. Root
+threads, side threads and Claude's own native subagents are unchanged.
+
+An agent that delegates a task which reads chat, docs or a tracker names the connectors to keep in
+`delegate_task`: `target.options.connectors: ["Slack"]` keeps one, `"all"` keeps every connector.
+The child then loads only those; the rest stay off. A name is matched without case and with or
+without the `claude.ai ` prefix. Houston checks the names against the connectors the latest Claude
+session in this app listed, and refuses an unknown name before the child starts, with the valid
+names in the message. Until a Claude session has started in this app there is no list to check
+against, so a named list is refused and `"all"` still works. Only a Claude child takes
+`connectors`; another provider refuses it. With the switch off the option changes nothing, since
+every connector is already loaded.
 
 Agents also manage workspaces through the `houston_workspace_*` tools, with the app closed: list,
 create, rename, hide, pin, reorder and delete a workspace, and add a thread's chat to one or take
