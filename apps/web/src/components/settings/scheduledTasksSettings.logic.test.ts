@@ -21,6 +21,7 @@ import {
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
   offersSteerDelivery,
+  SCHEDULED_TASK_STARTERS,
   scheduleFromDraft,
   taskToDraft,
   withThreadMode,
@@ -196,6 +197,30 @@ describe("scheduled task delivery", () => {
       delivery: "queue",
     });
     expect(withThreadMode(steering, "new_thread").delivery).toBe("queue");
+  });
+});
+
+describe("scheduled task starters", () => {
+  it("turn into the schedules their badges promise", () => {
+    const blank = taskToDraft({
+      ...legacyTask,
+      schedule: { type: "fixed_time", timeOfDay: "09:00" },
+    });
+    const schedules = Object.fromEntries(
+      SCHEDULED_TASK_STARTERS.map(({ id, draft }) => [
+        id,
+        scheduleFromDraft({ ...blank, ...draft }),
+      ]),
+    );
+    expect(schedules).toEqual({
+      "nightly-check": { type: "fixed_time", timeOfDay: "02:00" },
+      "issue-triage": { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] },
+      "flaky-test-watch": { type: "interval", everyMs: 6 * 60 * 60_000 },
+    });
+  });
+
+  it("carry a prompt, so the editor never opens with an empty one", () => {
+    expect(SCHEDULED_TASK_STARTERS.every(({ draft }) => draft.prompt.trim().length > 0)).toBe(true);
   });
 });
 

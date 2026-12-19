@@ -1435,5 +1435,18 @@
   "Review required": "Review required",
   "Ready to merge": "Ready to merge",
   "{provider} needs an answer": "{provider} needs an answer",
-  "The agent needs an answer": "The agent needs an answer"
+  "The agent needs an answer": "The agent needs an answer",
+  "No scheduled tasks yet": "No scheduled tasks yet",
+  "A task runs a prompt on a schedule, in a project checkout or a new worktree, and shows up in the sidebar as a thread when it runs.": "A task runs a prompt on a schedule, in a project checkout or a new worktree, and shows up in the sidebar as a thread when it runs.",
+  "Start from an example": "Start from an example",
+  "Use template": "Use template",
+  "Daily at 02:00": "Daily at 02:00",
+  "Weekdays at 09:30": "Weekdays at 09:30",
+  "Every 6 hours": "Every 6 hours",
+  "Nightly dependency check": "Nightly dependency check",
+  "Update outdated dependencies and open a PR if tests pass.": "Update outdated dependencies and open a PR if tests pass.",
+  "Triage new issues": "Triage new issues",
+  "Label and summarize issues opened since yesterday.": "Label and summarize issues opened since yesterday.",
+  "Watch flaky tests": "Watch flaky tests",
+  "Rerun the flaky suite and report tests that failed twice.": "Rerun the flaky suite and report tests that failed twice."
 }

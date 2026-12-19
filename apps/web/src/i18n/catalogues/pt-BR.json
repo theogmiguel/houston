@@ -1435,5 +1435,18 @@
   "Review required": "Revisão necessária",
   "Ready to merge": "Pronto para mesclar",
   "{provider} needs an answer": "{provider} precisa de uma resposta",
-  "The agent needs an answer": "O agente precisa de uma resposta"
+  "The agent needs an answer": "O agente precisa de uma resposta",
+  "No scheduled tasks yet": "Nenhuma tarefa agendada ainda",
+  "A task runs a prompt on a schedule, in a project checkout or a new worktree, and shows up in the sidebar as a thread when it runs.": "Uma tarefa executa um prompt em um horário agendado, no checkout do projeto ou em um novo worktree, e aparece na barra lateral como uma thread quando roda.",
+  "Start from an example": "Comece por um exemplo",
+  "Use template": "Usar modelo",
+  "Daily at 02:00": "Todo dia às 02:00",
+  "Weekdays at 09:30": "Dias úteis às 09:30",
+  "Every 6 hours": "A cada 6 horas",
+  "Nightly dependency check": "Verificação noturna de dependências",
+  "Update outdated dependencies and open a PR if tests pass.": "Atualiza dependências desatualizadas e abre um PR se os testes passarem.",
+  "Triage new issues": "Triagem de novas issues",
+  "Label and summarize issues opened since yesterday.": "Classifica e resume as issues abertas desde ontem.",
+  "Watch flaky tests": "Vigiar testes instáveis",
+  "Rerun the flaky suite and report tests that failed twice.": "Reexecuta a suíte instável e relata os testes que falharam duas vezes."
 }
