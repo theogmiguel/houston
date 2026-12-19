@@ -45,12 +45,6 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   showHideControl?: boolean;
 }) {
   const t = useT();
-  const stageLabel = useEnvironmentStageLabel();
-  const environmentIdentificationMode = useEnvironmentIdentificationMode();
-  const pillLabel =
-    environmentIdentificationMode === "pill"
-      ? resolveEnvironmentIdentificationPillLabel(stageLabel)
-      : null;
 
   return (
     <div
@@ -62,13 +56,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     >
       <div className="relative z-10 flex h-9 min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <SidebarBrand />
-        {pillLabel ? (
-          <div className="ml-1 flex h-7 shrink-0 items-center">
-            <Badge data-environment-identification="pill" size="sm" variant="secondary">
-              {pillLabel}
-            </Badge>
-          </div>
-        ) : null}
+        <EnvironmentStageBadge className="ml-1" />
         <PrivacyModePill className="ml-1" />
       </div>
       {showHideControl ? (
@@ -80,6 +68,24 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     </div>
   );
 });
+
+/** The "Dev" or "Nightly" badge beside the name on channels that show it; nothing elsewhere. */
+function EnvironmentStageBadge({ className }: { className: string }) {
+  const stageLabel = useEnvironmentStageLabel();
+  const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const pillLabel =
+    environmentIdentificationMode === "pill"
+      ? resolveEnvironmentIdentificationPillLabel(stageLabel)
+      : null;
+  if (pillLabel === null) return null;
+  return (
+    <div className={cn("flex h-7 shrink-0 items-center", className)}>
+      <Badge data-environment-identification="pill" size="sm" variant="secondary">
+        {pillLabel}
+      </Badge>
+    </div>
+  );
+}
 
 export function SidebarBrandWidthProbe({
   onWidthChange,
@@ -100,7 +106,8 @@ export function SidebarBrandWidthProbe({
     >
       <div className="ml-[calc(var(--workspace-controls-left)-0.75rem)] flex">
         <SidebarBrandMark />
-        {/* The row's own spacing after the pill: its gap, the hide button and the row padding. */}
+        {/* The row's own spacing: a gap and margin before each badge, then after the last the hide button and the row padding. */}
+        <EnvironmentStageBadge className="ml-3" />
         <PrivacyModePill className="ml-3 mr-10" />
       </div>
     </div>

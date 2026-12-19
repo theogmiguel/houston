@@ -121,3 +121,56 @@ describe("shadow roots", () => {
     expect(drawn()).toContain(TOKEN);
   });
 });
+
+describe("shadow root tracking", () => {
+  it("stops observing a shadow root once its host leaves the document", async () => {
+    const OriginalObserver = globalThis.MutationObserver;
+    let live = 0;
+    globalThis.MutationObserver = class extends OriginalObserver {
+      override observe(target: Node, options?: MutationObserverInit): void {
+        live += 1;
+        super.observe(target, options);
+      }
+      override disconnect(): void {
+        live -= 1;
+        super.disconnect();
+      }
+    };
+    const dom = startDomMasker([document.body], masker);
+    try {
+      const baseline = live;
+      for (let mount = 0; mount < 25; mount++) {
+        const host = document.createElement("div");
+        document.body.append(host);
+        host.attachShadow({ mode: "open" }).append("open /home/theo/Houston");
+        host.remove();
+        // Observers deliver in a microtask, so each unmount is seen before the next mount.
+        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve));
+      }
+
+      expect(live - baseline).toBe(0);
+    } finally {
+      dom.stop();
+      globalThis.MutationObserver = OriginalObserver;
+    }
+  });
+
+  it("masks a shadow root again when its host returns to the document", async () => {
+    const dom = startDomMasker([document.body], masker);
+    const host = document.createElement("div");
+    try {
+      document.body.append(host);
+      host.attachShadow({ mode: "open" }).append("open /home/theo/Houston");
+      host.remove();
+      await new Promise((resolve) => setTimeout(resolve));
+      document.body.append(host);
+
+      await vi.waitFor(() => expect(shadowTextOf(host)).toBe("open ~/Houston"));
+    } finally {
+      dom.stop();
+      host.remove();
+    }
+    expect(shadowTextOf(host)).toBe("open /home/theo/Houston");
+  });
+});

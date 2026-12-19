@@ -69,7 +69,8 @@ The shortcut is `Ctrl+Tab` on macOS too, not `Cmd+Tab`, and is rebindable as **T
 Recent Thread**. It does not fire while a terminal or the browser preview has focus, because a
 terminal program may use `Ctrl+Tab` itself and a page in the preview gives Houston no key
 release; click outside them first. In a web browser, the browser keeps `Ctrl+Tab` for its own
-tabs, so bind another chord there or use the desktop app.
+tabs, so bind another chord there or use the desktop app. A chord without `Ctrl`, `Cmd` or `Alt`
+has no key to release, so it skips the list and opens the previous thread at once.
 
 ## Layout
 

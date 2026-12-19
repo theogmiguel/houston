@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { useT } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
 
 /**
@@ -8,11 +9,12 @@ import { cn } from "~/lib/utils";
  * covers a header. A button: pressing it turns privacy mode off.
  */
 function PrivacyPill({ onClick, className }: { onClick: () => void; className?: string }) {
+  const t = useT();
   return (
     <button
       type="button"
       data-slot="privacy-pill"
-      aria-label="Privacy on. Click to turn off."
+      aria-label={t("Privacy on. Click to turn off.")}
       onClick={onClick}
       className={cn(
         "pointer-events-auto flex h-4.5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-popover px-2 font-medium text-3xs text-foreground shadow-sm outline-none ring-ring [-webkit-app-region:no-drag] hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset",
@@ -20,7 +22,7 @@ function PrivacyPill({ onClick, className }: { onClick: () => void; className?: 
       )}
     >
       <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-destructive" />
-      Privacy on
+      {t("Privacy on")}
     </button>
   );
 }

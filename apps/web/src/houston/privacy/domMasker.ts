@@ -160,10 +160,24 @@ export interface DomMasker {
 export function startDomMasker(roots: ReadonlyArray<Node>, masker: TextMasker): DomMasker {
   const stops = new Map<Node, () => void>();
 
+  // A viewer attaches a fresh shadow root on every mount, so a root whose host left the document
+  // is dropped with its observer; if the host comes back, the added-node pass adopts it again.
+  const dropDetachedShadowRoots = (): void => {
+    for (const [node, stop] of stops) {
+      if (node instanceof ShadowRoot && !node.host.isConnected) {
+        stop();
+        stops.delete(node);
+      }
+    }
+  };
+
   const observe = (node: Node): void => {
     if (stops.has(node)) return;
+    // Not in the document yet: the pass over added nodes adopts it once its host is inserted.
+    if (node instanceof ShadowRoot && !node.host.isConnected) return;
     maskTree(node, masker);
     const observer = new MutationObserver((records) => {
+      let removed = false;
       for (const record of records) {
         if (record.type === "characterData") {
           if (record.target.nodeType === Node.TEXT_NODE) {
@@ -178,8 +192,10 @@ export function startDomMasker(roots: ReadonlyArray<Node>, masker: TextMasker): 
             maskTree(added, masker);
             eachShadowRoot(added, observe);
           }
+          if (record.removedNodes.length > 0) removed = true;
         }
       }
+      if (removed) dropDetachedShadowRoots();
     });
     observer.observe(node, {
       subtree: true,
@@ -206,20 +222,24 @@ export function startDomMasker(roots: ReadonlyArray<Node>, masker: TextMasker): 
   };
 }
 
-interface SelectionEdit {
+export interface SelectionEdit {
   /** The masked text as the selection reads it. */
   readonly shown: string;
   readonly original: string;
 }
 
+interface SelectionMasks {
+  readonly edits: ReadonlyArray<SelectionEdit>;
+  /** The selected DOM as HTML, with the original text in place of each masked node's. */
+  readonly html: string;
+}
+
 /**
- * The current selection with the original values in place of the markers, so a manual copy
- * matches what the copy buttons produce. Null when the selection holds no masked text, or when
- * the selected text cannot be matched back to its nodes (the caller then leaves the copy alone).
+ * The masked text nodes the selection covers, each with the original of the part selected. Null
+ * when the selection holds no masked text, or when the selected text cannot be matched back to
+ * its nodes (the caller then leaves the copy alone).
  */
-export function selectionTextWithOriginals(
-  selection: Selection,
-): { readonly text: string; readonly html: string } | null {
+export function selectionMasks(selection: Selection): SelectionMasks | null {
   if (selection.rangeCount === 0 || selection.isCollapsed) return null;
   const edits: SelectionEdit[] = [];
   const htmls: string[] = [];
@@ -230,19 +250,71 @@ export function selectionTextWithOriginals(
     htmls.push(part.html);
   }
   if (edits.length === 0) return null;
+  return { edits, html: htmls.join("") };
+}
 
-  // The browser decides how blocks and spaces read in the selection's text, so the originals go
-  // into that text where each masked node's text sits, in order.
-  const shown = selection.toString();
+/**
+ * `text` with each edit's shown text swapped for its original, matched in order. The text may be
+ * the browser's rendering of the selection or a component's own (markdown) rendering of it. Null
+ * when an edit's shown text is not found, so the caller never writes a marker it could not map.
+ */
+export function textWithOriginals(
+  text: string,
+  edits: ReadonlyArray<SelectionEdit>,
+): string | null {
   let cursor = 0;
-  let text = "";
+  let result = "";
   for (const edit of edits) {
-    const at = shown.indexOf(edit.shown, cursor);
+    const at = text.indexOf(edit.shown, cursor);
     if (at < 0) return null;
-    text += shown.slice(cursor, at) + edit.original;
+    result += text.slice(cursor, at) + edit.original;
     cursor = at + edit.shown.length;
   }
-  return { text: text + shown.slice(cursor), html: htmls.join("") };
+  return result + text.slice(cursor);
+}
+
+/**
+ * `html` with each edit's shown text swapped for its original in the document's text nodes, in
+ * order, so markup a component wrote is kept. Null when an edit's shown text is not found.
+ */
+export function htmlWithOriginals(
+  html: string,
+  edits: ReadonlyArray<SelectionEdit>,
+): string | null {
+  const holder = document.createElement("div");
+  holder.innerHTML = html;
+  let next = 0;
+  const nodes: Text[] = [];
+  eachTextNode(holder, (node) => nodes.push(node));
+  for (const node of nodes) {
+    let cursor = 0;
+    let data = "";
+    for (let edit = edits[next]; edit !== undefined; edit = edits[next]) {
+      const at = node.data.indexOf(edit.shown, cursor);
+      if (at < 0) break;
+      data += node.data.slice(cursor, at) + edit.original;
+      cursor = at + edit.shown.length;
+      next += 1;
+    }
+    if (cursor > 0) node.data = data + node.data.slice(cursor);
+  }
+  return next === edits.length ? holder.innerHTML : null;
+}
+
+/**
+ * The current selection with the original values in place of the markers, so a manual copy
+ * matches what the copy buttons produce. Null when the selection holds no masked text, or when
+ * the selected text cannot be matched back to its nodes (the caller then leaves the copy alone).
+ */
+export function selectionTextWithOriginals(
+  selection: Selection,
+): { readonly text: string; readonly html: string } | null {
+  const masks = selectionMasks(selection);
+  if (masks === null) return null;
+  // The browser decides how blocks and spaces read in the selection's text, so the originals go
+  // into that text where each masked node's text sits, in order.
+  const text = textWithOriginals(selection.toString(), masks.edits);
+  return text === null ? null : { text, html: masks.html };
 }
 
 function rangeOriginals(range: Range): { edits: SelectionEdit[]; html: string } | null {

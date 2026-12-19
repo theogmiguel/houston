@@ -167,6 +167,22 @@ describe("privacy mode", () => {
     expect(getComputedStyle(dot).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   });
 
+  it("words the pill and its accessible name in the interface language", async () => {
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      privacyModeEnabled: true,
+      language: "pt-BR",
+    });
+    onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
+    await using _screen = await renderTimelineWithHost();
+
+    const pill = page.getByRole("button", { name: "Privacidade ativa. Clique para desativar." });
+    await expect.element(pill).toHaveTextContent("Privacidade ativa");
+    expect(document.querySelector("[data-slot=privacy-pill]")?.textContent).not.toContain(
+      "Privacy",
+    );
+  });
+
   it("restores the original text when switched off, and masks again when switched on", async () => {
     setPrivacy(true);
     await using screen = await renderTimelineWithHost();
@@ -225,15 +241,17 @@ describe("privacy mode", () => {
       where: "a user message",
       prefix: "Open ~/Houston/app.ts",
       expected: SECRET_LINE,
+      clipboard: SECRET_LINE,
     },
     {
       where: "a markdown paragraph",
       prefix: "Edited ",
       expected: "Edited app.ts for jane@corp.io.",
+      clipboard: "Edited `/home/theo/Houston/app.ts` for jane@corp.io.",
     },
   ])(
     "puts the original text on the clipboard when masked text in $where is copied",
-    async ({ prefix, expected }) => {
+    async ({ prefix, expected, clipboard }) => {
       setPrivacy(true);
       await using screen = await renderTimelineWithHost();
       await vi.waitFor(() => expect(screen.container.textContent).toContain("‹token›"));
@@ -257,11 +275,72 @@ describe("privacy mode", () => {
       });
       target!.dispatchEvent(copy);
       expect(copy.defaultPrevented).toBe(true);
-      expect(words(data.getData("text/plain"))).toBe(expected);
+      expect(words(data.getData("text/plain"))).toBe(clipboard);
       expect(data.getData("text/html")).not.toContain("‹");
       selection.removeAllRanges();
     },
   );
+
+  it("keeps the markdown a response copies and puts the real values back in it", async () => {
+    setPrivacy(true);
+    const markdown = [
+      "Changed these:",
+      "",
+      "- `/home/theo/Houston/app.ts`",
+      "- mail jane@corp.io",
+      "",
+      "```sh",
+      "cat /home/theo/Houston/notes.txt",
+      "```",
+      "",
+      "| file | owner |",
+      "| --- | --- |",
+      "| /home/theo/Houston/a.ts | octocat |",
+    ].join("\n");
+    const container = document.createElement("div");
+    container.style.cssText = "height: 700px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(
+      <>
+        <MessagesTimeline {...timelineProps([message(markdown, "assistant", "assistant-md")])} />
+        <PrivacyModeHost />
+      </>,
+      { container },
+    );
+    await vi.waitFor(() => expect(screen.container.textContent).toContain("‹e-mail›"));
+    const target = [...screen.container.querySelectorAll("*")]
+      .filter(
+        (element) =>
+          element.textContent?.startsWith("Changed these:") &&
+          element.textContent.includes("owner"),
+      )
+      .at(-1)!;
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(target);
+
+    const data = new DataTransfer();
+    const copy = new ClipboardEvent("copy", {
+      clipboardData: data,
+      cancelable: true,
+      bubbles: true,
+    });
+    target.dispatchEvent(copy);
+
+    const text = data.getData("text/plain");
+    expect(copy.defaultPrevented).toBe(true);
+    expect(text).toContain("/home/theo/Houston/app.ts");
+    expect(text).toContain("cat /home/theo/Houston/notes.txt");
+    expect(text).toContain("jane@corp.io");
+    expect(text).not.toMatch(/[‹›]/);
+    // The markdown the response was written in survives: list markers, the fence, table pipes.
+    expect(text).toMatch(/^- .*app\.ts/m);
+    expect(text).toContain("```");
+    expect(text).toMatch(/\|.*a\.ts.*\|.*octocat.*\|/);
+    const html = data.getData("text/html");
+    expect(html).not.toMatch(/[‹›]/);
+    expect(html).toContain("/home/theo/Houston/app.ts");
+    expect(html).toContain("<table");
+    selection.removeAllRanges();
+  });
 
   it("leaves editable text alone", async () => {
     setPrivacy(true);

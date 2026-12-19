@@ -61,6 +61,10 @@ export function commitThreadSwitcher(index: number): void {
   if (!state.open) return;
   const target = state.entries[index];
   closeThreadSwitcher();
+  openSwitcherTarget(target);
+}
+
+function openSwitcherTarget(target: ScopedThreadRef | undefined): void {
   const router = activeRouter;
   if (router === null || target === undefined || !canOpenThread(target)) return;
   const current = focusedThreadRef(useLayoutStore.getState().layout);
@@ -82,7 +86,8 @@ export function setThreadSwitcherIndex(index: number): void {
 /**
  * The thread-switcher keys: Ctrl+Tab opens a list of recently focused threads, each further Tab
  * (Shift+Tab backwards) moves the selection, and letting go of Ctrl opens the selected thread.
- * While the list is open it owns the keyboard.
+ * While the list is open it owns the keyboard. A chord with no Ctrl, Cmd or Alt has nothing to
+ * let go of, so it opens the thread it would select at once and never shows the list.
  */
 export function installThreadSwitcher(router: AnyRouter): () => void {
   activeRouter = router;
@@ -100,15 +105,13 @@ export function installThreadSwitcher(router: AnyRouter): () => void {
       canOpenThread,
     );
     const current = focusedThreadRef(useLayoutStore.getState().layout);
-    useThreadSwitcherStore.setState(
-      {
-        open: true,
-        entries,
-        index: initialSwitcherIndex(entries, current, direction),
-        held: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey },
-      },
-      true,
-    );
+    const index = initialSwitcherIndex(entries, current, direction);
+    const held = { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey };
+    if (!held.ctrlKey && !held.metaKey && !held.altKey) {
+      openSwitcherTarget(entries[index]);
+      return;
+    }
+    useThreadSwitcherStore.setState({ open: true, entries, index, held }, true);
   };
 
   const claim = (event: KeyboardEvent) => {

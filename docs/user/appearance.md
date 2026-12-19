@@ -105,7 +105,7 @@ Houston replaces:
 Masking changes only what the window draws, in messages, tool calls, thread titles, project
 and file paths, diffs, settings, toasts and the window title. Threads, files and what an agent
 receives keep the real text, and the copy buttons copy the real text. Selecting masked text and
-copying it also copies the real text. Text you type, such as the composer, is never masked. The
+copying it also copies the real text, with a response's Markdown (lists, code fences, tables) intact. Text you type, such as the composer, is never masked. The
 comment button that appears on selected response text is hidden while privacy mode is on, because
 a comment quotes the text on screen.
 

@@ -21,12 +21,12 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
   useAtomValue: ((atom: unknown) => (atom === primaryServerKeybindingsAtom ? [] : null)) as never,
 }));
 
-function setPrivacy(enabled: boolean) {
-  // The stage badge some channels show beside the name is not what these tests are about.
+function setPrivacy(enabled: boolean, options: { stageBadge?: boolean } = {}) {
+  // The stage badge some channels show beside the name is not what most tests are about.
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     privacyModeEnabled: enabled,
-    environmentIdentificationMode: "none",
+    environmentIdentificationMode: options.stageBadge === true ? "pill" : "none",
   });
   // PrivacyModeHost owns this attribute; the title bar's room for the pill follows it.
   if (enabled) document.documentElement.dataset.privacyMode = "on";
@@ -85,6 +85,24 @@ describe("privacy pill placement", () => {
     const hide = screen.getByRole("button", { name: "Hide sidebar" }).element();
     expect(rect(pill).right).toBeLessThanOrEqual(rect(hide).left);
     expect(rect(hide).right).toBeLessThanOrEqual(minimum);
+  });
+
+  it("measures the stage badge in the brand row's minimum width", async () => {
+    async function probedWidth(stageBadge: boolean) {
+      setPrivacy(true, { stageBadge });
+      let probed = 0;
+      await using _probe = await render(
+        <SidebarBrandWidthProbe onWidthChange={(width) => (probed = width)} />,
+      );
+      await vi.waitFor(() => expect(probed).toBeGreaterThan(0));
+      return probed;
+    }
+
+    const without = await probedWidth(false);
+    const withBadge = await probedWidth(true);
+
+    // The badge, and the gap and margin the row puts before it, add to the width the row needs.
+    expect(withBadge).toBeGreaterThan(without + 30);
   });
 
   it("is absent from the brand row while privacy mode is off", async () => {

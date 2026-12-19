@@ -1,6 +1,12 @@
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@houston-app/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type ResolvedKeybindingsConfig,
+  type ScopedThreadRef,
+} from "@houston-app/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
+import type { Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -70,6 +76,36 @@ vi.mock(import("../state/server"), async (original) => {
   const { DEFAULT_RESOLVED_KEYBINDINGS } = await import("@houston-app/shared/keybindings");
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(DEFAULT_RESOLVED_KEYBINDINGS) };
 });
+
+/** Rebinds the switcher's commands for one test and restores the defaults on dispose. */
+async function rebindSwitcher(next: string, previous: string): Promise<Disposable> {
+  const { compileResolvedKeybindingsConfig, DEFAULT_RESOLVED_KEYBINDINGS } =
+    await import("@houston-app/shared/keybindings");
+  const { appAtomRegistry } = await import("../rpc/atomRegistry");
+  const { primaryServerKeybindingsAtom: readOnlyAtom } = await import("../state/server");
+  // The mocked atom above is a plain writable one; production types it read-only.
+  const primaryServerKeybindingsAtom = readOnlyAtom as unknown as Atom.Writable<
+    ResolvedKeybindingsConfig,
+    ResolvedKeybindingsConfig
+  >;
+  const rebound = compileResolvedKeybindingsConfig([
+    { key: next, command: "thread.switchRecent" },
+    { key: previous, command: "thread.switchRecentPrevious" },
+  ]);
+  const others = DEFAULT_RESOLVED_KEYBINDINGS.filter(
+    (rule) =>
+      rule.command !== "thread.switchRecent" && rule.command !== "thread.switchRecentPrevious",
+  );
+  // An atom nobody mounts falls back to its default, so the registry holds it for the test.
+  const unmount = appAtomRegistry.mount(primaryServerKeybindingsAtom);
+  appAtomRegistry.set(primaryServerKeybindingsAtom, [...others, ...rebound]);
+  return {
+    [Symbol.dispose]: () => {
+      appAtomRegistry.set(primaryServerKeybindingsAtom, DEFAULT_RESOLVED_KEYBINDINGS);
+      unmount();
+    },
+  };
+}
 
 const CHAT_ROUTER = {
   state: {
@@ -378,5 +414,23 @@ describe("thread switcher", () => {
 
     await userEvent.keyboard("{Control>}{Tab}{/Control}");
     await expect.poll(currentThread).toBe("A");
+  });
+
+  it("opens the previous thread at once when the chord holds no modifier, without taking the keyboard", async () => {
+    using stack = installedSwitcher();
+    stack.use(await rebindSwitcher("f6", "shift+f6"));
+    stack.use(focusedInOrder(["A", "B", "C"]));
+    await using _screen = await render(<ThreadSwitcher />);
+
+    await userEvent.keyboard("{F6}");
+
+    await expect.poll(currentThread).toBe("B");
+    expect(useThreadSwitcherStore.getState().open).toBe(false);
+    // Nothing is left capturing keys: a plain Tab reaches the page.
+    const pressed = vi.fn();
+    window.addEventListener("keydown", pressed);
+    stack.defer(() => window.removeEventListener("keydown", pressed));
+    await userEvent.keyboard("{Tab}");
+    expect(pressed.mock.calls[0]?.[0].defaultPrevented).toBe(false);
   });
 });

@@ -5,14 +5,19 @@ import { useServerConfigs } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 
-import { homeUserNameFromPath, type MaskIdentity } from "./maskText";
+import { homeUserNameFromPath } from "./maskText";
 
 /**
- * The names this client already knows for the signed-in user: the OS account behind each
- * server's home path, each provider's signed-in e-mail, and the source-control logins. Reads
- * only data already in the client; `enabled` false also stops the source-control lookup.
+ * The names this client already knows for the signed-in user, as a JSON array of the sorted
+ * names: the OS account behind each server's home path, each provider's signed-in e-mail, and
+ * the source-control logins. Reads only data already in the client; `enabled` false also stops
+ * the source-control lookup.
+ *
+ * Returns the string rather than the parsed names so a caller memoizes on its value: a state push
+ * that changes no name hands back an equal string, where a parsed array would be a new identity
+ * on every render that rebuilt the stores it was read from.
  */
-export function usePrivacyIdentity(enabled: boolean): MaskIdentity {
+export function usePrivacyIdentityKey(enabled: boolean): string {
   const serverConfigs = useServerConfigs();
   const providersByEnvironment = useEnvironmentProviders();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -40,7 +45,5 @@ export function usePrivacyIdentity(enabled: boolean): MaskIdentity {
     for (const entry of item.auth.accounts ?? []) names.add(entry.account);
   }
 
-  // Keyed by the sorted names, so a state push that changes none keeps the masker and its memo.
-  const key = JSON.stringify([...names].toSorted());
-  return { accountNames: JSON.parse(key) as string[] };
+  return JSON.stringify([...names].toSorted());
 }
