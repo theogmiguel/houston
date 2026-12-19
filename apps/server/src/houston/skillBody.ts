@@ -50,20 +50,20 @@ export const readSkillBody = Effect.fn("readSkillBody")(function* (input: {
   if (!skill) {
     return yield* new HoustonSkillBodyError({
       kind: "unknown-skill",
-      message: `Provider instance ${instanceId} does not list a skill named ${JSON.stringify(name)}. Expected one of the names its skill scan returned; refresh the skill list and try again.`,
+      message: `Provider instance ${instanceId} does not list a skill named "${name}". Expected one of the names its skill scan returned; refresh the skill list and try again.`,
     });
   }
   const fileSystem = yield* FileSystem.FileSystem;
   const unreadable = (cause: unknown) =>
     new HoustonSkillBodyError({
       kind: "unreadable",
-      message: `Skill ${JSON.stringify(name)} of provider instance ${instanceId} could not be read at ${skill.path}: ${cause instanceof Error ? cause.message : String(cause)}. Expected a readable skill file.`,
+      message: `Skill "${name}" of provider instance ${instanceId} could not be read at ${skill.path}: ${cause instanceof Error ? cause.message : String(cause)}. Expected a readable skill file.`,
     });
   const info = yield* fileSystem.stat(skill.path).pipe(Effect.mapError(unreadable));
   if (info.type !== "File") {
     return yield* new HoustonSkillBodyError({
       kind: "not-a-file",
-      message: `Skill ${JSON.stringify(name)} of provider instance ${instanceId} points at ${skill.path}, which is a ${info.type}. Expected a skill file.`,
+      message: `Skill "${name}" of provider instance ${instanceId} points at ${skill.path}, which is a ${info.type}. Expected a skill file.`,
     });
   }
   const totalBytes = Number(info.size);
