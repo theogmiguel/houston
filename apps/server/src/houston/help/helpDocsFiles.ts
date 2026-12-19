@@ -36,7 +36,19 @@ export class HelpDocsUnavailableError extends Data.TaggedError("HelpDocsUnavaila
   }
 }
 
-/** Reads the first folder that holds Markdown pages; fails naming every folder it tried. */
+export class HelpDocsUnreadableError extends Data.TaggedError("HelpDocsUnreadableError")<{
+  readonly file: string;
+  readonly cause: unknown;
+}> {
+  override get message() {
+    return `Houston's user documentation page ${this.file} could not be read (${String(this.cause)}); expected a readable Markdown file. Reinstall Houston if the file is missing or unreadable.`;
+  }
+}
+
+/**
+ * Reads the first folder that holds Markdown pages; fails naming every folder it tried, or the
+ * page it could not read. A failed read is not cached, so the next search tries again.
+ */
 export const loadHelpIndex = Effect.fn("HelpDocs.load")(function* (
   directories: ReadonlyArray<string>,
 ) {
@@ -50,9 +62,10 @@ export const loadHelpIndex = Effect.fn("HelpDocs.load")(function* (
     if (pages.length === 0) continue;
     const sections = [];
     for (const name of pages) {
+      const file = path.join(directory, name);
       const markdown = yield* fs
-        .readFileString(path.join(directory, name))
-        .pipe(Effect.orElseSucceed(() => ""));
+        .readFileString(file)
+        .pipe(Effect.mapError((cause) => new HelpDocsUnreadableError({ file, cause })));
       sections.push(...parseHelpDocument(name.slice(0, -".md".length), markdown));
     }
     const index = buildHelpIndex(sections);

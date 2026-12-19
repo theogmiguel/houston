@@ -15,6 +15,10 @@ export const layer = McpToolAccess.toLayer(HoustonHelpToolkit, {
             Effect.fail(
               new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
             ),
+          HelpDocsUnreadableError: (error) =>
+            Effect.fail(
+              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+            ),
         }),
       );
       const found = searchHelpIndex(index, query, limit ?? HELP_SEARCH_DEFAULT_LIMIT);

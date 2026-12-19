@@ -67,12 +67,25 @@ function splitBlock(block: string, cap: number): ReadonlyArray<string> {
   return pieces;
 }
 
+// A blank line inside a fenced code block does not end the block, so a fence is never split open.
+function blocksOf(body: string): ReadonlyArray<string> {
+  const blocks: string[] = [];
+  let open = false;
+  for (const block of body.split(BLANK_LINES).map((value) => value.trim())) {
+    if (block === "") continue;
+    if (open) blocks[blocks.length - 1] = `${blocks.at(-1)}\n\n${block}`;
+    else blocks.push(block);
+    const fences = block.split(LINE_BREAK).filter((line) => FENCE.test(line)).length;
+    if (fences % 2 === 1) open = !open;
+  }
+  return blocks;
+}
+
 /** Packs a section's blank-line-separated blocks into pieces under the cap. */
 function packBlocks(body: string, cap: number): ReadonlyArray<string> {
   const pieces: string[] = [];
   let current = "";
-  for (const block of body.split(BLANK_LINES).map((value) => value.trim())) {
-    if (block === "") continue;
+  for (const block of blocksOf(body)) {
     for (const part of splitBlock(block, cap)) {
       if (current !== "" && current.length + part.length + 2 > cap) {
         pieces.push(current);
@@ -98,7 +111,8 @@ export function parseHelpDocument(file: string, markdown: string): ReadonlyArray
     const text = body.join("\n").trim();
     body = [];
     if (text === "") return;
-    const section = headings.join(" ▸ ") || title;
+    // A heading that skips a level leaves a hole; the path names only the headings that exist.
+    const section = headings.filter((heading) => heading !== undefined).join(" ▸ ") || title;
     for (const piece of packBlocks(text, HELP_SECTION_MAX_CHARS)) {
       sections.push({ file, title, section, settingsPaths: settingsPathsIn(piece), text: piece });
     }

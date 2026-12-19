@@ -2,12 +2,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
-import { HelpDocsUnavailableError, loadHelpIndex } from "../helpDocsFiles.ts";
+import {
+  HelpDocsUnavailableError,
+  HelpDocsUnreadableError,
+  loadHelpIndex,
+} from "../helpDocsFiles.ts";
 import * as HelpHandlers from "./handlers.ts";
 import { HELP_SEARCH_DEFAULT_LIMIT, HoustonHelpToolkit } from "./tools.ts";
 
@@ -85,4 +91,23 @@ it.effect("names every folder it looked in when the docs are not installed", () 
       'Houston\'s user documentation is not installed: no Markdown files in /nonexistent/docs or /nonexistent/docs/user. The build copies docs/user into "docs" beside the server.',
     );
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("fails naming a page it cannot read, and reads the folder again next time", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "houston-help-" });
+    yield* fs.writeFileString(path.join(dir, "a.md"), "# A\n\nAlpha.");
+    // A folder named like a page cannot be read as one on any platform.
+    yield* fs.makeDirectory(path.join(dir, "broken.md"));
+    const error = yield* loadHelpIndex([dir]).pipe(Effect.flip);
+    expect(error).toBeInstanceOf(HelpDocsUnreadableError);
+    expect(error.message).toContain(path.join(dir, "broken.md"));
+
+    yield* fs.remove(path.join(dir, "broken.md"));
+    yield* fs.writeFileString(path.join(dir, "broken.md"), "# B\n\nBeta.");
+    const index = yield* loadHelpIndex([dir]);
+    expect(index.documents.map(({ title }) => title)).toEqual(["A", "B"]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

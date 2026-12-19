@@ -70,6 +70,30 @@ describe("parseHelpDocument", () => {
   });
 });
 
+describe("parseHelpDocument edge cases", () => {
+  it("names only the headings that exist when a heading skips a level", () => {
+    const sections = parseHelpDocument("skip", ["# Title", "### Detail", "Body."].join("\n"));
+    expect(sections.map(({ section }) => section)).toEqual(["Title ▸ Detail"]);
+  });
+
+  it("keeps a fenced code block with blank lines in one piece", () => {
+    const filler = Array.from({ length: 60 }, (_, i) => `Paragraph ${i} ${"word ".repeat(12)}`);
+    const code = ["```sh", "first command", "", "second command", "```"].join("\n");
+    const sections = parseHelpDocument(
+      "fence",
+      ["# Fence", filler.join("\n\n"), code, filler.join("\n\n")].join("\n\n"),
+    );
+    expect(sections.length).toBeGreaterThan(1);
+    for (const { text } of sections) {
+      const fences = text.split("\n").filter((line) => line.startsWith("```")).length;
+      expect(fences % 2).toBe(0);
+    }
+    expect(sections.some(({ text }) => text.includes("first command\n\nsecond command"))).toBe(
+      true,
+    );
+  });
+});
+
 describe("helpTerms", () => {
   it("splits camelCase names, drops filler words and stems plurals", () => {
     expect(helpTerms("How do I turn on defaultAutoPull notifications?")).toEqual([
