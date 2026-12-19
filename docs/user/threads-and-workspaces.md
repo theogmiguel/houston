@@ -426,6 +426,17 @@ A message can be sent while its attachments are still uploading: it appears as s
 turn starts when the uploads finish. Answering a question or redirecting a pending approval
 waits for the uploads first. A failed upload blocks the send until it is retried or removed.
 
+Typing `:` at the start of a word lists the skills the thread's provider found on the machine
+the thread runs on, including a remote machine. The list narrows as you type; the right side
+previews the highlighted skill's text. Enter or a click puts the text itself in the message,
+not a reference to the skill, so every provider receives it the same way. It appears as a row,
+`tdd · 42 lines · edit`, that opens in place for editing; what you send is the text as edited.
+The text comes from the skill file without its frontmatter, up to 64 KB. A longer skill is cut
+there and says so in the preview and at the end of the inserted text. `:` inside a word, a
+URL, a time such as `10:30`, an emoji shortcode such as `:smile:`, a code span or a code block
+does not open the list, and a `:word` that matches no skill shows nothing. With **Rich text
+composer** off the text is inserted as plain lines, with no row.
+
 Typing `@` also lists the models of your enabled providers. Choosing one inserts a model chip
 that names that model for the agent, for example to have a subagent use it. The chip is sent as
 the text `model:<provider>/<model>`. The `@` list and the chips are in the web and desktop apps.

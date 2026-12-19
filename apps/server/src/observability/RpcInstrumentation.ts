@@ -83,6 +83,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.houstonWorkflowSetEnabled]: "workflows",
   [WS_METHODS.houstonWorkflowApprovalsSubscribe]: "workflows",
   [WS_METHODS.houstonTerminalShells]: "terminal",
+  [WS_METHODS.houstonSkillBody]: "provider",
   [WS_METHODS.houstonAgentToolsDiscoverNative]: "agentTools",
   [WS_METHODS.houstonAgentToolsRules]: "agentTools",
   [WS_METHODS.houstonAgentToolsPlugins]: "agentTools",

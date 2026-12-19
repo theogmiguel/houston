@@ -324,6 +324,20 @@ describe("detectComposerTrigger", () => {
     expect(detectComposerTrigger(text, text.length)).toBeNull();
   });
 
+  it("detects a skill-expand trigger for a colon word and keeps its range", () => {
+    expect(detectComposerTrigger("Use :td", 7)).toEqual({
+      kind: "skill-expand",
+      query: "td",
+      rangeStart: 4,
+      rangeEnd: 7,
+    });
+  });
+
+  it.each(["at 10:30", "see https://x", "ratio 3:2", "party :tada:", "ok :)", "`:td"])(
+    "does not detect a skill-expand trigger in %j",
+    (text) => expect(detectComposerTrigger(text, text.length)).toBeNull(),
+  );
+
   it("detects a pull request number at a token boundary", () => {
     const text = "Compare this with #8737";
 
