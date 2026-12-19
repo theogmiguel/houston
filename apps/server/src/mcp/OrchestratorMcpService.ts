@@ -68,6 +68,7 @@ import {
   isOrchestrationV2WorkActive,
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
+  DELEGATED_CONNECTORS_ALL,
   DELEGATED_CONNECTORS_OPTION_ID,
   parseConnectorsOptionValue,
   type OrchestrationV2DelegatedConnectors,
@@ -96,6 +97,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import { ClaudeConnectorCatalog, planDelegatedConnectors } from "../houston/claudeConnectors.ts";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -1602,6 +1604,17 @@ const make = Effect.gen(function* () {
     const known = Option.isSome(connectorCatalog) ? yield* connectorCatalog.value.servers : [];
     const plan = planDelegatedConnectors(requested, known);
     if (plan._tag === "Planned") return plan.connectors;
+    // With Leaner delegated children off every connector loads, so a name that cannot be checked
+    // changes nothing and is not refused; the child keeps every connector if the switch is turned
+    // on later.
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((error) =>
+        failure("orchestration_error", `Unable to read settings: ${errorMessage(error)}`),
+      ),
+    );
+    const config = settings.providerInstances[input.instanceId]?.config;
+    const leanOn = Predicate.isObject(config) && config["leanDelegatedChildren"] === true;
+    if (!leanOn) return DELEGATED_CONNECTORS_ALL;
     return input.isRetryOfAcceptedDelegation
       ? undefined
       : yield* failure("invalid_request", plan.message);

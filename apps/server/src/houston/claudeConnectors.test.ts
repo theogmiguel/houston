@@ -62,4 +62,16 @@ describe("ClaudeConnectorCatalog", () => {
       assert.deepEqual(yield* catalog.servers, ["claude.ai Linear"]);
     }),
   );
+
+  it.effect("counts the connectors a child was launched without as the account's", () =>
+    Effect.gen(function* () {
+      const catalog = yield* makeClaudeConnectorCatalog;
+      yield* catalog.observe(["claude.ai Slack"], ["claude.ai Notion", "claude.ai Linear"]);
+      assert.deepEqual(yield* catalog.servers, [
+        "claude.ai Linear",
+        "claude.ai Notion",
+        "claude.ai Slack",
+      ]);
+    }),
+  );
 });

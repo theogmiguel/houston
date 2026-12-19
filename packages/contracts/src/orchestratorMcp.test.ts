@@ -38,6 +38,15 @@ describe("orchestrator MCP contracts", () => {
     ).toThrow(/cannot contain ",".*"Slack, Notion"/s);
   });
 
+  it("refuses a list under any option id but connectors, naming the id", () => {
+    expect(() =>
+      decodeDelegateTaskInput({
+        task: "Read the chat.",
+        target: { options: { someStringOption: ["a", "b"] } },
+      }),
+    ).toThrow(/Only target\.options\.connectors takes a list.*"someStringOption"/s);
+  });
+
   it("decodes cross-provider delegated task requests and durable results", () => {
     const request = decodeDelegateTaskInput({
       task: "Inspect the workspace and report the result.",

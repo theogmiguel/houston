@@ -26,8 +26,15 @@ export const MAX_KNOWN_CLAUDE_CONNECTORS = 100;
 export class ClaudeConnectorCatalog extends Context.Service<
   ClaudeConnectorCatalog,
   {
-    /** Records the MCP server names of a session that started with connectors on. */
-    readonly observe: (serverNames: ReadonlyArray<string>) => Effect.Effect<void>;
+    /**
+     * Records the MCP server names a session listed at start, with the connectors it was launched
+     * without: a child that keeps only some connectors lists only those, and the account still
+     * has the ones it was denied.
+     */
+    readonly observe: (
+      serverNames: ReadonlyArray<string>,
+      deniedServerNames?: ReadonlyArray<string>,
+    ) => Effect.Effect<void>;
     /** The connector MCP server names, sorted; empty until a session has reported them. */
     readonly servers: Effect.Effect<ReadonlyArray<string>>;
   }
@@ -36,10 +43,18 @@ export class ClaudeConnectorCatalog extends Context.Service<
 export const makeClaudeConnectorCatalog = Effect.gen(function* () {
   const known = yield* Ref.make<ReadonlyArray<string>>([]);
   return ClaudeConnectorCatalog.of({
-    observe: Effect.fn("ClaudeConnectorCatalog.observe")(function* (serverNames) {
+    observe: Effect.fn("ClaudeConnectorCatalog.observe")(function* (
+      serverNames,
+      deniedServerNames = [],
+    ) {
+      const listed = serverNames.filter((name) =>
+        name.startsWith(CLAUDE_AI_CONNECTOR_SERVER_PREFIX),
+      );
+      // A child that started with connectors off lists none, which says nothing about the account.
+      if (listed.length === 0) return;
       const connectors = [
         ...new Set(
-          serverNames.filter(
+          [...listed, ...deniedServerNames].filter(
             (name) =>
               name.startsWith(CLAUDE_AI_CONNECTOR_SERVER_PREFIX) &&
               mcpSignInServerName(name) !== undefined,
@@ -48,7 +63,6 @@ export const makeClaudeConnectorCatalog = Effect.gen(function* () {
       ]
         .toSorted()
         .slice(0, MAX_KNOWN_CLAUDE_CONNECTORS);
-      // A child that started with connectors off lists none, which says nothing about the account.
       if (connectors.length > 0) yield* Ref.set(known, connectors);
     }),
     servers: Ref.get(known),

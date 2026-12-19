@@ -12124,6 +12124,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                             Option.isSome(connectorCatalog)
                           ? connectorCatalog.value.observe(
                               (message.mcp_servers ?? []).map((server) => server.name),
+                              (
+                                leanDelegatedChildConnectors?.settings.deniedMcpServers ?? []
+                              ).flatMap((denied) =>
+                                denied.serverName === undefined ? [] : [denied.serverName],
+                              ),
                             )
                           : Effect.void
                     ).pipe(

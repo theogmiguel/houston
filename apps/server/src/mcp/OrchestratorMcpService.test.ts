@@ -2891,6 +2891,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       readonly driver: "claudeAgent" | "codex";
       readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
       readonly knownServers?: ReadonlyArray<string>;
+      readonly leanOff?: boolean;
     }) =>
       Effect.gen(function* () {
         const dispatched = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
@@ -2975,7 +2976,18 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest(
+            input.leanOff === true
+              ? {}
+              : {
+                  providerInstances: {
+                    [claudeInstanceId]: {
+                      driver: claudeDriver,
+                      config: { leanDelegatedChildren: true },
+                    },
+                  },
+                },
+          ),
         );
         const layerService = OrchestratorMcpService.layer.pipe(
           Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -3069,6 +3081,20 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.include(refusalOf(outcome), "no Claude session has listed");
         assert.deepEqual(commands, []);
       }),
+    );
+
+    it.effect(
+      "with Leaner delegated children off, a name it cannot check keeps every connector",
+      () =>
+        Effect.gen(function* () {
+          const { outcome, commands } = yield* delegateWithConnectors({
+            driver: "claudeAgent",
+            options: [{ id: "connectors", value: "Slack" }],
+            leanOff: true,
+          });
+          assert.isTrue(Result.isSuccess(outcome), JSON.stringify(outcome));
+          assert.equal(commands[0]!.connectors, "all");
+        }),
     );
 
     it.effect("refuses connectors on a provider without claude.ai connectors, naming it", () =>
