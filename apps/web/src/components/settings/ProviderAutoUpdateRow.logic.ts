@@ -19,7 +19,7 @@ export interface AutoUpdateFailureDetail {
 export interface AutoUpdatePresentation {
   readonly checked: boolean;
   /** Why the switch cannot be flipped here; null when it can. */
-  readonly lock: "all-providers" | "unsupported" | null;
+  readonly lock: "all-providers" | "unsupported" | "checks-off" | null;
   readonly description: string;
   /** Shown beside the last-checked time; null before the first check. */
   readonly result: string | null;
@@ -30,6 +30,8 @@ export function describeAutoUpdate(input: {
   readonly refusal: string | undefined;
   readonly allProviders: boolean;
   readonly instanceEnabled: boolean;
+  /** Provider update checks; the scheduler does nothing while they are off. Omitted means on. */
+  readonly updateChecks?: boolean;
   readonly state: ServerProviderAutoUpdateState | undefined;
 }): AutoUpdatePresentation {
   if (input.refusal !== undefined) {
@@ -42,6 +44,15 @@ export function describeAutoUpdate(input: {
     };
   }
   const state = input.state;
+  if (input.updateChecks === false) {
+    return {
+      checked: input.allProviders || input.instanceEnabled,
+      lock: "checks-off",
+      description: "Needs provider update checks on in Maintenance settings.",
+      result: null,
+      failure: null,
+    };
+  }
   return {
     checked: input.allProviders || input.instanceEnabled,
     lock: input.allProviders ? "all-providers" : null,

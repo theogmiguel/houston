@@ -44,8 +44,8 @@ export const buildInitialCursorProviderSnapshot = Effect.fn(
   if (!cursorSettings.enabled) {
     return buildServerProvider({
       driver: CURSOR_DRIVER_KIND,
-    maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
-    presentation: CURSOR_PRESENTATION,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
+      presentation: CURSOR_PRESENTATION,
       enabled: false,
       checkedAt,
       models,
@@ -264,8 +264,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
   if (!cursorSettings.enabled) {
     return buildServerProvider({
       driver: CURSOR_DRIVER_KIND,
-    maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
-    presentation: CURSOR_PRESENTATION,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
+      presentation: CURSOR_PRESENTATION,
       enabled: false,
       checkedAt,
       models: fallbackModels,
@@ -283,8 +283,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
   if (!sdkApiKey) {
     return buildServerProvider({
       driver: CURSOR_DRIVER_KIND,
-    maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
-    presentation: CURSOR_PRESENTATION,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
+      presentation: CURSOR_PRESENTATION,
       enabled: cursorSettings.enabled,
       checkedAt,
       models: fallbackModels,
@@ -322,8 +322,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
     }
     return buildServerProvider({
       driver: CURSOR_DRIVER_KIND,
-    maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
-    presentation: CURSOR_PRESENTATION,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
+      presentation: CURSOR_PRESENTATION,
       enabled: cursorSettings.enabled,
       checkedAt,
       models: fallbackModels,
@@ -340,8 +340,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
   if (Option.isNone(catalogResult.success)) {
     return buildServerProvider({
       driver: CURSOR_DRIVER_KIND,
-    maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
-    presentation: CURSOR_PRESENTATION,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
+      presentation: CURSOR_PRESENTATION,
       enabled: cursorSettings.enabled,
       checkedAt,
       models: fallbackModels,

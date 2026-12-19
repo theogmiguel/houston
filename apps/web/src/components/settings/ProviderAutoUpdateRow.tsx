@@ -9,12 +9,14 @@ export function ProviderAutoUpdateRow({
   liveProvider,
   instanceEnabled,
   allProviders,
+  updateChecks,
   readOnly,
   onChange,
 }: {
   readonly liveProvider: ServerProvider | undefined;
   readonly instanceEnabled: boolean;
   readonly allProviders: boolean;
+  readonly updateChecks: boolean;
   readonly readOnly: boolean;
   readonly onChange: (enabled: boolean) => void;
 }) {
@@ -22,6 +24,7 @@ export function ProviderAutoUpdateRow({
     refusal: liveProvider?.versionAdvisory?.autoUpdateRefusal,
     allProviders,
     instanceEnabled,
+    updateChecks,
     state: liveProvider?.autoUpdate,
   });
   const state = liveProvider?.autoUpdate;

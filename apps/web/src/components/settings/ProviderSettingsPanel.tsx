@@ -987,6 +987,7 @@ export function EnvironmentProviderSettings({
         modelPreferences={settings.providerModelPreferences?.[row.instanceId]}
         favorites={favorites}
         autoUpdateAll={settings.autoUpdateProviders}
+        providerUpdateChecks={settings.enableProviderUpdateChecks}
         actions={actions}
       />
     );
@@ -1302,6 +1303,7 @@ function ProviderInstanceRow({
   modelPreferences,
   favorites,
   autoUpdateAll,
+  providerUpdateChecks,
   actions,
 }: {
   readonly environmentId: EnvironmentId;
@@ -1324,6 +1326,7 @@ function ProviderInstanceRow({
     | undefined;
   readonly favorites: UnifiedSettings["favorites"];
   readonly autoUpdateAll: boolean;
+  readonly providerUpdateChecks: boolean;
   readonly actions: ProviderInstanceRowActions;
 }) {
   const allProjects = useProjects();
@@ -1512,6 +1515,7 @@ function ProviderInstanceRow({
       }
       isUpdating={isInstanceUpdateRunning}
       autoUpdateAll={autoUpdateAll}
+      providerUpdateChecks={providerUpdateChecks}
     />
   );
 }

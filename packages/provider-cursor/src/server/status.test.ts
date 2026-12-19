@@ -416,4 +416,3 @@ describe("Cursor snapshot auto-update refusal", () => {
     }),
   );
 });
-

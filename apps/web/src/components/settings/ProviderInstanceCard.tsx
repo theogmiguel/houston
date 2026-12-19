@@ -751,6 +751,7 @@ interface ProviderInstanceCardProps {
   readonly isUpdating?: boolean | undefined;
   /** The environment's all-providers automatic update setting. */
   readonly autoUpdateAll?: boolean | undefined;
+  readonly providerUpdateChecks?: boolean | undefined;
   readonly onAcceptUrlAuth?: ((action: AcpRegistryUrlAuthAction) => void) | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly secretSources?: ReadonlyArray<SecretSource>;
@@ -805,6 +806,7 @@ export function ProviderInstanceCard({
   onInstallRecommended,
   isUpdating = false,
   autoUpdateAll = false,
+  providerUpdateChecks = true,
   onAcceptUrlAuth,
   environmentId,
   acpProjects = EMPTY_ACP_PROJECTS,
@@ -1415,6 +1417,7 @@ export function ProviderInstanceCard({
           liveProvider={liveProvider}
           instanceEnabled={instance.autoUpdate === true}
           allProviders={autoUpdateAll}
+          updateChecks={providerUpdateChecks}
           readOnly={readOnly}
           onChange={updateAutoUpdate}
         />

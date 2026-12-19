@@ -104,6 +104,20 @@ describe("describeAutoUpdate", () => {
   });
 });
 
+describe("describeAutoUpdate while update checks are off", () => {
+  it("locks the per-provider switch and says why", () => {
+    const presentation = describeAutoUpdate({
+      refusal: undefined,
+      allProviders: false,
+      instanceEnabled: true,
+      updateChecks: false,
+      state: undefined,
+    });
+    expect(presentation.lock).toBe("checks-off");
+    expect(presentation.description).toMatch(/update checks/i);
+  });
+});
+
 describe("isAutoUpdateAllLocked", () => {
   it("locks the all-providers switch while update checks are off", () => {
     expect(isAutoUpdateAllLocked({ enableProviderUpdateChecks: false })).toBe(true);
