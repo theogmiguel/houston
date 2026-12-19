@@ -1433,5 +1433,7 @@
   "Checks running": "Checks running",
   "Review requested": "Review requested",
   "Review required": "Review required",
-  "Ready to merge": "Ready to merge"
+  "Ready to merge": "Ready to merge",
+  "{provider} needs an answer": "{provider} needs an answer",
+  "The agent needs an answer": "The agent needs an answer"
 }

@@ -42,6 +42,7 @@ import {
   managedRuntimeModeDenial,
   ProviderDriverKind,
   ProviderInstanceId,
+  PROVIDER_DISPLAY_NAMES,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
 } from "@houston-app/contracts";
 import type { EnvironmentConnectionPresentation } from "@houston-app/client-runtime/connection";
@@ -516,6 +517,8 @@ export interface ChatComposerProps {
   pendingApprovals: PendingApproval[];
   onHeldRequestIdsChange: (requestIds: ReadonlySet<string>) => void;
   pendingUserInputs: PendingUserInput[];
+  /** The provider asking the pending question, for its heading. */
+  questionProvider?: ProviderDriverKind | undefined;
   activePendingProgress: {
     questionIndex: number;
     isLastQuestion: boolean;
@@ -670,6 +673,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pendingApprovals,
     onHeldRequestIdsChange,
     pendingUserInputs: incomingPendingUserInputs,
+    questionProvider,
     activePendingProgress: incomingPendingProgress,
     activePendingResolvedAnswers,
     activePendingIsResponding: incomingPendingIsResponding,
@@ -4034,6 +4038,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {pendingUserInputs.length > 0 ? (
                   <ComposerPendingUserInputPanel
                     pendingUserInputs={pendingUserInputs}
+                    providerLabel={
+                      questionProvider && questionProvider !== "acpRegistry"
+                        ? (PROVIDER_DISPLAY_NAMES[questionProvider] ?? null)
+                        : null
+                    }
                     cwd={gitCwd ?? undefined}
                     threadRef={routeThreadRef}
                     disabled={!canOperateThread}

@@ -8,6 +8,7 @@ import type { PendingUserInputDraftAnswer } from "@houston-app/client-runtime/st
 import { derivePendingUserInputProgress } from "../../pendingUserInput";
 import { CheckboxMark } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { CheckIcon } from "lucide-react";
 import { Kbd } from "../ui/kbd";
 import { cn } from "~/lib/utils";
 import { isInSideChatPane } from "~/lib/sideChatPane";
@@ -19,6 +20,8 @@ interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
+  /** The provider asking, such as "Codex", for the heading. */
+  providerLabel?: string | null;
   disabled?: boolean;
   respondingRequestIds: RuntimeRequestId[];
   answers: Record<string, PendingUserInputDraftAnswer>;
@@ -32,6 +35,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   pendingUserInputs,
   cwd,
   threadRef,
+  providerLabel = null,
   disabled = false,
   respondingRequestIds,
   answers,
@@ -50,6 +54,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       prompt={activePrompt}
       cwd={cwd}
       threadRef={threadRef}
+      providerLabel={providerLabel}
       disabled={disabled}
       isResponding={respondingRequestIds.includes(activePrompt.requestId)}
       answers={answers}
@@ -65,6 +70,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   prompt,
   cwd,
   threadRef,
+  providerLabel,
   disabled,
   isResponding,
   answers,
@@ -76,6 +82,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   prompt: PendingUserInput;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
+  providerLabel: string | null;
   disabled: boolean;
   isResponding: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
@@ -182,6 +189,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     return null;
   }
 
+  const topic = questionTopic(activeQuestion.header);
+  const heading =
+    topic ||
+    (providerLabel
+      ? t("{provider} needs an answer", { provider: providerLabel })
+      : t("The agent needs an answer"));
   const promptDirection = markdownProseDirection(
     prompt.questions
       .flatMap((question) => [
@@ -214,9 +227,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         <ComposerBanner.Content className="group-not-has-[>[data-slot=composer-banner-icon]]/banner-row:max-phone:ps-0!">
           <span
             className={cn("min-w-0 truncate text-muted-foreground", isCollapsed && "max-w-1/2")}
-            dir={textDirection(activeQuestion.header)}
+            dir={textDirection(heading)}
           >
-            {activeQuestion.header}
+            {heading}
           </span>
           {isCollapsed ? (
             <>
@@ -279,21 +292,21 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                   isOptimisticallySelected || draftSelectedOptions?.[index] === true;
                 const className = cn(
                   questionTextAlign,
-                  "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 max-phone:min-h-11 max-phone:items-center max-phone:ps-0 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
-                  isSelected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
+                  "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 pe-2 max-phone:min-h-11 max-phone:items-center max-phone:px-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                  isSelected
+                    ? "bg-foreground/5 text-foreground"
+                    : "text-foreground/70 hover:bg-muted/30",
                   (disabled || isResponding) && "opacity-50 cursor-not-allowed",
                   !disabled && !isResponding && "cursor-pointer",
                 );
-                // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
+                // The h-5 slots match the label's line box, so the key and the mark stay on its first line.
                 const content = (
                   <>
-                    <span className="pointer-events-none flex h-5 shrink-0 items-center">
-                      {activeQuestion.multiSelect ? (
-                        <CheckboxMark checked={isSelected} />
-                      ) : (
-                        <OptionRadio checked={isSelected} />
-                      )}
-                    </span>
+                    {index < 9 ? (
+                      <span className="flex h-5 w-7 shrink-0 items-center justify-center max-phone:hidden sm:w-6">
+                        <Kbd>{index + 1}</Kbd>
+                      </span>
+                    ) : null}
                     <div className="min-w-0 flex-1 flex flex-col gap-0.5">
                       <span className="text-sm font-medium" dir={textDirection(option.label)}>
                         {option.label}
@@ -307,11 +320,13 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                         </span>
                       ) : null}
                     </div>
-                    {index < 9 ? (
-                      <span className="flex h-5 w-7 shrink-0 items-center justify-center max-phone:hidden sm:w-6">
-                        <Kbd>{index + 1}</Kbd>
-                      </span>
-                    ) : null}
+                    <span className="pointer-events-none flex h-5 w-4 shrink-0 items-center justify-center">
+                      {activeQuestion.multiSelect ? (
+                        <CheckboxMark checked={isSelected} />
+                      ) : isSelected ? (
+                        <CheckIcon aria-hidden className="size-3.5" />
+                      ) : null}
+                    </span>
                   </>
                 );
                 return (
@@ -337,20 +352,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   );
 });
 
-// Drawn with ui/radio-group's look instead of using its Radio: Radio only checks inside a
-// RadioGroup, whose arrow keys select options and would trip the single-select auto-advance.
-function OptionRadio({ checked }: { checked: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "relative inline-flex size-4.5 shrink-0 items-center justify-center rounded-full border border-input bg-background not-dark:bg-clip-padding sm:size-4 dark:bg-input/32",
-        checked ? "shadow-none" : "shadow-xs/5",
-      )}
-    >
-      {checked ? (
-        <span className="-inset-px absolute flex items-center justify-center rounded-full bg-primary before:size-2 before:rounded-full before:bg-primary-foreground sm:before:size-1.5" />
-      ) : null}
-    </span>
-  );
+// Providers with no topic send "Question" or "Question 2" as the header; that names no topic.
+function questionTopic(header: string): string {
+  const topic = header.trim();
+  return /^question(\s+\d+)?$/i.test(topic) ? "" : topic;
 }

@@ -1433,5 +1433,7 @@
   "Checks running": "Verificações em andamento",
   "Review requested": "Revisão solicitada",
   "Review required": "Revisão necessária",
-  "Ready to merge": "Pronto para mesclar"
+  "Ready to merge": "Pronto para mesclar",
+  "{provider} needs an answer": "{provider} precisa de uma resposta",
+  "The agent needs an answer": "O agente precisa de uma resposta"
 }
