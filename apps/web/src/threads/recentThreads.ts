@@ -1,7 +1,10 @@
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
-import type { ScopedThreadRef } from "@houston-app/contracts";
+import { ScopedThreadRef } from "@houston-app/contracts";
+import * as Schema from "effect/Schema";
 import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
 
+import { resolveStorage, type StateStorage } from "../lib/storage";
 import type { LayoutState } from "../layout/layoutModel";
 import { selectFocusedTab } from "../layout/layoutModel";
 import { useLayoutStore } from "../layout/layoutStore";
@@ -15,10 +18,56 @@ export const SWITCHER_MAX_ENTRIES = 8;
  */
 const MAX_FOCUS_HISTORY = 64;
 
-/** Threads in the order they last took focus in any pane, newest first. Lives for the session. */
-export const useThreadFocusHistoryStore = create<{
+export const THREAD_FOCUS_HISTORY_STORAGE_KEY = "houston:thread-focus-history:v1";
+
+interface ThreadFocusHistoryState {
   readonly recent: ReadonlyArray<ScopedThreadRef>;
-}>(() => ({ recent: [] }));
+}
+
+const isThreadRef = Schema.is(ScopedThreadRef);
+
+/** What storage holds is untrusted: keep the well-formed refs, once each, up to the cap. */
+function sanitizeFocusHistory(stored: unknown): ReadonlyArray<ScopedThreadRef> {
+  if (!Array.isArray(stored)) return [];
+  const seen = new Set<string>();
+  const recent: ScopedThreadRef[] = [];
+  for (const candidate of stored) {
+    if (recent.length === MAX_FOCUS_HISTORY) break;
+    if (!isThreadRef(candidate)) continue;
+    const key = scopedThreadKey(candidate);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    recent.push(candidate);
+  }
+  return recent;
+}
+
+/** The history store over `storage`; the app's own lives in local storage. */
+export function createThreadFocusHistoryStore(storage: Partial<StateStorage> | undefined) {
+  return create<ThreadFocusHistoryState>()(
+    persist<ThreadFocusHistoryState, [], [], ThreadFocusHistoryState>(() => ({ recent: [] }), {
+      name: THREAD_FOCUS_HISTORY_STORAGE_KEY,
+      version: 1,
+      storage: createJSONStorage(() => resolveStorage(storage)),
+      partialize: ({ recent }) => ({ recent }),
+      merge: (persisted, current) => ({
+        ...current,
+        recent: sanitizeFocusHistory(
+          (persisted as Partial<ThreadFocusHistoryState> | null)?.recent,
+        ),
+      }),
+    }),
+  );
+}
+
+/**
+ * Threads in the order they last took focus in any pane, newest first. Kept in local storage so
+ * the switcher knows them after a restart; threads that were archived or deleted since are dropped
+ * when the list is read, not here, because a machine that has not connected yet has no thread data.
+ */
+export const useThreadFocusHistoryStore = createThreadFocusHistoryStore(
+  typeof window !== "undefined" ? window.localStorage : undefined,
+);
 
 export function recordThreadFocus(ref: ScopedThreadRef): void {
   const key = scopedThreadKey(ref);

@@ -29,10 +29,11 @@ import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { SidebarUpdatesButton } from "./SidebarUpdatesButton";
 import { observeResize } from "~/lib/observeResize";
 import { useT } from "~/i18n/useT";
+import { PrivacyModePill } from "~/houston/privacy/PrivacyModeHost";
 
 /**
- * The rail's brand row: Houston's mark and name, with the sidebar's hide
- * control at the right. It keeps the top bar's height so it lines up with the
+ * The rail's brand row: Houston's mark and name, the "Privacy on" pill while privacy mode is on,
+ * and the sidebar's hide control at the right. It keeps the top bar's height so it lines up with the
  * window controls and the top bar of the pane beside it.
  */
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
@@ -68,6 +69,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             </Badge>
           </div>
         ) : null}
+        <PrivacyModePill className="ml-1" />
       </div>
       {showHideControl ? (
         <SidebarTrigger
@@ -98,6 +100,8 @@ export function SidebarBrandWidthProbe({
     >
       <div className="ml-[calc(var(--workspace-controls-left)-0.75rem)] flex">
         <SidebarBrandMark />
+        {/* The row's own spacing after the pill: its gap, the hide button and the row padding. */}
+        <PrivacyModePill className="ml-3 mr-10" />
       </div>
     </div>
   );

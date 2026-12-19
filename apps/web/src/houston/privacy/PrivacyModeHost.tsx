@@ -4,8 +4,8 @@ import {
 } from "@houston-app/shared/composerContextClipboard";
 import { useEffect } from "react";
 
-import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
 import { PrivacyPill } from "~/components/ui/privacy-pill";
+import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
 
 import { selectionTextWithOriginals, startDomMasker } from "./domMasker";
 import { createTextMasker } from "./maskText";
@@ -59,5 +59,16 @@ export function PrivacyModeHost() {
     };
   }, [enabled, masker]);
 
-  return enabled ? <PrivacyPill onClick={() => void setPrivacyMode(false)} /> : null;
+  return null;
+}
+
+/** The "Privacy on" pill while privacy mode is on; pressing it turns the mode off. */
+export function PrivacyModePill({ className }: { className?: string }) {
+  const enabled = useClientSettings((settings) => settings.privacyModeEnabled);
+  return enabled ? (
+    <PrivacyPill
+      {...(className === undefined ? {} : { className })}
+      onClick={() => void setPrivacyMode(false)}
+    />
+  ) : null;
 }

@@ -87,8 +87,9 @@ On macOS, **Three-finger swipe** moves one column, or one workspace up or down, 
 ## Privacy mode
 
 **Settings ▸ Appearance ▸ Privacy mode** hides personal data on screen, for recording or sharing
-your screen. While it is on, a **Privacy on** pill with a red dot sits at the top of the window;
-click it to turn privacy mode off. The shortcut `Ctrl+Alt+Shift+P` toggles it too, and the setting
+your screen. While it is on, a **Privacy on** pill with a red dot sits next to the Houston name at
+the top of the sidebar, or next to the sidebar button when the sidebar is closed, and never covers a
+page header; click it to turn privacy mode off. The shortcut `Ctrl+Alt+Shift+P` toggles it too, and the setting
 is saved on this device.
 
 Houston replaces:

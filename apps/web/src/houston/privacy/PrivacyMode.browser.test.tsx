@@ -12,7 +12,7 @@ import { MessagesTimeline } from "../../components/chat/MessagesTimeline";
 import { ToastProvider, toastManager } from "../../components/ui/toast";
 import { __setClientSettingsForTests, updateClientSettings } from "../../hooks/useSettings";
 import { act, render } from "../../../test/render";
-import { PrivacyModeHost } from "./PrivacyModeHost";
+import { PrivacyModeHost, PrivacyModePill } from "./PrivacyModeHost";
 import { selectionTextWithOriginals } from "./domMasker";
 
 const identity = vi.hoisted(() => ({
@@ -123,6 +123,7 @@ async function renderTimelineWithHost() {
       />
       <CommandBlock command={`cat /home/theo/Houston/notes.txt ${TOKEN}`} />
       <PrivacyModeHost />
+      <PrivacyModePill />
     </>,
     { container },
   );

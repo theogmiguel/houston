@@ -1,6 +1,7 @@
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import type { ScopedThreadRef } from "@houston-app/contracts";
+import { useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -76,6 +77,20 @@ function SwitcherRow(props: {
   );
 }
 
+/**
+ * How far the main content area sits in from each window edge, so the list centres over it
+ * rather than straddling the sidebar. With the sidebar closed, or a drawer over the page, the
+ * content area spans the window and both insets are zero.
+ */
+function mainAreaInsets(): { readonly left: number; readonly right: number } {
+  const area = document.querySelector('[data-slot="sidebar-inset"]')?.getBoundingClientRect();
+  if (area === undefined || area.width === 0) return { left: 0, right: 0 };
+  return {
+    left: Math.max(0, area.left),
+    right: Math.max(0, document.documentElement.clientWidth - area.right),
+  };
+}
+
 /** Rows read live thread and project data, so they mount only while the switcher is open. */
 function ThreadSwitcherPanel(props: {
   readonly entries: ReadonlyArray<ScopedThreadRef>;
@@ -84,8 +99,17 @@ function ThreadSwitcherPanel(props: {
   const t = useT();
   const groups = useSidebarProjectGroups();
   const showMachine = projectGroupsSpanEnvironments(groups);
+  // Measured once: the panel mounts when the switcher opens, and a held chord leaves no time to
+  // resize the window or the sidebar.
+  const [insets] = useState(mainAreaInsets);
   return createPortal(
     <ThreadSwitcherBackdrop
+      style={
+        {
+          "--thread-switcher-inset-left": `${insets.left}px`,
+          "--thread-switcher-inset-right": `${insets.right}px`,
+        } as CSSProperties
+      }
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) closeThreadSwitcher();
       }}

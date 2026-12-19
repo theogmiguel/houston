@@ -59,8 +59,11 @@ Keybindings are stored by the server, so they apply to the environment you are e
 Hold `Ctrl` and press `Tab` to list the threads you focused most recently, newest first, up to
 eight, with the previous one selected. Each further `Tab` moves down the list and `Shift+Tab`
 moves up. Release `Ctrl` to open the selected thread, press `Esc` to stay where you are, or click
-a row to open it. The list covers every project and machine; the machine name shows only when
-more than one is connected. Archived and deleted threads are left out.
+a row to open it. The list is centred over the main content area beside the sidebar. It covers
+every project and machine; the machine name shows only when more than one is connected, and the
+project and machine labels drop out when the list is narrower than about 520px so titles keep the
+row. Archived and deleted threads are left out. The history is saved on this device, so the list
+survives a restart.
 
 The shortcut is `Ctrl+Tab` on macOS too, not `Cmd+Tab`, and is rebindable as **Thread: Switch to
 Recent Thread**. It does not fire while a terminal or the browser preview has focus, because a

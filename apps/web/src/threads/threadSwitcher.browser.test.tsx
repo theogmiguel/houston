@@ -1,6 +1,7 @@
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@houston-app/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -110,6 +111,21 @@ function focusedInOrder(names: readonly string[]): Disposable {
 
 const rows = () => page.getByRole("option");
 
+/** A window with a sidebar of `sidebar` pixels beside the main content area the switcher centres on. */
+function WindowWithSidebar(props: { readonly sidebar: number; readonly children?: ReactNode }) {
+  return (
+    <div style={{ display: "flex", width: "100vw", height: "100vh" }}>
+      <aside data-slot="sidebar" style={{ width: props.sidebar, flexShrink: 0 }} />
+      <main data-slot="sidebar-inset" style={{ flex: 1, minWidth: 0 }}>
+        {props.children}
+      </main>
+      <ThreadSwitcher />
+    </div>
+  );
+}
+
+const listBox = () => page.getByRole("listbox").element().getBoundingClientRect();
+
 /** Installs the switcher keys for one test; the stack removes them and whatever the test adds. */
 function installedSwitcher(): DisposableStack {
   const stack = new DisposableStack();
@@ -133,6 +149,83 @@ describe("thread switcher", () => {
 
     await expect.poll(currentThread).toBe("B");
     expect(useThreadSwitcherStore.getState().open).toBe(false);
+  });
+
+  it("centres the list over the main content area, beside the sidebar", async () => {
+    using stack = installedSwitcher();
+    stack.use(focusedInOrder(["A", "B"]));
+    await page.viewport(1100, 700);
+    await using _screen = await render(<WindowWithSidebar sidebar={320} />);
+
+    await userEvent.keyboard("{Control>}{Tab}");
+    await expect.element(rows().first()).toBeVisible();
+
+    const rect = listBox();
+    expect((rect.left + rect.right) / 2).toBeCloseTo((320 + 1100) / 2, 0);
+    expect(rect.left).toBeGreaterThanOrEqual(320);
+    await userEvent.keyboard("{Escape}{/Control}");
+  });
+
+  it("centres the list on the window when the sidebar is closed", async () => {
+    using stack = installedSwitcher();
+    stack.use(focusedInOrder(["A", "B"]));
+    await page.viewport(1100, 700);
+    await using _screen = await render(<WindowWithSidebar sidebar={0} />);
+
+    await userEvent.keyboard("{Control>}{Tab}");
+    await expect.element(rows().first()).toBeVisible();
+
+    const rect = listBox();
+    expect((rect.left + rect.right) / 2).toBeCloseTo(1100 / 2, 0);
+    await userEvent.keyboard("{Escape}{/Control}");
+  });
+
+  it("centres the list on the window when no content area is mounted", async () => {
+    using stack = installedSwitcher();
+    stack.use(focusedInOrder(["A", "B"]));
+    await page.viewport(1100, 700);
+    await using _screen = await render(<ThreadSwitcher />);
+
+    await userEvent.keyboard("{Control>}{Tab}");
+    await expect.element(rows().first()).toBeVisible();
+
+    const rect = listBox();
+    expect((rect.left + rect.right) / 2).toBeCloseTo(1100 / 2, 0);
+    await userEvent.keyboard("{Escape}{/Control}");
+  });
+
+  it("drops the project and machine labels when the list is narrower than 520px", async () => {
+    using stack = installedSwitcher();
+    stack.use(focusedInOrder(["R1", "A"]));
+    fake.machines = true;
+    await page.viewport(1100, 700);
+    await using _screen = await render(<WindowWithSidebar sidebar={600} />);
+
+    await userEvent.keyboard("{Control>}{Tab}");
+    await expect.element(rows().first()).toBeVisible();
+
+    expect(listBox().width).toBeLessThan(520);
+    expect(page.getByText("Billing").element()).not.toBeVisible();
+    expect(page.getByText("build-box").element()).not.toBeVisible();
+    const title = page.getByText("Title of R1").element();
+    expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth);
+    await userEvent.keyboard("{Escape}{/Control}");
+  });
+
+  it("keeps the project and machine labels in a list of 520px or wider", async () => {
+    using stack = installedSwitcher();
+    stack.use(focusedInOrder(["R1", "A"]));
+    fake.machines = true;
+    await page.viewport(1100, 700);
+    await using _screen = await render(<WindowWithSidebar sidebar={200} />);
+
+    await userEvent.keyboard("{Control>}{Tab}");
+    await expect.element(rows().first()).toBeVisible();
+
+    expect(listBox().width).toBeGreaterThanOrEqual(520);
+    await expect.element(page.getByText("Billing")).toBeVisible();
+    await expect.element(page.getByText("build-box")).toBeVisible();
+    await userEvent.keyboard("{Escape}{/Control}");
   });
 
   it("moves down on each further Tab and up on Shift+Tab", async () => {

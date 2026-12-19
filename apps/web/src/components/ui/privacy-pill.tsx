@@ -3,8 +3,9 @@ import type { ReactNode } from "react";
 import { cn } from "~/lib/utils";
 
 /**
- * The "Privacy on" status pill, hung from the top edge so it covers as little of the top bar as
- * it can. A button: pressing it turns privacy mode off.
+ * The "Privacy on" status pill. It sits in the flow of the chrome that holds it (the sidebar's
+ * brand row, or the title bar beside the sidebar toggle once the sidebar is closed), so it never
+ * covers a header. A button: pressing it turns privacy mode off.
  */
 function PrivacyPill({ onClick, className }: { onClick: () => void; className?: string }) {
   return (
@@ -14,7 +15,7 @@ function PrivacyPill({ onClick, className }: { onClick: () => void; className?: 
       aria-label="Privacy on. Click to turn off."
       onClick={onClick}
       className={cn(
-        "pointer-events-auto fixed top-0.5 left-1/2 z-[60] flex h-4.5 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover px-2 font-medium text-3xs text-foreground shadow-sm outline-none ring-ring [-webkit-app-region:no-drag] hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset",
+        "pointer-events-auto flex h-4.5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-popover px-2 font-medium text-3xs text-foreground shadow-sm outline-none ring-ring [-webkit-app-region:no-drag] hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset",
         className,
       )}
     >

@@ -2,12 +2,15 @@ import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@houston-app/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { createMemoryStorage } from "../lib/storage";
 import {
+  createThreadFocusHistoryStore,
   initialSwitcherIndex,
   recordThreadFocus,
   selectSwitcherThreads,
   stepSwitcherIndex,
   SWITCHER_MAX_ENTRIES,
+  THREAD_FOCUS_HISTORY_STORAGE_KEY,
   useThreadFocusHistoryStore,
 } from "./recentThreads";
 
@@ -74,5 +77,60 @@ describe("switcher selection", () => {
     expect(stepSwitcherIndex(2, 3, 1)).toBe(0);
     expect(stepSwitcherIndex(0, 3, -1)).toBe(2);
     expect(stepSwitcherIndex(0, 0, 1)).toBe(0);
+  });
+});
+
+describe("persisted focus history", () => {
+  const stored = (recent: unknown) => JSON.stringify({ state: { recent }, version: 1 });
+
+  it("restores the history a previous session saved, newest first", () => {
+    const storage = createMemoryStorage();
+    storage.setItem(THREAD_FOCUS_HISTORY_STORAGE_KEY, stored([ref("c"), ref("b"), ref("a")]));
+
+    const store = createThreadFocusHistoryStore(storage);
+
+    expect(ids(store.getState().recent)).toEqual(["c", "b", "a"]);
+  });
+
+  it("writes each focus change so the next session can restore it", () => {
+    const storage = createMemoryStorage();
+    const first = createThreadFocusHistoryStore(storage);
+    first.setState({ recent: [ref("b"), ref("a")] });
+
+    const second = createThreadFocusHistoryStore(storage);
+
+    expect(ids(second.getState().recent)).toEqual(["b", "a"]);
+  });
+
+  it("drops malformed and duplicate entries and caps what it restores", () => {
+    const storage = createMemoryStorage();
+    const many = Array.from({ length: 200 }, (_, index) => ref(`t${index}`));
+    storage.setItem(
+      THREAD_FOCUS_HISTORY_STORAGE_KEY,
+      stored([{ environmentId: 1 }, "x", ref("a"), ref("a"), ...many]),
+    );
+
+    const recent = createThreadFocusHistoryStore(storage).getState().recent;
+
+    expect(recent.length).toBeLessThanOrEqual(64);
+    expect(ids(recent).slice(0, 2)).toEqual(["a", "t0"]);
+    expect(new Set(ids(recent)).size).toBe(recent.length);
+  });
+
+  it("starts empty from unreadable storage", () => {
+    const storage = createMemoryStorage();
+    storage.setItem(THREAD_FOCUS_HISTORY_STORAGE_KEY, "{not json");
+
+    expect(createThreadFocusHistoryStore(storage).getState().recent).toEqual([]);
+  });
+
+  it("restored threads that can no longer be opened stay out of the switcher list", () => {
+    const storage = createMemoryStorage();
+    storage.setItem(THREAD_FOCUS_HISTORY_STORAGE_KEY, stored([ref("gone"), ref("b"), ref("a")]));
+    const { recent } = createThreadFocusHistoryStore(storage).getState();
+
+    const entries = selectSwitcherThreads(recent, (candidate) => candidate.threadId !== "gone");
+
+    expect(ids(entries)).toEqual(["b", "a"]);
   });
 });
