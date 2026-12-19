@@ -20,7 +20,7 @@ import {
   installThreadFocusRecorder,
   useThreadFocusHistoryStore,
 } from "./recentThreads";
-import { ThreadSwitcher } from "./ThreadSwitcher";
+import { ThreadSwitcher } from "./ThreadSwitcherOverlay";
 import { installThreadSwitcher, useThreadSwitcherStore } from "./threadSwitcher";
 
 const fake = vi.hoisted(() => ({

@@ -92,7 +92,7 @@ function mainAreaInsets(): { readonly left: number; readonly right: number } {
 }
 
 /** Rows read live thread and project data, so they mount only while the switcher is open. */
-function ThreadSwitcherPanel(props: {
+export function ThreadSwitcherPanel(props: {
   readonly entries: ReadonlyArray<ScopedThreadRef>;
   readonly index: number;
 }) {
