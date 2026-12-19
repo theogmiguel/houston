@@ -8,14 +8,9 @@ import { sourceControlEnvironment } from "~/state/sourceControl";
 import { homeUserNameFromPath } from "./maskText";
 
 /**
- * The names this client already knows for the signed-in user, as a JSON array of the sorted
- * names: the OS account behind each server's home path, each provider's signed-in e-mail, and
- * the source-control logins. Reads only data already in the client; `enabled` false also stops
- * the source-control lookup.
- *
- * Returns the string rather than the parsed names so a caller memoizes on its value: a state push
- * that changes no name hands back an equal string, where a parsed array would be a new identity
- * on every render that rebuilt the stores it was read from.
+ * The signed-in user's known names (OS account, provider e-mails, source-control logins) as a
+ * sorted JSON array, read only from client data; `enabled` false stops the source-control lookup.
+ * A string, so callers memoize on its value rather than on a fresh array each store push.
  */
 export function usePrivacyIdentityKey(enabled: boolean): string {
   const serverConfigs = useServerConfigs();

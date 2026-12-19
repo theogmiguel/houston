@@ -146,7 +146,6 @@ describe("shadow root tracking", () => {
         host.remove();
         // Observers deliver in a microtask, so each unmount is seen before the next mount.
         await Promise.resolve();
-        await new Promise((resolve) => setTimeout(resolve));
       }
 
       expect(live - baseline).toBe(0);
@@ -163,7 +162,8 @@ describe("shadow root tracking", () => {
       document.body.append(host);
       host.attachShadow({ mode: "open" }).append("open /home/theo/Houston");
       host.remove();
-      await new Promise((resolve) => setTimeout(resolve));
+      // The removal record is delivered in a microtask queued before this await resumes.
+      await Promise.resolve();
       document.body.append(host);
 
       await vi.waitFor(() => expect(shadowTextOf(host)).toBe("open ~/Houston"));
