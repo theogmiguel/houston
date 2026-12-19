@@ -1,5 +1,5 @@
 import type { HoustonSkillBody, ProviderDriverKind, ServerProvider } from "@houston-app/contracts";
-import { wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
+import { isFileSkillPath, wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 
 import type { Translate } from "~/i18n/useT";
 import { searchProviderSkills } from "../../providerSkillSearch";
@@ -7,14 +7,15 @@ import type { ComposerCommandItem } from "./ComposerCommandMenu";
 
 const TRAILING_WHITESPACE = /\s+$/u;
 
-/** The `:` menu lists the provider's skills that match what follows the colon. */
+/** The `:` menu lists the provider's file-backed skills that match what follows the colon. */
 export function skillExpandMenuItems(input: {
   readonly skills: ServerProvider["skills"];
   readonly provider: ProviderDriverKind;
   readonly query: string;
   readonly t: Translate;
 }): ComposerCommandItem[] {
-  return searchProviderSkills(input.skills, input.query).map((skill) => ({
+  const readable = input.skills.filter((skill) => isFileSkillPath(skill.path));
+  return searchProviderSkills(readable, input.query).map((skill) => ({
     id: `skill-expand:${input.provider}:${skill.name}`,
     type: "skill-expand" as const,
     provider: input.provider,

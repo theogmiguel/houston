@@ -3,6 +3,7 @@ import { unwrapSkillBlocks } from "@houston-app/shared/composerSkillBlock";
 
 import {
   formatSkillKilobytes,
+  skillExpandMenuItems,
   skillExpansionReplacement,
   skillExpansionText,
   skillTruncationNotice,
@@ -69,5 +70,21 @@ describe("skill expansion replacement", () => {
     expect(skillExpansionReplacement({ skill: skill(), textBefore: "x", asBlock: false })).toBe(
       "# TDD\n\nTest first.\n",
     );
+  });
+});
+
+describe("skill expand menu", () => {
+  it("leaves out skills that have no file to read, such as ACP registry skills", () => {
+    const items = skillExpandMenuItems({
+      skills: [
+        { name: "tdd", path: "/home/u/.claude/skills/tdd/SKILL.md", enabled: true },
+        { name: "triage", path: "C:\\Users\\u\\skills\\triage\\SKILL.md", enabled: true },
+        { name: "remote", path: "acp://skill/remote", enabled: true },
+      ],
+      provider: "claudeAgent" as never,
+      query: "",
+      t: ((text: string) => text) as never,
+    });
+    expect(items.map((item) => item.label)).toEqual([":tdd", ":triage"]);
   });
 });

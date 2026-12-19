@@ -131,3 +131,11 @@ export function detectSkillExpandTrigger(
   if (!match || insideCode(text, tokenStart)) return null;
   return { query: match[1] ?? "", rangeStart: tokenStart, rangeEnd: cursor };
 }
+
+/** A listed skill path with a URL scheme, such as `acp://skill/<name>`, names no file to read. */
+const NON_FILE_SKILL_PATH = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/** Whether a listed skill's path is a file whose body can be read and expanded. */
+export function isFileSkillPath(path: string): boolean {
+  return !NON_FILE_SKILL_PATH.test(path);
+}
