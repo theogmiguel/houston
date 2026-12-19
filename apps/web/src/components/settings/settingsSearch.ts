@@ -492,6 +492,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "appearance-interface",
   },
   {
+    id: "privacy-mode",
+    title: "Privacy mode",
+    to: "/settings/appearance",
+    searchTerms: ["mask hide redact screen recording streaming demo path email token account"],
+    targetId: "appearance-interface",
+  },
+  {
     id: "interface-font",
     title: "Interface font",
     to: "/settings/appearance",

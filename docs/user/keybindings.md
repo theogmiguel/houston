@@ -32,6 +32,7 @@ Keybindings are stored by the server, so they apply to the environment you are e
 | `Ctrl+Shift+F`                  | Project search                                                                                          |
 | `Ctrl+F`                        | Find in thread                                                                                          |
 | `Ctrl+U`                        | Usage                                                                                                   |
+| `Ctrl+Alt+Shift+P`              | Toggle [privacy mode](appearance.md#privacy-mode)                                                       |
 | `Ctrl+Shift+T`                  | Reopen closed tab                                                                                       |
 | `Ctrl+Shift+S`                  | Close thread                                                                                            |
 | `Ctrl+Shift+P`                  | Pin thread                                                                                              |

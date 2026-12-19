@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 
+import { PrivacyTerminalNote } from "../houston/privacy/PrivacyTerminalNote";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { useAtomMount } from "@effect/atom-react";
 import {
@@ -1819,6 +1820,8 @@ export default function ThreadTerminalDrawer({
           onLostPointerCapture={handleResizePointerEnd}
         />
       ) : null}
+
+      <PrivacyTerminalNote />
 
       {!hasTerminalSidebar && (
         <TerminalFloatingToolbar>

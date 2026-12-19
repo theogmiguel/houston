@@ -38,7 +38,11 @@ export function AssistantSelectionToolbar({
   const toolbarRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const backgroundThread = use(BackgroundThreadContext);
-  const showCommentButton = useClientSettings((settings) => settings.showCommentButtonOnSelection);
+  // A quote is cut from the displayed text, which privacy mode has replaced with markers, so the
+  // button stays away rather than send a marker to the agent as if the response had said it.
+  const showCommentButton = useClientSettings(
+    (settings) => settings.showCommentButtonOnSelection && !settings.privacyModeEnabled,
+  );
 
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- measures the toolbar DOM node and clamps its position inside the window before paint
   useLayoutEffect(() => {
