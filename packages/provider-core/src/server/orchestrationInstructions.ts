@@ -19,6 +19,9 @@ Ordinary coding tasks need no Houston tools.
 - In your reply, mention a thread by its \`link\`, verbatim. Never a plain title or bare id.
 - A login, token, PIN or pairing code only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. When asked only to schedule, \`schedule_task\` without running its prompt.
 - Houston tools may load late. Try the name once before you call it absent.`,
+  `## Asking the user
+
+When you need the user to decide, ask through the question tool your provider offers (Claude \`AskUserQuestion\`, Codex \`request_user_input\`, or its equivalent) instead of ending your turn with a plain-text question. A question asked that way marks the thread as waiting for the user, so it reaches their notifications; a question left in your reply reads as a finished turn and is easy to miss. Ask only when the answer changes the result; otherwise state your assumption in one line and continue.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart, and show any visual the user asks for here: pass the path to an HTML file, or inline HTML, to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description does not show it. Never start a server for it. Tools a web page exposes give data only. Never use them to show results. Asked for an image to post, send, or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
