@@ -448,6 +448,14 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
+  /**
+   * Clears the provider-update hold of the thread's queued runs whose provider is no longer
+   * installing, then starts the queue through normal admission, so limit, Stop and load holds
+   * still apply.
+   */
+  readonly releaseProviderUpdateHolds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<void, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (threadId: ThreadId, sourceRunId: RunId) => Effect.Effect<void>;
   readonly delegatedTaskResultPending: (
@@ -3669,6 +3677,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
     ),
   );
+
+  const releaseProviderUpdateHolds: OrchestratorV2Shape["releaseProviderUpdateHolds"] = (
+    threadId,
+  ) =>
+    threadDispatch
+      .withLock(
+        threadId,
+        Effect.gen(function* () {
+          const projection = yield* readCommandProjection(threadId);
+          const released: Array<OrchestrationV2Run> = [];
+          for (const run of projection.runs) {
+            if (
+              run.status !== "queued" ||
+              run.queueHeld !== true ||
+              run.queueHeldReason?.kind !== "provider_update"
+            ) {
+              continue;
+            }
+            const updating =
+              Option.isSome(providerUpdateGate) &&
+              (yield* providerUpdateGate.value.isUpdating(run.providerInstanceId));
+            if (!updating) released.push(run);
+          }
+          if (released.length === 0) return;
+          yield* writeSystemEvents(
+            releaseQueueHoldEvents({
+              threadId,
+              runs: released,
+              messages: projection.messages,
+              occurredAt: yield* DateTime.now,
+            }),
+          );
+          yield* startNextQueuedRun(threadId);
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorDispatchError({
+              commandId: CommandId.make("command:system:release-provider-update-holds"),
+              commandType: "message.dispatch",
+              cause,
+            }),
+        ),
+      );
 
   const dispatchDelegatedTaskCompletionDeliveryResolution = Effect.fn(
     "Orchestrator.dispatchDelegatedTaskCompletionDeliveryResolution",
@@ -17260,6 +17313,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
+    releaseProviderUpdateHolds,
     recoverDelegatedTasks,
     recoverDelegatedTask,
     delegatedTaskResultPending,

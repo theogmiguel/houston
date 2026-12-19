@@ -19,6 +19,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as DateTime from "effect/DateTime";
+import { LimitWindowRegistry } from "../houston/runStart/LimitWindowRegistry.ts";
 import { ProviderUpdateGate } from "../houston/runStart/ProviderUpdateGate.ts";
 import * as ProviderUpdateHoldWorker from "../houston/runStart/ProviderUpdateHoldWorker.ts";
 import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
@@ -43,11 +45,17 @@ const layerTest = ThreadManagementService.layer.pipe(
       ProviderReplayHarness.layerWithRegistry(
         { name: "provider-update-hold" },
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        { databaseLayer: layerDatabase, runEffectWorker: false },
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          settings: { snoozeLimitedThreads: true, holdUnlimitedThreads: true },
+        },
       ),
     ),
   ),
-  Layer.provideMerge(ServerSettings.layerTest({})),
+  Layer.provideMerge(
+    ServerSettings.layerTest({ snoozeLimitedThreads: true, holdUnlimitedThreads: true }),
+  ),
   Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
 );
 
@@ -117,6 +125,35 @@ it.layer(layerTest)("provider update hold", (it) => {
         assert.equal(started?.status, "starting");
         assert.isFalse(started?.queueHeld === true);
       }),
+  );
+
+  it.effect("keeps a usage-limit hold on a released run instead of bypassing admission", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const gate = yield* ProviderUpdateGate;
+      const registry = yield* LimitWindowRegistry;
+      const sweep = yield* ProviderUpdateHoldWorker.makeWorker;
+      const threadId = ThreadId.make("thread:update-limited");
+      yield* createThread(threadId);
+      const held = yield* gate.whileUpdating([instanceId], send(threadId, "automatic"));
+      assert.equal(held?.queueHeldReason?.kind, "provider_update");
+
+      // The account hits its limit while the install runs.
+      const now = yield* DateTime.now;
+      yield* registry.recordFailure({
+        providerInstanceId: instanceId,
+        model: null,
+        resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+        now,
+      });
+      yield* sweep();
+
+      const after = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1);
+      assert.equal(after?.id, held?.id);
+      assert.equal(after?.status, "queued");
+      assert.isTrue(after?.queueHeld === true);
+      assert.equal(after?.queueHeldReason?.kind, "usage_limit");
+    }),
   );
 
   it.effect("starts a run at once when no install is running", () =>

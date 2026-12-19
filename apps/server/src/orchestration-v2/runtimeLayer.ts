@@ -484,12 +484,7 @@ export const layerProduction = Layer.mergeAll(
   ),
   ProviderUpdateHoldWorker.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(
-        ProjectionStore.layer,
-        layerThreadManagementProvided,
-        layerOrchestratorProvided,
-        ProviderUpdateGate.layer,
-      ),
+      Layer.mergeAll(ProjectionStore.layer, layerOrchestratorProvided, ProviderUpdateGate.layer),
     ),
   ),
   layerProviderContinuationWorkerProvided,
