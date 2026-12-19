@@ -277,8 +277,9 @@ describe("snooze and dismiss", () => {
         yield* insertThread("t");
         yield* insertRequest({ id: "q", threadId: "t", kind: "user_input", minute: 1 });
         yield* sql`
-          INSERT INTO houston_attention_state (item_key, kind, state, snoozed_until, updated_at)
-          VALUES ('question:q', 'question', 'snoozed', '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')
+          INSERT INTO houston_attention_state
+            (item_key, kind, subject_id, state, snoozed_until, updated_at)
+          VALUES ('question:q', 'question', 'q', 'snoozed', '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')
         `;
         assert.deepEqual(keysOf((yield* service.snapshot).items), ["question:q"]);
         assert.deepEqual(yield* sql`SELECT item_key FROM houston_attention_state`, []);
@@ -322,14 +323,39 @@ describe("snooze and dismiss", () => {
         yield* insertRequest({ id: "q", threadId: "t", kind: "user_input", minute: 1 });
         yield* service.snooze({ key: "question:q", until: IN_ONE_HOUR });
         yield* sql`
-          INSERT INTO houston_attention_state (item_key, kind, state, snoozed_until, updated_at)
-          VALUES ('failure:gone:run:9', 'failure', 'dismissed', NULL, '2026-01-01T00:00:00.000Z')
+          INSERT INTO houston_attention_state
+            (item_key, kind, subject_id, state, snoozed_until, updated_at)
+          VALUES ('failure:gone:run:9', 'failure', 'run:9', 'dismissed', NULL, '2026-01-01T00:00:00.000Z')
         `;
         assert.equal((yield* sql`SELECT item_key FROM houston_attention_state`).length, 2);
 
         yield* service.snapshot;
         assert.equal((yield* sql`SELECT item_key FROM houston_attention_state`).length, 1);
 
+        yield* resolveRequest("q");
+        yield* service.snapshot;
+        assert.deepEqual(yield* sql`SELECT item_key FROM houston_attention_state`, []);
+      }),
+    ));
+
+  test("keeps a decision while its thread is only hidden, and sweeps it once superseded", () =>
+    withService((service) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* insertThread("t");
+        yield* insertRun("run:1", "t", 1, "failed", 5);
+        yield* insertRequest({ id: "q", threadId: "t", kind: "user_input", minute: 1 });
+        yield* service.dismiss({ key: "failure:t:run:1" });
+        yield* service.snooze({ key: "question:q", until: IN_ONE_HOUR });
+
+        yield* sql`UPDATE houston_thread_shell SET archived = 1 WHERE thread_id = 't'`;
+        assert.deepEqual((yield* service.snapshot).items, []);
+        assert.equal((yield* sql`SELECT item_key FROM houston_attention_state`).length, 2);
+
+        yield* sql`UPDATE houston_thread_shell SET archived = 0 WHERE thread_id = 't'`;
+        assert.deepEqual((yield* service.snapshot).items, []);
+
+        yield* insertRun("run:2", "t", 2, "completed", 9);
         yield* resolveRequest("q");
         yield* service.snapshot;
         assert.deepEqual(yield* sql`SELECT item_key FROM houston_attention_state`, []);
@@ -425,6 +451,73 @@ describe("the attention stream", () => {
         yield* TestClock.adjust("1 second");
         yield* Fiber.join(collector);
         assert.deepEqual(seen, [0, 1]);
+      }).pipe(Effect.provide(layer));
+    }));
+
+  test("brings a snoozed item back on a live subscription when the snooze ends", () =>
+    Effect.gen(function* () {
+      const service = yield* HoustonAttention.HoustonAttention;
+      yield* insertThread("t");
+      yield* insertRequest({ id: "q", threadId: "t", kind: "user_input", minute: 1 });
+
+      const seen: Array<ReadonlyArray<string>> = [];
+      const first = yield* Deferred.make<void>();
+      const collector = yield* service.subscribe.pipe(
+        Stream.take(3),
+        Stream.runForEach((value) =>
+          Effect.suspend(() => {
+            seen.push(keysOf(value.items));
+            return seen.length === 1 ? Deferred.succeed(first, undefined) : Effect.void;
+          }),
+        ),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(first);
+      yield* service.snooze({ key: "question:q", until: IN_ONE_HOUR });
+      yield* TestClock.adjust("1 second");
+      yield* TestClock.adjust("61 minutes");
+      yield* Fiber.join(collector);
+
+      assert.deepEqual(seen, [["question:q"], [], ["question:q"]]);
+    }).pipe(Effect.provide(layerMemory)));
+
+  test("keeps the subscription after a failed refresh, and sends a renamed thread's title", () =>
+    Effect.gen(function* () {
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const layer = layerWith(Layer.fresh(SqlitePersistence.layerMemory), Stream.fromQueue(events));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* HoustonAttention.HoustonAttention;
+        yield* insertThread("t", { title: "Before" });
+        yield* insertRequest({ id: "q", threadId: "t", kind: "user_input", minute: 1 });
+        const titles: Array<string> = [];
+        const first = yield* Deferred.make<void>();
+        const collector = yield* service.subscribe.pipe(
+          Stream.take(2),
+          Stream.runForEach((value) =>
+            Effect.suspend(() => {
+              titles.push(value.items[0]?.threadTitle ?? "");
+              return titles.length === 1 ? Deferred.succeed(first, undefined) : Effect.void;
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(first);
+
+        yield* sql`ALTER TABLE houston_attention_state RENAME TO houston_attention_state_away`;
+        yield* Queue.offer(events, { type: "run.updated" } as OrchestrationV2DomainEvent);
+        yield* TestClock.adjust("1 second");
+        yield* sql`ALTER TABLE houston_attention_state_away RENAME TO houston_attention_state`;
+
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads SET title = 'After' WHERE thread_id = 't'
+        `;
+        yield* Queue.offer(events, {
+          type: "thread.metadata-updated",
+        } as OrchestrationV2DomainEvent);
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(collector);
+        assert.deepEqual(titles, ["Before", "After"]);
       }).pipe(Effect.provide(layer));
     }));
 });

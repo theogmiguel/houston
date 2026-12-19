@@ -2255,12 +2255,14 @@ describe("the attention state migration", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`
-        INSERT INTO houston_attention_state (item_key, kind, state, snoozed_until, updated_at)
-        VALUES ('failure:t:r', 'failure', 'dismissed', NULL, '2026-01-01T00:00:00.000Z')
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('failure:t:r', 'failure', 'r', 'dismissed', NULL, '2026-01-01T00:00:00.000Z')
       `;
         const refused = yield* sql`
-        INSERT INTO houston_attention_state (item_key, kind, state, snoozed_until, updated_at)
-        VALUES ('question:q', 'question', 'answered', NULL, '2026-01-01T00:00:00.000Z')
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('question:q', 'question', 'q', 'answered', NULL, '2026-01-01T00:00:00.000Z')
       `.pipe(Effect.flip);
         assert.equal(refused.reason._tag, "ConstraintError");
         yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 41`;

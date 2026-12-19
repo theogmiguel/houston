@@ -1515,14 +1515,16 @@ const LimitWindows = Effect.gen(function* () {
 });
 
 // What the user did with an item of the attention list: snoozed until a time, or dismissed. The key
-// names the item (a request, or a failed run), so a new request or a new failure starts unmarked,
-// and a row whose item is gone is swept.
+// names the item (a request, or a failed run), so a new request or a new failure starts unmarked.
+// `subject_id` is that request or run, so a row is swept only once its request is answered or its
+// run is superseded, not while its thread is only hidden from the list (archived, settled).
 const AttentionState = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     CREATE TABLE IF NOT EXISTS houston_attention_state (
       item_key TEXT PRIMARY KEY,
       kind TEXT NOT NULL,
+      subject_id TEXT NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('snoozed', 'dismissed')),
       snoozed_until TEXT,
       updated_at TEXT NOT NULL
