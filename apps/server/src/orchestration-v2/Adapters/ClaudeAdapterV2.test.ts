@@ -2975,6 +2975,7 @@ describe("ClaudeAdapterV2 attachments", () => {
                   driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
                   nativeTurnId: `turn:${attemptId}`,
                 }),
+                requestRuntimeRestart: true,
               });
             }
             yield* deliver;
@@ -3014,7 +3015,11 @@ describe("ClaudeAdapterV2 attachments", () => {
                 '"type":"document"',
               );
               const message = { ...turnInput.message, attachments: [attachment, attachment] };
-              yield* runtime.interruptTurn({ providerThread, providerTurnId });
+              yield* runtime.interruptTurn({
+                providerThread,
+                providerTurnId,
+                requestRuntimeRestart: true,
+              });
               const laterAttemptId = RunAttemptId.make("attempt-claude-attachments-later");
               yield* runtime.startTurn({
                 ...turnInput,
@@ -4241,7 +4246,28 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                   options?.mcp?.reconnectMcpServer ??
                   (() => Effect.die("unexpected MCP reconnect")),
                 stopTask: options?.stopTask ?? (() => Effect.void),
-                interrupt: options?.interrupt ?? Effect.void,
+                // The CLI answers an interrupt with the aborted result that ends the turn.
+                interrupt: (options?.interrupt ?? Effect.void).pipe(
+                  Effect.andThen(
+                    Queue.offer(
+                      processMessages,
+                      makeResultFrame({
+                        uuid: "00000000-0000-4000-8000-00000000ab07",
+                        result: "",
+                        subtype: "error_during_execution",
+                        isError: true,
+                        terminalReason: "aborted_tools",
+                        usage: {
+                          input_tokens: 0,
+                          output_tokens: 0,
+                          cache_creation_input_tokens: 0,
+                          cache_read_input_tokens: 0,
+                        },
+                      }),
+                    ),
+                  ),
+                  Effect.asVoid,
+                ),
                 close: options?.close?.(sdkMessages) ?? Effect.void,
               };
             }),
@@ -9453,6 +9479,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
           nativeTurnId: `turn:${interruptedInput.attemptId}`,
         }),
+        requestRuntimeRestart: true,
       });
       assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
       const afterInterrupt = harness.events.findLast(
@@ -9521,6 +9548,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
           nativeTurnId: `turn:${interruptedInput.attemptId}`,
         }),
+        requestRuntimeRestart: true,
       });
       assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
       const afterInterrupt = harness.events.findLast(
@@ -13510,6 +13538,110 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
         assert.equal(closes, 1);
         assert.lengthOf(harness.terminalEvents(), 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  const stopPlainly = (options: { readonly interrupt?: Effect.Effect<void> }) =>
+    Effect.gen(function* () {
+      let closes = 0;
+      const interruptStarted = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        ...(options.interrupt === undefined
+          ? {}
+          : {
+              interrupt: Deferred.succeed(interruptStarted, undefined).pipe(
+                Effect.andThen(options.interrupt),
+              ),
+            }),
+        close: (messages) =>
+          Effect.sync(() => {
+            closes++;
+          }).pipe(Effect.andThen(Queue.shutdown(messages))),
+      });
+      const startInput = (attempt: string, ordinal: number) =>
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: DateTime.makeUnsafe(0),
+          attemptId: RunAttemptId.make(attempt),
+          text: "Click through the form",
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+          nativeThreadHasTurns: ordinal > 1,
+        });
+      yield* harness.runtime.startTurn(startInput("plain-stop", 1));
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        ),
+      );
+      const active = harness.events.find(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      if (active?.type !== "provider_turn.updated")
+        return yield* Effect.die("Missing running native turn");
+      return { harness, active, closes: () => closes, interruptStarted, startInput };
+    });
+
+  it.effect(
+    "a plain Stop ends the running call and keeps the Claude process, with its MCP servers, open",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { harness, active, closes, startInput } = yield* stopPlainly({});
+          yield* harness.runtime.interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: active.providerTurn.id,
+          });
+          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+          assert.equal(closes(), 0, "a Stop must not close the query that owns the MCP servers");
+          // The next message continues in the same process.
+          yield* harness.runtime.startTurn(startInput("after-plain-stop", 2));
+          assert.lengthOf(harness.processQueues, 1, "no replacement process was opened");
+          assert.equal(closes(), 0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect("a plain Stop the CLI never acknowledges closes the process once the wait ends", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { harness, active, closes, interruptStarted } = yield* stopPlainly({
+          interrupt: Effect.never,
+        });
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: active.providerTurn.id,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(interruptStarted);
+        assert.equal(closes(), 0);
+        yield* TestClock.adjust("21 seconds");
+        yield* Fiber.join(stop);
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+        assert.equal(closes(), 1);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -21432,6 +21564,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
               nativeTurnId: `turn:${continuationInput.attemptId}`,
             }),
+            requestRuntimeRestart: true,
           });
           yield* Deferred.succeed(releaseDigest, undefined);
           yield* Fiber.join(replay);

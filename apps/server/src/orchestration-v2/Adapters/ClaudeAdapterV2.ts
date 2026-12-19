@@ -5558,6 +5558,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           >(),
         );
         const interruptedTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
+        // A Stop waits on its turn's entry, completed when the turn settles.
+        const turnSettledSignals = new Map<
+          OrchestrationV2ProviderTurn["id"],
+          Deferred.Deferred<void>
+        >();
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         // Houston: steers offered with a uuid, until Claude acknowledges or echoes that uuid.
         const pendingSteers = new Map<
@@ -8992,6 +8997,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             next.delete(input.context.providerTurnId);
             return next;
           });
+          const settledSignal = turnSettledSignals.get(input.context.providerTurnId);
+          if (settledSignal !== undefined) {
+            turnSettledSignals.delete(input.context.providerTurnId);
+            yield* Deferred.succeed(settledSignal, undefined);
+          }
         });
 
         const emitAssistantTextArtifacts = Effect.fnUntraced(function* (input: {
@@ -12586,7 +12596,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               next.add(turnInput.providerTurnId);
               return next;
             });
+            // Closing the query ends the Claude process and every MCP server it spawned. A plain
+            // Stop with no background work lets the CLI's aborted result settle the turn and
+            // closes only when that result never arrives.
+            const endsProcess =
+              turnInput.requestRuntimeRestart === true ||
+              (yield* liveProcessRunsBackgroundWork(existing));
+            const settled = endsProcess ? null : yield* Deferred.make<void>();
+            if (settled !== null) turnSettledSignals.set(turnInput.providerTurnId, settled);
             yield* existing.query.interrupt.pipe(Effect.timeoutOption("10 seconds"));
+            if (settled !== null) {
+              const settledInTime = yield* Deferred.await(settled).pipe(
+                Effect.raceFirst(Deferred.await(existing.closed)),
+                Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
+              );
+              turnSettledSignals.delete(turnInput.providerTurnId);
+              if (Option.isSome(settledInTime)) return;
+            }
             yield* existing.query.close.pipe(Effect.ignore);
             const closed = yield* Deferred.await(existing.closed).pipe(
               Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
