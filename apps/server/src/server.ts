@@ -144,6 +144,7 @@ import * as LegacyKeychain from "./houston/secrets/LegacyKeychain.ts";
 import * as SecretStoreImport from "./houston/secrets/SecretStoreImport.ts";
 import * as HoustonTaskIssueWriteback from "./houston/tasks/TaskIssueWriteback.ts";
 import * as SlackConnection from "./houston/slack/Connection.ts";
+import * as HoustonAttention from "./houston/attention.ts";
 import * as HoustonLayoutWorkspaces from "./houston/layoutWorkspaces.ts";
 import * as HoustonThreadMembership from "./houston/threadMembership.ts";
 import { layerSlack } from "./houston/slack/layer.ts";
@@ -739,6 +740,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(HoustonProjectRepositoriesSweep.sweep),
   Layer.effectDiscard(HoustonNativeSessionHistory.startNativeSessionBackfill),
   HoustonLayoutWorkspaces.layer,
+  HoustonAttention.layer,
   // A linked instance re-discovers when what its model server offers changes.
   InferenceGatewayAccess.layerRefreshLinkedInstances,
   // The gateway's own accounting and stops; the queue layers sit with the route below.

@@ -292,6 +292,9 @@ const RPC_AGGREGATES = {
   [WS_METHODS.issueTrackersProperties]: "issueTrackers",
   [WS_METHODS.issueTrackersImportV1Status]: "issueTrackers",
   [WS_METHODS.issueTrackersImportV1Run]: "issueTrackers",
+  [WS_METHODS.houstonAttentionSubscribe]: "houstonAttention",
+  [WS_METHODS.houstonAttentionSnooze]: "houstonAttention",
+  [WS_METHODS.houstonAttentionDismiss]: "houstonAttention",
   [WS_METHODS.houstonLayoutWorkspacesList]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesPut]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesReorder]: "houstonLayoutWorkspaces",
@@ -385,7 +388,7 @@ const DIAGNOSTICS_RPC_METHODS: ReadonlyArray<WsRpcMethod> = [
   WS_METHODS.serverSignalProcess,
 ];
 
-// RPCs whose payload or result carries a credential. Their spans are unsampled, so no payload or
+// RPCs whose payload or result carries a credential or the user's own text. Their spans are unsampled, so no payload or
 // result value reaches span attributes, events, the local trace file or an export. This is the
 // single declared set deciding which methods are credential-carrying; a new method of this kind
 // must be added here or its credential rides a sampled span.
@@ -408,6 +411,8 @@ export const CREDENTIAL_CARRYING_WS_METHODS: ReadonlyArray<WsRpcMethod> = [
   WS_METHODS.deviceSimlockIdentity,
   WS_METHODS.serverUpdateSettings,
   WS_METHODS.houstonObservabilitySetDatadogKey,
+  // Each snapshot carries the text of questions an agent asked in the user's threads.
+  WS_METHODS.houstonAttentionSubscribe,
 ];
 
 export const RPC_SPANS_UNSAMPLED: ReadonlySet<string> = new Set(

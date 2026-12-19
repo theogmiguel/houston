@@ -378,6 +378,14 @@ import {
   InferenceUsageSummary,
 } from "./houston/inference.ts";
 import {
+  HoustonAttentionActResult,
+  HoustonAttentionDismissInput,
+  HoustonAttentionError,
+  HoustonAttentionSnapshot,
+  HoustonAttentionSnoozeInput,
+  HoustonAttentionSubscribeInput,
+} from "./houston/attention.ts";
+import {
   HoustonLayoutFocusInput,
   HoustonLayoutThreadAssignInput,
   HoustonLayoutThreadMembership,
@@ -813,6 +821,9 @@ export const WS_METHODS = {
   houstonTasksIssueLink: "houston.tasks.issue.link",
   houstonTasksIssueUnlink: "houston.tasks.issue.unlink",
   houstonTasksIssueTask: "houston.tasks.issue.task",
+  houstonAttentionSubscribe: "houston.attention.subscribe",
+  houstonAttentionSnooze: "houston.attention.snooze",
+  houstonAttentionDismiss: "houston.attention.dismiss",
   houstonLayoutWorkspacesList: "houston.layoutWorkspaces.list",
   houstonLayoutWorkspacesPut: "houston.layoutWorkspaces.put",
   houstonLayoutWorkspacesReorder: "houston.layoutWorkspaces.reorder",
@@ -2619,6 +2630,30 @@ const WsHoustonTasksIssueTaskRpc = Rpc.make(WS_METHODS.houstonTasksIssueTask, {
   error: HoustonTaskRpcError,
 });
 
+const HoustonAttentionRpcError = Schema.Union([
+  HoustonAttentionError,
+  EnvironmentAuthorizationError,
+]);
+
+const WsHoustonAttentionSubscribeRpc = Rpc.make(WS_METHODS.houstonAttentionSubscribe, {
+  payload: HoustonAttentionSubscribeInput,
+  success: HoustonAttentionSnapshot,
+  error: HoustonAttentionRpcError,
+  stream: true,
+});
+
+const WsHoustonAttentionSnoozeRpc = Rpc.make(WS_METHODS.houstonAttentionSnooze, {
+  payload: HoustonAttentionSnoozeInput,
+  success: HoustonAttentionActResult,
+  error: HoustonAttentionRpcError,
+});
+
+const WsHoustonAttentionDismissRpc = Rpc.make(WS_METHODS.houstonAttentionDismiss, {
+  payload: HoustonAttentionDismissInput,
+  success: HoustonAttentionActResult,
+  error: HoustonAttentionRpcError,
+});
+
 const HoustonLayoutWorkspacesRpcError = Schema.Union([
   HoustonLayoutWorkspaceError,
   EnvironmentAuthorizationError,
@@ -3642,6 +3677,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonLayoutWorkspacesReorderThreadsRpc,
   WsHoustonLayoutWorkspacesDeleteRpc,
   WsHoustonLayoutWorkspacesSubscribeRpc,
+  WsHoustonAttentionSubscribeRpc,
+  WsHoustonAttentionSnoozeRpc,
+  WsHoustonAttentionDismissRpc,
   WsHoustonLayoutWorkspacesAssignThreadRpc,
   WsHoustonLayoutWorkspacesMoveThreadRpc,
   WsHoustonLayoutWorkspacesSetFocusRpc,

@@ -76,6 +76,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.houstonWorkflowApprovalsSubscribe
   | typeof WS_METHODS.houstonThreadMemorySubscribe
   | typeof WS_METHODS.houstonLayoutWorkspacesSubscribe
+  | typeof WS_METHODS.houstonAttentionSubscribe
   | typeof WS_METHODS.houstonPeerLinksSearch
   | typeof WS_METHODS.houstonMergeQueueSubscribe
   | typeof WS_METHODS.houstonMergeQueueSubscribeSummary
