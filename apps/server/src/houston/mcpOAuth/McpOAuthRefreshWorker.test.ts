@@ -314,6 +314,30 @@ describe("background refresh against a fake token endpoint", () => {
     ),
   );
 
+  it.effect("survives a transient token endpoint outage and refreshes after the backoff", () =>
+    runAgainstFakes(({ client, sweep, auth, store }) =>
+      Effect.gen(function* () {
+        auth.state.refreshReply = { status: 503, body: "upstream unavailable" };
+        yield* TestClock.adjust(60 * MINUTE - Worker.REFRESH_LEAD_MS);
+        yield* sweep;
+
+        expect(refreshCalls(auth)).toHaveLength(1);
+        expect([...store.stored.keys()].some((name) => name.endsWith("-refresh"))).toBe(true);
+        expect((yield* client.status(INPUT)).state).toBe("signed-in");
+
+        // The endpoint recovers; the failed sign-in waits out its backoff, then refreshes.
+        auth.state.refreshReply = null;
+        yield* TestClock.adjust(Worker.POLL_INTERVAL_MS);
+        yield* sweep;
+        expect(refreshCalls(auth)).toHaveLength(2);
+        const status = yield* client.status(INPUT);
+        expect(status.state).toBe("signed-in");
+        expect(JSON.stringify(status)).not.toContain("SECRET_");
+        expect(refreshCalls(auth).at(-1)?.refreshToken).toMatch(/^SECRET_REFRESH_/);
+      }),
+    ),
+  );
+
   it.effect("leaves a token that is not near expiry alone", () =>
     runAgainstFakes(({ sweep, auth }) =>
       Effect.gen(function* () {
