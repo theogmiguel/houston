@@ -118,6 +118,7 @@ import {
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { Text } from "../ui/text";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -760,7 +761,9 @@ function ScheduledTaskRow({
           ) : null}
           {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
           {task.lastRunNote ? (
-            <span className="text-muted-foreground">{task.lastRunNote}</span>
+            <Text variant="inherit" tone="muted">
+              {task.lastRunNote}
+            </Text>
           ) : null}
         </div>
       }

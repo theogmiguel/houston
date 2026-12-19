@@ -1,5 +1,14 @@
 import type { Translate } from "~/i18n/useT";
 
+import {
+  SKILL_PREVIEW_BODY_CLS,
+  SKILL_PREVIEW_ERROR_CLS,
+  SKILL_PREVIEW_ERROR_DETAIL_CLS,
+  SKILL_PREVIEW_ERROR_TITLE_CLS,
+  SKILL_PREVIEW_STATUS_CLS,
+  SKILL_PREVIEW_TRUNCATED_CLS,
+} from "../ui/composer-skill-recipes";
+
 import { formatSkillKilobytes } from "./composerSkillExpansion";
 import type { SkillExpandPreview } from "./useSkillExpandPreview";
 
@@ -9,16 +18,16 @@ export function ComposerSkillPreview(props: { preview: SkillExpandPreview; t: Tr
   if (preview.status === "idle") return null;
   if (preview.status === "loading") {
     return (
-      <p role="status" className="text-(--houston) text-xs">
+      <p role="status" className={SKILL_PREVIEW_STATUS_CLS}>
         {t("Reading skill…")}
       </p>
     );
   }
   if (preview.status === "error") {
     return (
-      <div role="alert" className="flex flex-col gap-1 text-xs">
-        <p className="text-destructive">{t("This skill could not be read.")}</p>
-        <p className="text-(--houston) [overflow-wrap:anywhere]">{preview.message}</p>
+      <div role="alert" className={SKILL_PREVIEW_ERROR_CLS}>
+        <p className={SKILL_PREVIEW_ERROR_TITLE_CLS}>{t("This skill could not be read.")}</p>
+        <p className={SKILL_PREVIEW_ERROR_DETAIL_CLS}>{preview.message}</p>
       </div>
     );
   }
@@ -26,19 +35,14 @@ export function ComposerSkillPreview(props: { preview: SkillExpandPreview; t: Tr
   return (
     <div className="flex flex-col gap-1.5" data-composer-skill-preview-body="true">
       {skill.truncated ? (
-        <p
-          className="border-b border-(--border) pb-1.5 text-(--houston) text-2xs leading-4"
-          data-composer-skill-truncated="true"
-        >
+        <p className={SKILL_PREVIEW_TRUNCATED_CLS} data-composer-skill-truncated="true">
           {t("Truncated at {limit}; the skill file is {total}.", {
             limit: formatSkillKilobytes(skill.limitBytes),
             total: formatSkillKilobytes(skill.totalBytes),
           })}
         </p>
       ) : null}
-      <pre className="m-0 whitespace-pre-wrap font-mono text-(--houston) text-2xs leading-4 [overflow-wrap:anywhere]">
-        {skill.body}
-      </pre>
+      <pre className={SKILL_PREVIEW_BODY_CLS}>{skill.body}</pre>
     </div>
   );
 }

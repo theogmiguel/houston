@@ -11,6 +11,17 @@ import { useState } from "react";
 
 import { useT } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
+import {
+  SKILL_BLOCK_ACTION_CLS,
+  SKILL_BLOCK_BODY_CLS,
+  SKILL_BLOCK_CODE_CLS,
+  SKILL_BLOCK_META_CLS,
+  SKILL_BLOCK_ROW_CLS,
+  SKILL_BLOCK_SEPARATOR_CLS,
+  SKILL_BLOCK_TOGGLE_CLS,
+  skillBlockChevronClass,
+  skillBlockClass,
+} from "../ui/composer-skill-recipes";
 
 /**
  * An expanded skill in the composer: a collapsed row that opens into an editable text area.
@@ -61,10 +72,7 @@ export function ComposerSkillBlockNodeView({
 
   return (
     <NodeViewWrapper
-      className={cn(
-        "my-1 overflow-hidden rounded-(--r-ctl) border border-(--border) bg-(--raised)",
-        selected && "border-(--houston) ring-2 ring-(--houston)/40",
-      )}
+      className={skillBlockClass(selected)}
       data-composer-skill-block={name}
       data-selected={selected ? "true" : "false"}
       data-expanded={expanded ? "true" : "false"}
@@ -72,45 +80,32 @@ export function ComposerSkillBlockNodeView({
       <div
         contentEditable={false}
         data-composer-skill-block-row="true"
-        className="flex min-h-7 min-w-0 items-center gap-1.5 px-2 text-headline leading-4"
+        className={SKILL_BLOCK_ROW_CLS}
       >
         <button
           type="button"
           aria-expanded={expanded}
           aria-label={t("Skill {name}", { name })}
           onClick={toggle}
-          className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-(--r-ctl) text-left text-(--t1) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className={SKILL_BLOCK_TOGGLE_CLS}
         >
-          <ChevronRightIcon
-            aria-hidden="true"
-            className={cn(
-              "size-3.5 shrink-0 text-(--houston) transition-transform",
-              expanded && "rotate-90",
-            )}
-          />
+          <ChevronRightIcon aria-hidden="true" className={skillBlockChevronClass(expanded)} />
           <span className="min-w-0 truncate">{name}</span>
         </button>
-        <span className="shrink-0 text-(--houston) text-xs">
+        <span className={SKILL_BLOCK_META_CLS}>
           ·{" "}
           {lines === 1 ? t("1 line") : t("{count} lines", { count: lines.toLocaleString("en-US") })}
         </span>
-        <span aria-hidden="true" className="text-(--houston) text-xs">
+        <span aria-hidden="true" className={SKILL_BLOCK_SEPARATOR_CLS}>
           ·
         </span>
-        <button
-          type="button"
-          onClick={toggle}
-          className="shrink-0 cursor-pointer rounded-(--r-ctl) text-(--houston) text-xs outline-none hover:text-(--t1) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
+        <button type="button" onClick={toggle} className={SKILL_BLOCK_ACTION_CLS}>
           {expanded ? t("done") : t("edit")}
         </button>
       </div>
       <div className={cn(!expanded && "hidden")}>
-        <pre className="max-h-64 max-w-full overflow-auto border-t border-(--border) px-3 py-2">
-          <NodeViewContent<"code">
-            as="code"
-            className="block min-h-[1lh] font-mono text-xs whitespace-pre-wrap text-inherit [overflow-wrap:anywhere]"
-          />
+        <pre className={SKILL_BLOCK_BODY_CLS}>
+          <NodeViewContent<"code"> as="code" className={SKILL_BLOCK_CODE_CLS} />
         </pre>
       </div>
     </NodeViewWrapper>

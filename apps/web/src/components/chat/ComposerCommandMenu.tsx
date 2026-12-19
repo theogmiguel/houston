@@ -46,6 +46,7 @@ import {
   CommandList,
 } from "../ui/command";
 import { Kbd, KbdGroup } from "../ui/kbd";
+import { SKILL_PREVIEW_PANE_CLS } from "../ui/composer-skill-recipes";
 import { overlayMotionFromEdge } from "../ui/overlayMotion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -226,10 +227,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                 )}
               </CommandList>
               {withPreview ? (
-                <div
-                  data-composer-skill-preview="true"
-                  className="max-h-36 min-h-0 overflow-y-auto border-t border-(--border) p-2 sm:max-h-72 sm:border-t-0 sm:border-l"
-                >
+                <div data-composer-skill-preview="true" className={SKILL_PREVIEW_PANE_CLS}>
                   {props.preview}
                 </div>
               ) : null}

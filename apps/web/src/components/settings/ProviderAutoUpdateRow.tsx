@@ -1,6 +1,10 @@
 import type { ServerProvider } from "@houston-app/contracts";
 
 import { RelativeTime } from "../RelativeTime";
+import {
+  PROVIDER_UPDATE_FAILURE_CLS,
+  PROVIDER_UPDATE_FAILURE_TAIL_CLS,
+} from "../ui/provider-update-recipes";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./settingsLayout";
 import { describeAutoUpdate } from "./ProviderAutoUpdateRow.logic";
@@ -41,13 +45,13 @@ export function ProviderAutoUpdateRow({
             </span>
           ) : null}
           {presentation.failure ? (
-            <span className="mt-1 block font-mono text-xs text-destructive">
+            <span className={PROVIDER_UPDATE_FAILURE_CLS}>
               {presentation.failure.command ? `$ ${presentation.failure.command}` : null}
               {presentation.failure.exitCode !== null
                 ? ` (exit ${presentation.failure.exitCode})`
                 : null}
               {presentation.failure.stderrTail ? (
-                <span className="block whitespace-pre-wrap break-words">
+                <span className={PROVIDER_UPDATE_FAILURE_TAIL_CLS}>
                   {presentation.failure.stderrTail}
                 </span>
               ) : null}
