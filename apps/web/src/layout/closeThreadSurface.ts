@@ -33,6 +33,30 @@ export function registerSurfaceResourceServices(next: SurfaceResourceServices): 
 }
 
 /**
+ * Labels of the terminals that closing a surface ends, or none when no shell ends: the caller
+ * cannot operate terminals, or the surface holds none.
+ */
+export function readSurfaceTerminalLabels(
+  threadRef: ScopedThreadRef,
+  surfaceId: string,
+): readonly string[] {
+  if (!readEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope)) return [];
+  if (surfaceId === THREAD_TERMINAL_SURFACE_ID) {
+    const { terminalIds } = selectThreadTerminalUiState(
+      useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+      threadRef,
+    );
+    return terminalIds.map(getTerminalLabel);
+  }
+  const surface = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    threadRef,
+  ).surfaces.find((candidate) => candidate.id === surfaceId);
+  if (surface?.kind !== "terminal") return [];
+  return surface.terminalIds.length > 0 ? surface.terminalIds.map(getTerminalLabel) : ["Terminal"];
+}
+
+/**
  * A user's close of a surface tab. A terminal (the thread's own or a panel's) asks first and ends
  * its sessions; an agent-driven browser asks first; every other surface closes at once. The
  * surface stores drop the surface, and the layout sync closes its tab.

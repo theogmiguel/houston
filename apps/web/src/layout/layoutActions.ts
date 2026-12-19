@@ -6,6 +6,8 @@ import { useClosedViewStore } from "../closedViewStore";
 import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { requestReopenClosedView } from "../components/ReopenClosedViewShortcut";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { confirmTerminalClose } from "../lib/terminalCloseConfirm";
+import { readSurfaceTerminalLabels } from "./closeThreadSurface";
 import { getLayoutBehavior } from "./layoutBehavior";
 import {
   createLayoutLauncherContent,
@@ -243,17 +245,36 @@ export function closeLayoutTabByUser(tabId: string, options: { bulk?: boolean } 
 }
 
 /**
- * Close every other tab of the tab's pane, each as its own close button would,
- * except terminals end without one confirm each (terminalCloseConfirm.ts).
+ * Close every other tab of the tab's pane, each as its own close button would, except the
+ * terminals among them ask once together instead of once per tab. Declining closes nothing.
  */
-export function closeOtherLayoutTabsByUser(tabId: string): void {
-  const store = useLayoutStore.getState();
-  const location = findLayoutTab(store.layout, (candidate) => candidate.id === tabId);
+export async function closeOtherLayoutTabsByUser(tabId: string): Promise<void> {
+  const location = findLayoutTab(useLayoutStore.getState().layout, (tab) => tab.id === tabId);
   if (!location) return;
-  for (const tab of location.pane.tabs) {
-    if (tab.id !== tabId) closeLayoutTabByUser(tab.id, { bulk: true });
+  const siblingIds = location.pane.tabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id);
+  if (!(await confirmClosingTerminals(siblingIds))) return;
+  // The confirmation is async: close what is still there, beside a tab that may have gone.
+  const current = useLayoutStore.getState();
+  const currentPane = findLayoutTab(current.layout, (tab) => tab.id === tabId)?.pane;
+  if (!currentPane) return;
+  const remaining = new Set(siblingIds);
+  for (const tab of currentPane.tabs) {
+    if (remaining.has(tab.id)) closeLayoutTabByUser(tab.id, { bulk: true });
   }
-  store.focusTab(tabId);
+  current.focusTab(tabId);
+}
+
+/** One confirmation naming every terminal the surface tabs among `tabIds` end; true without any. */
+async function confirmClosingTerminals(tabIds: readonly string[]): Promise<boolean> {
+  const layout = useLayoutStore.getState().layout;
+  const labels = tabIds.flatMap((id) => {
+    const content = findLayoutTab(layout, (tab) => tab.id === id)?.tab.content;
+    return content?.kind === "surface"
+      ? readSurfaceTerminalLabels(content.threadRef, content.surfaceId)
+      : [];
+  });
+  const [first, ...rest] = labels;
+  return first === undefined || (await confirmTerminalClose([first, ...rest]));
 }
 
 /** Fill the window with the focused pane, or bring the others back (alt+cmd+F). */

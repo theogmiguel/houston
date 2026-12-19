@@ -188,7 +188,7 @@ export function runLayoutTabMenuAction(
       closeLayoutTabByUser(tabId);
       return;
     case "layout:close-other-tabs":
-      closeOtherLayoutTabsByUser(tabId);
+      void closeOtherLayoutTabsByUser(tabId);
       return;
   }
 }

@@ -14,6 +14,18 @@ vi.mock(import("../state/entities"), async (original) => ({
       : null) as never,
 }));
 
+const confirmTerminalClose = vi.hoisted(() =>
+  vi.fn<(labels: readonly string[]) => Promise<boolean>>(),
+);
+vi.mock(import("../lib/terminalCloseConfirm"), () => ({
+  confirmTerminalClose: confirmTerminalClose as never,
+  isTerminalCloseConfirmPending: () => false,
+}));
+vi.mock(import("../state/session"), async (original) => ({
+  ...(await original()),
+  readEnvironmentScope: () => true,
+}));
+
 const toastAdd = vi.hoisted(() => vi.fn());
 vi.mock(import("../components/ui/toast"), async (original) => {
   const actual = await original();
@@ -22,6 +34,7 @@ vi.mock(import("../components/ui/toast"), async (original) => {
 
 import { useClosedViewStore } from "../closedViewStore";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
+import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import {
   closeLayoutTabByUser,
   closeOtherLayoutTabsByUser,
@@ -29,6 +42,7 @@ import {
   registerLayoutSurfaceCloser,
 } from "./layoutActions";
 import {
+  THREAD_TERMINAL_SURFACE_ID,
   createLayoutState,
   findLayoutTab,
   isBlankLayoutWorkspace,
@@ -99,9 +113,9 @@ describe("closeLayoutTabByUser", () => {
     expect(layout.closed).toEqual([]);
   });
 
-  it("closes a subagent's tab outright when closing the others", () => {
+  it("closes a subagent's tab outright when closing the others", async () => {
     using layout = setup([other, subagent]);
-    closeOtherLayoutTabsByUser(layout.tabOf(other)!.id);
+    await closeOtherLayoutTabsByUser(layout.tabOf(other)!.id);
     expect(layout.chats()).toEqual([other]);
   });
 
@@ -167,6 +181,76 @@ describe("closeLayoutTabByUser: surfaces", () => {
     using layout = setup([other, surface]);
     closeLayoutTabByUser(layout.tabOf(surface)!.id);
     expect(layout.chats()).toEqual([other]);
+  });
+});
+
+describe("closeOtherLayoutTabsByUser: terminals", () => {
+  const terminalThreadRef = scopeThreadRef(environmentId, ThreadId.make("terminal-owner"));
+  const terminalTabs: LayoutTabContent[] = [
+    { kind: "surface", threadRef: terminalThreadRef, surfaceId: THREAD_TERMINAL_SURFACE_ID },
+    {
+      kind: "surface",
+      threadRef: scopeThreadRef(environmentId, ThreadId.make("terminal-owner-2")),
+      surfaceId: THREAD_TERMINAL_SURFACE_ID,
+    },
+  ];
+  const closedSurfaces: unknown[] = [];
+
+  const withTerminals = () => {
+    for (const content of terminalTabs) {
+      if (content.kind !== "surface") continue;
+      useTerminalUiStateStore
+        .getState()
+        .ensureTerminal(content.threadRef, "default", { open: true, active: true });
+    }
+    closedSurfaces.length = 0;
+    const unregister = registerLayoutSurfaceCloser((threadRef, surfaceId, options) => {
+      closedSurfaces.push({ threadRef, surfaceId, options });
+    });
+    return {
+      [Symbol.dispose]: () => {
+        unregister();
+        for (const content of terminalTabs) {
+          if (content.kind === "surface") {
+            useTerminalUiStateStore.getState().clearTerminalUiState(content.threadRef);
+          }
+        }
+      },
+    };
+  };
+
+  it("asks once for every sibling terminal and closes them when confirmed", async () => {
+    using _terminals = withTerminals();
+    using layout = setup([other, ...terminalTabs]);
+    confirmTerminalClose.mockReset().mockResolvedValue(true);
+
+    await closeOtherLayoutTabsByUser(layout.tabOf(other)!.id);
+
+    expect(confirmTerminalClose).toHaveBeenCalledOnce();
+    expect(confirmTerminalClose.mock.calls[0]![0]).toHaveLength(2);
+    expect(closedSurfaces).toHaveLength(2);
+  });
+
+  it("closes no sibling when the terminal confirmation is declined", async () => {
+    using _terminals = withTerminals();
+    using layout = setup([other, ...terminalTabs]);
+    confirmTerminalClose.mockReset().mockResolvedValue(false);
+
+    await closeOtherLayoutTabsByUser(layout.tabOf(other)!.id);
+
+    expect(confirmTerminalClose).toHaveBeenCalledOnce();
+    expect(closedSurfaces).toEqual([]);
+    expect(layout.chats()).toEqual([other, ...terminalTabs]);
+  });
+
+  it("does not ask when no sibling runs a terminal", async () => {
+    using _terminals = withTerminals();
+    using layout = setup([other, subagent]);
+    confirmTerminalClose.mockReset().mockResolvedValue(true);
+
+    await closeOtherLayoutTabsByUser(layout.tabOf(other)!.id);
+
+    expect(confirmTerminalClose).not.toHaveBeenCalled();
   });
 });
 
