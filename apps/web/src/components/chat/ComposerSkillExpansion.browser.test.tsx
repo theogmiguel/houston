@@ -6,7 +6,7 @@ import {
 import { unwrapSkillBlocks, wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 import type { Editor } from "@tiptap/core";
 import { createRef, useState } from "react";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -178,9 +178,11 @@ async function typeInto(text: string) {
   await userEvent.keyboard(text);
 }
 
-afterEach(() => {
-  document.documentElement.classList.remove("dark");
-});
+/** Switches the document theme for one test and restores it when the test's scope ends. */
+function useTheme(theme: "light" | "dark"): Disposable {
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  return { [Symbol.dispose]: () => document.documentElement.classList.remove("dark") };
+}
 
 describe("typing : opens the skill menu", () => {
   it("shows tdd with its preview, inserts a collapsed block, and sends the edited text", async () => {
@@ -472,11 +474,11 @@ describe.skipIf(!CAPTURE_DIR)("skill expansion captures", () => {
       { ...scenario, theme: "dark" as const },
     ]),
   )("$name ($theme)", async ({ name, theme, narrow, props, run }) => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
+    using _theme = useTheme(theme);
     await page.viewport(narrow ? 400 : 720, 640);
     await using screen = await render(<Harness {...props} width={narrow ? 376 : 696} />);
     await run(screen.container);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.poll(() => document.getAnimations().length).toBe(0);
     await capture(screen.container, `${name}.${theme}`);
   });
 });

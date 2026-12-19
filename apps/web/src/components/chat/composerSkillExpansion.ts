@@ -5,6 +5,8 @@ import type { Translate } from "~/i18n/useT";
 import { searchProviderSkills } from "../../providerSkillSearch";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
 
+const TRAILING_WHITESPACE = /\s+$/u;
+
 /** The `:` menu lists the provider's skills that match what follows the colon. */
 export function skillExpandMenuItems(input: {
   readonly skills: ServerProvider["skills"];
@@ -37,7 +39,7 @@ export function skillTruncationNotice(skill: Pick<HoustonSkillBody, "totalBytes"
 
 /** What an expanded skill adds to the prompt: its body, with the truncation notice when it was cut. */
 export function skillExpansionText(skill: HoustonSkillBody): string {
-  const body = skill.body.replace(/\s+$/u, "");
+  const body = skill.body.replace(TRAILING_WHITESPACE, "");
   return skill.truncated ? `${body}\n\n[${skillTruncationNotice(skill)}]` : body;
 }
 

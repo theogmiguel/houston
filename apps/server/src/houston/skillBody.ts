@@ -12,6 +12,7 @@ import * as Stream from "effect/Stream";
 
 const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 const READ_CHUNK_BYTES = 16_384;
+const TRAILING_REPLACEMENT_CHARS = /\uFFFD+$/u;
 
 /**
  * The skill the provider instance's own scan lists under that name. The client names a skill,
@@ -35,7 +36,7 @@ export function findListedSkill(
 /** Drops a UTF-8 sequence a byte cut split, which decodes to U+FFFD. */
 function decodeBounded(bytes: Uint8Array, truncated: boolean): string {
   const text = Buffer.from(bytes).toString("utf8");
-  return truncated ? text.replace(/\uFFFD+$/u, "") : text;
+  return truncated ? text.replace(TRAILING_REPLACEMENT_CHARS, "") : text;
 }
 
 export const readSkillBody = Effect.fn("readSkillBody")(function* (input: {

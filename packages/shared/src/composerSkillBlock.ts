@@ -5,6 +5,9 @@
  */
 
 const SKILL_BLOCK_INFO_PREFIX = "skill:";
+const NAME_FORBIDDEN_CHAR = /[\s`]/u;
+const FENCE_RUN_AT_LINE_START = /^[ \t]{0,3}(`{3,}|~{3,})/;
+const TRAILING_WHITESPACE = /\s+$/u;
 const OPENING_FENCE = /^([ \t]{0,3})(`{3,}|~{3,})([^\n]*)$/;
 const CLOSING_FENCE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
 
@@ -18,13 +21,13 @@ export function skillNameFromBlockInfo(info: string): string | null {
   const trimmed = info.trim();
   if (!trimmed.startsWith(SKILL_BLOCK_INFO_PREFIX)) return null;
   const name = trimmed.slice(SKILL_BLOCK_INFO_PREFIX.length);
-  return name.length > 0 && !/[\s`]/u.test(name) ? name : null;
+  return name.length > 0 && !NAME_FORBIDDEN_CHAR.test(name) ? name : null;
 }
 
 function longestFenceRun(body: string): number {
   let longest = 0;
   for (const line of body.split("\n")) {
-    const match = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+    const match = FENCE_RUN_AT_LINE_START.exec(line);
     if (match) longest = Math.max(longest, match[1]!.length);
   }
   return longest;
@@ -33,7 +36,7 @@ function longestFenceRun(body: string): number {
 /** Wraps a skill body in a fence longer than any fence the body itself contains. */
 export function wrapSkillBlock(name: string, body: string): string {
   const fence = "`".repeat(Math.max(3, longestFenceRun(body) + 1));
-  const trimmedBody = body.replace(/\s+$/u, "");
+  const trimmedBody = body.replace(TRAILING_WHITESPACE, "");
   return `${fence}${skillBlockInfo(name)}\n${trimmedBody}\n${fence}`;
 }
 
@@ -99,7 +102,7 @@ function insideCode(text: string, tokenStart: number): boolean {
   if (fences % 2 === 1) return true;
   const currentLine = lines[lines.length - 1] ?? "";
   if (CODE_FENCE_LINE.test(currentLine)) return true;
-  return (currentLine.match(/`/g)?.length ?? 0) % 2 === 1;
+  return (currentLine.split("`").length - 1) % 2 === 1;
 }
 
 /**

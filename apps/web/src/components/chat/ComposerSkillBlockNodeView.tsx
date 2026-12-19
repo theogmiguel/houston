@@ -74,7 +74,7 @@ export function ComposerSkillBlockNodeView({
           aria-expanded={expanded}
           aria-label={t("Skill {name}", { name })}
           onClick={toggle}
-          className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-(--r-ctl) text-left text-(--t1) outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-(--r-ctl) text-left text-(--t1) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ChevronRightIcon
             aria-hidden="true"
@@ -95,7 +95,7 @@ export function ComposerSkillBlockNodeView({
         <button
           type="button"
           onClick={toggle}
-          className="shrink-0 cursor-pointer rounded-(--r-ctl) text-(--houston) text-xs outline-none hover:text-(--t1) focus-visible:ring-2 focus-visible:ring-ring"
+          className="shrink-0 cursor-pointer rounded-(--r-ctl) text-(--houston) text-xs outline-none hover:text-(--t1) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {expanded ? t("done") : t("edit")}
         </button>

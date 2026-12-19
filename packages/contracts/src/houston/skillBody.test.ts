@@ -8,15 +8,18 @@ import {
   HoustonSkillBodyInput,
 } from "./skillBody.ts";
 
+const decodeInput = Schema.decodeUnknownSync(HoustonSkillBodyInput);
+const decodeBody = Schema.decodeUnknownSync(HoustonSkillBody);
+
 describe("skill body wire types", () => {
   it("accepts a skill name with an instance and an optional folder", () => {
-    const decoded = Schema.decodeUnknownSync(HoustonSkillBodyInput)({
+    const decoded = decodeInput({
       instanceId: "claudeAgent",
       name: "tdd",
     });
     expect(decoded.cwd).toBeUndefined();
     expect(
-      Schema.decodeUnknownSync(HoustonSkillBodyInput)({
+      decodeInput({
         instanceId: "claudeAgent",
         cwd: "/work",
         name: "Notion:create-page",
@@ -25,13 +28,11 @@ describe("skill body wire types", () => {
   });
 
   it("does not accept a blank name", () => {
-    expect(() =>
-      Schema.decodeUnknownSync(HoustonSkillBodyInput)({ instanceId: "claudeAgent", name: "  " }),
-    ).toThrow();
+    expect(() => decodeInput({ instanceId: "claudeAgent", name: "  " })).toThrow();
   });
 
   it("drops a path the client adds, so the server only reads what its own scan listed", () => {
-    const decoded = Schema.decodeUnknownSync(HoustonSkillBodyInput)({
+    const decoded = decodeInput({
       instanceId: "claudeAgent",
       name: "tdd",
       path: "/etc/passwd",
@@ -40,7 +41,7 @@ describe("skill body wire types", () => {
   });
 
   it("carries the limit beside what it cut", () => {
-    const decoded = Schema.decodeUnknownSync(HoustonSkillBody)({
+    const decoded = decodeBody({
       name: "tdd",
       body: "text",
       totalBytes: HOUSTON_SKILL_BODY_MAX_BYTES * 2,
