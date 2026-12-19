@@ -127,6 +127,26 @@ describe("readSkillBody", () => {
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
+  it.effect("refuses an ACP registry skill, naming the provider and the missing capability", () =>
+    Effect.gen(function* () {
+      const acp = {
+        ...provider([{ name: "review", path: "acp://skill/review" }]),
+        instanceId: ProviderInstanceId.make("acp_gemini"),
+        driver: "acpRegistry",
+      } as unknown as ServerProvider;
+      const error = yield* readSkillBody({
+        providers: [acp],
+        request: { instanceId: acp.instanceId, name: "review" },
+      }).pipe(Effect.flip);
+      assert.equal(error.kind, "unsupported-provider");
+      assert.include(error.message, "acp_gemini");
+      assert.include(error.message, "acpRegistry");
+      assert.include(error.message, '"review"');
+      assert.include(error.message, "read-a-skill-body capability");
+      assert.include(error.message, "acp://skill/review");
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("refuses a skill the provider does not list, naming it", () =>
     Effect.gen(function* () {
       const error = yield* readSkillBody({

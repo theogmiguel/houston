@@ -110,6 +110,7 @@ import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegi
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderAutoUpdate from "./provider/providerAutoUpdate.ts";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
+import * as ProviderUpdateGate from "./houston/runStart/ProviderUpdateGate.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
@@ -693,7 +694,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadPullRequestWorker,
   KeepAwake.layer,
   // One runner serves the automatic updater and every socket, so their updates share its locks.
-  ProviderAutoUpdate.layer.pipe(Layer.provideMerge(ProviderMaintenanceRunner.layer)),
+  ProviderAutoUpdate.layer.pipe(
+    Layer.provideMerge(ProviderMaintenanceRunner.layer),
+    // The same layer reference as the orchestrator's, so memoization shares one gate.
+    Layer.provideMerge(ProviderUpdateGate.layer),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* PullRequestSyncReactor.PullRequestSyncReactor;

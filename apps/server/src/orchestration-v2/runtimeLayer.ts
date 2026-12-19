@@ -46,6 +46,8 @@ import * as HoustonResumeSessions from "../houston/resumeSessions.ts";
 import * as LimitWindowRegistry from "../houston/runStart/LimitWindowRegistry.ts";
 import * as AccountLimitHoldWorker from "../houston/runStart/AccountLimitHoldWorker.ts";
 import * as LoadHoldWorker from "../houston/runStart/LoadHoldWorker.ts";
+import * as ProviderUpdateGate from "../houston/runStart/ProviderUpdateGate.ts";
+import * as ProviderUpdateHoldWorker from "../houston/runStart/ProviderUpdateHoldWorker.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
@@ -256,6 +258,8 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSwitchServiceProvided,
       layerRunExecutionServiceProvided,
       ThreadForkService.layer,
+      // The same layer reference as the maintenance runner's, so memoization shares one gate.
+      ProviderUpdateGate.layer,
     ),
   ),
 );
@@ -475,6 +479,16 @@ export const layerProduction = Layer.mergeAll(
         ProjectionStore.layer,
         layerThreadManagementProvided,
         layerOrchestratorProvided,
+      ),
+    ),
+  ),
+  ProviderUpdateHoldWorker.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ProjectionStore.layer,
+        layerThreadManagementProvided,
+        layerOrchestratorProvided,
+        ProviderUpdateGate.layer,
       ),
     ),
   ),

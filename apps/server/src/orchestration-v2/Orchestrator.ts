@@ -95,6 +95,7 @@ import {
   type RunStartHold,
 } from "../houston/runStart/RunStartGate.ts";
 import { limitsAdmission } from "../houston/runStart/LimitsAdmission.ts";
+import { ProviderUpdateGate, providerUpdateHold } from "../houston/runStart/ProviderUpdateGate.ts";
 import {
   describeStaleWakeOneShot,
   staleWakeCompactionCommandId,
@@ -1560,8 +1561,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           maxRuntimeMode: managedPolicy.limits.maxRuntimeMode,
         };
 
+  // Absent where nothing installs provider CLIs, such as a harness without a maintenance runner.
+  const providerUpdateGate = yield* Effect.serviceOption(ProviderUpdateGate);
   // The single admission step every run start passes under the thread lock. Only automatic
-  // work may be held; a typed send and provider output always start.
+  // work may be held by a limit or by load; a typed send and provider output always start those.
+  // A provider update holds every origin, because a half-replaced CLI cannot run any of them.
   const loadReservations = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   let nextLoadReservation = 0;
   const admitRunStart = <E = never, R = never>(
@@ -1633,11 +1637,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       );
     });
-    return enterRunStartGate({
+    const gate = enterRunStartGate({
       origin: input.origin,
       admission,
       context: context ?? (() => Effect.succeed(null)),
     });
+    if (Option.isNone(providerUpdateGate) || input.bypassAdmission === true) return gate;
+    // Send now and Resume queue stay the user's way out of an installer that hangs.
+    return providerUpdateGate.value
+      .isUpdating(input.providerInstanceId)
+      .pipe(
+        Effect.flatMap((updating): Effect.Effect<RunStartAdmission, E | OrchestratorV2Error, R> =>
+          updating ? Effect.succeed(providerUpdateHold(input.providerInstanceId)) : gate,
+        ),
+      );
   };
 
   /** The driver when this provider runs `/goal` natively, else undefined. */

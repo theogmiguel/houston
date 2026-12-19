@@ -24,6 +24,7 @@ import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeUtil from "node:util";
 
+import { ProviderUpdateGate } from "../houston/runStart/ProviderUpdateGate.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { resolveProviderCompatibility } from "./providerCompatibility.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
@@ -61,6 +62,9 @@ const UPDATE_PROGRESS_INTERVAL = Duration.seconds(1);
 const UPDATE_PROGRESS_MAX_LENGTH = 200;
 // An installer may write for minutes without a line ending; only its tail matters.
 const UPDATE_PARTIAL_LINE_MAX_LENGTH = 4_096;
+
+/** The refusal for a second update of one instance; the automatic updater defers on it. */
+export const UPDATE_ALREADY_RUNNING_REASON = "An update is already running for this provider.";
 
 export interface ProviderMaintenanceCommandResult {
   readonly stdout: string;
@@ -338,6 +342,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+  const updateGate = yield* ProviderUpdateGate;
   const runMaintenanceCommand = (
     update: ProviderMaintenanceCommandAction,
     onProgress: (line: string) => Effect.Effect<void>,
@@ -353,9 +358,27 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     makeAlreadyRunningError: () =>
       new ServerProviderUpdateError({
         provider: ProviderDriverKind.make("unknown"),
-        reason: "An update is already running for this provider.",
+        reason: UPDATE_ALREADY_RUNNING_REASON,
       }),
   });
+
+  /**
+   * Instances of this driver under the same install lock. They may share one package or binary,
+   * so holding all of them back is the safe side; instances of other drivers are unaffected.
+   */
+  const instancesSharingBinary = Effect.fn("ProviderMaintenanceRunner.instancesSharingBinary")(
+    function* (provider: ProviderDriverKind, instanceId: ProviderInstanceId, lockKey: string) {
+      const siblings = (yield* providerRegistry.getProviders).filter(
+        (candidate) => candidate.driver === provider && candidate.instanceId !== instanceId,
+      );
+      const sharing = yield* Effect.filter(siblings, (candidate) =>
+        providerRegistry
+          .getProviderMaintenanceCapabilitiesForInstance(candidate.instanceId, provider)
+          .pipe(Effect.map((capabilities) => updateLockKey(capabilities) === lockKey)),
+      );
+      return [instanceId, ...sharing.map((candidate) => candidate.instanceId)];
+    },
+  );
 
   const verifyFromRefresh = (
     refresh: Effect.Effect<ReadonlyArray<ServerProvider>>,
@@ -681,7 +704,11 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         targetKey,
         lockKey,
         onQueued: setQueuedState,
-        run: runProviderUpdate(),
+        // Inside the lock, so an update waiting behind another does not hold runs back yet.
+        run: Effect.gen(function* () {
+          const affected = yield* instancesSharingBinary(provider, instanceId, lockKey);
+          return yield* updateGate.whileUpdating(affected, runProviderUpdate());
+        }),
       })
       .pipe(
         Effect.mapError((error) =>

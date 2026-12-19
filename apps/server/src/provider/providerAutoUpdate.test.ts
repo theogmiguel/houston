@@ -25,6 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type { ProviderMaintenanceCapabilities } from "@houston-app/provider-core/server/maintenanceResolver";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderUpdateGate from "../houston/runStart/ProviderUpdateGate.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as ProviderAutoUpdate from "./providerAutoUpdate.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
@@ -160,8 +161,12 @@ const makeHarness = Effect.fn("providerAutoUpdate.test.makeHarness")(function* (
         })),
       ),
   });
+  const gate = yield* Effect.service(ProviderUpdateGate.ProviderUpdateGate).pipe(
+    Effect.provide(ProviderUpdateGate.layer),
+  );
   const updater = yield* ProviderAutoUpdate.makeAutoUpdater({
     countActiveRuns: () => bump("activeRuns").pipe(Effect.andThen(Ref.get(input.activeRuns))),
+    gate,
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -248,6 +253,7 @@ describe("provider auto-update", () => {
       assert.isTrue(Duration.equals(deferredDelay, ProviderAutoUpdate.DEFERRED_RETRY));
 
       yield* Ref.set(activeRuns, 0);
+      yield* TestClock.adjust(ProviderAutoUpdate.DEFERRED_RETRY);
       yield* harness.updater.checkOnce;
       const done = yield* harness.read;
       assert.strictEqual(done.counts.update, 1);
@@ -262,6 +268,9 @@ describe("provider auto-update", () => {
         // The first read sees an idle provider; the read after the probe sees a run.
         countActiveRuns: () =>
           Ref.updateAndGet(reads, (n) => n + 1).pipe(Effect.map((n) => (n > 1 ? 1 : 0))),
+        gate: yield* Effect.service(ProviderUpdateGate.ProviderUpdateGate).pipe(
+          Effect.provide(ProviderUpdateGate.layer),
+        ),
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -318,12 +327,22 @@ describe("provider auto-update", () => {
       const harness = yield* makeHarness({
         settings: { autoUpdateProviders: true },
         providers: [unsupportedCursor],
+        maintenance: {
+          [CURSOR]: makeManualOnlyProviderMaintenanceCapabilities({
+            provider: CURSOR,
+            packageName: null,
+            manualReason: "Houston has no verified update command for the Cursor CLI",
+          }),
+        },
         activeRuns: yield* Ref.make(0),
       });
       yield* harness.updater.checkOnce;
       const seen = yield* harness.read;
       assert.deepStrictEqual(seen.counts, { refresh: 0, update: 0, activeRuns: 0 });
-      assert.deepStrictEqual(seen.states, []);
+      assert.deepStrictEqual(
+        seen.states.map((change) => change.state?.message),
+        [REFUSAL],
+      );
     }),
   );
 
@@ -390,7 +409,7 @@ describe("provider auto-update", () => {
     }),
   );
 
-  it.effect("reports a refused update as failed with the runner's reason", () =>
+  it.effect("defers when a manual update of the provider is already running", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
         settings: codexOptIn,
@@ -403,10 +422,131 @@ describe("provider auto-update", () => {
           }),
         ),
       });
+      const delay = yield* harness.updater.checkOnce;
+      const state = (yield* harness.read).states[0]?.state;
+      assert.strictEqual(state?.outcome, "deferred");
+      assert.include(state?.message ?? "", "already running");
+      assert.isTrue(Duration.equals(delay, ProviderAutoUpdate.DEFERRED_RETRY));
+    }),
+  );
+
+  it.effect("reports any other refused update as failed with the runner's reason", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        settings: codexOptIn,
+        providers: [provider()],
+        activeRuns: yield* Ref.make(0),
+        update: Effect.fail(
+          new ServerProviderUpdateError({
+            provider: CODEX,
+            reason: "This provider does not support one-click updates.",
+          }),
+        ),
+      });
       yield* harness.updater.checkOnce;
       const state = (yield* harness.read).states[0]?.state;
       assert.strictEqual(state?.outcome, "failed");
-      assert.strictEqual(state?.message, "An update is already running for this provider.");
+      assert.strictEqual(state?.message, "This provider does not support one-click updates.");
+    }),
+  );
+
+  it.effect("updates when the snapshot carries a refusal the driver's capabilities do not", () =>
+    Effect.gen(function* () {
+      const staleRefusal = provider({
+        versionAdvisory: {
+          ...provider().versionAdvisory!,
+          autoUpdateRefusal: "auto-update unsupported: codex (generic first-snapshot refusal)",
+        },
+      });
+      const harness = yield* makeHarness({
+        settings: codexOptIn,
+        providers: [staleRefusal],
+        activeRuns: yield* Ref.make(0),
+      });
+      yield* harness.updater.checkOnce;
+      const seen = yield* harness.read;
+      assert.strictEqual(seen.counts.update, 1);
+      assert.strictEqual(seen.states.at(-1)?.state?.outcome, "updated");
+    }),
+  );
+
+  it.effect("holds new runs back from the provider while the update installs", () =>
+    Effect.gen(function* () {
+      const gate = yield* Effect.service(ProviderUpdateGate.ProviderUpdateGate).pipe(
+        Effect.provide(ProviderUpdateGate.layer),
+      );
+      const seen: Array<boolean> = [];
+      const updater = yield* ProviderAutoUpdate.makeAutoUpdater({
+        countActiveRuns: () => Effect.succeed(0),
+        gate,
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([provider()]),
+              getProviderMaintenanceCapabilitiesForInstance: (_instanceId, driver) =>
+                Effect.succeed(updatableCapabilities(driver)),
+              refreshInstance: () => Effect.succeed([provider()]),
+              setProviderAutoUpdateState: () => Effect.succeed([]),
+            }),
+            Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({
+              updateProvider: () =>
+                gate.isUpdating(CODEX_ID).pipe(
+                  Effect.tap((updating) => Effect.sync(() => seen.push(updating))),
+                  Effect.as({ providers: [] }),
+                ),
+            }),
+            ServerSettingsService.ServerSettingsService.layerTest(codexOptIn),
+          ),
+        ),
+      );
+      yield* updater.checkOnce;
+      assert.deepStrictEqual(seen, [true]);
+      assert.isFalse(yield* gate.isUpdating(CODEX_ID));
+    }),
+  );
+
+  it.effect("keeps probing a busy provider on its retry pace without re-probing the others", () =>
+    Effect.gen(function* () {
+      const OPENCODE = ProviderDriverKind.make("opencode");
+      const OPENCODE_ID = ProviderInstanceId.make("opencode");
+      const busy = provider();
+      const idle = provider({ instanceId: OPENCODE_ID, driver: OPENCODE });
+      const probes = yield* Ref.make<ReadonlyArray<string>>([]);
+      const updater = yield* ProviderAutoUpdate.makeAutoUpdater({
+        countActiveRuns: (instanceIds) => Effect.succeed(instanceIds.includes(CODEX_ID) ? 1 : 0),
+        gate: yield* Effect.service(ProviderUpdateGate.ProviderUpdateGate).pipe(
+          Effect.provide(ProviderUpdateGate.layer),
+        ),
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([busy, idle]),
+              getProviderMaintenanceCapabilitiesForInstance: (_instanceId, driver) =>
+                Effect.succeed(updatableCapabilities(driver)),
+              refreshInstance: (instanceId) =>
+                Ref.update(probes, (all) => [...all, instanceId]).pipe(Effect.as([busy, idle])),
+              setProviderAutoUpdateState: () => Effect.succeed([]),
+            }),
+            Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({
+              updateProvider: () => Effect.succeed({ providers: [] }),
+            }),
+            ServerSettingsService.ServerSettingsService.layerTest({ autoUpdateProviders: true }),
+          ),
+        ),
+      );
+
+      const first = yield* updater.checkOnce;
+      assert.isTrue(Duration.equals(first, ProviderAutoUpdate.DEFERRED_RETRY));
+      assert.deepStrictEqual(yield* Ref.get(probes), [OPENCODE_ID]);
+
+      yield* TestClock.adjust(ProviderAutoUpdate.DEFERRED_RETRY);
+      yield* updater.checkOnce;
+      yield* TestClock.adjust(ProviderAutoUpdate.DEFERRED_RETRY);
+      yield* updater.checkOnce;
+      // The idle provider was updated and is not due for hours; only the busy one is retried.
+      assert.deepStrictEqual(yield* Ref.get(probes), [OPENCODE_ID]);
     }),
   );
 

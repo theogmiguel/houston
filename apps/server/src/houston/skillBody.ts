@@ -33,6 +33,9 @@ export function findListedSkill(
   return [...scoped, ...provider.skills].find((skill) => skill.name === request.name);
 }
 
+/** A listed skill path with a URL scheme, such as `acp://skill/<name>`, names no file. */
+const NON_FILE_SKILL_PATH = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 /** Drops a UTF-8 sequence a byte cut split, which decodes to U+FFFD. */
 function decodeBounded(bytes: Uint8Array, truncated: boolean): string {
   const text = Buffer.from(bytes).toString("utf8");
@@ -51,6 +54,13 @@ export const readSkillBody = Effect.fn("readSkillBody")(function* (input: {
     return yield* new HoustonSkillBodyError({
       kind: "unknown-skill",
       message: `Provider instance ${instanceId} does not list a skill named "${name}". Expected one of the names its skill scan returned; refresh the skill list and try again.`,
+    });
+  }
+  if (NON_FILE_SKILL_PATH.test(skill.path)) {
+    const driver = input.providers.find((candidate) => candidate.instanceId === instanceId)?.driver;
+    return yield* new HoustonSkillBodyError({
+      kind: "unsupported-provider",
+      message: `Provider instance ${instanceId}${driver === undefined ? "" : ` (${driver})`} cannot read the body of skill "${name}": it lacks the read-a-skill-body capability, because the agent reports this skill at runtime (${skill.path}) and no skill file backs it. Expected a skill listed with a file path.`,
     });
   }
   const fileSystem = yield* FileSystem.FileSystem;

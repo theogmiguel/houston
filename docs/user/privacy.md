@@ -72,8 +72,8 @@ state directory on the machine that runs it.
   request. While one is on, the
   server checks that provider's CLI about every six hours, and installs a newer version only when
   no run is using the provider, by running the CLI's own updater or the package manager that
-  installed it. That command contacts the registry or vendor server the updater normally uses
-  (for example npm, Homebrew or the provider's download host); Houston sends no prompts, files,
+  installed it. While it installs, new runs of that provider wait and start when it ends. That
+  command contacts the registry or vendor server the updater normally uses (for example npm, Homebrew or the provider's download host); Houston sends no prompts, files,
   paths or account details with it. Turning the switch off stops further checks at once.
 
 ## Usage and crash data

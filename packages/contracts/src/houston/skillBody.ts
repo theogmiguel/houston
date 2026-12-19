@@ -35,6 +35,8 @@ export const HoustonSkillBodyErrorKind = Schema.Literals([
   "unknown-skill",
   "not-a-file",
   "unreadable",
+  /** The provider lists the skill without a file behind it, so there is no body to read. */
+  "unsupported-provider",
 ]);
 export type HoustonSkillBodyErrorKind = typeof HoustonSkillBodyErrorKind.Type;
 

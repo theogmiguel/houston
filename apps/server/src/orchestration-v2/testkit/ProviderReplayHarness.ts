@@ -51,6 +51,7 @@ import * as ProviderContinuationService from "../ProviderContinuationService.ts"
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as MessageDelivery from "../../houston/messageDelivery.ts";
 import * as LimitWindowRegistry from "../../houston/runStart/LimitWindowRegistry.ts";
+import * as ProviderUpdateGate from "../../houston/runStart/ProviderUpdateGate.ts";
 import { HoustonReadOnlyThreads, layerNoReadOnlyThreads } from "../../houston/sideThreads.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
@@ -314,7 +315,8 @@ export function layerWithRegistry<Error>(
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
   | OrchestrationEventStore.OrchestrationEventStore
-  | LimitWindowRegistry.LimitWindowRegistry,
+  | LimitWindowRegistry.LimitWindowRegistry
+  | ProviderUpdateGate.ProviderUpdateGate,
   Error | MigrationError | PlatformError.PlatformError | SqlError
 > {
   const layerServerConfig = Layer.effect(
@@ -366,6 +368,7 @@ export function layerWithRegistry<Error>(
     EffectOutbox.layer,
     TurnItemPositionStore.layer,
     LimitWindowRegistry.layer,
+    ProviderUpdateGate.layer,
   ).pipe(Layer.provide(layerDatabase));
   const layerEventSinkProvided = EventSink.layerFromStores.pipe(
     Layer.provide(Layer.mergeAll(layerStores, layerDatabase)),

@@ -6,6 +6,7 @@ import {
   type ServerProviderUpdateState,
   type ServerSettings,
 } from "@houston-app/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -16,6 +17,10 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { autoUpdateRefusal } from "@houston-app/provider-core/server/maintenanceResolver";
+import {
+  ProviderUpdateGate,
+  type ProviderUpdateGateShape,
+} from "../houston/runStart/ProviderUpdateGate.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings_ from "../serverSettings.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
@@ -111,6 +116,8 @@ export interface ProviderAutoUpdaterShape {
 
 export const makeAutoUpdater = Effect.fn("ProviderAutoUpdate.make")(function* (input: {
   readonly countActiveRuns: CountActiveRuns;
+  /** Holds new runs back from the providers being updated, from the last idle check on. */
+  readonly gate: ProviderUpdateGateShape;
 }) {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const runner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -131,15 +138,72 @@ export const makeAutoUpdater = Effect.fn("ProviderAutoUpdate.make")(function* (i
       .filter((candidate) => candidate.driver === provider.driver)
       .map((candidate) => candidate.instanceId);
 
+  const installIfIdle = Effect.fn("ProviderAutoUpdate.installIfIdle")(function* (
+    provider: ServerProvider,
+    siblings: ReadonlyArray<ProviderInstanceId>,
+  ) {
+    const busyAfterProbe = yield* input.countActiveRuns(siblings);
+    if (busyAfterProbe > 0) {
+      yield* record(provider, {
+        outcome: "deferred",
+        message: describeActiveRuns(busyAfterProbe, provider.driver),
+      });
+      return DEFERRED_RETRY;
+    }
+
+    const outcome: ServerProviderUpdateState | "already-running" | undefined = yield* runner
+      .updateProvider({ provider: provider.driver, instanceId: provider.instanceId })
+      .pipe(
+        Effect.map(
+          (payload): ServerProviderUpdateState | undefined =>
+            payload.providers.find((candidate) => candidate.instanceId === provider.instanceId)
+              ?.updateState,
+        ),
+        Effect.catchIf(
+          isServerProviderUpdateError,
+          (error): Effect.Effect<ServerProviderUpdateState | "already-running"> =>
+            Effect.succeed(
+              error.reason === ProviderMaintenanceRunner.UPDATE_ALREADY_RUNNING_REASON
+                ? "already-running"
+                : {
+                    status: "failed",
+                    startedAt: null,
+                    finishedAt: null,
+                    message: error.reason,
+                    output: null,
+                  },
+            ),
+        ),
+      );
+    if (outcome === "already-running") {
+      // A manual update is installing this provider; checking again later finds it current.
+      yield* record(provider, {
+        outcome: "deferred",
+        message: "Update ready; another update of this provider is already running.",
+      });
+      return DEFERRED_RETRY;
+    }
+    if (outcome === undefined) {
+      yield* record(provider, { outcome: "failed", message: "The update left no result." });
+      return CHECK_INTERVAL;
+    }
+    const failed = outcome.status === "failed";
+    yield* record(provider, {
+      outcome: failed ? "failed" : outcome.status === "succeeded" ? "updated" : "unchanged",
+      message: outcome.message,
+      ...(outcome.command === undefined ? {} : { command: outcome.command }),
+      ...(outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode }),
+      ...(outcome.stderrTail === undefined ? {} : { stderrTail: outcome.stderrTail }),
+    });
+    return CHECK_INTERVAL;
+  });
+
   /** Returns the delay this provider asks for before the next pass. */
   const checkProvider = Effect.fn("ProviderAutoUpdate.checkProvider")(function* (
     provider: ServerProvider,
   ) {
-    // The refusal is already on the snapshot; there is nothing to try or to report twice.
-    if (provider.versionAdvisory?.autoUpdateRefusal !== undefined) return CHECK_INTERVAL;
-
-    // A snapshot built without the driver's capabilities lacks the refusal; the capabilities
-    // decide, so such a provider is never reported as up to date.
+    // The snapshot's own refusal is not consulted: a first snapshot is built without the
+    // driver's capabilities and carries a generic one, so the capabilities decide.
     const refusal = autoUpdateRefusal(
       provider.driver,
       yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
@@ -174,49 +238,14 @@ export const makeAutoUpdater = Effect.fn("ProviderAutoUpdate.make")(function* (i
       return CHECK_INTERVAL;
     }
 
-    // The probe above can take a while; a run may have started meanwhile.
-    const busyAfterProbe = yield* input.countActiveRuns(siblings);
-    if (busyAfterProbe > 0) {
-      yield* record(provider, {
-        outcome: "deferred",
-        message: describeActiveRuns(busyAfterProbe, provider.driver),
-      });
-      return DEFERRED_RETRY;
-    }
-
-    const outcome = yield* runner
-      .updateProvider({ provider: provider.driver, instanceId: provider.instanceId })
-      .pipe(
-        Effect.map(
-          (payload): ServerProviderUpdateState | undefined =>
-            payload.providers.find((candidate) => candidate.instanceId === provider.instanceId)
-              ?.updateState,
-        ),
-        Effect.catchIf(isServerProviderUpdateError, (error) =>
-          Effect.succeed<ServerProviderUpdateState>({
-            status: "failed",
-            startedAt: null,
-            finishedAt: null,
-            message: error.reason,
-            output: null,
-          }),
-        ),
-      );
-    const update = outcome;
-    if (update === undefined) {
-      yield* record(provider, { outcome: "failed", message: "The update left no result." });
-      return CHECK_INTERVAL;
-    }
-    const failed = update.status === "failed";
-    yield* record(provider, {
-      outcome: failed ? "failed" : update.status === "succeeded" ? "updated" : "unchanged",
-      message: update.message,
-      ...(update.command === undefined ? {} : { command: update.command }),
-      ...(update.exitCode === undefined ? {} : { exitCode: update.exitCode }),
-      ...(update.stderrTail === undefined ? {} : { stderrTail: update.stderrTail }),
-    });
-    return CHECK_INTERVAL;
+    // Holding new runs back first closes the window between the idle check and the install; a
+    // run admitted earlier is already counted.
+    return yield* input.gate.whileUpdating(siblings, installIfIdle(provider, siblings));
   });
+
+  // When each instance is next due. A busy provider asks for a retry in minutes; the others keep
+  // their own slower pace instead of being probed again on every one of those passes.
+  const nextCheckAtMs = new Map<ProviderInstanceId, number>();
 
   const checkOnce: ProviderAutoUpdaterShape["checkOnce"] = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings.pipe(Effect.orDie);
@@ -232,11 +261,20 @@ export const makeAutoUpdater = Effect.fn("ProviderAutoUpdate.make")(function* (i
       (provider) => publish(provider.instanceId, null),
       { discard: true },
     );
+    // An opt-out forgets the schedule, so turning the provider back on checks it at once.
+    for (const instanceId of nextCheckAtMs.keys()) {
+      if (!targeted.has(instanceId)) nextCheckAtMs.delete(instanceId);
+    }
 
+    const nowMs = yield* Clock.currentTimeMillis;
     const delays = yield* Effect.forEach(
       targets,
-      (provider) =>
-        checkProvider(provider).pipe(
+      (provider) => {
+        const dueAtMs = nextCheckAtMs.get(provider.instanceId);
+        if (dueAtMs !== undefined && dueAtMs > nowMs) {
+          return Effect.succeed(Duration.millis(dueAtMs - nowMs));
+        }
+        return checkProvider(provider).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Provider auto-update check failed", {
               provider: provider.driver,
@@ -252,7 +290,13 @@ export const makeAutoUpdater = Effect.fn("ProviderAutoUpdate.make")(function* (i
               Effect.as(CHECK_INTERVAL),
             ),
           ),
-        ),
+          Effect.tap((delay) =>
+            Effect.sync(() => {
+              nextCheckAtMs.set(provider.instanceId, nowMs + Duration.toMillis(delay));
+            }),
+          ),
+        );
+      },
       { concurrency: 1 },
     );
     return delays.reduce(
@@ -292,7 +336,10 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings_.ServerSettingsService;
-    const updater = yield* makeAutoUpdater({ countActiveRuns: countActiveRunsInSql(sql) });
+    const updater = yield* makeAutoUpdater({
+      countActiveRuns: countActiveRunsInSql(sql),
+      gate: yield* ProviderUpdateGate,
+    });
     const changes = yield* settings.subscribeChanges;
     const initial = yield* settings.getSettings.pipe(Effect.orDie);
     yield* forkParked(

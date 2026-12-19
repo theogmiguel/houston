@@ -114,7 +114,11 @@ Maintenance → Update provider CLIs automatically** turns it on for every provi
 needs **Provider update checks** on. About every six hours Houston checks the installed version
 and, when a newer one exists, runs the CLI's own updater or the package manager that installed
 it. It waits while any run uses that provider (including one waiting for your answer), tries
-again five minutes later, and never interrupts a turn. The row shows when Houston last checked
+again five minutes later, and never interrupts a turn. While any update of a provider's CLI
+installs, automatic or from a provider's **Update** button, a message you send to that provider and any
+scheduled or agent-started run wait in the queued list as "Waiting for the provider update"
+and start within seconds of the install ending; **Send now** starts one at once. If a manual
+update is already running, the automatic one waits and checks again five minutes later. The row shows when Houston last checked
 and what it did; a failed update shows the command, its exit code and the end of its error
 output. A provider Houston has no safe update command for, such as one installed by a tool
 Houston cannot identify, shows `auto-update unsupported: <provider> (<reason>)` and its switch
