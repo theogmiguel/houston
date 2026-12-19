@@ -72,11 +72,16 @@ export function selectSwitcherThreads(
 export function initialSwitcherIndex(
   entries: ReadonlyArray<ScopedThreadRef>,
   current: ScopedThreadRef | null,
+  direction: 1 | -1 = 1,
 ): number {
   const head = entries[0];
   const currentIsHead =
     current !== null && head !== undefined && scopedThreadKey(head) === scopedThreadKey(current);
-  return Math.min(currentIsHead ? 1 : 0, Math.max(entries.length - 1, 0));
+  const last = Math.max(entries.length - 1, 0);
+  // Backwards starts at the oldest thread; the current one sits at the head, so only a
+  // one-entry list can land on it.
+  if (direction === -1) return last;
+  return Math.min(currentIsHead ? 1 : 0, last);
 }
 
 /** One step down (`1`) or up (`-1`) the list, wrapping at both ends. */

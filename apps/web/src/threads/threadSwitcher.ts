@@ -100,12 +100,11 @@ export function installThreadSwitcher(router: AnyRouter): () => void {
       canOpenThread,
     );
     const current = focusedThreadRef(useLayoutStore.getState().layout);
-    const forward = initialSwitcherIndex(entries, current);
     useThreadSwitcherStore.setState(
       {
         open: true,
         entries,
-        index: direction === 1 ? forward : stepSwitcherIndex(forward, entries.length, -1),
+        index: initialSwitcherIndex(entries, current, direction),
         held: { ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey },
       },
       true,

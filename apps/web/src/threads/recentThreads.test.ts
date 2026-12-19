@@ -61,6 +61,15 @@ describe("switcher selection", () => {
     expect(initialSwitcherIndex([], null)).toBe(0);
   });
 
+  it("starts a backward open on the oldest thread, never on the current one", () => {
+    const entries = [ref("c"), ref("b"), ref("a")];
+    expect(initialSwitcherIndex(entries, ref("c"), -1)).toBe(2);
+    expect(initialSwitcherIndex(entries, null, -1)).toBe(2);
+    expect(initialSwitcherIndex([ref("c"), ref("b")], ref("c"), -1)).toBe(1);
+    expect(initialSwitcherIndex([ref("c")], ref("c"), -1)).toBe(0);
+    expect(initialSwitcherIndex([], null, -1)).toBe(0);
+  });
+
   it("wraps at both ends", () => {
     expect(stepSwitcherIndex(2, 3, 1)).toBe(0);
     expect(stepSwitcherIndex(0, 3, -1)).toBe(2);
