@@ -9,7 +9,9 @@ import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { toastManager } from "../components/ui/toast";
+import { getClientSettings } from "../hooks/useSettings";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
+import { setPrivacyMode } from "../houston/privacy/PrivacyModeHost";
 import { themeRevealViewportOrigin } from "../themeReveal";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
@@ -88,6 +90,17 @@ export function installCommandPaletteCommands(
         consume(event);
         const { theme, themeHalves, resolvedTheme } = getThemeSnapshot();
         toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
+      },
+      "privacy.toggle": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        const next = !getClientSettings().privacyModeEnabled;
+        void setPrivacyMode(next);
+        toastManager.add({
+          id: "privacy-mode",
+          title: next ? "Privacy mode on" : "Privacy mode off",
+          timeout: 1500,
+        });
       },
       "usage.open": (event) => {
         consume(event);

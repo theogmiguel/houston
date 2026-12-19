@@ -269,6 +269,7 @@ export function settingsRestoreDefaultsPatch() {
     appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
     diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
     chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
+    privacyModeEnabled: DEFAULT_UNIFIED_SETTINGS.privacyModeEnabled,
     effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
     mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
     language: DEFAULT_UNIFIED_SETTINGS.language,
@@ -380,6 +381,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? ["Diff colors"]
       : []),
     ...(settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth ? ["Chat width"] : []),
+    ...(settings.privacyModeEnabled !== DEFAULT_UNIFIED_SETTINGS.privacyModeEnabled
+      ? ["Privacy mode"]
+      : []),
     ...(settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay
       ? ["Effort display"]
       : []),
