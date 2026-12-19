@@ -18,6 +18,7 @@ import type {
   ProjectId,
   ScheduledTask,
   ScheduledTaskId,
+  ScheduledTaskDelivery,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
   ScheduledTaskWebhookDeliverySummary,
@@ -89,6 +90,8 @@ import {
   scheduleFromDraft,
   scheduledTaskDefaultModel,
   taskToDraft,
+  offersSteerDelivery,
+  withThreadMode,
   type DraftState,
   type ScheduleMode,
   type WorkspaceMode,
@@ -143,6 +146,7 @@ const EMPTY_DRAFT: DraftState = {
   projectId: "",
   threadId: "",
   threadMode: "new_thread",
+  delivery: "queue",
   workspaceMode: "worktree",
   baseRef: "main",
   startFromOrigin: true,
@@ -755,6 +759,9 @@ function ScheduledTaskRow({
             <Badge variant={statusVariant(task.lastRunStatus)}>{task.lastRunStatus}</Badge>
           ) : null}
           {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
+          {task.lastRunNote ? (
+            <span className="text-muted-foreground">{task.lastRunNote}</span>
+          ) : null}
         </div>
       }
       control={
@@ -1093,6 +1100,11 @@ function ScheduledTaskEditorDialog({
   );
 }
 
+const DELIVERY_LABELS: Record<ScheduledTaskDelivery, string> = {
+  queue: "Wait for the turn to finish",
+  steer: "Steer into the running turn",
+};
+
 const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
   new_thread: "New thread each run",
   continue: "One thread, continuing the conversation",
@@ -1183,6 +1195,8 @@ function ScheduledTaskEditorForm({
     task?.schedule.type === "once";
   const offersThreadModes =
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
+  const offersDelivery =
+    environment?.serverConfig?.environment.capabilities.scheduledTaskDelivery === true;
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
   const tasksQuery = useEnvironmentQuery(
@@ -1347,6 +1361,7 @@ function ScheduledTaskEditorForm({
       projectId: selectedProjectId as ProjectId,
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
+      ...(offersDelivery ? { delivery: draft.delivery } : {}),
       workspaceStrategy,
       modelSelection,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
@@ -1476,10 +1491,35 @@ function ScheduledTaskEditorForm({
             threadMode={draft.threadMode}
             onThreadModeChange={
               offersThreadModes
-                ? (threadMode) => setDraft((current) => ({ ...current, threadMode }))
+                ? (threadMode) => setDraft((current) => withThreadMode(current, threadMode))
                 : undefined
             }
           />
+
+          {offersDelivery && offersSteerDelivery(draft.threadMode) ? (
+            <Field label="When the thread is busy" htmlFor="scheduled-task-delivery">
+              <Select
+                value={draft.delivery}
+                onValueChange={(delivery) =>
+                  setDraft((current) => ({
+                    ...current,
+                    delivery: delivery as ScheduledTaskDelivery,
+                  }))
+                }
+              >
+                <SelectTrigger size="sm" id="scheduled-task-delivery">
+                  <SelectValue>{DELIVERY_LABELS[draft.delivery]}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {(Object.keys(DELIVERY_LABELS) as ScheduledTaskDelivery[]).map((delivery) => (
+                    <SelectItem key={delivery} value={delivery}>
+                      {DELIVERY_LABELS[delivery]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </Field>
+          ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Project" htmlFor="scheduled-task-project">
