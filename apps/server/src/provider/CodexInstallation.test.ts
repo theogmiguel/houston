@@ -292,21 +292,30 @@ const terminalState = (installation: CodexInstallation.CodexInstallation["Servic
     Effect.map(Option.getOrThrow),
   );
 
+// Windows paths ignore case, and a PATH lookup there returns the extension as PATHEXT spells it
+// (`codex.EXE`), so the found path is compared without regard to case on Windows.
+const hostPath = (value: string | null | undefined) =>
+  hostPlatform === "win32" && typeof value === "string" ? value.toLowerCase() : value;
+const withHostPath = <A extends object>(value: A) =>
+  "executablePath" in value
+    ? { ...value, executablePath: hostPath(value.executablePath as string | null | undefined) }
+    : value;
+
 it.effect.each(["0.156.0", "0.156.1", "0.156.2", "0.157.0"])(
   "reuses installed Codex %s without downloading or taking ownership of it",
   (version) =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ local: { version } });
-      expect(yield* h.installation.start).toMatchObject({
+      expect(withHostPath(yield* h.installation.start)).toMatchObject({
         source: "local",
         phase: "succeeded",
         installedVersion: version,
-        executablePath: h.localBinaryPath,
+        executablePath: hostPath(h.localBinaryPath),
         canRemove: false,
       });
-      expect(yield* h.installation.resolve()).toMatchObject({
+      expect(withHostPath(yield* h.installation.resolve())).toMatchObject({
         source: "local",
-        executablePath: h.localBinaryPath,
+        executablePath: hostPath(h.localBinaryPath),
         managedVersionDirectory: null,
         version,
       });
