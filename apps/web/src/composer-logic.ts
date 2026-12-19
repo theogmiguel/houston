@@ -9,6 +9,7 @@ import {
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@houston-app/shared/assistantCitations";
+import { detectSkillExpandTrigger } from "@houston-app/shared/composerSkillBlock";
 import { isCurrencyAmountQuery, isPathWord } from "@houston-app/shared/composerTrigger";
 import {
   splitPromptIntoComposerSegments,
@@ -17,7 +18,12 @@ import {
 
 import { resolveShortcutCommand, type ShortcutEventLike } from "./keybindings";
 
-export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
+export type ComposerTriggerKind =
+  | "path"
+  | "pull-request"
+  | "slash-command"
+  | "skill"
+  | "skill-expand";
 export type ComposerSlashCommand =
   | "model"
   | "plan"
@@ -270,6 +276,10 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
       rangeStart: tokenStart,
       rangeEnd: cursor,
     };
+  }
+  if (token.startsWith(":")) {
+    const skillExpand = detectSkillExpandTrigger(text, cursor);
+    return skillExpand ? { kind: "skill-expand", ...skillExpand } : null;
   }
   const pullRequestMatch = /^#([\p{L}\p{N}][\p{L}\p{N}_-]*)?$/u.exec(token);
   if (pullRequestMatch) {

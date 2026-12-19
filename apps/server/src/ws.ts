@@ -254,6 +254,7 @@ import * as InferenceServerRegistry from "./houston/inference/InferenceServerReg
 import * as InferenceRequests from "./houston/inference/InferenceRequests.ts";
 import * as InferenceStops from "./houston/inference/InferenceStops.ts";
 import * as HoustonTerminalShells from "./houston/terminalShells.ts";
+import * as HoustonSkillBody from "./houston/skillBody.ts";
 import * as AgentToolsDiscoverNative from "./houston/agentTools/discoverNative.ts";
 import * as AgentToolsPlugins from "./houston/agentTools/plugins.ts";
 import * as AgentToolsProbe from "./houston/agentTools/probe.ts";
@@ -3104,6 +3105,12 @@ export const layerWsRpc = (
             fs: yield* FileSystem.FileSystem,
             platform: yield* HostProcess.Platform,
             env: yield* HostProcess.Environment,
+          });
+        }),
+        [WS_METHODS.houstonSkillBody]: Effect.fn("ws.houstonSkillBody")(function* (input) {
+          return yield* HoustonSkillBody.readSkillBody({
+            providers: yield* providerRegistry.getProviders,
+            request: input,
           });
         }),
         [WS_METHODS.houstonAgentToolsDiscoverNative]: Effect.fn(

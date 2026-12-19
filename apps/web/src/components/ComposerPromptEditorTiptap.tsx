@@ -893,7 +893,9 @@ function createComposerExtensions(richText: boolean) {
                 // Tiptap shields only the button; header clicks would move ProseMirror's selection.
                 stopEvent: ({ event }) =>
                   event.target instanceof Element &&
-                  event.target.closest(".chat-markdown-codeblock-header") !== null,
+                  event.target.closest(
+                    ".chat-markdown-codeblock-header, [data-composer-skill-block-row]",
+                  ) !== null,
               });
             },
             // Tiptap's fence rule allows unserializable lists/quotes; use top-level Enter instead.
