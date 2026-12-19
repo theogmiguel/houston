@@ -103,14 +103,22 @@ import {
 } from "../../threads/sidebarModel";
 import { closedAgeLabel } from "../../threads/statusWord";
 import {
+  activeMachineFilterId,
   activeProjectFilterKeys,
+  applyMachineFilter,
   applyProjectFilter,
+  buildSidebarMachines,
   groupContainsWorkspace,
   orderSidebarProjectGroups,
 } from "../../threads/projectFilter";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
-import { useEnvironmentMachines, usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentMachines,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
 import { ProjectFilterContext, ProjectFilterPicker } from "./ProjectFilterPicker";
 import { jumpHintLabels } from "../../threads/jumpHints";
 import { useRevealOpenThread } from "../../threads/useRevealOpenThread";
@@ -305,9 +313,24 @@ export function ThreadSidebar({
   const openProjectGroups = orderSidebarProjectGroups(projectGroups);
   const storedFilterKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setStoredFilterKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+  const storedMachineId = useUiStateStore((store) => store.sidebarMachineScopeId);
+  const setStoredMachineId = useUiStateStore((store) => store.setSidebarMachineScopeId);
   const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const filterKeys = activeProjectFilterKeys(openProjectGroups, storedFilterKeys);
-  const orderedProjectGroups = applyProjectFilter(openProjectGroups, filterKeys);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const { environments } = useEnvironments();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const machines = buildSidebarMachines({
+    connectedEnvironmentIds,
+    labelOf: (environmentId) =>
+      environments.find((environment) => environment.environmentId === environmentId)?.label ??
+      null,
+    primaryEnvironmentId,
+  });
+  // One machine has nothing to filter by, so a stored choice only applies while several are connected.
+  const machineId = machines.length > 1 ? activeMachineFilterId(machines, storedMachineId) : null;
+  const machineProjectGroups = applyMachineFilter(openProjectGroups, machineId);
+  const filterKeys = activeProjectFilterKeys(machineProjectGroups, storedFilterKeys);
+  const orderedProjectGroups = applyProjectFilter(machineProjectGroups, filterKeys);
   const projects = orderedProjectGroups.flatMap((group) =>
     group.memberProjects.flatMap((member) => {
       const project = allProjects.find(
@@ -455,12 +478,19 @@ export function ThreadSidebar({
     },
   );
 
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentMachines = useEnvironmentMachines();
   // A selection made under one filter can hold threads the next filter hides.
   const changeProjectFilter = useStableCallback((keys: string[]) => {
     setSelection(clearThreadSelection());
     setStoredFilterKeys(keys);
+  });
+  // Choosing a machine drops the project choices that have no project on it.
+  const changeMachineFilter = useStableCallback((environmentId: EnvironmentId | null) => {
+    setSelection(clearThreadSelection());
+    setStoredMachineId(environmentId);
+    setStoredFilterKeys(
+      activeProjectFilterKeys(applyMachineFilter(openProjectGroups, environmentId), filterKeys),
+    );
   });
   const openProjectSettings = (group: SidebarProjectSnapshot) => {
     void navigate({
@@ -557,14 +587,17 @@ export function ThreadSidebar({
       : projectKeyOf(revealShell.environmentId, revealShell.projectId);
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- widens the persisted project filter when navigation lands on a project the filter hides
   useEffect(() => {
-    if (openProjectKey === null || filterKeys.length === 0) return;
+    if (openProjectKey === null || (filterKeys.length === 0 && machineId === null)) return;
     const hidden = !orderedProjectGroups.some((group) =>
       group.memberProjectRefs.some(
         (ref) => projectKeyOf(ref.environmentId, ref.projectId) === openProjectKey,
       ),
     );
     // oxlint-disable-next-line react/set-state-in-effect -- the filter is persisted client state that navigation must be able to widen
-    if (hidden) changeProjectFilter([]);
+    if (hidden) {
+      changeProjectFilter([]);
+      setStoredMachineId(null);
+    }
     // Only a change of the open project widens; choosing a filter while a thread is open keeps it.
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the filter and project list are read when the open project changes, not on every change of them
   }, [openProjectKey]);
@@ -1391,13 +1424,16 @@ export function ThreadSidebar({
                         }
                       : { onNewWorkspace: startCreatingWorkspace })}
                     projectFilter={
-                      openProjectGroups.length > 1 ? (
+                      openProjectGroups.length > 1 || machines.length > 1 ? (
                         <ProjectFilterPicker
-                          groups={openProjectGroups}
+                          groups={machineProjectGroups}
                           activeKeys={filterKeys}
                           primaryEnvironmentId={primaryEnvironmentId}
                           machineByEnvironmentId={environmentMachines}
+                          machines={machines}
+                          machineId={machineId}
                           onChange={changeProjectFilter}
+                          onMachineChange={changeMachineFilter}
                           onOpenSettings={openProjectSettings}
                         />
                       ) : null

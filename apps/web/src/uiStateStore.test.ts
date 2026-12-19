@@ -20,6 +20,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarMachineScopeId: null,
     threadLastVisitedAtById: {},
     threadChangedFilesExpandedById: {},
     defaultAdvertisedEndpointKey: null,
@@ -126,6 +127,7 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarMachineScopeId: null,
       pullRequestMergeMethod: "merge",
       threadChangedFilesExpandedById: {
         "environment:thread-1": {
@@ -232,6 +234,7 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
+      sidebarMachineScopeId: null,
       threadChangedFilesExpansionVersion: 2,
       threadChangedFilesExpandedById: {
         "environment:thread-1": {
@@ -265,6 +268,23 @@ describe("uiStateStore persistence", () => {
     ) as PersistedUiState;
 
     expect(persisted.sidebarProjectScopeKey).toBe("github.com/pingdotgg/houston");
+  });
+
+  it("restores the sidebar machine scope across reloads", () => {
+    persistState(makeUiState({ sidebarMachineScopeId: "environment-vps" }));
+
+    const persisted = JSON.parse(
+      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+    ) as PersistedUiState;
+
+    expect(parsePersistedState(persisted).sidebarMachineScopeId).toBe("environment-vps");
+  });
+
+  it("reads no machine scope from state saved before the machine filter", () => {
+    expect(parsePersistedState({}).sidebarMachineScopeId).toBeNull();
+    expect(
+      parsePersistedState({ sidebarMachineScopeId: 7 as never }).sidebarMachineScopeId,
+    ).toBeNull();
   });
 
   it("restores a single-project scope saved before multi-project filtering", () => {
