@@ -1034,6 +1034,7 @@
   "Priority": "Prioridade",
   "Privacy on": "Privacidade ativa",
   "Privacy on. Click to turn off.": "Privacidade ativa. Clique para desativar.",
+  "Run context: {context}": "Contexto de execução: {context}",
   "Run on": "Executar em",
   "Save task": "Salvar tarefa",
   "Separate tags with commas. Tags match exactly, ignoring case and outer spaces.": "Separe as tags por vírgulas. As tags correspondem exatamente, ignorando maiúsculas e minúsculas e espaços nas extremidades.",
