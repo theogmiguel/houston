@@ -70,6 +70,7 @@ import {
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
+import { ProviderAutoUpdateRow } from "./ProviderAutoUpdateRow";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { Text } from "../ui/text";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -748,6 +749,8 @@ interface ProviderInstanceCardProps {
   readonly onRunUpdate?: (() => void) | undefined;
   readonly onInstallRecommended?: (() => void) | undefined;
   readonly isUpdating?: boolean | undefined;
+  /** The environment's all-providers automatic update setting. */
+  readonly autoUpdateAll?: boolean | undefined;
   readonly onAcceptUrlAuth?: ((action: AcpRegistryUrlAuthAction) => void) | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly secretSources?: ReadonlyArray<SecretSource>;
@@ -801,6 +804,7 @@ export function ProviderInstanceCard({
   onRunUpdate,
   onInstallRecommended,
   isUpdating = false,
+  autoUpdateAll = false,
   onAcceptUrlAuth,
   environmentId,
   acpProjects = EMPTY_ACP_PROJECTS,
@@ -907,6 +911,11 @@ export function ProviderInstanceCard({
   const updateInference = (local: boolean) => {
     const { inference: _omit, ...rest } = instance;
     onUpdate(local ? { ...rest, inference: "local" } : rest);
+  };
+
+  const updateAutoUpdate = (on: boolean) => {
+    const { autoUpdate: _omit, ...rest } = instance;
+    onUpdate(on ? { ...rest, autoUpdate: true } : rest);
   };
 
   const updateConfig = (nextConfig: Record<string, unknown> | undefined) => {
@@ -1401,6 +1410,13 @@ export function ProviderInstanceCard({
               aria-label="Runs local models"
             />
           }
+        />
+        <ProviderAutoUpdateRow
+          liveProvider={liveProvider}
+          instanceEnabled={instance.autoUpdate === true}
+          allProviders={autoUpdateAll}
+          readOnly={readOnly}
+          onChange={updateAutoUpdate}
         />
         {INFERENCE_CAPABLE_DRIVERS.has(String(instance.driver)) ? (
           <ModelServerRow

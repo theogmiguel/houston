@@ -2532,6 +2532,15 @@ it.layer(
             action: "update",
             state: running,
           });
+          const autoUpdate = {
+            checkedAt: "2026-04-14T00:02:00.000Z",
+            outcome: "deferred",
+            message: "Update ready; waiting for 1 active run on claudeAgent to finish.",
+          } as const;
+          yield* registry.setProviderAutoUpdateState({
+            instanceId: claudeInstanceId,
+            state: autoUpdate,
+          });
           const streamed = yield* registry.streamChanges.pipe(
             Stream.takeUntil((providers) =>
               providers.some((provider) => provider.checkedAt === laterProvider.checkedAt),
@@ -2562,6 +2571,15 @@ it.layer(
             providers?.find((provider) => provider.instanceId === claudeInstanceId)?.updateState;
           const beforeLater = (yield* Fiber.join(streamed)).slice(0, -1);
           assert.deepStrictEqual(updateStateOf(yield* registry.getProviders), unchanged);
+          const autoUpdateOf = (providers: ReadonlyArray<ServerProvider> | undefined) =>
+            providers?.find((provider) => provider.instanceId === claudeInstanceId)?.autoUpdate;
+          assert.deepStrictEqual(
+            autoUpdateOf(yield* registry.getProviders),
+            autoUpdate,
+            "a later snapshot must not drop the automatic updater's result",
+          );
+          yield* registry.setProviderAutoUpdateState({ instanceId: claudeInstanceId, state: null });
+          assert.isUndefined(autoUpdateOf(yield* registry.getProviders));
           assert.deepStrictEqual(
             updateStateOf(beforeLater.at(-1)),
             unchanged,

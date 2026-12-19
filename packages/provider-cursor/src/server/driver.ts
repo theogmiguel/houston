@@ -47,6 +47,7 @@ const DRIVER_KIND = ProviderDriverKind.make("cursor");
 const MAINTENANCE_CAPABILITIES = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
   packageName: null,
+  manualReason: "Houston has no verified update command for the Cursor CLI",
 });
 
 export type CursorDriverEnv =

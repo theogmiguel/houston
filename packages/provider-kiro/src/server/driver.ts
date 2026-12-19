@@ -38,6 +38,7 @@ const decodeKiroSettings = Schema.decodeSync(KiroSettings);
 const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
   packageName: null,
+  manualReason: "Kiro updates itself in the background and its `update` command only reports",
 });
 
 const unsupportedTextGeneration: ProviderTextGeneration = (() => {

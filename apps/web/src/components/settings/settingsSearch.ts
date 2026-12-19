@@ -776,6 +776,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
   },
   {
+    id: "provider-auto-update",
+    title: "Update provider CLIs automatically",
+    to: "/settings/maintenance",
+    searchTerms: ["auto update upgrade install newer versions codex claude cursor grok opencode"],
+    scope: "environment-defaults",
+  },
+  {
     id: "continue-threads-after-server-update",
     title: "Continue threads after restarts",
     to: "/settings/maintenance",

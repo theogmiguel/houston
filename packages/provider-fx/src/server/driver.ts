@@ -40,6 +40,7 @@ const decodeFxSettings = Schema.decodeSync(FxSettings);
 const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: FX_DRIVER_KIND,
   packageName: null,
+  manualReason: "fx updates with `fx upgrade`, which Houston does not run",
 });
 
 // See `supportsTextGeneration` in status.ts.

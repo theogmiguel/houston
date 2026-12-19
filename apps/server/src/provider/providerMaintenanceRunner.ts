@@ -53,6 +53,9 @@ const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 const UPDATE_TIMEOUT_MINUTES = 30;
 const UPDATE_TIMEOUT_MS = UPDATE_TIMEOUT_MINUTES * 60_000;
 const UPDATE_OUTPUT_MAX_BYTES = 10_000;
+// A failure reason sits at the end of stderr; 2 KB holds a stack-less error and keeps the
+// provider list that carries it small.
+const UPDATE_STDERR_TAIL_MAX_CHARS = 2_000;
 // Sample installer output because every progress update resends the provider list to all clients.
 const UPDATE_PROGRESS_INTERVAL = Duration.seconds(1);
 const UPDATE_PROGRESS_MAX_LENGTH = 200;
@@ -306,13 +309,25 @@ function makeUpdateState(input: {
   readonly finishedAt: string | null;
   readonly message: string | null;
   readonly output?: string | null;
+  readonly failure?: {
+    readonly command: string;
+    readonly result: ProviderMaintenanceCommandResult;
+  };
 }): ServerProviderUpdateState {
+  const stderr = input.failure?.result.stderr.trim() ?? "";
   return {
     status: input.status,
     startedAt: input.startedAt,
     finishedAt: input.finishedAt,
     message: input.message,
     output: input.output ?? null,
+    ...(input.failure
+      ? {
+          command: input.failure.command,
+          exitCode: input.failure.result.exitCode,
+          ...(stderr ? { stderrTail: stderr.slice(-UPDATE_STDERR_TAIL_MAX_CHARS) } : {}),
+        }
+      : {}),
   };
 }
 
@@ -584,6 +599,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   finishedAt,
                   message: failureMessage(result),
                   output: commandOutput(result),
+                  ...(command ? { failure: { command: describeCommand(command), result } } : {}),
                 }),
               );
             }
