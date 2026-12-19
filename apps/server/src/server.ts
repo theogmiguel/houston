@@ -189,7 +189,9 @@ import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as McpOAuth from "./auth/McpOAuth.ts";
 import * as McpOAuthHttp from "./auth/mcpOAuthHttp.ts";
 import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
+import * as McpOAuthRefreshWorker from "./houston/mcpOAuth/McpOAuthRefreshWorker.ts";
 import * as McpOAuthProxy from "./houston/mcpOAuth/proxy.ts";
+import * as Scheduler from "./scheduling/Scheduler.ts";
 import * as McpUpstreamServers from "./houston/mcpOAuth/servers.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
@@ -894,6 +896,11 @@ const layerMcpOAuth = McpOAuthClient.layer.pipe(
 );
 
 const layerMakeRoutes = Layer.mergeAll(
+  // Keeps sign-ins alive without requests; it needs the shared client above, so it lives here.
+  McpOAuthRefreshWorker.layer.pipe(
+    Layer.provide(McpUpstreamServers.layer),
+    Layer.provide(Scheduler.layer),
+  ),
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
       Layer.provide(AuthHttp.layer),

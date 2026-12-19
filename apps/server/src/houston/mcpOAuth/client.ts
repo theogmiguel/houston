@@ -100,6 +100,13 @@ export interface McpOAuthAuthorization {
   readonly authorization: string;
 }
 
+/** What a background refresh pass found for one sign-in. */
+export type McpOAuthRefreshAhead =
+  | { readonly state: "not-signed-in" }
+  | { readonly state: "fresh"; readonly expiresAtMs: number | null }
+  | { readonly state: "refreshed"; readonly expiresAtMs: number | null }
+  | { readonly state: "failed"; readonly reason: string };
+
 export class McpOAuthClient extends Context.Service<
   McpOAuthClient,
   {
@@ -125,6 +132,16 @@ export class McpOAuthClient extends Context.Service<
       readonly owner: string;
       readonly server: string;
     }) => Effect.Effect<Option.Option<McpOAuthAuthorization>, HoustonMcpOAuthError>;
+    /**
+     * Refreshes a stored sign-in whose access token expires within `leadMs` (or already has),
+     * with no request in flight. It shares one refresh with any request-triggered caller and
+     * leaves a failed sign-in in the same needs-sign-in state a request would.
+     */
+    readonly refreshAhead: (input: {
+      readonly owner: string;
+      readonly server: string;
+      readonly leadMs: number;
+    }) => Effect.Effect<McpOAuthRefreshAhead, HoustonMcpOAuthError>;
   }
 >()("@houston-app/cli/houston/mcpOAuth/client/McpOAuthClient") {}
 
@@ -463,6 +480,38 @@ const make = Effect.gen(function* () {
     "McpOAuth.refreshAfterRejection",
   )(function* (input: { readonly owner: string; readonly server: string }) {
     return yield* refreshShared(input.owner, input.server);
+  });
+
+  const refreshAhead: McpOAuthClient["Service"]["refreshAhead"] = Effect.fn(
+    "McpOAuth.refreshAhead",
+  )(function* (input: {
+    readonly owner: string;
+    readonly server: string;
+    readonly leadMs: number;
+  }): Effect.fn.Return<McpOAuthRefreshAhead, HoustonMcpOAuthError> {
+    const { owner, server, leadMs } = input;
+    const refresh = yield* readRefresh(store, owner, server);
+    if (Option.isNone(refresh)) return { state: "not-signed-in" };
+    const access = yield* readAccess(store, owner, server);
+    const now = yield* Clock.currentTimeMillis;
+    // A refresh token without an access token has nothing to send, so it is due now.
+    const expiresAtMs = Option.isSome(access) ? access.value.expiresAtMs : now;
+    if (expiresAtMs === null || expiresAtMs - now > leadMs) {
+      return { state: "fresh", expiresAtMs };
+    }
+    const refreshed = yield* refreshShared(owner, server);
+    if (Option.isNone(refreshed)) {
+      const reason = (yield* Ref.get(failures)).get(keyOf(owner, server));
+      return {
+        state: "failed",
+        reason: reason ?? `Refreshing ${server}'s sign-in failed unexpectedly.`,
+      };
+    }
+    const renewed = yield* readAccess(store, owner, server);
+    return {
+      state: "refreshed",
+      expiresAtMs: Option.isSome(renewed) ? renewed.value.expiresAtMs : null,
+    };
   });
 
   const ensureClient = Effect.fn("McpOAuth.ensureClient")(function* (
@@ -854,6 +903,7 @@ const make = Effect.gen(function* () {
     signOut,
     accessToken,
     refreshAfterRejection,
+    refreshAhead,
   };
   return McpOAuthClient.of(service);
 });
