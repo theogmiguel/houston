@@ -47,6 +47,12 @@ token nor the server's address is given to an agent. A signed-in row says so, an
 out** revokes and deletes the tokens. A thread that needs the sign-in offers the same **Sign
 in** in its timeline.
 
+While Houston runs, it renews each signed-in server's token a few minutes before it expires, even
+when no agent is using the server, so a sign-in does not lapse while a scheduled task or an idle
+thread waits. If the server refuses the renewal, the row shows **Needs sign-in** as it does for a
+refused request; if the server cannot be reached, Houston keeps the sign-in and tries again,
+waiting longer after each failure, up to every half hour. A server that is off is not renewed.
+
 ## In agents' own config
 
 Agents still load the servers in `~/.claude.json`, `~/.codex/config.toml` and

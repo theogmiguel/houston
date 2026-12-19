@@ -37,6 +37,7 @@ const clientLayer = (input: {
             Effect.succeed(
               owner === OWNER && server === SERVER ? { url: input.mcp.url } : undefined,
             ),
+          list: Effect.succeed([INPUT]),
         }),
       ),
     ),
@@ -386,6 +387,7 @@ describe("MCP OAuth tokens are bound to their URL", () => {
                   Effect.succeed(
                     owner === OWNER && server === SERVER ? { url: current.url } : undefined,
                   ),
+                list: Effect.succeed([INPUT]),
               }),
             ),
           ),
