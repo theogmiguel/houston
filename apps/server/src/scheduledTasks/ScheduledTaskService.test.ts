@@ -697,6 +697,28 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("steer delivery is refused for a new-thread task, naming both values", () =>
+  Effect.gen(function* () {
+    const sends = yield* Ref.make<Array<{ readonly mode: string }>>([]);
+    const steerUnsupported = yield* Ref.make<string | undefined>(undefined);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const refused = yield* Effect.flip(
+        service.upsert({
+          ...deliveryTaskInput,
+          threadId: undefined,
+          threadMode: "new_thread",
+          delivery: "steer",
+        }),
+      );
+      assert.isTrue(isScheduledTaskError(refused));
+      assert.include(refused.message, 'Delivery "steer"');
+      assert.include(refused.message, 'thread mode "new_thread"');
+      assert.deepEqual((yield* service.list()).tasks, []);
+    }).pipe(Effect.provide(deliveryTestLayer({ sends, steerUnsupported })));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("steer delivery is refused for a fresh-session task, naming both values", () =>
   Effect.gen(function* () {
     const sends = yield* Ref.make<Array<{ readonly mode: string }>>([]);

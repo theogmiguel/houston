@@ -141,4 +141,4 @@ that turn, as a message sent while the agent works. An idle thread starts a new 
 If the thread's provider cannot steer a running turn, the prompt waits for the turn to end
 instead, and the task's row says which provider could not steer. Fresh-session and
 new-thread tasks have no running turn to join, so the choice is not offered for them, and an
-agent saving a task with `delivery: "steer"` and `freshSession: true` gets an error naming both.
+agent saving a task with `delivery: "steer"` and either of those modes gets an error naming both.

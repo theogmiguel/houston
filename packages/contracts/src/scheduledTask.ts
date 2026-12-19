@@ -305,7 +305,7 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */
   threadMode: Schema.optional(ScheduledTaskThreadMode),
-  /** Omitted: keep the stored delivery, `queue` for a new task. `steer` cannot be `fresh_session`. */
+  /** Omitted: keep the stored delivery, `queue` for a new task. `steer` needs thread mode `continue`. */
   delivery: Schema.optional(ScheduledTaskDelivery),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,

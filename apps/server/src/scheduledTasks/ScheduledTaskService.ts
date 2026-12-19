@@ -189,14 +189,17 @@ function resolveDelivery(
   return input.delivery ?? (existing === null ? "queue" : scheduledTaskDelivery(existing));
 }
 
-/** A fresh session starts a new provider session, so it has no running turn to join. */
+/** Only a continued thread can have a running turn to join; the other modes start one. */
 function steerDeliveryRefusal(
   delivery: ScheduledTaskDelivery,
   threadMode: ScheduledTaskThreadMode,
 ): string | null {
-  return delivery === "steer" && threadMode === "fresh_session"
-    ? `Delivery "steer" cannot be combined with thread mode "fresh_session": a fresh session starts a new provider session and cannot join the running turn. Expected delivery "queue" with "fresh_session", or thread mode "continue" with "steer".`
-    : null;
+  if (delivery !== "steer" || threadMode === "continue") return null;
+  const reason =
+    threadMode === "fresh_session"
+      ? "a fresh session starts a new provider session"
+      : "each run starts a new thread";
+  return `Delivery "steer" cannot be combined with thread mode "${threadMode}": ${reason} and cannot join the running turn. Expected delivery "queue" with "${threadMode}", or thread mode "continue" with "steer".`;
 }
 
 /** Why a steer task's run waited for the turn instead of joining it. */
