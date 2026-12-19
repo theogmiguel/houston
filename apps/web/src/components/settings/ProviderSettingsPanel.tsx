@@ -986,6 +986,7 @@ export function EnvironmentProviderSettings({
         }
         modelPreferences={settings.providerModelPreferences?.[row.instanceId]}
         favorites={favorites}
+        autoUpdateAll={settings.autoUpdateProviders}
         actions={actions}
       />
     );
@@ -1300,6 +1301,7 @@ function ProviderInstanceRow({
   projectOverrideEffectiveEnabled,
   modelPreferences,
   favorites,
+  autoUpdateAll,
   actions,
 }: {
   readonly environmentId: EnvironmentId;
@@ -1321,6 +1323,7 @@ function ProviderInstanceRow({
     | { readonly hiddenModels: ReadonlyArray<string>; readonly modelOrder: ReadonlyArray<string> }
     | undefined;
   readonly favorites: UnifiedSettings["favorites"];
+  readonly autoUpdateAll: boolean;
   readonly actions: ProviderInstanceRowActions;
 }) {
   const allProjects = useProjects();
@@ -1508,6 +1511,7 @@ function ProviderInstanceRow({
           : undefined
       }
       isUpdating={isInstanceUpdateRunning}
+      autoUpdateAll={autoUpdateAll}
     />
   );
 }

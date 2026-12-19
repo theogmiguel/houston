@@ -147,6 +147,7 @@ const makeFakeRegistry = Effect.fn("makeFakeRegistry")(function* (
     refreshWorkspaceSnapshot: () => current,
     getProviderMaintenanceCapabilitiesForInstance: () => Effect.die("unused in this test"),
     setProviderMaintenanceActionState: () => current,
+    setProviderAutoUpdateState: () => current,
     get streamChanges() {
       return Stream.fromPubSub(changes);
     },

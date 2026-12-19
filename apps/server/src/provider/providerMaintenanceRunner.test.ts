@@ -219,6 +219,7 @@ function makeRegistry(
       getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
         Effect.succeed(lifecycleFor(provider)),
       setProviderMaintenanceActionState,
+      setProviderAutoUpdateState: () => Ref.get(providersRef),
       streamChanges: Stream.empty,
     };
 
@@ -701,6 +702,12 @@ describe("providerMaintenanceRunner", () => {
         "Update command exited with code 1: Error: Could not detect the Codex installation method.",
       );
       assert.include(updateState?.output ?? "", "checking install");
+      assert.strictEqual(updateState?.command, "npm install -g @openai/codex@latest");
+      assert.strictEqual(updateState?.exitCode, 1);
+      assert.strictEqual(
+        updateState?.stderrTail,
+        "Error: Could not detect the Codex installation method.",
+      );
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

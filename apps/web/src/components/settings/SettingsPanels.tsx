@@ -307,6 +307,7 @@ export function settingsRestoreDefaultsPatch() {
     snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
     responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
     enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+    autoUpdateProviders: DEFAULT_UNIFIED_SETTINGS.autoUpdateProviders,
     continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
     keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
     backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
@@ -473,6 +474,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.enableProviderUpdateChecks !== DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks
       ? ["Provider update checks"]
+      : []),
+    ...(settings.autoUpdateProviders !== DEFAULT_UNIFIED_SETTINGS.autoUpdateProviders
+      ? ["Automatic provider updates"]
       : []),
     ...(settings.continueThreadsAfterServerUpdate !==
     DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate
@@ -2216,6 +2220,34 @@ export function MaintenanceSettingsPanel() {
                 updateSettings({ enableProviderUpdateChecks: Boolean(checked) })
               }
               aria-label="Check provider versions"
+            />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["autoUpdateProviders"]}
+          {...searchableSetting("provider-auto-update")}
+          description="Install new versions of every provider CLI Houston can update, when no run is using that provider. Each provider can also opt in on its own settings page. Needs provider update checks on."
+          resetAction={
+            settings.autoUpdateProviders !== DEFAULT_UNIFIED_SETTINGS.autoUpdateProviders ? (
+              <SettingResetButton
+                label="automatic provider updates"
+                onClick={() =>
+                  updateSettings({
+                    autoUpdateProviders: DEFAULT_UNIFIED_SETTINGS.autoUpdateProviders,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["autoUpdateProviders"]}
+              checked={settings.autoUpdateProviders}
+              onCheckedChange={(checked) =>
+                updateSettings({ autoUpdateProviders: Boolean(checked) })
+              }
+              aria-label="Update provider CLIs automatically"
             />
           }
         />

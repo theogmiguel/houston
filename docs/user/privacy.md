@@ -64,7 +64,17 @@ state directory on the machine that runs it.
   [Local models](local-models.md). **Check images** sends four generated solid-colour test
   images and a short question only to the server being checked, and stores the answer it found
   without keeping the images.
-- **Updates.** Houston checks for new versions of the app and of each agent CLI.
+- **Updates.** Houston checks for new versions of the app and of each agent CLI. Turning off
+  **Provider update checks** under **Settings ▸ Maintenance** stops the CLI checks.
+- **Automatic CLI updates.** Off by default, under **Settings ▸ Maintenance** for every provider
+  or **Settings ▸ Providers ▸ Update automatically** for one. While every such switch is off,
+  the automatic updater does nothing: no extra version lookup, no updater run, no network
+  request. While one is on, the
+  server checks that provider's CLI about every six hours, and installs a newer version only when
+  no run is using the provider, by running the CLI's own updater or the package manager that
+  installed it. That command contacts the registry or vendor server the updater normally uses
+  (for example npm, Homebrew or the provider's download host); Houston sends no prompts, files,
+  paths or account details with it. Turning the switch off stops further checks at once.
 
 ## Usage and crash data
 

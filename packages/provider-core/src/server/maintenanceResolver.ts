@@ -207,6 +207,7 @@ export function makeManualOnlyProviderMaintenanceCapabilities(input: {
   readonly installPath?: string;
   readonly lookupLatestVersion?: Effect.Effect<string | null>;
   readonly manualCommand?: string;
+  readonly manualReason?: string;
 }): ProviderMaintenanceCapabilities {
   return {
     ...makeProviderMaintenanceCapabilities({
@@ -221,7 +222,20 @@ export function makeManualOnlyProviderMaintenanceCapabilities(input: {
     }),
     ...(input.installPath ? { installPath: input.installPath } : {}),
     ...(input.manualCommand ? { manualCommand: input.manualCommand } : {}),
+    ...(input.manualReason ? { manualReason: input.manualReason } : {}),
   };
+}
+
+const GENERIC_AUTO_UPDATE_REFUSAL_REASON =
+  "this install has no package-manager or self-update command Houston can run safely";
+
+/** Names the provider and the missing capability; null when Houston can run an update itself. */
+export function autoUpdateRefusal(
+  driver: ProviderDriverKind,
+  capabilities: ProviderMaintenanceCapabilities,
+): string | null {
+  if (capabilities.update !== null || capabilities.managedUpdate !== undefined) return null;
+  return `auto-update unsupported: ${driver} (${capabilities.manualReason ?? GENERIC_AUTO_UPDATE_REFUSAL_REASON})`;
 }
 
 export function normalizeCommandPath(commandPath: string): string {
@@ -945,6 +959,9 @@ function deriveVersionAdvisory(input: {
   return { status: "current", message: null };
 }
 
+const refusalField = (refusal: string | null) =>
+  refusal === null ? {} : { autoUpdateRefusal: refusal };
+
 export function createProviderVersionAdvisory(input: {
   readonly driver: ProviderDriverKind;
   readonly currentVersion: string | null;
@@ -973,6 +990,7 @@ export function createProviderVersionAdvisory(input: {
     canInstallVersion: makeTargetedProviderUpdateAction(capabilities, "0.0.0") !== null,
     checkedAt: input.checkedAt ?? null,
     message: advisory.message,
+    ...refusalField(autoUpdateRefusal(input.driver, capabilities)),
   };
 }
 
