@@ -182,6 +182,15 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+.", command: "thread.attentionPrevious", when: "!terminalFocus" },
   { key: "mod+shift+[", command: "thread.previous" },
   { key: "mod+shift+]", command: "thread.next" },
+  // Literal ctrl on every OS, macOS included: ctrl+tab is the editor-switcher chord, and cmd+tab
+  // belongs to the macOS app switcher. A terminal can bind ctrl+tab itself, and the preview page
+  // receives no key release, so neither focus opens the switcher.
+  { key: "ctrl+tab", command: "thread.switchRecent", when: "!terminalFocus && !previewFocus" },
+  {
+    key: "ctrl+shift+tab",
+    command: "thread.switchRecentPrevious",
+    when: "!terminalFocus && !previewFocus",
+  },
   { key: "mod+shift+c", command: "thread.copyReference", when: "!terminalFocus" },
   { key: "mod+shift+s", command: "thread.settle", when: "!terminalFocus" },
   { key: "mod+shift+p", command: "thread.pin", when: "!terminalFocus" },
