@@ -1,3 +1,4 @@
+import { wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 import { filterComposerPullRequestMatches } from "@houston-app/shared/composerPullRequestMatches";
 import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@houston-app/contracts";
 import {
@@ -617,6 +618,13 @@ describe("parseSideChatCommand", () => {
       prompt: "why does this fail?\nline two",
     });
     expect(parseSideChatCommand("/btw check @src/a.ts")).toEqual({ prompt: "check @src/a.ts" });
+  });
+
+  it("hands the side chat an expanded skill as its text, not as the fenced block", () => {
+    const text = `/side \n${wrapSkillBlock("tdd", "# TDD\n\nTest first.")}\nwhy?`;
+    const parsed = parseSideChatCommand(text);
+    expect(parsed).toEqual({ prompt: "# TDD\n\nTest first.\nwhy?" });
+    expect(parsed?.prompt).not.toContain("```skill:");
   });
 
   it("ignores other commands and inline mentions, which the menu does not offer", () => {

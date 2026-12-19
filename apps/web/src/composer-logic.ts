@@ -9,7 +9,10 @@ import {
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@houston-app/shared/assistantCitations";
-import { detectSkillExpandTrigger } from "@houston-app/shared/composerSkillBlock";
+import {
+  detectSkillExpandTrigger,
+  unwrapSkillBlocks,
+} from "@houston-app/shared/composerSkillBlock";
 import { isCurrencyAmountQuery, isPathWord } from "@houston-app/shared/composerTrigger";
 import {
   splitPromptIntoComposerSegments,
@@ -338,10 +341,13 @@ export function composerStateAtPromptEnd(
   };
 }
 
-/** `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. */
+/**
+ * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. The prompt is what the
+ * side chat receives, so an expanded skill in it is already unwrapped to its text.
+ */
 export function parseSideChatCommand(text: string): { prompt: string } | null {
   const match = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-  return match ? { prompt: match[1]?.trim() ?? "" } : null;
+  return match ? { prompt: unwrapSkillBlocks(match[1] ?? "").trim() } : null;
 }
 
 /** `/chrome [prompt]` as the whole message: the prompt is what the user meant to send after it. */

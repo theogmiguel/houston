@@ -1,3 +1,4 @@
+import { unwrapSkillBlocks } from "@houston-app/shared/composerSkillBlock";
 import {
   stripDisplayedPlanMarkdown,
   proposedPlanTitle,
@@ -70,7 +71,8 @@ export function resolvePlanFollowUpSubmission(input: { draftText: string; planMa
   text: string;
   interactionMode: "default" | "plan";
 } {
-  const trimmedDraftText = input.draftText.trim();
+  // An expanded skill goes out as its text, not as the fenced block that kept it editable.
+  const trimmedDraftText = unwrapSkillBlocks(input.draftText).trim();
   if (trimmedDraftText.length > 0) {
     return {
       text: trimmedDraftText,
