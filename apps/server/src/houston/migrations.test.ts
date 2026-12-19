@@ -55,6 +55,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [38, "LayoutThreadRailPosition"],
   [39, "Workflows"],
   [40, "LayoutWorkspaceDeletedAt"],
+  [41, "ScheduledTaskDelivery"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -1268,7 +1269,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 39 and ends without the table",
+    "a file database at the main track's head applies 18 to 41 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1299,11 +1300,51 @@ describe("the grids removal migration", () => {
               [38, "LayoutThreadRailPosition"],
               [39, "Workflows"],
               [40, "LayoutWorkspaceDeletedAt"],
+              [41, "ScheduledTaskDelivery"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
       ),
+  );
+});
+
+describe("the scheduled task delivery migration", () => {
+  it.effect("existing tasks keep queueing and carry no run note", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+          task_id: "task:before-delivery",
+          title: "Check in",
+          prompt: "Check progress",
+          enabled: 1,
+          schedule_json: '{"type":"interval","everyMs":60000}',
+          project_id: "project:test",
+          thread_id: "thread:bound",
+          thread_mode: "continue",
+          workspace_strategy_json: '{"type":"root"}',
+          model_selection_json: '{"instanceId":"codex","model":"gpt-5"}',
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_by: "user",
+          creation_source: "web",
+          created_at: "2026-01-01T00:00:00.000Z",
+          updated_at: "2026-01-01T00:00:00.000Z",
+          next_run_at: null,
+          last_run_at: null,
+          last_run_status: "never",
+          last_run_error: null,
+          run_count: 0,
+        })}`;
+        yield* runHoustonMigrations();
+        assert.deepEqual(
+          yield* sql`SELECT delivery, last_run_note FROM scheduled_tasks WHERE task_id = 'task:before-delivery'`,
+          [{ delivery: "queue", last_run_note: null }],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
+    ),
   );
 });
 

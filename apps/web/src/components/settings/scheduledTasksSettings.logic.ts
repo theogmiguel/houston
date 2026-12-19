@@ -5,8 +5,10 @@ import {
   type ProjectId,
   ScheduledTaskId,
   type ScheduledTask,
+  type ScheduledTaskDelivery,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertSchedule,
+  scheduledTaskDelivery,
   scheduledTaskThreadMode,
   type ModelSelection,
   type RuntimeMode,
@@ -73,6 +75,7 @@ export interface DraftState {
   readonly projectId: string;
   readonly threadId: string;
   readonly threadMode: ScheduledTaskThreadMode;
+  readonly delivery: ScheduledTaskDelivery;
   readonly workspaceMode: WorkspaceMode;
   readonly baseRef: string;
   readonly startFromOrigin: boolean;
@@ -236,6 +239,20 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
   };
 }
 
+/** Only a task that continues one conversation has a running turn to steer into. */
+export function offersSteerDelivery(threadMode: ScheduledTaskThreadMode): boolean {
+  return threadMode === "continue";
+}
+
+/** A mode that cannot steer drops a steer choice, which the server would refuse for it. */
+export function withThreadMode(draft: DraftState, threadMode: ScheduledTaskThreadMode): DraftState {
+  return {
+    ...draft,
+    threadMode,
+    delivery: offersSteerDelivery(threadMode) ? draft.delivery : "queue",
+  };
+}
+
 export function taskToDraft(task: ScheduledTask): DraftState {
   const schedule = task.schedule;
   const filters = webhookFilterDrafts(schedule.type === "webhook" ? schedule.filters : undefined);
@@ -258,6 +275,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     projectId: task.projectId,
     threadId: task.threadId ?? "",
     threadMode: scheduledTaskThreadMode(task),
+    delivery: scheduledTaskDelivery(task),
     workspaceMode: task.workspaceStrategy.type,
     baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "main",
     startFromOrigin:

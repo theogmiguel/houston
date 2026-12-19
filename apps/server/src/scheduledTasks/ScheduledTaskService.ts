@@ -22,9 +22,11 @@ import {
   type ScheduledTaskRunNowInput,
   type ScheduledTaskRunNowResult,
   type ScheduledTaskSetEnabledInput,
+  type ScheduledTaskDelivery,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   managedPolicyDeniedMessage,
+  scheduledTaskDelivery,
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
 } from "@houston-app/contracts";
@@ -179,6 +181,29 @@ function resolveThreadMode(
   return stored === "new_thread" && input.threadId != null ? "continue" : stored;
 }
 
+/** An edit keeps the stored delivery; a task new to the field queues. */
+function resolveDelivery(
+  input: Pick<ScheduledTaskUpsertInput, "delivery">,
+  existing: Pick<ScheduledTask, "delivery"> | null,
+): ScheduledTaskDelivery {
+  return input.delivery ?? (existing === null ? "queue" : scheduledTaskDelivery(existing));
+}
+
+/** A fresh session starts a new provider session, so it has no running turn to join. */
+function steerDeliveryRefusal(
+  delivery: ScheduledTaskDelivery,
+  threadMode: ScheduledTaskThreadMode,
+): string | null {
+  return delivery === "steer" && threadMode === "fresh_session"
+    ? `Delivery "steer" cannot be combined with thread mode "fresh_session": a fresh session starts a new provider session and cannot join the running turn. Expected delivery "queue" with "fresh_session", or thread mode "continue" with "steer".`
+    : null;
+}
+
+/** Why a steer task's run waited for the turn instead of joining it. */
+function steerFallbackNote(providerInstanceId: string): string {
+  return `Queued behind the running turn: provider ${providerInstanceId} cannot steer an active turn.`;
+}
+
 interface ScheduledTaskRow {
   readonly task_id: string;
   readonly title: string;
@@ -188,6 +213,7 @@ interface ScheduledTaskRow {
   readonly project_id: string;
   readonly thread_id: string | null;
   readonly thread_mode: string;
+  readonly delivery: string;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -200,6 +226,7 @@ interface ScheduledTaskRow {
   readonly last_run_at: string | null;
   readonly last_run_status: string;
   readonly last_run_error: string | null;
+  readonly last_run_note: string | null;
   readonly run_count: number;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
@@ -361,6 +388,7 @@ const decodeRow = Effect.fnUntraced(
       projectId: row.project_id,
       threadId: row.thread_id,
       threadMode: row.thread_mode,
+      delivery: row.delivery,
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -373,6 +401,7 @@ const decodeRow = Effect.fnUntraced(
       lastRunAt: row.last_run_at,
       lastRunStatus: row.last_run_status,
       lastRunError: row.last_run_error,
+      lastRunNote: row.last_run_note,
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
     });
@@ -483,6 +512,7 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        delivery,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -495,6 +525,7 @@ export const layer = Layer.effect(
         last_run_at,
         last_run_status,
         last_run_error,
+        last_run_note,
         run_count,
         webhook_token,
         webhook_secret
@@ -522,6 +553,7 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        delivery,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -534,6 +566,7 @@ export const layer = Layer.effect(
         last_run_at,
         last_run_status,
         last_run_error,
+        last_run_note,
         run_count,
         webhook_token,
         webhook_secret
@@ -600,6 +633,7 @@ export const layer = Layer.effect(
           project_id,
           thread_id,
           thread_mode,
+          delivery,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -612,6 +646,7 @@ export const layer = Layer.effect(
           last_run_at,
           last_run_status,
           last_run_error,
+          last_run_note,
           run_count,
           webhook_token,
           webhook_secret
@@ -625,6 +660,7 @@ export const layer = Layer.effect(
           ${task.projectId},
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
+          ${scheduledTaskDelivery(task)},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -637,6 +673,7 @@ export const layer = Layer.effect(
           ${task.lastRunAt},
           ${task.lastRunStatus},
           ${task.lastRunError},
+          ${task.lastRunNote ?? null},
           ${task.runCount},
           ${webhook.token},
           ${webhook.secret}
@@ -657,6 +694,7 @@ export const layer = Layer.effect(
             ELSE COALESCE(excluded.thread_id, scheduled_tasks.thread_id)
           END,
           thread_mode = excluded.thread_mode,
+          delivery = excluded.delivery,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -717,7 +755,8 @@ export const layer = Layer.effect(
             last_run_at = ${startedAtIso},
             last_run_webhook_delivery_id = ${webhookDeliveryId ?? null},
             last_run_status = 'running',
-            last_run_error = NULL
+            last_run_error = NULL,
+            last_run_note = NULL
         WHERE task_id = ${id}
         RETURNING task_id
       `.pipe(
@@ -735,6 +774,7 @@ export const layer = Layer.effect(
       readonly nextRunAtIso: string | null;
       readonly status: "succeeded" | "failed";
       readonly error: string | null;
+      readonly note: string | null;
       readonly startedAtIso: string;
     }) =>
       sql`
@@ -743,6 +783,7 @@ export const layer = Layer.effect(
             next_run_at = ${input.nextRunAtIso},
             last_run_status = ${input.status},
             last_run_error = ${input.error},
+            last_run_note = ${input.note},
             run_count = run_count + 1
         WHERE task_id = ${input.id}
           AND last_run_status = 'running'
@@ -902,6 +943,11 @@ export const layer = Layer.effect(
         // A webhook prompt was rendered from the row when the request arrived.
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
+        // A fresh session joins no turn, so it queues whatever the stored delivery says.
+        const sendMode =
+          scheduledTaskDelivery(active) === "steer" && threadMode !== "fresh_session"
+            ? ("steer_or_queue" as const)
+            : ("queue" as const);
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
@@ -919,7 +965,7 @@ export const layer = Layer.effect(
               scheduledTaskId: active.id,
               text: prompt,
               attachments: [],
-              mode: "queue",
+              mode: sendMode,
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
               creationSource: active.creationSource,
@@ -941,8 +987,9 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
         const result =
-          active.threadId === null
+          boundThreadId === null
             ? yield* Effect.exit(
                 threadLaunch
                   .launch({
@@ -967,13 +1014,20 @@ export const layer = Layer.effect(
                     Effect.tap((threadId) =>
                       threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
                     ),
+                    Effect.map((threadId) => ({ threadId, note: null as string | null })),
                   ),
               )
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.as(ThreadId.make(active.threadId)),
+                sendBound(boundThreadId, active.projectId, 2).pipe(
+                  Effect.map((sent) => ({
+                    threadId: boundThreadId,
+                    note:
+                      sent.steerUnsupported === undefined
+                        ? null
+                        : steerFallbackNote(sent.steerUnsupported.providerInstanceId),
+                  })),
                 ),
               );
 
@@ -982,7 +1036,8 @@ export const layer = Layer.effect(
         const completedAt = yield* localNow;
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : errorMessage(result.cause);
-        const threadId = runSucceeded ? result.value : null;
+        const threadId = runSucceeded ? result.value.threadId : null;
+        const lastRunNote = runSucceeded ? result.value.note : null;
         // One transaction, so an edit cannot land between reading the schedule and
         // writing the next run computed from it.
         const record = Effect.gen(function* () {
@@ -1000,6 +1055,7 @@ export const layer = Layer.effect(
             ),
             lastRunStatus,
             lastRunError,
+            lastRunNote,
             runCount: scheduleSource.runCount + 1,
           };
           if (current === null) return { recorded: completed, written: false };
@@ -1012,6 +1068,7 @@ export const layer = Layer.effect(
             nextRunAtIso: completed.nextRunAt,
             status: lastRunStatus,
             error: lastRunError,
+            note: lastRunNote,
             startedAtIso,
           });
           let written = false;
@@ -1251,6 +1308,9 @@ export const layer = Layer.effect(
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
       const threadMode = resolveThreadMode(input, existingTask);
+      const delivery = resolveDelivery(input, existingTask);
+      const deliveryRefusal = steerDeliveryRefusal(delivery, threadMode);
+      if (deliveryRefusal !== null) return yield* taskError(deliveryRefusal, { taskId: id });
       const keptThreadId = input.threadId ?? existingTask?.threadId ?? null;
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
       const movedOffThread =
@@ -1357,6 +1417,7 @@ export const layer = Layer.effect(
         projectId: input.projectId,
         threadId,
         threadMode,
+        delivery,
         workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: input.runtimeMode,
@@ -1371,6 +1432,7 @@ export const layer = Layer.effect(
         lastRunAt: existingTask?.lastRunAt ?? null,
         lastRunStatus: existingTask?.lastRunStatus ?? "never",
         lastRunError: existingTask?.lastRunError ?? null,
+        lastRunNote: existingTask?.lastRunNote ?? null,
         runCount: existingTask?.runCount ?? 0,
       };
       yield* saveTask(
