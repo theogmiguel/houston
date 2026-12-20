@@ -20,7 +20,10 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { readCustomModelEntries } from "@houston-app/shared/model";
 import * as HostProcess from "@houston-app/shared/HostProcess";
-import { createProviderVersionAdvisory } from "./maintenanceResolver.ts";
+import {
+  createProviderVersionAdvisory,
+  type ProviderMaintenanceCapabilities,
+} from "./maintenanceResolver.ts";
 import { collectUint8StreamText } from "./collectStreamText.ts";
 
 const WINDOWS_COMMAND_NOT_FOUND_PATTERNS = [
@@ -291,6 +294,8 @@ export function buildBooleanOptionDescriptor(input: {
 
 export function buildServerProvider(input: {
   driver?: ProviderDriverKind;
+  /** The driver's own capabilities; without them the advisory carries the generic manual-update refusal. */
+  maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   presentation: ServerProviderPresentation;
   enabled: boolean;
   checkedAt: string;
@@ -305,6 +310,9 @@ export function buildServerProvider(input: {
         driver: input.driver,
         currentVersion: input.probe.version,
         checkedAt: input.checkedAt,
+        ...(input.maintenanceCapabilities
+          ? { maintenanceCapabilities: input.maintenanceCapabilities }
+          : {}),
       })
     : undefined;
   return {

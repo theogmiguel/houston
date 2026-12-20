@@ -211,7 +211,8 @@ and expands the group, which keeps its state; a search opens every group it matc
 opens the project picker: the projects scroll and filter as you type, and **Add project…** and
 **No project** stay under the list. A search that matches no project selects **Add project…**.
 
-The **Workspaces** header carries **Filter by project**, the **Hidden workspaces** menu and
+The **Workspaces** header carries the filter (**Filter by project**, or **Filter by machine or
+project** when several machines are connected), the **Hidden workspaces** menu and
 **New workspace**.
 **View options** sorts threads (**Workspace order**, **Last activity** or **Created**), opens
 **Customize rows…** and holds **New workspace**. A workspace's menu offers
@@ -267,6 +268,15 @@ the sub-agent. Text from agents is shown as plain text.
 older Closed threads Houston loads to the projects you pick. Click a project to choose only
 that one, `Shift`-click to add or remove others, and choose it again to clear the filter.
 The filter persists across restarts.
+
+With more than one machine connected, the filter menu opens with a **Machine** section above
+**Project**. Choose **All machines** (the default), **This computer** or another machine by its
+name to hide every thread, rollup and project from the others; a workspace stays listed with
+only its threads on that machine. The project list narrows to that machine, and projects you had
+chosen that have none there are cleared. The rail header's filter button shows a dot and reads
+**Filter: <machine>** while a machine is chosen. Opening a thread on a machine the filter hides
+clears the filter, and a machine that disconnects falls back to **All machines**. With one
+machine connected the menu has no Machine section.
 
 ### Search
 
@@ -415,6 +425,17 @@ path that resolves outside it is refused.
 A message can be sent while its attachments are still uploading: it appears as sending and the
 turn starts when the uploads finish. Answering a question or redirecting a pending approval
 waits for the uploads first. A failed upload blocks the send until it is retried or removed.
+
+Typing `:` at the start of a word lists the skills the thread's provider found on the machine
+the thread runs on, including a remote machine. The list narrows as you type; the right side
+previews the highlighted skill's text. Enter or a click puts the text itself in the message,
+not a reference to the skill, so every provider receives it the same way. It appears as a row,
+`tdd · 42 lines · edit`, that opens in place for editing; what you send is the text as edited.
+The text comes from the skill file without its frontmatter, up to 64 KB. A longer skill is cut
+there and says so in the preview and at the end of the inserted text. `:` inside a word, a
+URL, a time such as `10:30`, an emoji shortcode such as `:smile:`, a code span or a code block
+does not open the list, and a `:word` that matches no skill shows nothing. With **Rich text
+composer** off the text is inserted as plain lines, with no row.
 
 Typing `@` also lists the models of your enabled providers. Choosing one inserts a model chip
 that names that model for the agent, for example to have a subagent use it. The chip is sent as

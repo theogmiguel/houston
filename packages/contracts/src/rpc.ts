@@ -205,6 +205,11 @@ import { PeerLinkPairClientInput, PeerLinkPairClientResult } from "./houston/pee
 import { PeerLinkSearchEvent, PeerLinkSearchInput } from "./houston/peerLinkSearch.ts";
 import { TerminalShells } from "./houston/terminalShells.ts";
 import {
+  HoustonSkillBody,
+  HoustonSkillBodyError,
+  HoustonSkillBodyInput,
+} from "./houston/skillBody.ts";
+import {
   HoustonAgentToolsDiscoverNativeInput,
   HoustonAgentToolsDiscoverNativeResult,
   HoustonAgentToolsPluginsInput,
@@ -787,6 +792,7 @@ export const WS_METHODS = {
   houstonWorkflowSetEnabled: "houston.workflow.setEnabled",
   houstonWorkflowApprovalsSubscribe: "houston.workflow.approvalsSubscribe",
   houstonTerminalShells: "houston.terminal.shells",
+  houstonSkillBody: "houston.skills.body",
   houstonAgentToolsDiscoverNative: "houston.agentTools.discoverNative",
   houstonAgentToolsRules: "houston.agentTools.rules",
   houstonAgentToolsPlugins: "houston.agentTools.plugins",
@@ -1339,6 +1345,13 @@ const WsHoustonTerminalShellsRpc = Rpc.make(WS_METHODS.houstonTerminalShells, {
   payload: Schema.Struct({}),
   success: TerminalShells,
   error: EnvironmentAuthorizationError,
+});
+
+/** The text of a skill the provider lists, read on the machine the thread runs on. */
+const WsHoustonSkillBodyRpc = Rpc.make(WS_METHODS.houstonSkillBody, {
+  payload: HoustonSkillBodyInput,
+  success: HoustonSkillBody,
+  error: Schema.Union([HoustonSkillBodyError, EnvironmentAuthorizationError]),
 });
 
 const WsHoustonAgentToolsDiscoverNativeRpc = Rpc.make(WS_METHODS.houstonAgentToolsDiscoverNative, {
@@ -3608,6 +3621,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonWorkflowSetEnabledRpc,
   WsHoustonWorkflowApprovalsSubscribeRpc,
   WsHoustonTerminalShellsRpc,
+  WsHoustonSkillBodyRpc,
   WsHoustonAgentToolsDiscoverNativeRpc,
   WsHoustonAgentToolsRulesRpc,
   WsHoustonAgentToolsPluginsRpc,

@@ -30,7 +30,7 @@ import {
   TerminalIcon,
   ZapIcon,
 } from "lucide-react";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../composer-logic";
 import type { TerminalCommandEntry } from "../../composerTerminalCommands";
@@ -46,6 +46,7 @@ import {
   CommandList,
 } from "../ui/command";
 import { Kbd, KbdGroup } from "../ui/kbd";
+import { SKILL_PREVIEW_PANE_CLS } from "../ui/composer-skill-recipes";
 import { overlayMotionFromEdge } from "../ui/overlayMotion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -96,6 +97,14 @@ export type ComposerCommandItem =
     }
   | {
       id: string;
+      type: "skill-expand";
+      provider: ProviderDriverKind;
+      skill: ServerProviderSkill;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
       type: "pull-request";
       pullRequest: PullRequestContextMetadata;
       label: string;
@@ -136,6 +145,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   isLoading: boolean;
   triggerKind: ComposerTriggerKind | null;
   emptyStateText?: string;
+  /** Shown beside the list for the highlighted item; only the `:` skill menu has one. */
+  preview?: ReactNode;
   translate?: Translate;
   activeItemId: string | null;
   onHighlightedItemChange: (itemId: string | null) => void;
@@ -154,6 +165,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   }, [props.activeItemId]);
 
   const sections = props.triggerKind === "slash-command" ? slashCommandSections(props.items) : null;
+  const withPreview = props.triggerKind === "skill-expand" && props.preview !== undefined;
   const renderItem = (item: ComposerCommandItem) => (
     <ComposerCommandMenuItem
       key={item.id}
@@ -187,31 +199,50 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
       >
         {props.items.length > 0 ? (
           <>
-            <CommandList
-              id={props.listId}
-              aria-label={
-                props.triggerKind ? t(LISTBOX_LABEL_BY_TRIGGER[props.triggerKind]) : undefined
-              }
-              className="max-h-72 min-h-0 scroll-pb-6"
-            >
-              {sections ? (
-                sections.map((section) => (
-                  <CommandGroup key={section.id}>
-                    <CommandGroupLabel>{t(section.title)}</CommandGroupLabel>
-                    {section.items.map(renderItem)}
-                  </CommandGroup>
-                ))
-              ) : (
-                <CommandGroup>{props.items.map(renderItem)}</CommandGroup>
+            <div
+              className={cn(
+                "grid min-h-0 grid-cols-1",
+                withPreview && "sm:grid-cols-[minmax(11rem,2fr)_3fr]",
               )}
-            </CommandList>
-            {sections ? <ComposerCommandMenuHints /> : null}
+            >
+              <CommandList
+                id={props.listId}
+                aria-label={
+                  props.triggerKind ? t(LISTBOX_LABEL_BY_TRIGGER[props.triggerKind]) : undefined
+                }
+                className={cn(
+                  "min-h-0 scroll-pb-6",
+                  withPreview ? "max-h-36 sm:max-h-72" : "max-h-72",
+                )}
+              >
+                {sections ? (
+                  sections.map((section) => (
+                    <CommandGroup key={section.id}>
+                      <CommandGroupLabel>{t(section.title)}</CommandGroupLabel>
+                      {section.items.map(renderItem)}
+                    </CommandGroup>
+                  ))
+                ) : (
+                  <CommandGroup>{props.items.map(renderItem)}</CommandGroup>
+                )}
+              </CommandList>
+              {withPreview ? (
+                <div data-composer-skill-preview="true" className={SKILL_PREVIEW_PANE_CLS}>
+                  {props.preview}
+                </div>
+              ) : null}
+            </div>
+            {sections || withPreview ? (
+              <ComposerCommandMenuHints actionLabel={withPreview ? "Insert" : "Run"} />
+            ) : null}
           </>
         ) : (
           <div className="px-3 py-2.5">
             <p className="text-(--houston) text-xs">
               {props.isLoading
-                ? props.triggerKind === "skill" || props.triggerKind === "slash-command"
+                ? props.triggerKind === "skill" ||
+                  props.triggerKind === "skill-expand" ||
+                  props.triggerKind === "slash-command"
                   ? t("Searching workspace skills...")
                   : props.triggerKind === "pull-request"
                     ? t("Finding pull request...")
@@ -358,7 +389,7 @@ const ComposerCommandItemDescription = memo(function ComposerCommandItemDescript
   );
 });
 
-function ComposerCommandMenuHints() {
+function ComposerCommandMenuHints(props: { actionLabel: string }) {
   return (
     <CommandFooter>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -375,7 +406,7 @@ function ComposerCommandMenuHints() {
           <Kbd>
             <CornerDownLeftIcon />
           </Kbd>
-          <span>Run</span>
+          <span>{props.actionLabel}</span>
         </KbdGroup>
         <KbdGroup>
           <Kbd>Esc</Kbd>
@@ -407,6 +438,7 @@ function ComposerCommandItemGlyph({ item }: { item: ComposerCommandItem }) {
     case "provider-slash-command":
       return providerSlashCommandGlyph(item.command.name);
     case "skill":
+    case "skill-expand":
       return <ZapIcon aria-hidden="true" className={MENU_ICON_CLASS} />;
     default:
       return null;
@@ -437,6 +469,7 @@ const LISTBOX_LABEL_BY_TRIGGER: Record<ComposerTriggerKind, string> = {
   "pull-request": "Pull requests",
   "slash-command": "Commands",
   skill: "Skills",
+  "skill-expand": "Skills",
 };
 
 const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string> = {

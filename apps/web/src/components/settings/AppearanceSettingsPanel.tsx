@@ -240,6 +240,29 @@ export function AppearanceSettingsPanel() {
           }
         />
         <SettingsRow
+          {...searchableSetting("privacy-mode")}
+          description="Hide home paths, e-mail addresses, account names and tokens on screen, for recording or sharing your screen. Copying still copies the real text. Terminal output is not masked."
+          resetAction={
+            settings.privacyModeEnabled !== DEFAULT_UNIFIED_SETTINGS.privacyModeEnabled ? (
+              <SettingResetButton
+                label="privacy mode"
+                onClick={() =>
+                  updateSettings({
+                    privacyModeEnabled: DEFAULT_UNIFIED_SETTINGS.privacyModeEnabled,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.privacyModeEnabled}
+              onCheckedChange={(checked) => updateSettings({ privacyModeEnabled: checked })}
+              aria-label="Privacy mode"
+            />
+          }
+        />
+        <SettingsRow
           {...searchableSetting("setting-glass-opacity")}
           description="Higher values make composer banners and translucent controls more solid."
           resetAction={

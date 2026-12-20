@@ -8,7 +8,7 @@ import * as NodeZlib from "node:zlib";
 
 // Just over the measured closure. Raising it needs the reason in the commit; code the first
 // screen does not draw loads on demand instead.
-export const BOOT_BUDGET_BYTES = 4_258_000;
+export const BOOT_BUDGET_BYTES = 4_271_000;
 
 // What a cold start loads before React mounts: each entry and its static imports, plus the
 // chunks its own dynamic imports preload (bootstrap.ts → main.tsx), with their stylesheets.

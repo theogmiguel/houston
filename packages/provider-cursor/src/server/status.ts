@@ -22,6 +22,7 @@ import {
   type ServerProviderDraft,
 } from "@houston-app/provider-core/server/snapshotProbe";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
+import { CURSOR_DRIVER_KIND, CURSOR_MAINTENANCE_CAPABILITIES } from "./maintenance.ts";
 
 const CURSOR_PRESENTATION = {
   displayName: "Cursor",
@@ -42,6 +43,8 @@ export const buildInitialCursorProviderSnapshot = Effect.fn(
 
   if (!cursorSettings.enabled) {
     return buildServerProvider({
+      driver: CURSOR_DRIVER_KIND,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
       presentation: CURSOR_PRESENTATION,
       enabled: false,
       checkedAt,
@@ -57,6 +60,8 @@ export const buildInitialCursorProviderSnapshot = Effect.fn(
   }
 
   return buildServerProvider({
+    driver: CURSOR_DRIVER_KIND,
+    maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
     presentation: CURSOR_PRESENTATION,
     enabled: true,
     checkedAt,
@@ -227,6 +232,8 @@ export function buildCursorProviderSnapshot(input: {
 }): ServerProviderDraft {
   const message = joinProviderMessages(input.parsed.message, input.discoveryWarning);
   return buildServerProvider({
+    driver: CURSOR_DRIVER_KIND,
+    maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
     presentation: CURSOR_PRESENTATION,
     enabled: input.cursorSettings.enabled,
     checkedAt: input.checkedAt,
@@ -256,6 +263,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
 
   if (!cursorSettings.enabled) {
     return buildServerProvider({
+      driver: CURSOR_DRIVER_KIND,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
       presentation: CURSOR_PRESENTATION,
       enabled: false,
       checkedAt,
@@ -273,6 +282,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
   const sdkApiKey = environment?.CURSOR_API_KEY?.trim();
   if (!sdkApiKey) {
     return buildServerProvider({
+      driver: CURSOR_DRIVER_KIND,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
       presentation: CURSOR_PRESENTATION,
       enabled: cursorSettings.enabled,
       checkedAt,
@@ -310,6 +321,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
           : "Cursor needs a paid plan to run in Houston. Upgrade the account that owns CURSOR_API_KEY or use a key from a paid account.";
     }
     return buildServerProvider({
+      driver: CURSOR_DRIVER_KIND,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
       presentation: CURSOR_PRESENTATION,
       enabled: cursorSettings.enabled,
       checkedAt,
@@ -326,6 +339,8 @@ export const checkCursorProviderStatus = Effect.fn("checkCursorProviderStatus")(
 
   if (Option.isNone(catalogResult.success)) {
     return buildServerProvider({
+      driver: CURSOR_DRIVER_KIND,
+      maintenanceCapabilities: CURSOR_MAINTENANCE_CAPABILITIES,
       presentation: CURSOR_PRESENTATION,
       enabled: cursorSettings.enabled,
       checkedAt,

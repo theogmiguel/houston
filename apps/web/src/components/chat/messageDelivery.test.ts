@@ -79,6 +79,9 @@ describe("a held queued message", () => {
   it("names the provider and the reason in one line", () => {
     const providerName = (instanceId: string) =>
       instanceId === "claude_2" ? "Claude 2" : instanceId;
+    expect(queueHeldPresentation(reason({ kind: "provider_update" }), providerName).label).toBe(
+      "Held: Claude 2 is updating",
+    );
     expect(queueHeldPresentation(reason({}), providerName).label).toBe(
       "Held: Claude 2 is disabled",
     );

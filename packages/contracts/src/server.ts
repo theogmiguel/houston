@@ -219,6 +219,11 @@ export const ServerProviderVersionAdvisory = Schema.Struct({
   canInstallVersion: Schema.optionalKey(Schema.Boolean),
   checkedAt: Schema.NullOr(IsoDateTime),
   message: Schema.NullOr(TrimmedNonEmptyString),
+  /**
+   * Set when Houston has no safe command to update this install on its own, in the form
+   * `auto-update unsupported: <provider> (<reason>)`. Absent when it can.
+   */
+  autoUpdateRefusal: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type ServerProviderVersionAdvisory = typeof ServerProviderVersionAdvisory.Type;
 
@@ -238,8 +243,32 @@ export const ServerProviderUpdateState = Schema.Struct({
   finishedAt: Schema.NullOr(IsoDateTime),
   message: Schema.NullOr(TrimmedNonEmptyString),
   output: Schema.NullOr(Schema.String.check(Schema.isMaxLength(10_000))),
+  /** Set on a failed command: what ran, how it exited, and the end of its stderr. */
+  command: Schema.optionalKey(TrimmedNonEmptyString),
+  exitCode: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  stderrTail: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2_000))),
 });
 export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
+
+export const ServerProviderAutoUpdateOutcome = Schema.Literals([
+  "current",
+  "updated",
+  "deferred",
+  "unchanged",
+  "failed",
+]);
+export type ServerProviderAutoUpdateOutcome = typeof ServerProviderAutoUpdateOutcome.Type;
+
+/** What the automatic updater last did for an instance; absent until it has checked. */
+export const ServerProviderAutoUpdateState = Schema.Struct({
+  checkedAt: IsoDateTime,
+  outcome: ServerProviderAutoUpdateOutcome,
+  message: Schema.NullOr(TrimmedNonEmptyString),
+  command: Schema.optionalKey(TrimmedNonEmptyString),
+  exitCode: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  stderrTail: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2_000))),
+});
+export type ServerProviderAutoUpdateState = typeof ServerProviderAutoUpdateState.Type;
 
 export const ServerProvider = Schema.Struct({
   // Only instanceId is stable enough for provider routing.
@@ -305,6 +334,7 @@ export const ServerProvider = Schema.Struct({
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),
+  autoUpdate: Schema.optionalKey(ServerProviderAutoUpdateState),
   // Houston: derived on publish from the snapshot and turn failures; never cached.
   readiness: Schema.optionalKey(ProviderReadiness),
 });

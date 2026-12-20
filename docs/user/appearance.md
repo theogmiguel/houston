@@ -84,6 +84,36 @@ by default, which you can rearrange in the editor and **Reset**. **Behavior** se
 
 On macOS, **Three-finger swipe** moves one column, or one workspace up or down, per flick.
 
+## Privacy mode
+
+**Settings ▸ Appearance ▸ Privacy mode** hides personal data on screen, for recording or sharing
+your screen. While it is on, a **Privacy on** pill with a red dot sits next to the Houston name at
+the top of the sidebar, or next to the sidebar button when the sidebar is closed, and never covers a
+page header; click it to turn privacy mode off. The shortcut `Ctrl+Alt+Shift+P` toggles it too, and the setting
+is saved on this device.
+
+Houston replaces:
+
+- paths under your home directory with `~`, so `/home/theo/Houston` reads `~/Houston` and
+  `C:\Users\theo\repo` reads `~\repo`
+- e-mail addresses with `‹e-mail›`
+- account names with `‹account›`: your operating-system user name, your source-control logins and
+  the e-mail of each signed-in provider account that Houston already knows
+- tokens with `‹token›`: GitHub (`ghp_`, `gho_`, `github_pat_`), `sk-` keys, Slack (`xoxb-`,
+  `xoxp-`), AWS access keys, and the long value after `token=`, `key=` or `Bearer`
+
+Masking changes only what the window draws, in messages, tool calls, thread titles, project
+and file paths, diffs, settings, toasts and the window title. Threads, files and what an agent
+receives keep the real text, and the copy buttons copy the real text. Selecting masked text and
+copying it also copies the real text, with a response's Markdown (lists, code fences, tables) intact. Text you type, such as the composer, is never masked. The
+comment button that appears on selected response text is hidden while privacy mode is on, because
+a comment quotes the text on screen.
+
+Terminal output is not masked: a terminal prints what its process writes, so a note at the bottom
+of the terminal says so while privacy mode is on. The same holds for the embedded browser's pages.
+Names shorter than three characters and secrets in a format Houston does not recognize are not
+masked, so check a recording before you share it.
+
 ## Typography
 
 **Settings ▸ Appearance ▸ Typography** sets the interface font and size, and the code font

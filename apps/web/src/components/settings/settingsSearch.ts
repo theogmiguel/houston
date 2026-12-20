@@ -492,6 +492,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "appearance-interface",
   },
   {
+    id: "privacy-mode",
+    title: "Privacy mode",
+    to: "/settings/appearance",
+    searchTerms: ["mask hide redact screen recording streaming demo path email token account"],
+    targetId: "appearance-interface",
+  },
+  {
     id: "interface-font",
     title: "Interface font",
     to: "/settings/appearance",
@@ -773,6 +780,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       "installed cli versions newer available codex claude cursor grok fx kiro opencode",
     ],
+    scope: "environment-defaults",
+  },
+  {
+    id: "provider-auto-update",
+    title: "Update provider CLIs automatically",
+    to: "/settings/maintenance",
+    searchTerms: ["auto update upgrade install newer versions codex claude cursor grok opencode"],
     scope: "environment-defaults",
   },
   {

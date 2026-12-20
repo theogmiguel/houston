@@ -20,8 +20,10 @@ import {
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
+  offersSteerDelivery,
   scheduleFromDraft,
   taskToDraft,
+  withThreadMode,
 } from "./scheduledTasksSettings.logic";
 
 const laptopId = EnvironmentId.make("laptop");
@@ -167,6 +169,33 @@ describe("editing scheduled task branch settings", () => {
     const draft = taskToDraft(legacyTask);
     expect(draft.baseRef).toBe("release");
     expect(draft.startFromOrigin).toBe(false);
+  });
+});
+
+describe("scheduled task delivery", () => {
+  it("opens a task saved before delivery existed as queue", () => {
+    expect(taskToDraft(legacyTask).delivery).toBe("queue");
+    expect(taskToDraft({ ...legacyTask, delivery: "steer" }).delivery).toBe("steer");
+  });
+
+  it("offers steer only where one conversation continues", () => {
+    expect(offersSteerDelivery("continue")).toBe(true);
+    expect(offersSteerDelivery("fresh_session")).toBe(false);
+    expect(offersSteerDelivery("new_thread")).toBe(false);
+  });
+
+  it("drops a steer choice when the destination cannot steer", () => {
+    const steering = {
+      ...taskToDraft(legacyTask),
+      threadMode: "continue" as const,
+      delivery: "steer" as const,
+    };
+    expect(withThreadMode(steering, "continue").delivery).toBe("steer");
+    expect(withThreadMode(steering, "fresh_session")).toMatchObject({
+      threadMode: "fresh_session",
+      delivery: "queue",
+    });
+    expect(withThreadMode(steering, "new_thread").delivery).toBe("queue");
   });
 });
 

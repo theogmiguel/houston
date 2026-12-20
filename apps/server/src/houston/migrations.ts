@@ -1514,6 +1514,14 @@ const LimitWindows = Effect.gen(function* () {
   `;
 });
 
+// How a scheduled task's run reaches a thread that is mid-turn, and the note its last run left.
+// Existing tasks keep waiting for the turn to end (`queue`).
+const ScheduledTaskDelivery = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN delivery TEXT NOT NULL DEFAULT 'queue'`;
+  yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN last_run_note TEXT`;
+});
+
 const houstonMigrationEntries = [
   [1, "ReviewFilesViewed", ReviewFilesViewed],
   [2, "TasksBacklog", TasksBacklog],
@@ -1553,6 +1561,7 @@ const houstonMigrationEntries = [
   [38, "LayoutThreadRailPosition", LayoutThreadRailPosition],
   [39, "Workflows", createWorkflowTables],
   [40, "LayoutWorkspaceDeletedAt", LayoutWorkspaceDeletedAt],
+  [41, "ScheduledTaskDelivery", ScheduledTaskDelivery],
 ] as const;
 
 /** Every Houston migration id this build knows, for callers that must not run beside an older schema. */

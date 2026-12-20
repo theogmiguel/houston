@@ -85,6 +85,8 @@ export function queueHeldPresentation(
                   ? "Waiting for compaction"
                   : reason.kind === "load"
                     ? "Waiting for memory"
-                    : "Waiting for background work to finish";
+                    : reason.kind === "provider_update"
+                      ? `${subject} is updating`
+                      : "Waiting for background work to finish";
   return { label: `Held: ${text}`, detail: reason.message, tone: "warning" };
 }

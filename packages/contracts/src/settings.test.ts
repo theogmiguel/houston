@@ -326,6 +326,30 @@ describe("Claude in Chrome and Artifacts settings", () => {
   });
 });
 
+describe("automatic provider updates", () => {
+  it("is off unless the user turns it on", () => {
+    expect(decodeServerSettings({}).autoUpdateProviders).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.autoUpdateProviders).toBe(false);
+    expect(decodeServerSettings({ autoUpdateProviders: true }).autoUpdateProviders).toBe(true);
+  });
+
+  it("round-trips an instance's own opt-in and leaves it absent otherwise", () => {
+    const settings = decodeServerSettings({
+      providerInstances: {
+        codex: { driver: "codex", autoUpdate: true },
+        claudeAgent: { driver: "claudeAgent" },
+      },
+    });
+    const codex = ProviderInstanceId.make("codex");
+    const claude = ProviderInstanceId.make("claudeAgent");
+    expect(settings.providerInstances[codex]?.autoUpdate).toBe(true);
+    expect(settings.providerInstances[claude]?.autoUpdate).toBeUndefined();
+    expect(encodeServerSettings(settings).providerInstances?.[codex]).toMatchObject({
+      autoUpdate: true,
+    });
+  });
+});
+
 describe("resolveCompactStaleThreadsOnWake", () => {
   it("reads the Claude instance switch and refuses a provider that reports no cache expiry", () => {
     const settings = decodeServerSettings({
