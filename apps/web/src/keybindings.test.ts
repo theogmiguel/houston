@@ -23,6 +23,7 @@ import {
   resolveShortcutCommand,
   shouldShowModelPickerJumpHintsForModifiers,
   shouldShowThreadJumpHintsForModifiers,
+  shortcutContextForCommand,
   shortcutLabelForCommand,
   terminalNavigationShortcutData,
   type ShortcutEventLike,
@@ -402,6 +403,38 @@ describe("shortcutLabelForCommand", () => {
         context: { terminalFocus: true },
       }),
       "Ctrl+D",
+    );
+  });
+});
+
+describe("shortcutContextForCommand", () => {
+  it("names the focus state a context-only binding needs so its label resolves", () => {
+    const bindings = compile([
+      {
+        shortcut: modShortcut("d"),
+        command: "terminal.split",
+        whenAst: whenIdentifier("terminalFocus"),
+      },
+    ]);
+
+    assert.isNull(shortcutLabelForCommand(bindings, "terminal.split", { platform: "Linux" }));
+    const context = shortcutContextForCommand(bindings, "terminal.split", { platform: "Linux" });
+    assert.deepStrictEqual(context, { terminalFocus: true });
+    assert.strictEqual(
+      shortcutLabelForCommand(bindings, "terminal.split", { platform: "Linux", context }),
+      "Ctrl+D",
+    );
+  });
+
+  it("keeps the caller's context for a command with no when clause", () => {
+    const bindings = compile([{ shortcut: modShortcut("d"), command: "diff.toggle" }]);
+
+    assert.deepStrictEqual(
+      shortcutContextForCommand(bindings, "diff.toggle", {
+        platform: "Linux",
+        context: { composerRequiresModifier: true },
+      }),
+      { composerRequiresModifier: true },
     );
   });
 });
