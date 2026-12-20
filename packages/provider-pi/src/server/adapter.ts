@@ -49,6 +49,7 @@ import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@houston-app/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
+import { buildWorkspaceInstructions } from "@houston-app/provider-core/server/runtimeInstructions";
 import * as ProviderContinuationRequests from "@houston-app/provider-core/server/ProviderContinuationRequests";
 import {
   ProviderAdapterDriverCreateError,
@@ -515,6 +516,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           resolution?.managed === true,
         ),
         runtimeMode: input.runtimePolicy.runtimeMode,
+        workspaceInstructions: buildWorkspaceInstructions(input.runtimePolicy),
       });
       const scopedLaunch = yield* agentScope.wrap({
         command: options.settings.binaryPath || "pi",

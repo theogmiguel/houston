@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - fixture keys are derived lexically.
+import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
 import {
   type ManagedPolicySummary,
@@ -21,7 +23,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
-import { ThreadRepositoryResolver } from "../project/threadRepositories.ts";
+import { type ThreadRepository, ThreadRepositoryResolver } from "../project/threadRepositories.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
@@ -214,6 +216,96 @@ it.layer(
   );
 });
 
+const repositoriesAt = (roots: ReadonlyArray<string>): ReadonlyArray<ThreadRepository> =>
+  roots.map((root) => ({
+    key: NodePath.relative("/project-root", root).replaceAll("\\", "/") || ".",
+    root,
+    branch: null,
+    baseBranch: null,
+  }));
+
+/** Resolves a thread of a project whose folder is `/project-root` and covers `roots`. */
+const resolveOver = Effect.fn(function* (
+  roots: ReadonlyArray<string>,
+  instanceId: ProviderInstanceId = providerInstanceId,
+  thread: Partial<OrchestrationV2AppThread> = {},
+) {
+  const policy = yield* RuntimePolicy.RuntimePolicyV2;
+  return yield* policy
+    .resolve({
+      thread: { ...makeThread({ now: yield* DateTime.now, worktreePath: null }), ...thread },
+      modelSelection: { instanceId, model: "test-model" },
+    })
+    .pipe(
+      Effect.provideService(ThreadRepositoryResolver, {
+        list: () => Effect.succeed(repositoriesAt(roots)),
+      }),
+    );
+});
+
+it.layer(layerTest)("RuntimePolicyV2 in a folder that holds repositories", (it) => {
+  const modes = { runtimeMode: "full-access", interactionMode: "default" } as const;
+  const plainFolder = ["/project-root/api", "/project-root/group/web"];
+
+  it.effect("starts in the project folder and names every repository", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* resolveOver(plainFolder), {
+        ...modes,
+        cwd: "/project-root",
+        directories: plainFolder,
+        workspace: {
+          folders: [
+            { name: "api", path: "/project-root/api", isGitRepository: true },
+            { name: "group/web", path: "/project-root/group/web", isGitRepository: true },
+          ],
+          extraRoots: [],
+        },
+      });
+    }),
+  );
+
+  it.effect("keeps the first repository when it holds all the others", () =>
+    Effect.gen(function* () {
+      for (const roots of [
+        ["/project-root/api"],
+        ["/project-root", "/project-root/sibling"],
+        ["/project-root", "/project-root/..sibling"],
+      ]) {
+        assert.deepStrictEqual(yield* resolveOver(roots), {
+          ...modes,
+          cwd: roots[0]!,
+          directories: roots,
+        });
+      }
+    }),
+  );
+
+  it.effect("leaves a provider that reads additional directories in the first repository", () =>
+    Effect.gen(function* () {
+      for (const roots of [plainFolder, [...plainFolder, "/tracked"]]) {
+        assert.deepStrictEqual(yield* resolveOver(roots, claudeInstanceId), {
+          ...modes,
+          cwd: "/project-root/api",
+          directories: roots,
+        });
+      }
+    }),
+  );
+
+  it.effect("leaves a worktree thread in its worktree", () =>
+    Effect.gen(function* () {
+      const worktreePath = "/work/wt/feature";
+      for (const instanceId of [providerInstanceId, claudeInstanceId]) {
+        assert.deepStrictEqual(yield* resolveOver(plainFolder, instanceId, { worktreePath }), {
+          ...modes,
+          cwd: worktreePath,
+          directories: [worktreePath],
+        });
+      }
+    }),
+  );
+});
+
 it.layer(
   layerWithPolicy({
     organization: "Example Corp",
@@ -285,8 +377,12 @@ it.layer(layerWithPolicy().pipe(Layer.provideMerge(layerTaskFolders)))(
           thread: makeThread({ now, worktreePath: taskFolderRecord.folderPath }),
           modelSelection,
         });
-        assert.equal(resolved.cwd, "/work/task");
-        assert.deepStrictEqual(resolved.directories, ["/work/task/api", "/work/task/web"]);
+        assert.deepStrictEqual(resolved, {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/work/task",
+          directories: ["/work/task/api", "/work/task/web"],
+        });
       }),
     );
 
@@ -298,8 +394,12 @@ it.layer(layerWithPolicy().pipe(Layer.provideMerge(layerTaskFolders)))(
           thread: makeThread({ now, worktreePath: taskFolderRecord.folderPath }),
           modelSelection: { instanceId: claudeInstanceId, model: "test-model" },
         });
-        assert.equal(resolved.cwd, "/work/task");
-        assert.deepStrictEqual(resolved.directories, ["/work/task/api", "/work/task/web"]);
+        assert.deepStrictEqual(resolved, {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/work/task",
+          directories: ["/work/task/api", "/work/task/web"],
+        });
       }),
     );
   },

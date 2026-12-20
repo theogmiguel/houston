@@ -68,8 +68,9 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   cwd: Schema.NullOr(Schema.String),
   /**
-   * The repository roots the thread works in, `cwd` first. Absent when the caller has no
-   * resolved list; adapters then use `cwd` alone.
+   * The repository roots the thread works in, in Houston's order. `cwd` is the first of them, or
+   * the folder that holds them. Absent when the caller has no resolved list; adapters then use
+   * `cwd` alone.
    */
   directories: Schema.optional(Schema.Array(Schema.String)),
   approvalPolicy: Schema.optional(Schema.Unknown),

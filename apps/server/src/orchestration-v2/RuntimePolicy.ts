@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - the containment check is purely lexical and must not add a Path requirement to the runtime policy.
 import {
   isRuntimeModeAbove,
   managedRuntimeModeCeilingMessage,
@@ -9,10 +8,10 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@houston-app/contracts";
-import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
@@ -22,7 +21,11 @@ import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdap
 import * as ServerSettings from "../serverSettings.ts";
 import { isThreadProjectNotFoundError, repositoriesOf } from "../project/threadRepositories.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
-import { unreachableFoldersReason } from "./projectFolderReach.ts";
+import {
+  projectFolderReach,
+  taskFolderReach,
+  unreachableFoldersReason,
+} from "./projectFolderReach.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 
@@ -201,10 +204,17 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const repositories = yield* repositoriesOf(
-          input.thread,
-          projects.get(input.thread.projectId),
-        ).pipe(
+        const { project, repositories } = yield* Effect.gen(function* () {
+          // A worktree thread resolves even when its project is gone.
+          const project =
+            input.thread.worktreePath === null
+              ? yield* projects.get(input.thread.projectId)
+              : Option.none();
+          return {
+            project,
+            repositories: yield* repositoriesOf(input.thread, Effect.succeed(project)),
+          };
+        }).pipe(
           Effect.mapError(
             (cause) =>
               new RuntimePolicyResolveError({
@@ -228,32 +238,36 @@ export const layerFromProjectStore: Layer.Layer<
                     }),
                 ),
               );
-        const cwd = taskFolder?.folderPath ?? repositories[0].root;
         const directories =
           taskFolder === null
             ? repositories.map((repository) => repository.root)
             : taskFolder.repositories.map((repository) => repository.worktreePath);
-        const outsideCwd = directories.filter((directory) => {
-          if (directory === cwd) return false;
-          const relative = NodePath.relative(cwd, directory);
-          return relative !== "" && (relative.startsWith("..") || NodePath.isAbsolute(relative));
-        });
-        if (
-          outsideCwd.length > 0 &&
-          instance?.orchestrationAdapter.supportsAdditionalDirectories !== true
-        ) {
+        const adapter = instance?.orchestrationAdapter;
+        const reach = Option.isSome(project)
+          ? projectFolderReach({
+              projectRoot: project.value.workspaceRoot,
+              repositories,
+              adapter,
+            })
+          : taskFolderReach({
+              cwd: taskFolder?.folderPath ?? repositories[0].root,
+              directories,
+              adapter,
+            });
+        if (reach.type === "unreachable") {
           return yield* new RuntimePolicyUnreachableRepositoriesError({
             threadId: input.thread.id,
             provider: instance?.driverKind ?? input.modelSelection.instanceId,
-            cwd,
-            folders: outsideCwd,
+            cwd: reach.cwd,
+            folders: reach.folders,
           });
         }
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
-          cwd,
+          cwd: reach.cwd,
           directories,
+          ...(reach.workspace === undefined ? {} : { workspace: reach.workspace }),
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
         });
       }),

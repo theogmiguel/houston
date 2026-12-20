@@ -24,6 +24,7 @@ import {
   HOUSTON_PI_RUNTIME_MODE_ENV,
   HOUSTON_PI_MCP_EXTENSION_PATH_ENV,
   HOUSTON_PI_TOOL_PROFILE_ENV,
+  HOUSTON_PI_WORKSPACE_ENV,
 } from "./mcpExtensionSource.ts";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
@@ -341,6 +342,8 @@ export function buildPiRpcLaunch(input: {
   readonly gatewayExtensionPath?: string | undefined;
   readonly toolProfile?: McpToolProfile;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  /** The folder list of a multi-folder thread; empty for any other. */
+  readonly workspaceInstructions?: string;
 }): {
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
@@ -396,6 +399,7 @@ export function buildPiRpcLaunch(input: {
   delete environment[HOUSTON_MCP_BEARER_ENV];
   delete environment[HOUSTON_PI_MCP_EXTENSION_PATH_ENV];
   delete environment[HOUSTON_PI_TOOL_PROFILE_ENV];
+  delete environment[HOUSTON_PI_WORKSPACE_ENV];
 
   return {
     args,
@@ -409,6 +413,9 @@ export function buildPiRpcLaunch(input: {
             [HOUSTON_PI_RUNTIME_MODE_ENV]:
               input.runtimeMode === "auto" ? "approval-required" : input.runtimeMode,
           }
+        : {}),
+      ...(hasHoustonExtension && input.workspaceInstructions
+        ? { [HOUSTON_PI_WORKSPACE_ENV]: input.workspaceInstructions }
         : {}),
       ...(hasHoustonMcp && input.toolProfile !== undefined
         ? { [HOUSTON_PI_TOOL_PROFILE_ENV]: input.toolProfile }
