@@ -105,11 +105,10 @@ function useTabStripBehavior(
 }
 
 /**
- * One tab of a pane. Click shows it, Cmd/Ctrl-click adds it to or drops it from a selection and
- * Shift-click selects the range from the active tab, double-click keeps a ghost and, on a thread's
- * chat, edits its title in place, middle click or its close button closes it (the whole selection
- * when it is part of one), right click asks for its menu without showing it, and dragging moves or
- * splits it (the whole selection likewise).
+ * One tab of a pane. Click shows it, Cmd/Ctrl-click toggles it in a selection, Shift-click selects
+ * a range, double-click keeps a ghost and renames a chat in place, middle click or close closes it,
+ * right click asks for its menu, and dragging moves or splits it. Close and drag act on the whole
+ * selection when the tab is part of one.
  */
 export const LayoutPaneTab = memo(function LayoutPaneTab({
   tab,
@@ -144,7 +143,7 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
         <LayoutTabClose
           tabId={tab.id}
           label={`Close ${label.title}`}
-          onClick={() => closeLayoutTabByUser(tab.id)}
+          onClick={() => closeLayoutTabOrSelectionByUser(tab.id)}
         />
       </LayoutTabSlot>
     );
