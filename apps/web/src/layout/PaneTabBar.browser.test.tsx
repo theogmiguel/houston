@@ -76,6 +76,44 @@ describe("tabs", () => {
   });
 });
 
+describe("selecting several tabs", () => {
+  const toggleKey = () => (/mac/i.test(navigator.platform) ? "{Meta>}" : "{Control>}");
+  const toggleKeyUp = () => (/mac/i.test(navigator.platform) ? "{/Meta}" : "{/Control}");
+  const selectedTabs = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLElement>("[data-selected-tab]")].map(
+      (tab) => tab.dataset.layoutPaneTab,
+    );
+
+  it("marks tabs toggled with Cmd/Ctrl-click and a Shift-click range from the active tab", async () => {
+    using _layout = openLayout([[[["a", "b", "c", "d"]]]]);
+    await using screen = await render(<BarOf />, { router: false });
+    await userEvent.keyboard(toggleKey());
+    await userEvent.click(screen.getByText("c"));
+    await userEvent.keyboard(toggleKeyUp());
+    expect(selectedTabs(screen.container)).toEqual(["a", "c"]);
+    await userEvent.keyboard("{Shift>}");
+    await userEvent.click(screen.getByText("d"));
+    await userEvent.keyboard("{/Shift}");
+    expect(selectedTabs(screen.container)).toEqual(["a", "c", "d"]);
+  });
+
+  it("closes the whole selection from one tab's close button", async () => {
+    using _layout = openLayout([[[["a", "b", "c", "d"]]]]);
+    await using screen = await render(<BarOf />, { router: false });
+    await userEvent.keyboard("{Shift>}");
+    await userEvent.click(screen.getByText("c"));
+    await userEvent.keyboard("{/Shift}");
+    await userEvent.click(screen.getByRole("button", { name: "Close b" }));
+    await vi.waitFor(() =>
+      expect(
+        useLayoutStore
+          .getState()
+          .layout.workspaces[0]!.columns[0]!.panes[0]!.tabs.map((tab) => tab.id),
+      ).toEqual(["d"]),
+    );
+  });
+});
+
 describe("closing", () => {
   it("closes a tab from its close button", async () => {
     using _layout = openLayout([[[["a", "b"]]]]);

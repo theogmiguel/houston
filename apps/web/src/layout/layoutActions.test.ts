@@ -37,6 +37,7 @@ import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import {
   closeLayoutTabByUser,
+  closeLayoutTabsByUser,
   closeOtherLayoutTabsByUser,
   createLayoutNewTabContent,
   registerLayoutSurfaceCloser,
@@ -251,6 +252,81 @@ describe("closeOtherLayoutTabsByUser: terminals", () => {
     await closeOtherLayoutTabsByUser(layout.tabOf(other)!.id);
 
     expect(confirmTerminalClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("closeLayoutTabsByUser", () => {
+  const third: LayoutTabContent = {
+    kind: "chat",
+    target: { kind: "server", threadRef: scopeThreadRef(environmentId, ThreadId.make("third")) },
+  };
+
+  it("closes the group in one update and remembers the active tab last, so it reopens first", async () => {
+    using layout = setup([other, third, parent]);
+    useClosedViewStore.setState({ entries: [] });
+    const ids = [parent, other, third].map((content) => layout.tabOf(content)!.id);
+    useLayoutStore.getState().focusTab(layout.tabOf(other)!.id);
+
+    expect(await closeLayoutTabsByUser(ids)).toBe(true);
+
+    const closed = useClosedViewStore.getState().entries.map((entry) => entry.threadRef.threadId);
+    expect(closed[0]).toBe(ThreadId.make("other"));
+    expect(closed).toHaveLength(3);
+    useClosedViewStore.setState({ entries: [] });
+  });
+
+  it("closes only the named tabs and keeps the others", async () => {
+    using layout = setup([other, third, parent]);
+    await closeLayoutTabsByUser([layout.tabOf(other)!.id, layout.tabOf(third)!.id]);
+    expect(layout.chats()).toEqual([parent]);
+    useClosedViewStore.setState({ entries: [] });
+  });
+
+  it("asks once for the group's terminals and closes nothing when declined", async () => {
+    const terminals: LayoutTabContent[] = [
+      {
+        kind: "surface",
+        threadRef: scopeThreadRef(environmentId, ThreadId.make("t-1")),
+        surfaceId: THREAD_TERMINAL_SURFACE_ID,
+      },
+      {
+        kind: "surface",
+        threadRef: scopeThreadRef(environmentId, ThreadId.make("t-2")),
+        surfaceId: THREAD_TERMINAL_SURFACE_ID,
+      },
+    ];
+    for (const content of terminals) {
+      if (content.kind === "surface") {
+        useTerminalUiStateStore
+          .getState()
+          .ensureTerminal(content.threadRef, "default", { open: true, active: true });
+      }
+    }
+    const closedSurfaces: unknown[] = [];
+    const unregister = registerLayoutSurfaceCloser((threadRef, surfaceId, options) => {
+      closedSurfaces.push({ threadRef, surfaceId, options });
+    });
+    try {
+      using layout = setup([other, ...terminals]);
+      const ids = terminals.map((content) => layout.tabOf(content)!.id);
+      confirmTerminalClose.mockReset().mockResolvedValue(false);
+      expect(await closeLayoutTabsByUser(ids)).toBe(false);
+      expect(confirmTerminalClose).toHaveBeenCalledOnce();
+      expect(confirmTerminalClose.mock.calls[0]![0]).toHaveLength(2);
+      expect(closedSurfaces).toEqual([]);
+
+      confirmTerminalClose.mockReset().mockResolvedValue(true);
+      expect(await closeLayoutTabsByUser(ids)).toBe(true);
+      expect(confirmTerminalClose).toHaveBeenCalledOnce();
+      expect(closedSurfaces).toHaveLength(2);
+    } finally {
+      unregister();
+      for (const content of terminals) {
+        if (content.kind === "surface") {
+          useTerminalUiStateStore.getState().clearTerminalUiState(content.threadRef);
+        }
+      }
+    }
   });
 });
 

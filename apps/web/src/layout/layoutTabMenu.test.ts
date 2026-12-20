@@ -10,6 +10,23 @@ const ids = (items: readonly { id: string }[]) => items.map((item) => item.id);
 beforeEach(() => useLayoutStore.getState().reset());
 afterEach(() => useLayoutStore.getState().reset());
 
+describe("buildLayoutTabMenuItems: a selection", () => {
+  it("offers only what a group can do when the menu opens on a selected tab", () => {
+    const layout = buildLayout([[[["a", "b", "c"]], [["d"]]]]);
+    expect(ids(buildLayoutTabMenuItems(layout, "a", { selectedTabIds: ["a", "b"] }))).toEqual([
+      "layout:new-column",
+      "layout:close-selected-tabs",
+    ]);
+  });
+
+  it("keeps the single-tab menu for a tab outside the selection", () => {
+    const layout = buildLayout([[[["a", "b", "c"]], [["d"]]]]);
+    expect(ids(buildLayoutTabMenuItems(layout, "c", { selectedTabIds: ["a", "b"] }))).toContain(
+      "layout:close-tab",
+    );
+  });
+});
+
 describe("buildLayoutTabMenuItems", () => {
   it("offers split and close for the only tab, and nothing that would do nothing", () => {
     const layout = buildLayout([[[["a"]]]]);

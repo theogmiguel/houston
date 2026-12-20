@@ -22,6 +22,11 @@ import { type LayoutTab, type LayoutWorkspace } from "./layoutModel";
 import { LayoutSurfaceServices } from "./LayoutSurfaceServices";
 import { useLayoutStore } from "./layoutStore";
 import {
+  clearPaneTabSelection,
+  isLayoutTabSelected,
+  readSelectedLayoutTabIds,
+} from "./paneTabSelection";
+import {
   buildLayoutTabMenuItems,
   isLayoutTabMenuId,
   runLayoutTabMenuAction,
@@ -121,7 +126,10 @@ function LoadedLayoutHost({ threadTarget, atIndex, active, narrow }: LayoutHostP
     // A thread that follows its parent, or one the server has not placed yet, cannot be moved.
     const canMove =
       threadRef !== null && membership !== undefined && membership.parentThreadId === null;
+    // A menu on a tab outside the selection ends the selection; on one inside it acts on all.
+    if (!isLayoutTabSelected(tab.id)) clearPaneTabSelection();
     const items = buildLayoutTabMenuItems(state.layout, tab.id, {
+      selectedTabIds: readSelectedLayoutTabIds(),
       maximizedTabId: state.maximizedTabId,
       canCopyLink: link !== null,
       canFindInThread: chat?.findInThread != null,
