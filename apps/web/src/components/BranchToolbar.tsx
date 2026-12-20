@@ -77,6 +77,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "./ui/menu";
+import { CornerIconBadge } from "./ui/corner-icon-badge";
 import { Separator } from "./ui/separator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { MiddleTruncate } from "./ui/middle-truncate";
@@ -307,13 +308,7 @@ const RunContextSelector = memo(function RunContextSelector({
             }
           />
         )}
-        {badgeWorkspaceMode ? (
-          <WorkspaceIcon
-            className="absolute -end-1 -bottom-1 size-2.5 rounded-xs bg-popover text-muted-foreground"
-            strokeWidth={2.5}
-            aria-hidden="true"
-          />
-        ) : null}
+        {badgeWorkspaceMode ? <CornerIconBadge icon={WorkspaceIcon} /> : null}
       </TooltipTrigger>
       <TooltipPopup>
         {badgeWorkspaceMode ? `${machineLabel} · ${workspaceLabel}` : machineLabel}

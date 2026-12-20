@@ -17,7 +17,7 @@ import {
 } from "@houston-app/shared/usageLimits";
 import { Link } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { CalendarIcon, ChevronDownIcon, GaugeIcon, MemoryStickIcon, TimerIcon } from "lucide-react";
+import { CalendarIcon, GaugeIcon, MemoryStickIcon, TimerIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -28,7 +28,9 @@ import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { providerClients } from "../settings/providerDriverMeta";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { FoldChevron, FoldSummary } from "../ui/fold-summary";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { UsageLimitValue } from "../ui/usage-limit-value";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import { usageRemainingTone } from "../usage/usageRemaining";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -36,7 +38,6 @@ import { useThreadMemoryRow } from "./ThreadDetailsMemory";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { summarizeFoldedLimits } from "./ThreadDetailsUsage.logic";
-import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
 import { useT } from "~/i18n/useT";
 
 const PACE_LABEL: Record<LimitPace, string> = {
@@ -143,9 +144,7 @@ export function ThreadDetailsUsage({
             onOpenChange={(open) => setFolded(!open)}
             className="col-span-3 grid grid-cols-subgrid"
           >
-            <CollapsibleTrigger
-              render={<ThreadDetailsControl className="group/limits col-span-3" />}
-            >
+            <CollapsibleTrigger render={<ThreadDetailsControl className="group/fold col-span-3" />}>
               <ProviderInstanceIcon
                 driverKind={matchedProvider.driver}
                 displayName={providerName}
@@ -155,13 +154,7 @@ export function ThreadDetailsUsage({
               <span className="min-w-0 truncate">{providerName}</span>
               <span className="ms-auto flex shrink-0 items-center gap-2">
                 <FoldedLimitValues windows={limits.windows} />
-                <ChevronDownIcon
-                  aria-hidden
-                  className={cn(
-                    THREAD_DETAILS_PANEL_CHEVRON_CLASS,
-                    "-rotate-90 transition-transform group-aria-expanded/limits:rotate-0 motion-reduce:transition-none",
-                  )}
-                />
+                <FoldChevron />
               </span>
             </CollapsibleTrigger>
             <CollapsiblePanel animate={false} className="col-span-3 grid grid-cols-subgrid">
@@ -193,28 +186,21 @@ function FoldedLimitValues({
   const t = useT();
   const { shown, hidden } = summarizeFoldedLimits(windows);
   return (
-    <span className="flex items-center gap-2 text-xs tabular-nums group-aria-expanded/limits:hidden">
+    <FoldSummary>
       {shown.map((window) => {
         const left = remainingPercent(window);
         const tone = usageRemainingTone(left);
         return (
-          <span
-            key={window.id}
-            className={
-              tone === "low" || tone === "empty"
-                ? "font-emphasis text-foreground"
-                : "font-medium text-muted-foreground"
-            }
-          >
+          <UsageLimitValue key={window.id} emphasized={tone === "low" || tone === "empty"}>
             <span className="sr-only">
               {t("{label}: {percent}% left", { label: window.label, percent: left })}
             </span>
             <span aria-hidden>{left}%</span>
-          </span>
+          </UsageLimitValue>
         );
       })}
-      {hidden > 0 ? <span className="text-muted-foreground">+{hidden}</span> : null}
-    </span>
+      {hidden > 0 ? <UsageLimitValue emphasized={false}>+{hidden}</UsageLimitValue> : null}
+    </FoldSummary>
   );
 }
 
@@ -383,18 +369,13 @@ function UsageRow({
             ) : null}
           </span>
         ) : null}
-        <span
-          className={cn(
-            // Text-only rows span the bar column so they never widen the shared value column.
-            "text-end tabular-nums",
-            left === null && "col-span-2",
-            tone === "low" || tone === "empty"
-              ? "font-emphasis text-foreground"
-              : "font-medium text-muted-foreground",
-          )}
+        <UsageLimitValue
+          emphasized={tone === "low" || tone === "empty"}
+          // Text-only rows span the bar column so they never widen the shared value column.
+          className={cn("text-end", left === null && "col-span-2")}
         >
           {value ?? `${left}%`}
-        </span>
+        </UsageLimitValue>
       </TooltipTrigger>
       {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
       <TooltipPopup side="left" sideOffset={16}>

@@ -44,6 +44,7 @@ import {
   RotateCcwIcon,
 } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
+import { REVEAL_ON_TIMELINE_ROW_HOVER_CLASS } from "../ui/timeline-row-reveal";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { useThreadShell } from "../../state/entities";
@@ -697,8 +698,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             className={cn(
               "flex size-4 shrink-0 items-center justify-center",
               !canExpandProjectedItem && "invisible",
-              !expanded &&
-                "opacity-0 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100 pointer-coarse:opacity-100",
+              !expanded && REVEAL_ON_TIMELINE_ROW_HOVER_CLASS,
             )}
             aria-hidden
           >
