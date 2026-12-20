@@ -20,6 +20,7 @@ import {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
+  PROVIDER_DISPLAY_NAMES,
   ProviderApprovalDecision,
   ProviderInteractionMode,
   ProviderDriverKind,
@@ -356,6 +357,32 @@ export class ProviderCompactionUnsupportedError extends Schema.TaggedError<Provi
 ) {
   override get message(): string {
     return "This provider does not support /compact. Start a new thread to continue with a fresh context.";
+  }
+}
+
+const MAX_LISTED_FOLDERS = 5;
+
+/** Folders as error text names them: the first few, then how many more there are. */
+export function listFolders(folders: ReadonlyArray<string>): string {
+  const hidden = folders.length - MAX_LISTED_FOLDERS;
+  const listed = folders.slice(0, MAX_LISTED_FOLDERS).join(", ");
+  return hidden > 0 ? `${listed} and ${hidden} more` : listed;
+}
+
+/**
+ * The turn's policy grants folders outside `cwd`, but the runtime that answered does not take any.
+ * Raised before a prompt is sent, so the agent never works without folders it was promised.
+ */
+export class ProviderAdditionalDirectoriesUnsupportedError extends Schema.TaggedError<ProviderAdditionalDirectoriesUnsupportedError>()(
+  "ProviderAdditionalDirectoriesUnsupportedError",
+  {
+    driver: ProviderDriverKind,
+    folders: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    const provider = PROVIDER_DISPLAY_NAMES[this.driver] ?? this.driver;
+    return `The running ${provider} does not accept folders outside its working directory, so it cannot reach ${listFolders(this.folders)}. Update ${provider}, then retry.`;
   }
 }
 
@@ -939,16 +966,25 @@ export interface ProviderAdapterV2SessionRuntime {
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
 }
 
+/** The runtime release from which a provider takes directories outside its `cwd`. */
+export interface AdditionalDirectoriesRelease {
+  readonly minimumVersion: string;
+  /** False for a version it cannot read. */
+  readonly includes: (version: string) => boolean;
+}
+
 export class ProviderAdapterV2 extends Context.Service<
   ProviderAdapterV2,
   {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
     /**
-     * Whether a turn can read directories outside its `cwd`. Absent means it cannot, so the
-     * runtime refuses a thread whose project spans repositories it would silently lose.
+     * Whether a turn can work in directories outside its `cwd`: always, or from a runtime version
+     * on. Absent means it cannot, so the runtime refuses a thread whose project spans repositories
+     * it would silently lose. A provider that always can gets them as `directories`; one that
+     * depends on its version gets them as `workspace.extraRoots`.
      */
-    readonly supportsAdditionalDirectories?: boolean;
+    readonly supportsAdditionalDirectories?: boolean | AdditionalDirectoriesRelease;
     /**
      * Set when `openSession` rates the version the runtime reports at its handshake. The host then
      * skips its own check, which only knows the version from the last status probe.

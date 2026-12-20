@@ -71,6 +71,9 @@ export class RuntimePolicyUnreachableRepositoriesError extends Schema.TaggedErro
     provider: Schema.String,
     cwd: Schema.String,
     folders: Schema.Array(Schema.String),
+    requiredRelease: Schema.optional(
+      Schema.Struct({ minimumVersion: Schema.String, version: Schema.String }),
+    ),
   },
 ) {
   override get message(): string {
@@ -200,10 +203,7 @@ export const layerFromProjectStore: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-        const supportedRuntimeModes =
-          instance === undefined
-            ? undefined
-            : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        const snapshot = instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
         const { project, repositories } = yield* Effect.gen(function* () {
           // A worktree thread resolves even when its project is gone.
           const project =
@@ -248,6 +248,7 @@ export const layerFromProjectStore: Layer.Layer<
               projectRoot: project.value.workspaceRoot,
               repositories,
               adapter,
+              version: snapshot?.version,
             })
           : taskFolderReach({
               cwd: taskFolder?.folderPath ?? repositories[0].root,
@@ -260,10 +261,14 @@ export const layerFromProjectStore: Layer.Layer<
             provider: instance?.driverKind ?? input.modelSelection.instanceId,
             cwd: reach.cwd,
             folders: reach.folders,
+            requiredRelease: reach.requiredRelease,
           });
         }
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode: providerRuntimeMode(
+            input.thread.runtimeMode,
+            snapshot?.supportedRuntimeModes,
+          ),
           interactionMode: input.thread.interactionMode,
           cwd: reach.cwd,
           directories,

@@ -22,6 +22,7 @@ import type { ProviderInstance } from "@houston-app/provider-core/server/driver"
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { ANTIGRAVITY_ADDITIONAL_DIRECTORIES } from "../provider/acp/AntigravityAcpSupport.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { type ThreadRepository, ThreadRepositoryResolver } from "../project/threadRepositories.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
@@ -73,15 +74,25 @@ const claudeInstanceId = ProviderInstanceId.make("claude");
 const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArray<RuntimeMode>>([
   [grokInstanceId, ["approval-required", "auto", "full-access"]],
 ]);
+/** Antigravity instances by the version their last status check found. */
+const antigravityVersions = new Map<ProviderInstanceId, string | null>([
+  [ProviderInstanceId.make("agy-1-5-22"), "1.5.22"],
+  [ProviderInstanceId.make("agy-1-6-0"), "1.6.0"],
+  [ProviderInstanceId.make("agy-1-10-0"), "1.10.0"],
+  [ProviderInstanceId.make("agy-unversioned"), null],
+]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
-    driverKind: instanceId,
+    driverKind: antigravityVersions.has(instanceId) ? "antigravity" : instanceId,
     orchestrationAdapter: {
-      supportsAdditionalDirectories: instanceId === claudeInstanceId,
+      supportsAdditionalDirectories: antigravityVersions.has(instanceId)
+        ? ANTIGRAVITY_ADDITIONAL_DIRECTORIES
+        : instanceId === claudeInstanceId,
     },
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
+        version: antigravityVersions.get(instanceId) ?? null,
       } as ServerProvider),
     },
   }) as unknown as ProviderInstance;
@@ -288,6 +299,69 @@ it.layer(layerTest)("RuntimePolicyV2 in a folder that holds repositories", (it) 
           cwd: "/project-root/api",
           directories: roots,
         });
+      }
+    }),
+  );
+
+  it.effect("hands Antigravity 1.6.0 the repositories outside the project folder", () =>
+    Effect.gen(function* () {
+      const tracked = { name: "tracked", path: "/tracked", isGitRepository: true };
+      const folder = (name: string) => ({
+        name,
+        path: `/project-root/${name}`,
+        isGitRepository: true,
+      });
+      for (const instance of ["agy-1-6-0", "agy-1-10-0"]) {
+        const instanceId = ProviderInstanceId.make(instance);
+        const overRepository = ["/project-root", "/project-root/sibling", "/tracked"];
+        assert.deepStrictEqual(yield* resolveOver(overRepository, instanceId), {
+          ...modes,
+          cwd: "/project-root",
+          directories: overRepository,
+          workspace: { folders: [folder("sibling"), tracked], extraRoots: ["/tracked"] },
+        });
+        const overPlainFolder = [...plainFolder, "/tracked"];
+        assert.deepStrictEqual(yield* resolveOver(overPlainFolder, instanceId), {
+          ...modes,
+          cwd: "/project-root",
+          directories: overPlainFolder,
+          workspace: {
+            folders: [folder("api"), folder("group/web"), tracked],
+            extraRoots: ["/tracked"],
+          },
+        });
+      }
+    }),
+  );
+
+  it.effect("refuses an Antigravity older than 1.6.0 or without a version", () =>
+    Effect.gen(function* () {
+      for (const [instance, found] of [
+        ["agy-1-5-22", "1.5.22"],
+        ["agy-unversioned", "unknown"],
+      ] as const) {
+        const instanceId = ProviderInstanceId.make(instance);
+        const error = yield* Effect.flip(
+          resolveOver(["/project-root", "/project-root-docs"], instanceId),
+        );
+        assert.equal(
+          error.message,
+          `Provider antigravity cannot run in this project's folder: it is limited to its working directory /project-root and cannot reach /project-root-docs. That needs Antigravity 1.6.0 or newer; the version found is ${found}. Update Antigravity, pass target.projectId of a single-folder project, or pick another provider.`,
+        );
+        // A folder of repositories needs nothing from the version.
+        assert.equal((yield* resolveOver(plainFolder, instanceId)).cwd, "/project-root");
+      }
+    }),
+  );
+
+  it.effect("refuses every other provider a repository outside the project folder", () =>
+    Effect.gen(function* () {
+      for (const instanceId of [providerInstanceId, grokInstanceId]) {
+        const error = yield* Effect.flip(resolveOver([...plainFolder, "/tracked"], instanceId));
+        assert.equal(
+          error.message,
+          `Provider ${instanceId} cannot run in this project's folder: it is limited to its working directory /project-root and cannot reach /tracked. Pass target.projectId of a single-folder project, or pick another provider.`,
+        );
       }
     }),
   );

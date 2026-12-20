@@ -1,24 +1,34 @@
 // @effect-diagnostics nodeBuiltinImport:off - the containment check is purely lexical and must not add a Path requirement to its callers.
-import type {
-  ProviderAdapterV2,
-  ProviderAdapterV2RuntimeWorkspace,
+import { PROVIDER_DISPLAY_NAMES, ProviderDriverKind } from "@houston-app/contracts";
+import {
+  listFolders,
+  type ProviderAdapterV2,
+  type ProviderAdapterV2RuntimeWorkspace,
 } from "@houston-app/provider-core/server/ProviderAdapter";
 import * as NodePath from "node:path";
 
 import type { ThreadRepository } from "../project/threadRepositories.ts";
 
-const MAX_LISTED_FOLDERS = 5;
+/** The release that would reach the folders, and the version found instead. */
+export interface RequiredRelease {
+  readonly minimumVersion: string;
+  readonly version: string;
+}
 
 /** What an agent or the user reads when a provider cannot reach every folder of a project. */
 export function unreachableFoldersReason(input: {
   readonly provider: string;
   readonly cwd: string;
   readonly folders: ReadonlyArray<string>;
+  readonly requiredRelease?: RequiredRelease | undefined;
 }): string {
-  const hidden = input.folders.length - MAX_LISTED_FOLDERS;
-  const listed = input.folders.slice(0, MAX_LISTED_FOLDERS).join(", ");
-  const folders = hidden > 0 ? `${listed} and ${hidden} more` : listed;
-  return `Provider ${input.provider} cannot run in this project's folder: it is limited to its working directory ${input.cwd} and cannot reach ${folders}. Pass target.projectId of a single-folder project, or pick another provider.`;
+  const limit = `Provider ${input.provider} cannot run in this project's folder: it is limited to its working directory ${input.cwd} and cannot reach ${listFolders(input.folders)}.`;
+  const alternatives =
+    "pass target.projectId of a single-folder project, or pick another provider.";
+  if (input.requiredRelease === undefined) return `${limit} P${alternatives.slice(1)}`;
+  const product = PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make(input.provider)] ?? input.provider;
+  const { minimumVersion, version } = input.requiredRelease;
+  return `${limit} That needs ${product} ${minimumVersion} or newer; the version found is ${version}. Update ${product}, ${alternatives}`;
 }
 
 /** True when `folder` is `root` or below it, compared the way the platform compares paths. */
@@ -42,6 +52,7 @@ export type ProjectFolderReach =
       readonly type: "unreachable";
       readonly cwd: string;
       readonly folders: ReadonlyArray<string>;
+      readonly requiredRelease?: RequiredRelease;
     };
 
 type FolderReachAdapter = Pick<ProviderAdapterV2["Service"], "supportsAdditionalDirectories">;
@@ -66,6 +77,8 @@ export function projectFolderReach(input: {
   readonly projectRoot: string;
   readonly repositories: readonly [ThreadRepository, ...ReadonlyArray<ThreadRepository>];
   readonly adapter: FolderReachAdapter | undefined;
+  /** The provider's runtime version as its last status check found it. */
+  readonly version: string | null | undefined;
 }): ProjectFolderReach {
   const { projectRoot, repositories } = input;
   const first = repositories[0].root;
@@ -80,7 +93,15 @@ export function projectFolderReach(input: {
   const outside = repositories
     .map((repository) => repository.root)
     .filter((root) => !isInsideFolder(projectRoot, root));
-  if (outside.length > 0) return { type: "unreachable", cwd: projectRoot, folders: outside };
+  if (outside.length > 0) {
+    const refusal = { type: "unreachable", cwd: projectRoot, folders: outside } as const;
+    const release = input.adapter?.supportsAdditionalDirectories;
+    if (typeof release !== "object") return refusal;
+    const version = input.version ?? "unknown";
+    if (!release.includes(version)) {
+      return { ...refusal, requiredRelease: { minimumVersion: release.minimumVersion, version } };
+    }
+  }
   return {
     type: "reachable",
     cwd: projectRoot,
@@ -88,9 +109,17 @@ export function projectFolderReach(input: {
       folders: repositories.flatMap((repository) =>
         NodePath.relative(projectRoot, repository.root) === ""
           ? []
-          : [{ name: repository.key, path: repository.root, isGitRepository: true }],
+          : [
+              {
+                name: outside.includes(repository.root)
+                  ? NodePath.basename(repository.root)
+                  : repository.key,
+                path: repository.root,
+                isGitRepository: true,
+              },
+            ],
       ),
-      extraRoots: [],
+      extraRoots: outside,
     },
   };
 }
