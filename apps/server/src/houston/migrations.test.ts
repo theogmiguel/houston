@@ -56,6 +56,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [39, "Workflows"],
   [40, "LayoutWorkspaceDeletedAt"],
   [41, "ScheduledTaskDelivery"],
+  [42, "AttentionState"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -1301,6 +1302,7 @@ describe("the grids removal migration", () => {
               [39, "Workflows"],
               [40, "LayoutWorkspaceDeletedAt"],
               [41, "ScheduledTaskDelivery"],
+              [42, "AttentionState"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
@@ -2284,5 +2286,29 @@ describe("the workflows migration", () => {
       `;
       assert.deepEqual(hooks, []);
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the attention state migration", () => {
+  it.effect(
+    "creates the table, accepts only snoozed and dismissed rows, and runs again unchanged",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('failure:t:r', 'failure', 'r', 'dismissed', NULL, '2026-01-01T00:00:00.000Z')
+      `;
+        const refused = yield* sql`
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('question:q', 'question', 'q', 'answered', NULL, '2026-01-01T00:00:00.000Z')
+      `.pipe(Effect.flip);
+        assert.equal(refused.reason._tag, "ConstraintError");
+        yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 42`;
+        assert.deepEqual(yield* runHoustonMigrations(), [[42, "AttentionState"]]);
+        assert.equal((yield* sql`SELECT item_key FROM houston_attention_state`).length, 1);
+      }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
 });

@@ -22,11 +22,11 @@ state directory on the machine that runs it.
 - **Features you turn on.** Integrations such as GitHub, Slack, Notion, Linear, usage hubs and
   transcript cleanup contact the services you configure for them, and nothing while they are off.
   A connected Linear tracker sends the API key with each request and reads the teams, issues,
-  comments and people you open; remove the key under **Settings ? Source control** to disconnect
+  comments and people you open; remove the key under **Settings ▸ Source control** to disconnect
   it, after which Houston sends nothing to Linear. A connected Notion tracker does the same with
   its integration token: it sends the token with each request and reads the data sources, pages,
   comments and people the bound data source holds, and writes the title, body, labels, assignees,
-  state, pull request URL and comment you ask for. Remove the token under **Settings ? Source
+  state, pull request URL and comment you ask for. Remove the token under **Settings ▸ Source
   control** to disconnect it, after which Houston sends nothing to Notion.
 - **Workflows.** Workflows are off by default; while off, Houston reads no workflow file and sends
   nothing for one. When on, an agent step sends its prompt to the provider you chose for it, and

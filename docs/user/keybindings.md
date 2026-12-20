@@ -94,8 +94,15 @@ focused pane. All are rebindable and appear in the command palette under **Layou
 | `Ctrl+Alt+Shift+U` / `Ctrl+Alt+Shift+I` | Move the focused tab to the next / previous workspace              |
 
 On macOS the focus and move shortcuts use `Cmd+Option+Arrow` and `Cmd+Ctrl+Option+Arrow`, and
-the workspace moves use `Cmd+Ctrl+Option+U` and `Cmd+Ctrl+Option+I`. A dialog above the layout
-keeps its own keys.
+the workspace moves use `Cmd+Ctrl+Option+U` and `Cmd+Ctrl+Option+I`. Fill the window is
+`Cmd+Option+F`. A dialog above the layout keeps its own keys.
+
+**Move workspace up** and **Move workspace down** reorder the current workspace in the sidebar;
+Settings ▸ Keybindings lists them as **Layout: Move Workspace Up** and **Layout: Move Workspace
+Down**. They have a default chord only on macOS, `Cmd+Option+Shift+I` (up) and
+`Cmd+Option+Shift+U` (down). On Linux and Windows they are unbound: add a binding in
+**Settings ▸ Keybindings**, or run them from **Layout…** in the command palette. The workspace
+heading's **…** menu and dragging the heading do the same.
 
 ## Terminal
 

@@ -11,7 +11,9 @@ A thread can show:
 - **Connecting** — the run is starting or queued.
 - **Running** — a turn is in progress.
 - **Waiting** — the run is waiting on a child thread or on background work.
-- **Needs you** — the agent asked a question.
+- **Needs you** — the agent asked a question through its provider's question tool. Houston's
+  instructions tell agents to ask that way, because a question written only in a reply ends the
+  turn and the thread shows **Ready**.
 - **Pending Approval** — the agent is waiting for you to approve an action.
 - **Plan Ready** — the agent finished a proposed plan and waits for your decision.
 - **Failed** — the last run failed and you have not seen the failure.

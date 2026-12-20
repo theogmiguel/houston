@@ -20,6 +20,7 @@ import { openLayoutNewTab } from "./layoutActions";
 import { layoutChatRoute } from "./layoutChatRoute";
 import { type LayoutTab, type LayoutWorkspace } from "./layoutModel";
 import { LayoutSurfaceServices } from "./LayoutSurfaceServices";
+import { renamableTabThread } from "./layoutTabRename";
 import { useLayoutStore } from "./layoutStore";
 import {
   clearPaneTabSelection,
@@ -131,6 +132,7 @@ function LoadedLayoutHost({ threadTarget, atIndex, active, narrow }: LayoutHostP
     const items = buildLayoutTabMenuItems(state.layout, tab.id, {
       selectedTabIds: readSelectedLayoutTabIds(),
       maximizedTabId: state.maximizedTabId,
+      canRename: renamableTabThread(tab) !== null,
       canCopyLink: link !== null,
       canFindInThread: chat?.findInThread != null,
       canOpenProjectSettings: chat?.openProjectSettings != null,

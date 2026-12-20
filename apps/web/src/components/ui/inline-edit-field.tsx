@@ -6,8 +6,8 @@ import { cn } from "../../lib/utils";
 /** Characters before `maxChars` at which the counter appears: a warning, never on a short name. */
 export const INLINE_EDIT_COUNTER_LEAD = 8;
 
-/** The text the field stands in for: a workspace heading, a thread title, or the phone's bar. */
-export type InlineEditScale = "heading" | "title" | "bar";
+/** The text the field stands in for: a workspace heading, a thread title, a tab, or the phone's bar. */
+export type InlineEditScale = "heading" | "title" | "tab" | "bar";
 
 // The field takes the box of the text it replaces: inputs inherit font and colour, the negative
 // margin gives the padding back, and one ring marks it as editable without moving anything.
@@ -17,6 +17,7 @@ const INLINE_EDIT_INVALID_CLS = "ring-error-foreground focus-visible:ring-error-
 const INLINE_EDIT_SCALE_CLS: Record<InlineEditScale, string> = {
   heading: "h-5 text-xs font-normal text-sidebar-foreground",
   title: "h-5 text-sm leading-5 font-medium text-foreground",
+  tab: "h-5 text-xs leading-5 font-medium text-foreground",
   bar: "h-8 text-sm font-medium text-foreground",
 };
 const INLINE_EDIT_MESSAGE_ROW_CLS = "flex min-w-0 items-baseline gap-2 text-2xs";

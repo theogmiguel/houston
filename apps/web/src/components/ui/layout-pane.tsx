@@ -216,19 +216,23 @@ export function LayoutTabShell({
   ghost,
   first,
   selected = false,
+  editing = false,
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLButtonElement> & {
+}: HTMLAttributes<HTMLElement> & {
   active: boolean;
   ghost: boolean;
   first: boolean;
   /** Part of a multi-selection the next close, move or drag acts on. */
   selected?: boolean;
+  /** The title is an input, which a button cannot hold: the shell is a div while it is edited. */
+  editing?: boolean;
 }) {
+  const Shell = editing ? "div" : "button";
   return (
-    <button
-      type="button"
+    <Shell
+      {...(editing ? {} : { type: "button" as const })}
       data-active={active ? "" : undefined}
       data-ghost={ghost ? "" : undefined}
       data-selected-tab={selected ? "" : undefined}
@@ -263,7 +267,7 @@ export function LayoutTabShell({
           />
         </>
       ) : null}
-    </button>
+    </Shell>
   );
 }
 

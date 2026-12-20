@@ -81,6 +81,8 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import { requestUrl } from "../requestUrl.ts";
 import * as HoustonMergeQueueHandlers from "../houston/mergeQueue/toolkit/handlers.ts";
 import { HoustonMergeQueueToolkit } from "../houston/mergeQueue/toolkit/tools.ts";
+import * as HoustonHelpHandlers from "../houston/help/toolkit/handlers.ts";
+import { HoustonHelpToolkit } from "../houston/help/toolkit/tools.ts";
 import * as HoustonSlackHandlers from "../houston/slack/toolkit/handlers.ts";
 import { HoustonSlackToolkit } from "../houston/slack/toolkit/tools.ts";
 import * as HoustonTaskHandlers from "../houston/tasks/toolkit/handlers.ts";
@@ -1192,6 +1194,12 @@ export const layerHoustonMergeQueueToolkit = toolkitRegistration(
   HoustonMergeQueueHandlers.layer,
 );
 
+// Houston: read-only search of the user documentation shipped with this build.
+export const layerHoustonHelpToolkit = toolkitRegistration(
+  HoustonHelpToolkit,
+  HoustonHelpHandlers.layer,
+);
+
 // Houston: the Tasks backlog for agents; each call checks the caller's project access.
 export const layerHoustonTaskToolkit = toolkitRegistration(
   HoustonTaskToolkit,
@@ -1229,6 +1237,7 @@ export const layerTools = Layer.mergeAll(
   layerHoustonSlackToolkit,
   layerHoustonMergeQueueToolkit,
   layerHoustonTaskToolkit,
+  layerHoustonHelpToolkit,
 );
 
 export const layer = layerMcpTransport(layerTools);
