@@ -116,11 +116,28 @@ The project's own repository and tracked folders are never ignored. The same **R
 section edits the patterns saved with the project; patterns from `houston.json` stay listed and
 ignored.
 
-Claude can read every repository directory of a project-folder thread. Every other provider
-(Codex and Antigravity among them) cannot read directories outside the thread's `cwd`: when any
-repository lies outside it, such as a tracked folder, it refuses to start a turn, naming the
-provider and the folders it cannot reach. A repository at or below the thread's `cwd` needs
-nothing extra.
+Which agents can work in a project-folder thread depends on where its repositories are:
+
+| The project                                                                         | Who can work in it                     | Where the agent starts                                                     |
+| ----------------------------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------- |
+| Its folder is a repository that holds all the others, or it has a single repository | Every provider                         | In that repository                                                         |
+| Its folder only holds repositories, side by side                                    | Every provider                         | Claude in the first repository, every other provider in the project folder |
+| It also tracks a folder elsewhere on disk                                           | Claude, and Antigravity 1.6.0 or newer | Claude in the first repository, Antigravity in the project folder          |
+
+An agent that starts in the project folder is given the list of repositories and told to read a
+repository's own `AGENTS.md` or `CLAUDE.md` before changing it. In **Auto-accept edits** it edits
+anything in the project folder, and Antigravity also in the tracked folders, without asking.
+
+Antigravity treats a tracked folder like the project's own, so that folder's own hooks and MCP
+servers run too. After you remove a tracked folder, a conversation that was opened with it can
+still read it, but asks before editing it.
+
+Any other provider, or an older Antigravity, refuses to start a turn in a project with a tracked
+folder, and says which folders it cannot reach. An agent that delegates work sees the same reason,
+both in its list of providers and when a task is refused; it can run the task in a project
+without tracked folders instead.
+
+A thread whose working directory is not itself a repository has no rewind points.
 
 In a thread that covers several repositories, Changes groups each repository's files under its
 own heading and offers a repository picker. The first view lists every repository; commits need
