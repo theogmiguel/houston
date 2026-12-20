@@ -242,6 +242,7 @@ import * as HoustonRpcSerialization from "./houston/rpcSerialization.ts";
 import * as HoustonTaskService from "./houston/tasks/TaskService.ts";
 import * as HoustonTaskRuns from "./houston/tasks/TaskRuns.ts";
 import * as HoustonTaskV1Import from "./houston/tasks/V1Import.ts";
+import * as HoustonAttention from "./houston/attention.ts";
 import * as HoustonLayoutWorkspaces from "./houston/layoutWorkspaces.ts";
 import * as HoustonSlackService from "./houston/slack/Service.ts";
 import * as HoustonSlackV1Import from "./houston/slack/V1Import.ts";
@@ -1687,6 +1688,7 @@ export const layerWsRpc = (
       const houstonTaskImport = yield* HoustonTaskV1Import.HoustonTaskV1Import;
       const houstonTaskRuns = yield* HoustonTaskRuns.HoustonTaskRuns;
       const houstonLayoutWorkspaces = yield* HoustonLayoutWorkspaces.HoustonLayoutWorkspaceService;
+      const houstonAttention = yield* HoustonAttention.HoustonAttention;
       const houstonSlack = yield* HoustonSlackService.HoustonSlackService;
       const houstonSlackImport = yield* HoustonSlackV1Import.HoustonSlackV1Import;
       const houstonMergeQueue = yield* HoustonMergeQueueService.HoustonMergeQueueService;
@@ -3776,6 +3778,11 @@ export const layerWsRpc = (
         [WS_METHODS.houstonTasksIssueLink]: (input) => houstonTasks.linkIssue(input),
         [WS_METHODS.houstonTasksIssueUnlink]: (input) => houstonTasks.unlinkIssue(input),
         [WS_METHODS.houstonTasksIssueTask]: (input) => houstonTasks.taskForIssue(input),
+        [WS_METHODS.houstonAttentionSubscribe]: () => houstonAttention.subscribe,
+        [WS_METHODS.houstonAttentionSnooze]: (input) =>
+          houstonAttention.snooze(input).pipe(Effect.as({})),
+        [WS_METHODS.houstonAttentionDismiss]: (input) =>
+          houstonAttention.dismiss(input).pipe(Effect.as({})),
         [WS_METHODS.houstonLayoutWorkspacesList]: () => houstonLayoutWorkspaces.list,
         [WS_METHODS.houstonLayoutWorkspacesPut]: (input) => houstonLayoutWorkspaces.put(input),
         [WS_METHODS.houstonLayoutWorkspacesReorder]: (input) =>

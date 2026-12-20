@@ -112,6 +112,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2UserInputQuestion,
   type OrchestrationV2Subagent,
+  DELEGATED_CONNECTORS_ALL,
   type OrchestrationV2AppThread,
   type OrchestrationV2SubagentWorkflow,
   type OrchestrationV2WorkflowRunHandles,
@@ -161,6 +162,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { ClaudeConnectorCatalog } from "../../houston/claudeConnectors.ts";
 import { CHECK_TIMEOUT, checkWorkingDirectory } from "../../houston/nonBlockingSpawner.ts";
 import { CLAUDE_MODEL_USAGE_LIMIT_CODE } from "../../houston/providerReadiness.ts";
 import * as TraceContext from "../../houston/observability/TraceContext.ts";
@@ -1841,6 +1843,55 @@ export function claudeLeanDelegatedChildTools(
   return CLAUDE_LEAN_DELEGATED_CHILD_DISALLOWED_TOOLS;
 }
 
+/**
+ * What a lean delegated child's session changes so claude.ai connectors it was not given stay
+ * out of its first request: the connector switch (as a flag setting, because a user's
+ * settings.json env beats the process env) or a deny list of the connectors it was not given.
+ */
+export interface ClaudeLeanDelegatedChildConnectors {
+  readonly settings: Pick<ClaudeSdkSettings, "disableClaudeAiConnectors" | "deniedMcpServers">;
+  readonly env: NodeJS.ProcessEnv;
+}
+
+export function claudeLeanDelegatedChildConnectors(
+  appThread: Pick<
+    OrchestrationV2AppThread,
+    "lineage" | "creationSource" | "delegatedFrom" | "delegatedConnectors"
+  >,
+  enabled: boolean,
+): ClaudeLeanDelegatedChildConnectors | undefined {
+  if (claudeLeanDelegatedChildTools(appThread, enabled) === undefined) return undefined;
+  const connectors = appThread.delegatedConnectors;
+  if (connectors === DELEGATED_CONNECTORS_ALL) return undefined;
+  if (connectors === undefined) {
+    return {
+      settings: { disableClaudeAiConnectors: true },
+      env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+    };
+  }
+  if (connectors.denied.length === 0) return undefined;
+  return {
+    settings: { deniedMcpServers: connectors.denied.map((serverName) => ({ serverName })) },
+    env: {},
+  };
+}
+
+/** The lean connector settings on top of the launch arguments': a server they deny stays denied. */
+export function withLeanDelegatedChildConnectorSettings(
+  launch: ClaudeSdkSettings | undefined,
+  lean: ClaudeLeanDelegatedChildConnectors | undefined,
+): ClaudeSdkSettings | undefined {
+  if (lean === undefined) return launch;
+  const launchDenied = Array.isArray(launch?.deniedMcpServers) ? launch.deniedMcpServers : [];
+  return {
+    ...launch,
+    ...lean.settings,
+    ...(lean.settings.deniedMcpServers === undefined
+      ? {}
+      : { deniedMcpServers: [...launchDenied, ...lean.settings.deniedMcpServers] }),
+  } as ClaudeSdkSettings;
+}
+
 // A delegated child is its own SDK session, so Claude Code gives it the main-conversation cache
 // TTL. When the user sets Claude's subagentPromptCacheTtl, the child follows it like a native
 // subagent would. An explicit CLAUDE_CODE_PROMPT_CACHE_TTL on the instance still wins.
@@ -2214,6 +2265,7 @@ export const CLAUDE_READ_ONLY_HOUSTON_MCP_ALLOWED_TOOLS: ReadonlyArray<string> =
   "mcp__houston__houston_environment_links",
   "mcp__houston__houston_mcp_servers_read",
   "mcp__houston__houston_theme_read",
+  "mcp__houston__houston_help_search",
   "mcp__houston__html_preview",
   "mcp__houston__html_render",
   "mcp__houston__houston_submit_output",
@@ -5252,6 +5304,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const connectorCatalog = yield* Effect.serviceOption(ClaudeConnectorCatalog);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const requestSilenceLimit = Duration.fromInputUnsafe(
     adapterOptions.requestSilenceLimit ?? CLAUDE_REQUEST_SILENCE_LIMIT,
@@ -5505,6 +5558,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           >(),
         );
         const interruptedTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
+        // A Stop waits on its turn's entry, completed when the turn settles.
+        const turnSettledSignals = new Map<
+          OrchestrationV2ProviderTurn["id"],
+          Deferred.Deferred<void>
+        >();
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         // Houston: steers offered with a uuid, until Claude acknowledges or echoes that uuid.
         const pendingSteers = new Map<
@@ -8939,6 +8997,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             next.delete(input.context.providerTurnId);
             return next;
           });
+          const settledSignal = turnSettledSignals.get(input.context.providerTurnId);
+          if (settledSignal !== undefined) {
+            turnSettledSignals.delete(input.context.providerTurnId);
+            yield* Deferred.succeed(settledSignal, undefined);
+          }
         });
 
         const emitAssistantTextArtifacts = Effect.fnUntraced(function* (input: {
@@ -11857,11 +11920,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.appThread,
             adapterOptions.settings.leanDelegatedChildren,
           );
-          const sdkSettings = withThreadSkillSettings(
-            launchArgSettings === undefined
-              ? undefined
-              : claudeSdkLaunchArgSettings(launchArgSettings),
-            mcpOverrides.sdkSettings,
+          const leanDelegatedChildConnectors = claudeLeanDelegatedChildConnectors(
+            turnInput.appThread,
+            adapterOptions.settings.leanDelegatedChildren,
+          );
+          const sdkSettings = withLeanDelegatedChildConnectorSettings(
+            withThreadSkillSettings(
+              launchArgSettings === undefined
+                ? undefined
+                : claudeSdkLaunchArgSettings(launchArgSettings),
+              mcpOverrides.sdkSettings,
+            ),
+            leanDelegatedChildConnectors,
           );
           const queryOptions = makeClaudeQueryOptions({
             modelSelection: turnInput.modelSelection,
@@ -11882,7 +11952,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: withClaudeArtifacts(
               claudeQueryEnvironment(
-                queryEnvironment,
+                { ...queryEnvironment, ...leanDelegatedChildConnectors?.env },
                 turnInput.appThread,
                 turnInput.appThread.lineage.relationshipToParent === "subagent"
                   ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
@@ -12049,7 +12119,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     return (
                       isClaudeConversationNotFoundResult(message, context.nativeThreadId)
                         ? markNativeThreadMissing(context.nativeThreadId)
-                        : Effect.void
+                        : message.type === "system" &&
+                            message.subtype === "init" &&
+                            Option.isSome(connectorCatalog)
+                          ? connectorCatalog.value.observe(
+                              (message.mcp_servers ?? []).map((server) => server.name),
+                              (
+                                leanDelegatedChildConnectors?.settings.deniedMcpServers ?? []
+                              ).flatMap((denied) =>
+                                denied.serverName === undefined ? [] : [denied.serverName],
+                              ),
+                            )
+                          : Effect.void
                     ).pipe(
                       Effect.andThen(Ref.get(activeTurn)),
                       Effect.flatMap((turn) =>
@@ -12520,7 +12601,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               next.add(turnInput.providerTurnId);
               return next;
             });
+            // Closing the query ends the Claude process and every MCP server it spawned. A plain
+            // Stop with no background work lets the CLI's aborted result settle the turn and
+            // closes only when that result never arrives.
+            const endsProcess =
+              turnInput.requestRuntimeRestart === true ||
+              (yield* liveProcessRunsBackgroundWork(existing));
+            const settled = endsProcess ? null : yield* Deferred.make<void>();
+            if (settled !== null) turnSettledSignals.set(turnInput.providerTurnId, settled);
             yield* existing.query.interrupt.pipe(Effect.timeoutOption("10 seconds"));
+            if (settled !== null) {
+              const settledInTime = yield* Deferred.await(settled).pipe(
+                Effect.raceFirst(Deferred.await(existing.closed)),
+                Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
+              );
+              turnSettledSignals.delete(turnInput.providerTurnId);
+              if (Option.isSome(settledInTime)) return;
+            }
             yield* existing.query.close.pipe(Effect.ignore);
             const closed = yield* Deferred.await(existing.closed).pipe(
               Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),

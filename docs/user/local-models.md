@@ -144,7 +144,7 @@ Other agents cannot use an inference server yet; linking one shows that refusal 
 
 A Pi instance linked to a server uses the **Lean** Houston tool profile unless you choose **Full**
 under the instance's **Houston tools** setting. Lean advertises only Houston's orchestration,
-thread, project, worktree and secret tools, leaving device, preview, HTML, pull request,
+thread, project, worktree, secret and help tools, leaving device, preview, HTML, pull request,
 attachment and queue tools out, and it omits the preview guidance it would otherwise include.
 The smaller tool list leaves more of a local model's context for the work.
 

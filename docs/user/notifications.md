@@ -14,8 +14,10 @@
   its coordinator is not running. A request the existing thread or in-app notice already
   announced is not announced again. It applies to this device and is off by default.
 
-All three are off by default. The waiting notice turns on only from its setting; there is no
-offer on a question card.
+All three are off by default (`notificationMode` is `off`, `inAppNotificationsEnabled` is
+`false`). To be told when a thread finishes, turn on **Thread notifications** for a system
+notification or sound, **In-app notifications** for a toast, or both. The waiting notice turns
+on only from its setting; there is no offer on a question card.
 
 A system notification shows the thread and its project. Clicking it raises Houston, opens
 the thread and focuses its tab. A newer notification for the same thread replaces

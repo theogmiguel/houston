@@ -174,12 +174,18 @@ as a card above the layout.
   strip's edge. Drag a changed file, a file chip or a pull request chip or badge to a pane's
   edge to open its file or pull request surface there. A source whose surface this provider or
   device cannot open does not drag. `Escape` cancels the drag.
+- Double-click a thread's chat tab, or choose **Rename** in its right-click menu, to edit the
+  thread's title in place. `Enter` or leaving the field saves, `Escape` cancels, and a blank
+  title is not saved. It is the same rename as the sidebar's, so the new title shows everywhere.
 - Closing a tab closes that view only; the thread keeps its history, and an unsent draft keeps
   its text until you send it. Closing a draft with text offers **Reopen** in a notice.
   **Reopen closed tab** (its rebindable shortcut, or the command palette) brings back the most
   recent one. A workspace's last tab gives way to a launcher; closing that launcher removes the
   workspace only when it is unnamed and holds no threads.
-- **Fill the window** gives the focused pane the whole window, and the same command undoes it.
+- **Fill the window** gives the focused pane the whole window, and the same command undoes it
+  (**Show every pane** in the tab's menu). It is in a tab's right-click menu when the workspace
+  has more than one pane, under **Layout…** in the command palette, and on `Ctrl+Alt+F`
+  (`Cmd+Option+F` on macOS), which is rebindable.
   **Column width** cycles ⅓, ½, ⅔ and full width; **Center column**, **Pull pane into the left
   column** and **Push pane out to its own column** rearrange the strip. Drag the edge between
   two columns or stacked panes to resize them, or double-click it to split their room evenly.
@@ -218,6 +224,9 @@ project** when several machines are connected), the **Hidden workspaces** menu a
 **Customize rows…** and holds **New workspace**. A workspace's menu offers
 **New thread**, **Rename workspace** (`F2`), **Workspace icon…**, **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
+You can also drag a workspace heading to reorder it, or run **Move workspace up** and **Move
+workspace down** from **Layout…** in the command palette; [Keybindings](keybindings.md#layout)
+lists their shortcut.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
 switcher still lists it, and **Hidden workspaces** restores it. Deleting a workspace deletes its
 active threads after confirmation; its **Closed** and **Archived** threads stay intact, and
@@ -547,9 +556,21 @@ in another project works in that project's folder, or in a new worktree of it st
 current commit, and still reports to its parent.
 
 **Settings ▸ Providers ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
-a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools and without the
-Artifact environment switch; skills, connectors and browser tools stay available. Root threads,
-side threads and Claude's own native subagents are unchanged.
+a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools, without the
+Artifact environment switch and without your claude.ai connectors (chat, docs and tracker
+connectors, whose tool names and instructions otherwise open every child's first request).
+Skills, Houston's own tools, the project's MCP servers and browser tools stay available. Root
+threads, side threads and Claude's own native subagents are unchanged.
+
+An agent that delegates a task which reads chat, docs or a tracker names the connectors to keep in
+`delegate_task`: `target.options.connectors: ["Slack"]` keeps one, `"all"` keeps every connector.
+The child then loads only those; the rest stay off. A name is matched without case and with or
+without the `claude.ai ` prefix. Houston checks the names against the connectors the latest Claude
+session in this app listed, and refuses an unknown name before the child starts, with the valid
+names in the message. Until a Claude session has started in this app there is no list to check
+against, so a named list is refused and `"all"` still works. Only a Claude child takes
+`connectors`; another provider refuses it. With the switch off the option changes nothing, since
+every connector is already loaded.
 
 Agents also manage workspaces through the `houston_workspace_*` tools, with the app closed: list,
 create, rename, hide, pin, reorder and delete a workspace, and add a thread's chat to one or take

@@ -329,6 +329,12 @@ export const PACKAGED_RESOURCE_REQUIREMENTS: readonly PackagedResourceRequiremen
     platforms: ["linux", "mac"],
   },
   {
+    lookup: "apps/server/dist/docs/threads-and-workspaces.md",
+    source: "apps/server/dist/docs/threads-and-workspaces.md",
+    area: "app",
+    platforms: ["linux", "mac"],
+  },
+  {
     lookup: "server.asar/apps/server/dist/bin.mjs",
     source: "apps/server/dist/bin.mjs",
     area: "server",
@@ -337,6 +343,12 @@ export const PACKAGED_RESOURCE_REQUIREMENTS: readonly PackagedResourceRequiremen
   {
     lookup: "server.asar/apps/server/dist/client/index.html",
     source: "apps/server/dist/client/index.html",
+    area: "server",
+    platforms: ["win"],
+  },
+  {
+    lookup: "server.asar/apps/server/dist/docs/threads-and-workspaces.md",
+    source: "apps/server/dist/docs/threads-and-workspaces.md",
     area: "server",
     platforms: ["win"],
   },

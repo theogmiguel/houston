@@ -9999,6 +9999,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.connectors === undefined ? {} : { delegatedConnectors: command.connectors }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
         // The parent's checkout and pull request belong to its own repository.
         ...(otherProjectId === undefined

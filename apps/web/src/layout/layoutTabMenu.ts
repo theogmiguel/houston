@@ -10,8 +10,10 @@ import {
   type LayoutTab,
 } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
+import { startLayoutTabRename } from "./layoutTabRename";
 
 export type LayoutTabMenuId =
+  | "layout:rename"
   | "layout:keep"
   | "layout:split-right"
   | "layout:split-down"
@@ -28,6 +30,8 @@ export type LayoutTabMenuId =
   | "layout:close-other-tabs";
 
 export interface LayoutTabMenuOptions {
+  /** The tab's thread can be renamed; the item edits the tab's title in place. */
+  canRename?: boolean;
   /** The tab whose pane fills the strip, if any: its fill item then undoes it. */
   maximizedTabId?: string | null;
   /** The caller can build a link for this tab (a thread's chat); the item runs `copyLink`. */
@@ -57,6 +61,9 @@ export function buildLayoutTabMenuItems(
   );
   const hasSiblings = location.pane.tabs.length > 1;
   const items: ContextMenuItem<LayoutTabMenuId>[] = [];
+  if (options.canRename) {
+    items.push({ id: "layout:rename", label: "Rename", icon: "pencil" });
+  }
   if (isLayoutGhostTab(location.tab)) {
     items.push({ id: "layout:keep", label: "Keep open", icon: "pin" });
   }
@@ -142,6 +149,10 @@ export function runLayoutTabMenuAction(
     return;
   }
   switch (action) {
+    case "layout:rename":
+      store.keepTab(tabId);
+      startLayoutTabRename(tabId);
+      return;
     case "layout:keep":
       store.keepTab(tabId);
       return;

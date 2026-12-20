@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - the fake tar gunzips the fixture archive itself.
+import * as NodeZlib from "node:zlib";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -14,6 +16,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -33,6 +36,129 @@ const asset = {
   archiveBytes: archive.length,
 };
 
+const hostPlatform = HostProcess.Platform.defaultValue();
+const isWindowsHost = hostPlatform === "win32";
+
+type LocalCodex = { version: string; appServerFails?: boolean; versionFails?: boolean };
+const FAKE_CODEX_MARKER = /^# fake-codex (\{.*\})$/mu;
+// A real shell script for the tests that execute it; the marker lets the fake spawner stand in
+// for it on hosts that cannot (Windows runs no `#!/bin/sh`), so version probing is not a test of
+// the host's process model.
+const localCodexScript = (local: LocalCodex, probeLog: string) =>
+  `#!/bin/sh\n# fake-codex ${JSON.stringify(local)}\nprintf '%s\\n' "$*" >> '${probeLog}'\ncase "$1" in\n--version) ${local.versionFails ? "exit 1" : `printf '%s\\n' 'codex-cli ${local.version}'`};;\napp-server) exit ${local.appServerFails ? "1" : "0"};;\nesac\n`;
+
+const tarEntries = (gzipped: Uint8Array) => {
+  const tar = NodeZlib.gunzipSync(gzipped);
+  const entries: Array<{ name: string; directory: boolean; contents: Buffer }> = [];
+  for (let offset = 0; offset + 512 <= tar.length && tar[offset] !== 0;) {
+    const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/su, "");
+    const size = Number.parseInt(
+      tar
+        .toString("ascii", offset + 124, offset + 136)
+        .replaceAll("\0", "")
+        .trim(),
+      8,
+    );
+    entries.push({
+      name,
+      directory: tar[offset + 156] === 0x35,
+      contents: tar.subarray(offset + 512, offset + 512 + size),
+    });
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return entries;
+};
+
+const fakeProcess = (stdout: string, exitCode: number) =>
+  ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(999),
+    stdin: Sink.drain,
+    stdout: Stream.fromIterable([new TextEncoder().encode(stdout)]),
+    stderr: Stream.empty,
+    all: Stream.empty,
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(exitCode) }),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    unref: Effect.succeed(Effect.void),
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+  });
+
+// Stands in for the host's `tar` and for a locally installed `codex`, so installing and probing
+// depend on neither the host's tar flavor (Git's MSYS tar reads `C:\` as a remote host) nor on
+// whether it can run a shell script. Extraction lays files out the way the platform's package does.
+const makeFakeSpawner = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  platform: NodeJS.Platform,
+  probeLog: string,
+) =>
+  ChildProcessSpawner.make((command) =>
+    Effect.gen(function* () {
+      if (!ChildProcess.isStandardCommand(command)) {
+        return yield* Effect.die(`fake spawner expected a standard command, got ${command._tag}`);
+      }
+      const args = command.args.map((arg) => (typeof arg === "string" ? arg : Redacted.value(arg)));
+      const name = (command.command.split(/[\\/]/u).at(-1) ?? "").toLowerCase();
+      if (name === "tar" || name === "tar.exe") {
+        const [flags, archivePath, , destination] = args;
+        const entries = tarEntries(yield* fs.readFile(archivePath ?? ""));
+        if (flags === "-tzf") return fakeProcess(entries.map((e) => e.name).join("\n"), 0);
+        if (flags === "-tvzf") {
+          return fakeProcess(
+            entries
+              .map(
+                (e) =>
+                  `${e.directory ? "d" : "-"}rwxr-xr-x 0/0 ${e.contents.length} 1970-01-01 00:00 ${e.name}`,
+              )
+              .join("\n"),
+            0,
+          );
+        }
+        if (flags === "-xzf" && destination !== undefined) {
+          const suffix = platform === "win32" ? ".exe" : "";
+          for (const entry of entries) {
+            if (entry.directory) continue;
+            const installed = /^(bin\/codex|bin\/codex-code-mode-host|codex-path\/rg)$/u.test(
+              entry.name,
+            )
+              ? `${entry.name}${suffix}`
+              : entry.name;
+            const target = path.join(destination, ...installed.split("/"));
+            yield* fs.makeDirectory(path.dirname(target), { recursive: true });
+            const contents =
+              entry.name === "codex-package.json" && suffix !== ""
+                ? Buffer.from(
+                    JSON.stringify({
+                      ...JSON.parse(entry.contents.toString("utf8")),
+                      entrypoint: `bin/codex${suffix}`,
+                    }),
+                  )
+                : entry.contents;
+            yield* fs.writeFile(target, contents, { mode: 0o755 });
+          }
+          return fakeProcess("", 0);
+        }
+        return yield* Effect.die(`fake tar got unexpected arguments: ${args.join(" ")}`);
+      }
+      const marker = FAKE_CODEX_MARKER.exec(yield* fs.readFileString(command.command));
+      if (marker?.[1] === undefined) {
+        return yield* Effect.die(
+          `fake spawner cannot run '${command.command}': no fake-codex marker`,
+        );
+      }
+      const local = JSON.parse(marker[1]) as LocalCodex;
+      yield* fs.writeFileString(probeLog, `${args.join(" ")}\n`, { flag: "a" });
+      if (args[0] === "--version") {
+        return local.versionFails
+          ? fakeProcess("", 1)
+          : fakeProcess(`codex-cli ${local.version}\n`, 0);
+      }
+      return fakeProcess("", args[0] === "app-server" && local.appServerFails ? 1 : 0);
+    }),
+  );
+
 it("pins every Codex release to one version that its url names", () => {
   const releases = Object.values(CodexInstallation.RELEASES);
   expect(releases).toHaveLength(6);
@@ -48,25 +174,28 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
     body?: Stream.Stream<Uint8Array, HttpClientError.HttpClientError>;
     downloadStatus?: number;
     baseDir?: string;
-    local?: { version: string; appServerFails?: boolean; versionFails?: boolean };
+    local?: LocalCodex;
     platform?: NodeJS.Platform;
     spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     runtimeRenameFailures?: number;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = input.platform ?? hostPlatform;
   const baseDir =
     input.baseDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: "houstonx-install-test-" }));
-  const localDirectory = `${baseDir}/local`;
-  const localBinaryPath = `${localDirectory}/codex${input.platform === "win32" ? ".exe" : ""}`;
-  const probeLog = `${baseDir}/local-probes.txt`;
+  const localDirectory = path.join(baseDir, "local");
+  const localBinaryPath = path.join(localDirectory, `codex${platform === "win32" ? ".exe" : ""}`);
+  const probeLog = path.join(baseDir, "local-probes.txt");
   if (input.local) {
     yield* fs.makeDirectory(localDirectory, { recursive: true });
-    yield* fs.writeFileString(
-      localBinaryPath,
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${probeLog}'\ncase "$1" in\n--version) ${input.local.versionFails ? "exit 1" : `printf '%s\\n' 'codex-cli ${input.local.version}'`};;\napp-server) exit ${input.local.appServerFails ? "1" : "0"};;\nesac\n`,
-      { mode: 0o755 },
-    );
+    yield* fs.writeFileString(localBinaryPath, localCodexScript(input.local, probeLog), {
+      mode: 0o755,
+    });
+    if (platform === "win32") {
+      yield* fs.writeFileString(path.join(localDirectory, "codex-code-mode-host.exe"), "stub");
+    }
   }
   let downloads = 0;
   const digest = yield* Digest.Digest;
@@ -75,6 +204,17 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const failedRenames = yield* Queue.unbounded<void>();
   const lockingFs: FileSystem.FileSystem = {
     ...fs,
+    // A POSIX platform checks executable bits, which a Windows host never reports.
+    stat: (file) =>
+      fs
+        .stat(file)
+        .pipe(
+          Effect.map((info) =>
+            info.type === "File" && platform !== "win32"
+              ? { ...info, mode: info.mode | 0o111 }
+              : info,
+          ),
+        ),
     // Suspended so each retry of the same effect is a fresh attempt, like the real rename.
     rename: (from, to) =>
       Effect.suspend(() =>
@@ -94,7 +234,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
           : fs.rename(from, to),
       ),
   };
-  const spawner = input.spawner ?? (yield* ChildProcessSpawner.ChildProcessSpawner);
+  const spawner = input.spawner ?? makeFakeSpawner(fs, path, platform, probeLog);
   const installation = yield* CodexInstallation.makeCodexInstallation({
     baseDir,
     releaseAsset: { ...asset, sha256 },
@@ -108,7 +248,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
       refreshOnDemand: Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
       refreshInBackground: Effect.void,
     }),
-    Effect.provideService(HostProcess.Platform, input.platform ?? "darwin"),
+    Effect.provideService(HostProcess.Platform, platform),
     Effect.provideService(HostProcess.Architecture, "arm64"),
     Effect.provideService(HostProcess.Environment, {
       PATH: input.local ? localDirectory : "",
@@ -152,21 +292,30 @@ const terminalState = (installation: CodexInstallation.CodexInstallation["Servic
     Effect.map(Option.getOrThrow),
   );
 
+// Windows paths ignore case, and a PATH lookup there returns the extension as PATHEXT spells it
+// (`codex.EXE`), so the found path is compared without regard to case on Windows.
+const hostPath = (value: string | null | undefined) =>
+  hostPlatform === "win32" && typeof value === "string" ? value.toLowerCase() : value;
+const withHostPath = <A extends object>(value: A) =>
+  "executablePath" in value
+    ? { ...value, executablePath: hostPath(value.executablePath as string | null | undefined) }
+    : value;
+
 it.effect.each(["0.156.0", "0.156.1", "0.156.2", "0.157.0"])(
   "reuses installed Codex %s without downloading or taking ownership of it",
   (version) =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ local: { version } });
-      expect(yield* h.installation.start).toMatchObject({
+      expect(withHostPath(yield* h.installation.start)).toMatchObject({
         source: "local",
         phase: "succeeded",
         installedVersion: version,
-        executablePath: h.localBinaryPath,
+        executablePath: hostPath(h.localBinaryPath),
         canRemove: false,
       });
-      expect(yield* h.installation.resolve()).toMatchObject({
+      expect(withHostPath(yield* h.installation.resolve())).toMatchObject({
         source: "local",
-        executablePath: h.localBinaryPath,
+        executablePath: hostPath(h.localBinaryPath),
         managedVersionDirectory: null,
         version,
       });
@@ -283,9 +432,11 @@ it.effect("rechecks compatibility after the local executable is replaced", () =>
     const h = yield* makeHarness({ local: { version: "0.156.1" } });
     expect((yield* h.installation.resolve()).source).toBe("local");
     yield* h.fs.remove(h.localBinaryPath);
-    yield* h.fs.writeFileString(h.localBinaryPath, "#!/bin/sh\nprintf 'codex-cli 0.128.9\\n'\n", {
-      mode: 0o755,
-    });
+    yield* h.fs.writeFileString(
+      h.localBinaryPath,
+      localCodexScript({ version: "0.128.9" }, h.probeLog),
+      { mode: 0o755 },
+    );
     yield* h.installation.start;
     expect((yield* terminalState(h.installation)).phase).toBe("succeeded");
     expect((yield* h.installation.resolve()).source).toBe("managed");
@@ -339,21 +490,29 @@ it.effect("uses bundled Codex compatibility when the remote manifest omits its p
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each([
+// These run the launcher for real: invoked-name dispatch is an OS behavior that needs `cc`, `sh`
+// and symlinks.
+for (const { kind, name } of [
   { kind: "script", name: "volta-shim" },
   { kind: "native", name: "volta-shim" },
   { kind: "native", name: "mise" },
   { kind: "native", name: "aqua-proxy" },
-])("preserves the invoked name of $kind $name launcher symlinks", ({ kind, name }) =>
-  Effect.gen(function* () {
-    const h = yield* makeHarness({ local: { version: "0.156.1" } });
-    const launcher = `${h.baseDir}/${name}`;
-    if (kind === "native") {
-      const payload = `${h.baseDir}/codex.js`;
-      yield* h.fs.rename(h.localBinaryPath, payload);
-      yield* compileNative(
-        launcher,
-        `#include <string.h>
+]) {
+  it.effect.skipIf(isWindowsHost)(
+    `preserves the invoked name of ${kind} ${name} launcher symlinks`,
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          local: { version: "0.156.1" },
+          spawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+        });
+        const launcher = `${h.baseDir}/${name}`;
+        if (kind === "native") {
+          const payload = `${h.baseDir}/codex.js`;
+          yield* h.fs.rename(h.localBinaryPath, payload);
+          yield* compileNative(
+            launcher,
+            `#include <string.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
   const char *name = strrchr(argv[0], '/');
@@ -362,37 +521,46 @@ int main(int argc, char **argv) {
   return 1;
 }
 `,
-      );
-    } else {
-      yield* h.fs.writeFileString(
-        launcher,
-        '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
-        { mode: 0o755 },
-      );
-      yield* h.fs.remove(h.localBinaryPath);
-    }
-    yield* h.fs.symlink(launcher, h.localBinaryPath);
-    expect(yield* h.installation.start).toMatchObject({ source: "local", phase: "succeeded" });
-    expect((yield* h.installation.resolve()).executablePath).toBe(h.localBinaryPath);
-    expect(h.downloads()).toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
+          );
+        } else {
+          yield* h.fs.writeFileString(
+            launcher,
+            '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
+            { mode: 0o755 },
+          );
+          yield* h.fs.remove(h.localBinaryPath);
+        }
+        yield* h.fs.symlink(launcher, h.localBinaryPath);
+        expect(yield* h.installation.start).toMatchObject({ source: "local", phase: "succeeded" });
+        expect((yield* h.installation.resolve()).executablePath).toBe(h.localBinaryPath);
+        expect(h.downloads()).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+}
 
 it.effect(
   "installs the complete verified package in tools/codex/version and survives a restart",
   () =>
     Effect.gen(function* () {
       const { installation, fs, baseDir } = yield* makeHarness();
+      const path = yield* Path.Path;
+      const exe = isWindowsHost ? ".exe" : "";
       yield* installation.start;
       expect((yield* terminalState(installation)).phase).toBe("succeeded");
       const executable = yield* installation.resolve();
-      expect(executable.executablePath).toBe(`${baseDir}/tools/codex/0.156.1/bin/codex`);
-      expect(
-        yield* fs.readFileString(`${executable.managedVersionDirectory}/bin/codex-code-mode-host`),
-      ).toBe("host");
-      expect(yield* fs.readFileString(`${executable.managedVersionDirectory}/codex-path/rg`)).toBe(
-        "rg",
+      expect(executable.executablePath).toBe(
+        path.join(baseDir, "tools", "codex", "0.156.1", "bin", `codex${exe}`),
       );
+      expect(
+        yield* fs.readFileString(
+          path.join(executable.managedVersionDirectory!, "bin", `codex-code-mode-host${exe}`),
+        ),
+      ).toBe("host");
+      expect(
+        yield* fs.readFileString(
+          path.join(executable.managedVersionDirectory!, "codex-path", `rg${exe}`),
+        ),
+      ).toBe("rg");
       const restarted = yield* makeHarness({ baseDir });
       expect((yield* restarted.installation.resolve()).version).toBe("0.156.1");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

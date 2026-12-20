@@ -71,6 +71,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { ClaudeConnectorCatalog, makeClaudeConnectorCatalog } from "../houston/claudeConnectors.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
@@ -2877,6 +2878,235 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.equal(outcome.failure.code, "invalid_request");
         assert.include(outcome.failure.message, missing);
         assert.include(outcome.failure.message, "houston_project_list");
+        assert.deepEqual(commands, []);
+      }),
+    );
+  });
+
+  describe("claude.ai connectors for a delegated child", () => {
+    const claudeInstanceId = ProviderInstanceId.make("claude");
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+
+    const delegateWithConnectors = (input: {
+      readonly driver: "claudeAgent" | "codex";
+      readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>;
+      readonly knownServers?: ReadonlyArray<string>;
+      readonly leanOff?: boolean;
+    }) =>
+      Effect.gen(function* () {
+        const dispatched = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make(input.driver),
+          providerInstanceId: input.driver === "codex" ? codexInstanceId : claudeInstanceId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Read the chat.",
+          title: null,
+          model: "model",
+          status: "running",
+          result: null,
+          startedAt: null,
+          completedAt: null,
+        };
+        let delegated = false;
+        const catalogLayer = Layer.effect(
+          ClaudeConnectorCatalog,
+          Effect.gen(function* () {
+            const catalog = yield* makeClaudeConnectorCatalog;
+            yield* catalog.observe(input.knownServers ?? []);
+            return catalog;
+          }),
+        );
+        const layerDependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          catalogLayer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? parentProjection(delegated ? [task] : [])
+                  : childProjection,
+              ),
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            dispatch: (command) =>
+              Ref.update(dispatched, (commands) => [
+                ...commands,
+                command as unknown as Record<string, unknown>,
+              ]).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    delegated = true;
+                  }),
+                ),
+                Effect.as({
+                  sequence: 1,
+                  storedEvents: [
+                    {
+                      sequence: 1,
+                      commandId: null,
+                      event: { type: "subagent.updated", payload: task },
+                    },
+                  ],
+                } as never),
+              ),
+          }),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+            providerSnapshot({
+              instanceId: claudeInstanceId,
+              driver: claudeDriver,
+              model: "claude-sonnet-5-5",
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId, claudeInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          ServerSettings.layerTest(
+            input.leanOff === true
+              ? {}
+              : {
+                  providerInstances: {
+                    [claudeInstanceId]: {
+                      driver: claudeDriver,
+                      config: { leanDelegatedChildren: true },
+                    },
+                  },
+                },
+          ),
+        );
+        const layerService = OrchestratorMcpService.layer.pipe(
+          Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+          Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+          Layer.provide(layerDependencies),
+        );
+        const outcome = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.delegateTask(scope, {
+            task: "Read the chat.",
+            target: {
+              driverKind: ProviderDriverKind.make(input.driver),
+              ...(input.options === undefined ? {} : { options: input.options }),
+            },
+            mode: "async",
+            clientRequestId: `delegate-connectors-${input.driver}`,
+          });
+        }).pipe(Effect.provide(layerService), Effect.result);
+        return { outcome, commands: yield* Ref.get(dispatched) };
+      });
+
+    const refusalOf = (outcome: Result.Result<unknown, unknown>) => {
+      if (!Result.isFailure(outcome)) return assert.fail(JSON.stringify(outcome));
+      const failure = outcome.failure as { readonly _tag: string; readonly message: string };
+      assert.equal(failure._tag, "OrchestratorMcpFailure");
+      return failure.message;
+    };
+
+    const known = ["claude.ai Slack", "claude.ai Notion", "claude.ai Linear"];
+
+    it.effect("keeps a named connector and denies the account's others", () =>
+      Effect.gen(function* () {
+        const { outcome, commands } = yield* delegateWithConnectors({
+          driver: "claudeAgent",
+          options: [{ id: "connectors", value: "slack" }],
+          knownServers: known,
+        });
+        assert.isTrue(Result.isSuccess(outcome), JSON.stringify(outcome));
+        assert.equal(commands.length, 1);
+        assert.deepEqual(commands[0]!.connectors, {
+          keep: ["Slack"],
+          denied: ["claude.ai Linear", "claude.ai Notion"],
+        });
+        // The list is no model option, so it never reaches the child's model selection.
+        assert.isUndefined((commands[0]!.modelSelection as { options?: unknown }).options);
+      }),
+    );
+
+    it.effect('"all" keeps every connector without needing a known list', () =>
+      Effect.gen(function* () {
+        const { outcome, commands } = yield* delegateWithConnectors({
+          driver: "claudeAgent",
+          options: [{ id: "connectors", value: "all" }],
+        });
+        assert.isTrue(Result.isSuccess(outcome), JSON.stringify(outcome));
+        assert.equal(commands[0]!.connectors, "all");
+      }),
+    );
+
+    it.effect("a delegation without connectors carries none", () =>
+      Effect.gen(function* () {
+        const { outcome, commands } = yield* delegateWithConnectors({
+          driver: "claudeAgent",
+          knownServers: known,
+        });
+        assert.isTrue(Result.isSuccess(outcome), JSON.stringify(outcome));
+        assert.isUndefined(commands[0]!.connectors);
+      }),
+    );
+
+    it.effect("refuses an unknown connector before the child exists, listing the valid names", () =>
+      Effect.gen(function* () {
+        const { outcome, commands } = yield* delegateWithConnectors({
+          driver: "claudeAgent",
+          options: [{ id: "connectors", value: "Slack, Jira" }],
+          knownServers: known,
+        });
+        const message = refusalOf(outcome);
+        assert.include(message, '"Jira"');
+        assert.include(message, '"Linear", "Notion", "Slack"');
+        assert.deepEqual(commands, []);
+      }),
+    );
+
+    it.effect("refuses a named list when no session has listed the account's connectors", () =>
+      Effect.gen(function* () {
+        const { outcome, commands } = yield* delegateWithConnectors({
+          driver: "claudeAgent",
+          options: [{ id: "connectors", value: "Slack" }],
+        });
+        assert.include(refusalOf(outcome), "no Claude session has listed");
+        assert.deepEqual(commands, []);
+      }),
+    );
+
+    it.effect(
+      "with Leaner delegated children off, a name it cannot check keeps every connector",
+      () =>
+        Effect.gen(function* () {
+          const { outcome, commands } = yield* delegateWithConnectors({
+            driver: "claudeAgent",
+            options: [{ id: "connectors", value: "Slack" }],
+            leanOff: true,
+          });
+          assert.isTrue(Result.isSuccess(outcome), JSON.stringify(outcome));
+          assert.equal(commands[0]!.connectors, "all");
+        }),
+    );
+
+    it.effect("refuses connectors on a provider without claude.ai connectors, naming it", () =>
+      Effect.gen(function* () {
+        const { outcome, commands } = yield* delegateWithConnectors({
+          driver: "codex",
+          options: [{ id: "connectors", value: "Slack" }],
+          knownServers: known,
+        });
+        const message = refusalOf(outcome);
+        assert.include(message, "codex");
+        assert.include(message, "claude.ai connectors");
         assert.deepEqual(commands, []);
       }),
     );

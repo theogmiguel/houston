@@ -19,6 +19,12 @@ import { setWheelScroller, wheelDeltaPx } from "../motion/wheelGesture";
 import { layoutChromeInsets } from "./layoutChrome";
 import { closeLayoutTabByUser, createLayoutNewTabContent } from "./layoutActions";
 import { isLayoutGhostTab, type LayoutTab } from "./layoutModel";
+import { LayoutTabRenameInput } from "./LayoutTabRenameInput";
+import {
+  renamableTabThread,
+  startLayoutTabRename,
+  useLayoutTabRenameStore,
+} from "./layoutTabRename";
 import { useLayoutPane } from "./layoutPaneContext";
 import { useLayoutStore } from "./layoutStore";
 import { beginLayoutContentDrag, beginLayoutTabDrag } from "./layoutTabDrag";
@@ -92,7 +98,8 @@ function useTabStripBehavior(
 }
 
 /**
- * One tab of a pane. Click shows it, double-click keeps a ghost, middle click or its close
+ * One tab of a pane. Click shows it, double-click keeps a ghost and, on a thread's chat, edits
+ * its title in place, middle click or its close
  * button closes it, right click asks for its menu without showing it, and dragging moves or
  * splits it.
  */
@@ -109,6 +116,30 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
   first: boolean;
   onContextMenu: ((tab: LayoutTab, position: { x: number; y: number }) => void) | undefined;
 }) {
+  const renaming = useLayoutTabRenameStore((state) => state.tabId === tab.id);
+  if (renaming) {
+    return (
+      <LayoutTabSlot>
+        <LayoutTabShell
+          editing
+          active={active}
+          ghost={false}
+          first={first}
+          data-layout-pane-tab={tab.id}
+          role="tab"
+          aria-selected={active}
+        >
+          <LayoutTabIcon>{label.icon}</LayoutTabIcon>
+          <LayoutTabRenameInput tab={tab} title={label.title} />
+        </LayoutTabShell>
+        <LayoutTabClose
+          tabId={tab.id}
+          label={`Close ${label.title}`}
+          onClick={() => closeLayoutTabByUser(tab.id)}
+        />
+      </LayoutTabSlot>
+    );
+  }
   return (
     <LayoutTabSlot>
       <Tooltip>
@@ -122,7 +153,10 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
               role="tab"
               aria-selected={active}
               onClick={() => useLayoutStore.getState().focusTab(tab.id)}
-              onDoubleClick={() => useLayoutStore.getState().keepTab(tab.id)}
+              onDoubleClick={() => {
+                useLayoutStore.getState().keepTab(tab.id);
+                if (renamableTabThread(tab) !== null) startLayoutTabRename(tab.id);
+              }}
               onAuxClick={(event) => closeLayoutTabOnMiddleClick(event, tab.id)}
               onPointerDown={(event) => beginLayoutTabDrag(event, tab.id)}
               onMouseDown={(event) => {
