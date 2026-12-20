@@ -61,6 +61,7 @@ import {
   type RuntimeMode,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
+  scheduledTaskDelivery,
   scheduledTaskThreadMode,
   type ServerProvider,
   type ServerProviderModel,
@@ -293,9 +294,11 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     projectId: task.projectId,
     boundThreadId: task.threadId,
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
+    delivery: scheduledTaskDelivery(task),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
+    ...(task.lastRunNote == null ? {} : { lastRunNote: task.lastRunNote }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -2217,6 +2220,7 @@ const make = Effect.gen(function* () {
           : bindToCurrentThread
             ? "continue"
             : "new_thread",
+        ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
         workspaceStrategy: yield* scheduledTaskWorkspaceStrategy(bindToCurrentThread, projectId),
         modelSelection,
         runtimeMode: limits.runtimeMode,
@@ -2322,6 +2326,7 @@ const make = Effect.gen(function* () {
                       scheduledTaskThreadMode(existing) === "new_thread")
                   ? "new_thread"
                   : "continue",
+          ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
           workspaceStrategy,
           modelSelection: existing.modelSelection,
           runtimeMode: existing.runtimeMode,

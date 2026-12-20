@@ -3946,6 +3946,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       settings: Parameters<typeof ServerSettings.layerTest>[0] = {},
       task: ScheduledTask = existing,
       modes?: Ref.Ref<ReadonlyArray<ScheduledTaskUpsertInput["threadMode"]>>,
+      upserts?: Ref.Ref<ReadonlyArray<ScheduledTaskUpsertInput>>,
     ) =>
       OrchestratorMcpService.layer.pipe(
         Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -3976,6 +3977,11 @@ describe("OrchestratorMcpService provider resolution", () => {
               list: () => Effect.succeed({ tasks: [task] }),
               upsert: (input) =>
                 Ref.update(saved, (strategies) => [...strategies, input.workspaceStrategy]).pipe(
+                  Effect.andThen(
+                    upserts === undefined
+                      ? Effect.void
+                      : Ref.update(upserts, (all) => [...all, input]),
+                  ),
                   Effect.andThen(
                     modes === undefined
                       ? Effect.void
@@ -4099,6 +4105,58 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.include(refused.message, "first unbind it");
           assert.deepEqual(yield* Ref.get(modes), []);
         }),
+    );
+
+    it.effect("passes a steer delivery through create and update, and keeps it when omitted", () =>
+      Effect.gen(function* () {
+        const upserts = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
+        const run = (task: ScheduledTask) =>
+          OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.provide(
+              service(
+                masterRepository,
+                Ref.makeUnsafe<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
+                {},
+                task,
+                undefined,
+                upserts,
+              ),
+            ),
+          );
+        const created = yield* (yield* run(existing)).scheduleTask(client, {
+          projectId,
+          prompt: "Check the build",
+          schedule,
+          bindToCurrentThread: false,
+          delivery: "steer",
+        });
+        const plain = yield* (yield* run(existing)).scheduleTask(client, {
+          projectId,
+          prompt: "Check the build",
+          schedule,
+        });
+        const steering: ScheduledTask = {
+          ...existing,
+          delivery: "steer",
+          lastRunNote:
+            "Queued behind the running turn: provider opencode_main cannot steer an active turn.",
+        };
+        const mcp = yield* run(steering);
+        yield* mcp.updateScheduledTask(client, { scheduledTaskId: existing.id, delivery: "queue" });
+        yield* mcp.updateScheduledTask(client, { scheduledTaskId: existing.id, title: "Renamed" });
+        assert.deepEqual(
+          (yield* Ref.get(upserts)).map((input) => input.delivery),
+          ["steer", undefined, "queue", undefined],
+        );
+        // The result reports what the task stores, and what its last run did.
+        assert.equal(created.delivery, "queue");
+        assert.equal(plain.lastRunNote, undefined);
+        const listed = yield* mcp.listScheduledTasks(client, {});
+        assert.deepEqual(
+          listed.tasks.map((task) => [task.delivery, task.lastRunNote]),
+          [["steer", steering.lastRunNote]],
+        );
+      }),
     );
 
     it.effect("follows the default branch when a task is unbound from its thread", () =>

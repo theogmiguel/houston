@@ -255,6 +255,7 @@ import * as InferenceServerRegistry from "./houston/inference/InferenceServerReg
 import * as InferenceRequests from "./houston/inference/InferenceRequests.ts";
 import * as InferenceStops from "./houston/inference/InferenceStops.ts";
 import * as HoustonTerminalShells from "./houston/terminalShells.ts";
+import * as HoustonSkillBody from "./houston/skillBody.ts";
 import * as AgentToolsDiscoverNative from "./houston/agentTools/discoverNative.ts";
 import * as AgentToolsPlugins from "./houston/agentTools/plugins.ts";
 import * as AgentToolsProbe from "./houston/agentTools/probe.ts";
@@ -3108,6 +3109,12 @@ export const layerWsRpc = (
             env: yield* HostProcess.Environment,
           });
         }),
+        [WS_METHODS.houstonSkillBody]: Effect.fn("ws.houstonSkillBody")(function* (input) {
+          return yield* HoustonSkillBody.readSkillBody({
+            providers: yield* providerRegistry.getProviders,
+            request: input,
+          });
+        }),
         [WS_METHODS.houstonAgentToolsDiscoverNative]: Effect.fn(
           "ws.houstonAgentToolsDiscoverNative",
         )(function* (input) {
@@ -4189,6 +4196,7 @@ export const layer = Layer.unwrap(
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const npmRelease = yield* NpmRelease.NpmRelease;
+    const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -4296,7 +4304,12 @@ export const layer = Layer.unwrap(
               Layer.provide(DefectReporter.layer),
               Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
               Layer.provide(AgentSessionScanner.layer),
-              Layer.provide(ProviderMaintenanceRunner.layer),
+              Layer.provide(
+                Layer.succeed(
+                  ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+                  providerMaintenanceRunner,
+                ),
+              ),
               Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.

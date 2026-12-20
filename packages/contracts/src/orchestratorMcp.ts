@@ -22,6 +22,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import {
+  ScheduledTaskDelivery,
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
@@ -771,6 +772,10 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
         "Runs share one thread but each starts a fresh session without earlier runs' context. Unbound: the first run makes the thread.",
     }),
   ),
+  delivery: Schema.optional(ScheduledTaskDelivery).annotate({
+    description:
+      "When the bound thread is mid-turn: queue (default) waits for the turn to end; steer joins it, or queues if the provider cannot steer. Not with freshSession.",
+  }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -793,9 +798,13 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   projectId: ProjectId,
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
+  delivery: ScheduledTaskDelivery,
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  lastRunNote: Schema.optional(Schema.String).annotate({
+    description: "Present when the last run did something unexpected, such as queueing a steer.",
+  }),
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Public URL for the sender when this environment is reachable at one; absent otherwise.",
@@ -836,6 +845,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
+  delivery: Schema.optional(ScheduledTaskDelivery),
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

@@ -1124,6 +1124,42 @@ describe("Escape to stop", () => {
   });
 });
 
+describe("thread switcher keybinding commands", () => {
+  it.each(["Linux x86_64", "Win32", "MacIntel"])("binds literal Ctrl+Tab on %s", (platform) => {
+    const forward = event({ key: "Tab", ctrlKey: true });
+    const backward = event({ key: "Tab", ctrlKey: true, shiftKey: true });
+    const options = { platform, context: { terminalFocus: false } };
+
+    assert.equal(
+      resolveShortcutCommand(forward, DEFAULT_RESOLVED_KEYBINDINGS, options),
+      "thread.switchRecent",
+    );
+    assert.equal(
+      resolveShortcutCommand(backward, DEFAULT_RESOLVED_KEYBINDINGS, options),
+      "thread.switchRecentPrevious",
+    );
+  });
+
+  it("does not take Cmd+Tab on macOS or Ctrl+Tab in a terminal or a preview", () => {
+    const cmdTab = event({ key: "Tab", metaKey: true });
+    const ctrlTab = event({ key: "Tab", ctrlKey: true });
+
+    assert.equal(
+      resolveShortcutCommand(cmdTab, DEFAULT_RESOLVED_KEYBINDINGS, { platform: "MacIntel" }),
+      null,
+    );
+    for (const context of [{ terminalFocus: true }, { previewFocus: true }]) {
+      assert.equal(
+        resolveShortcutCommand(ctrlTab, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform: "Linux x86_64",
+          context,
+        }),
+        null,
+      );
+    }
+  });
+});
+
 describe("attention keybinding commands", () => {
   it("routes the attention chords through rebindable commands", () => {
     const attention = event({ key: ".", ctrlKey: true });

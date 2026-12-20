@@ -122,7 +122,10 @@ import { ComposerPendingAnnotationChips } from "./ComposerPendingAnnotationChips
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
+import { ComposerSkillPreview } from "./ComposerSkillPreview";
+import { skillExpansionReplacement } from "./composerSkillExpansion";
 import { useComposerMenuItems } from "./useComposerMenuItems";
+import { useSkillExpandPreview } from "./useSkillExpandPreview";
 import { useComposerMultilinePrompt } from "./useComposerMultilinePrompt";
 import {
   reconcileAttachmentContextReferences,
@@ -1414,7 +1417,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
   });
 
-  const composerMenuOpen = Boolean(composerTrigger);
+  // A `:word` that matches no skill is usually an emoticon or a typo, so it shows nothing.
+  const composerMenuOpen =
+    Boolean(composerTrigger) &&
+    !(
+      composerTrigger?.kind === "skill-expand" &&
+      composerTrigger.query.length > 0 &&
+      composerMenuItems.length === 0 &&
+      !isComposerMenuLoading
+    );
   const composerMenuSearchKey = composerTrigger
     ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
     : null;
@@ -1426,6 +1437,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const activeComposerMenuItem =
     composerMenuItems.find((item) => item.id === activeComposerMenuItemId) ?? null;
+  const skillExpandPreview = useSkillExpandPreview({
+    environmentId,
+    instanceId: selectedInstanceId,
+    cwd: gitCwd,
+    skillName:
+      activeComposerMenuItem?.type === "skill-expand" ? activeComposerMenuItem.skill.name : null,
+  });
 
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- publishes committed composer menu state to refs read by editor key handlers
   useLayoutEffect(() => {
@@ -2401,6 +2419,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (applied) {
         setComposerHighlightedItemId(null);
       }
+      return;
+    }
+    if (item.type === "skill-expand") {
+      if (trigger.kind !== "skill-expand") return;
+      // The preview owns the read; before it lands, or when it failed, a pick only highlights.
+      if (skillExpandPreview.status !== "ready" || skillExpandPreview.name !== item.skill.name) {
+        setComposerHighlightedItemId(item.id);
+        return;
+      }
+      const replacement = skillExpansionReplacement({
+        skill: skillExpandPreview.skill,
+        textBefore: snapshot.value.slice(0, trigger.rangeStart),
+        asBlock: settings.composerRichTextEnabled && !isLiteralPendingAnswer,
+      });
+      const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, replacement, {
+        expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+      });
+      if (applied) setComposerHighlightedItemId(null);
       return;
     }
     if (item.type === "pull-request") {
@@ -4115,7 +4151,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   ? isComposerMenuLoading
                     ? composerTriggerKind === "pull-request"
                       ? t("Finding pull request…")
-                      : composerTriggerKind === "skill" || composerTriggerKind === "slash-command"
+                      : composerTriggerKind === "skill" ||
+                          composerTriggerKind === "skill-expand" ||
+                          composerTriggerKind === "slash-command"
                         ? t("Searching workspace skills…")
                         : t("Searching workspace files…")
                     : composerMenuEmptyState
@@ -4130,6 +4168,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isLoading={isComposerMenuLoading}
                     triggerKind={composerTriggerKind}
                     emptyStateText={composerMenuEmptyState}
+                    preview={
+                      composerTriggerKind === "skill-expand" ? (
+                        <ComposerSkillPreview preview={skillExpandPreview} t={t} />
+                      ) : undefined
+                    }
                     translate={t}
                     activeItemId={activeComposerMenuItem?.id ?? null}
                     onHighlightedItemChange={onComposerMenuItemHighlightedStable}

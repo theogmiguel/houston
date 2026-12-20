@@ -230,6 +230,14 @@ html[data-theme-reveal] *::after {
   --workspace-native-controls-inset: calc(3 * var(--w-window-control) + 0.75rem);
 }
 
+/* While privacy mode is on, the "Privacy on" pill sits in the title bar after the sidebar toggle
+   once the sidebar is closed, so everything that clears the toggle also clears the pill. The
+   width is the pill's own (a 6px dot, "Privacy on" in 10px type, 8px padding either side) and
+   the gap that follows it. */
+[data-privacy-mode="on"] {
+  --workspace-titlebar-privacy-width: calc(5rem + var(--workspace-titlebar-control-gap));
+}
+
 /* The font tokens are declared outside the inline theme so utilities reference
    the variables and Settings -> Appearance can override them at runtime. The
    default stacks are mirrored in `appearanceFonts.ts`. */

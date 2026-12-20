@@ -61,6 +61,7 @@ export * from "./houston/delegatedConnectors.ts";
 export * from "./houston/mcpOAuth.ts";
 export * from "./houston/projects.ts";
 export * from "./houston/projectFolderSearch.ts";
+export * from "./houston/skillBody.ts";
 export * from "./houston/projectRequest.ts";
 export * from "./houston/workflows.ts";
 export * from "./workflow.ts";

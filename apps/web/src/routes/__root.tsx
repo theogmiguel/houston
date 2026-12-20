@@ -38,6 +38,7 @@ import { ServerUnavailableCard } from "../components/ServerUnavailableCard";
 import { Button } from "../components/ui/button";
 import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
+import { PrivacyModeHost } from "../houston/privacy/PrivacyModeHost";
 import { isDesktopHost } from "../env";
 import { useAutoCloseOnMergeToast } from "../hooks/useAutoCloseOnMergeToast";
 import { useClientSettings } from "../hooks/useSettings";
@@ -135,6 +136,7 @@ function RootRouteView() {
     <ToastProvider>
       <AnchoredToastProvider>
         <RootRouteBranch />
+        <PrivacyModeHost />
       </AnchoredToastProvider>
     </ToastProvider>
   );
