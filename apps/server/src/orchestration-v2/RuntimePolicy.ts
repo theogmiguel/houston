@@ -13,6 +13,7 @@ import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -21,6 +22,7 @@ import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdap
 import * as ServerSettings from "../serverSettings.ts";
 import { isThreadProjectNotFoundError, repositoriesOf } from "../project/threadRepositories.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
+import { unreachableFoldersReason } from "./projectFolderReach.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 
@@ -58,24 +60,38 @@ export class RuntimePolicyAboveCeilingError extends Schema.TaggedError<RuntimePo
 
 export const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
-/** A provider would start a turn unable to read repositories the project covers. */
+/** A provider would start a turn unable to reach repositories the project covers. */
 export class RuntimePolicyUnreachableRepositoriesError extends Schema.TaggedError<RuntimePolicyUnreachableRepositoriesError>()(
   "RuntimePolicyUnreachableRepositoriesError",
   {
     threadId: ThreadId,
     provider: Schema.String,
-    missingCapability: Schema.String,
+    cwd: Schema.String,
     folders: Schema.Array(Schema.String),
   },
 ) {
   override get message(): string {
-    return `Provider ${this.provider} cannot start thread ${this.threadId}: ${this.missingCapability}. It cannot reach ${this.folders.join(", ")}; expected a provider that reads additional directories.`;
+    return unreachableFoldersReason(this);
   }
 }
 
 export const isRuntimePolicyUnreachableRepositoriesError = Schema.is(
   RuntimePolicyUnreachableRepositoriesError,
 );
+
+/** The folder refusal under however many errors wrapped it on the way out. */
+export function unreachableRepositoriesCause(
+  error: unknown,
+): RuntimePolicyUnreachableRepositoriesError | undefined {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (Predicate.isObject(current) && !seen.has(current)) {
+    if (isRuntimePolicyUnreachableRepositoriesError(current)) return current;
+    seen.add(current);
+    current = current.cause;
+  }
+  return undefined;
+}
 
 export const RuntimePolicyV2Error = Schema.Union([
   RuntimePolicyResolveError,
@@ -229,7 +245,7 @@ export const layerFromProjectStore: Layer.Layer<
           return yield* new RuntimePolicyUnreachableRepositoriesError({
             threadId: input.thread.id,
             provider: instance?.driverKind ?? input.modelSelection.instanceId,
-            missingCapability: "reading directories outside its cwd",
+            cwd,
             folders: outsideCwd,
           });
         }

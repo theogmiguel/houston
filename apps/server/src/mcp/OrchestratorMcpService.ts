@@ -119,6 +119,7 @@ import {
   limitRecoveryCandidate,
   limitRecoveryWait,
 } from "../orchestration-v2/usageLimitRecovery.ts";
+import { unreachableRepositoriesCause } from "../orchestration-v2/RuntimePolicy.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { repositoriesOf } from "../project/threadRepositories.ts";
@@ -2686,7 +2687,7 @@ const make = Effect.gen(function* () {
                   ? threadManagementFailure(error)
                   : failure(
                       "orchestration_error",
-                      `Unable to create delegated task: ${errorMessage(error)}`,
+                      `Unable to create delegated task: ${unreachableRepositoriesCause(error)?.message ?? errorMessage(error)}`,
                     ),
               ),
             );
