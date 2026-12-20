@@ -16,7 +16,7 @@ vi.mock(import("../state/session"), async (original) => ({
   readEnvironmentScope: () => true,
 }));
 
-import { render } from "../../test/render";
+import { fakeTimers, render } from "../../test/render";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { closeThreadSurface, registerSurfaceResourceServices } from "./closeThreadSurface";
@@ -108,38 +108,32 @@ describe("surfaceSync", () => {
   });
 
   it("places a slow open where it was asked, however long it takes and whatever opens meanwhile", async () => {
-    vi.useFakeTimers();
-    try {
-      seed([[[["t1"]], [["t2"]]]]);
-      await using _host = await render(<SyncHost />);
-      const chat = findLayoutTab(layout(), (tab) => tab.id === "t1")!;
-      const target = findLayoutTab(layout(), (tab) => tab.id === "t2")!;
+    using _timers = fakeTimers();
+    seed([[[["t1"]], [["t2"]]]]);
+    await using _host = await render(<SyncHost />);
+    const chat = findLayoutTab(layout(), (tab) => tab.id === "t1")!;
+    const target = findLayoutTab(layout(), (tab) => tab.id === "t2")!;
 
-      // A browser open starts here and adds its surface only once the server answers.
-      const place = openLayoutSurfaceAt(
-        threadRef,
-        { kind: "pane", paneId: target.pane.id },
-        () => holdLayoutSurfacePlacement(threadRef),
-      );
-      // Another open of the thread runs, with its own place, before the slow one finishes.
-      openLayoutSurfaceAt(threadRef, { kind: "beside" }, () =>
-        useRightPanelStore.getState().open(threadRef, "files"),
-      );
-      expect(surfaceIds()).toEqual(["files"]);
-      const files = findLayoutSurfaceTabs(layout(), threadRef)[0]!;
-      expect(files.pane.id).not.toBe(target.pane.id);
+    // A browser open starts here and adds its surface only once the server answers.
+    const place = openLayoutSurfaceAt(threadRef, { kind: "pane", paneId: target.pane.id }, () =>
+      holdLayoutSurfacePlacement(threadRef),
+    );
+    // Another open of the thread runs, with its own place, before the slow one finishes.
+    openLayoutSurfaceAt(threadRef, { kind: "beside" }, () =>
+      useRightPanelStore.getState().open(threadRef, "files"),
+    );
+    expect(surfaceIds()).toEqual(["files"]);
+    const files = findLayoutSurfaceTabs(layout(), threadRef)[0]!;
+    expect(files.pane.id).not.toBe(target.pane.id);
 
-      await vi.advanceTimersByTimeAsync(60_000);
-      place(() => useRightPanelStore.getState().open(threadRef, "diff"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    place(() => useRightPanelStore.getState().open(threadRef, "diff"));
 
-      const diff = findLayoutSurfaceTabs(layout(), threadRef).find(
-        ({ tab }) => tab.content.kind === "surface" && tab.content.surfaceId === "diff",
-      )!;
-      expect(diff.pane.id).toBe(target.pane.id);
-      expect(diff.pane.id).not.toBe(chat.pane.id);
-    } finally {
-      vi.useRealTimers();
-    }
+    const diff = findLayoutSurfaceTabs(layout(), threadRef).find(
+      ({ tab }) => tab.content.kind === "surface" && tab.content.surfaceId === "diff",
+    )!;
+    expect(diff.pane.id).toBe(target.pane.id);
+    expect(diff.pane.id).not.toBe(chat.pane.id);
   });
 
   it("leaves no placement behind for an open that adds nothing", async () => {

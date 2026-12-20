@@ -97,9 +97,9 @@ describe("BranchToolbar panel run context", () => {
     await expect
       .element(page.getByRole("button", { name: "Run context: Studio laptop" }))
       .toBeVisible();
-    expect(page.getByRole("button", { name: /^Run context: (?!Studio laptop)/ }).all()).toHaveLength(
-      0,
-    );
+    expect(
+      page.getByRole("button", { name: /^Run context: (?!Studio laptop)/ }).all(),
+    ).toHaveLength(0);
   });
 
   it("marks the machine row with the workspace when the workspace row is hidden", async () => {

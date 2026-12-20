@@ -353,7 +353,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 });
 
 // Providers with no topic send "Question" or "Question 2" as the header; that names no topic.
+const UNNAMED_QUESTION_HEADER = /^question(\s+\d+)?$/i;
+
 function questionTopic(header: string): string {
   const topic = header.trim();
-  return /^question(\s+\d+)?$/i.test(topic) ? "" : topic;
+  return UNNAMED_QUESTION_HEADER.test(topic) ? "" : topic;
 }

@@ -144,7 +144,7 @@ export function ThreadDetailsUsage({
             className="col-span-3 grid grid-cols-subgrid"
           >
             <CollapsibleTrigger
-              render={<ThreadDetailsControl className="group/limits col-span-3 gap-2" />}
+              render={<ThreadDetailsControl className="group/limits col-span-3" />}
             >
               <ProviderInstanceIcon
                 driverKind={matchedProvider.driver}

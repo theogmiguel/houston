@@ -68,19 +68,20 @@ interface PlacementRequest {
 const runningPlacements: PlacementRequest[] = [];
 
 /**
- * Run `open` with `placement` set for the thread's next surface: beside its chat (alt+cmd+B),
- * below it (cmd+J), in a pane (a launcher, which it replaces), and so on. The surface stores
- * report a new surface synchronously, so the open that makes it is the one that claims the
- * placement; an open that makes none leaves nothing behind for a later open to take. An open that
- * finishes later (a browser session, a side chat, a setup dialog) claims it first through
- * `holdLayoutSurfacePlacement`.
+ * Run `open` with `placement` set for the thread's next surface (beside its chat, below it, in a
+ * pane). The open that adds a surface synchronously claims the placement; one that adds none
+ * leaves nothing behind. An open that finishes later claims it first with `holdLayoutSurfacePlacement`.
  */
 export function openLayoutSurfaceAt<T>(
   threadRef: ScopedThreadRef,
   placement: LayoutSurfacePlacement,
   open: () => T,
 ): T {
-  const request: PlacementRequest = { threadKey: scopedThreadKey(threadRef), placement, used: false };
+  const request: PlacementRequest = {
+    threadKey: scopedThreadKey(threadRef),
+    placement,
+    used: false,
+  };
   runningPlacements.push(request);
   try {
     return open();

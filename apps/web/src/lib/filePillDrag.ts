@@ -4,10 +4,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { beginLayoutSurfaceDrag } from "../layout/layoutTabDrag";
-import {
-  layoutSurfacePlacementForDestination,
-  openLayoutSurfaceAt,
-} from "../layout/surfaceSync";
+import { layoutSurfacePlacementForDestination, openLayoutSurfaceAt } from "../layout/surfaceSync";
 import { fileSurfaceId, useRightPanelStore } from "../rightPanelStore";
 
 export interface FilePillDragSource {

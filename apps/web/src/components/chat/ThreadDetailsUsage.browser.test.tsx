@@ -4,7 +4,7 @@ import {
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@houston-app/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -14,8 +14,10 @@ import { readUsagePagePreferences } from "../usage/usagePagePreferences";
 import { ThreadDetailsUsage } from "./ThreadDetailsUsage";
 
 const INSTANCE = ProviderInstanceId.make("claude-main");
-const CHECKED_AT = new Date().toISOString();
-const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+// Far enough ahead that every reset is still in the future when the test runs.
+const BASE_MS = Date.parse("2099-01-01T00:00:00.000Z");
+const CHECKED_AT = new Date(BASE_MS).toISOString();
+const inHours = (hours: number) => new Date(BASE_MS + hours * 3_600_000).toISOString();
 
 const window = (
   id: string,
@@ -49,6 +51,11 @@ function provider(windows: readonly ServerProviderUsageWindow[]): ServerProvider
   };
 }
 
+function freshStorage(): Disposable {
+  localStorage.clear();
+  return { [Symbol.dispose]: () => localStorage.clear() };
+}
+
 async function showUsage(windows: readonly ServerProviderUsageWindow[]) {
   return render(
     <TooltipProvider delay={0}>
@@ -66,10 +73,9 @@ async function showUsage(windows: readonly ServerProviderUsageWindow[]) {
 const SESSION = window("five_hour", "session", "Session", 30);
 const WEEKLY = window("seven_day", "weekly", "Weekly", 60);
 
-beforeEach(() => localStorage.clear());
-
 describe("thread details usage limits", () => {
   it("lists the windows open and folds them into one provider row that remembers the choice", async () => {
+    using _storage = freshStorage();
     await using screen = await showUsage([SESSION, WEEKLY]);
     const toggle = screen.getByRole("button", { name: /Claude Main/ });
 
@@ -92,6 +98,7 @@ describe("thread details usage limits", () => {
   });
 
   it("counts the windows a folded row leaves out past three", async () => {
+    using _storage = freshStorage();
     await using screen = await showUsage([
       SESSION,
       WEEKLY,
@@ -108,6 +115,7 @@ describe("thread details usage limits", () => {
   });
 
   it("opens Usage on the Limits view when a window row is clicked", async () => {
+    using _storage = freshStorage();
     await using screen = await showUsage([SESSION, WEEKLY]);
     await userEvent.click(page.getByRole("link", { name: "Weekly: 40% left" }));
     expect(readUsagePagePreferences().metric).toBe("limits");

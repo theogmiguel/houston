@@ -77,9 +77,15 @@ describe("thread details items", () => {
   });
 
   it("pins Workspace when Machine changes, so the older choice does not move it", () => {
-    const hiddenMachine = { threadDetailsItems: { environment: false }, threadDetailsUsageEnabled: false };
+    const hiddenMachine = {
+      threadDetailsItems: { environment: false },
+      threadDetailsUsageEnabled: false,
+    };
     expect(setThreadDetailsItem(hiddenMachine, environment, true)).toEqual({ workspace: false });
-    expect(setThreadDetailsItem(hiddenMachine, workspace, true)).toEqual({ environment: false, workspace: true });
+    expect(setThreadDetailsItem(hiddenMachine, workspace, true)).toEqual({
+      environment: false,
+      workspace: true,
+    });
 
     const untouched = { threadDetailsItems: {}, threadDetailsUsageEnabled: false };
     expect(setThreadDetailsItem(untouched, environment, false)).toEqual({

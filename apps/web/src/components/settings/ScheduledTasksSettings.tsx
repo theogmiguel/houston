@@ -746,71 +746,73 @@ function ScheduledTaskEnvironmentSection({
         ? "loading"
         : "loaded";
   return (
-    <Swap swapKey={viewKey} className="flex flex-col" contentClassName="flex flex-col gap-4">
-      <SettingsSection
-        title={environment.label}
-        hideTitle
-        icon={
-          <EnvironmentMachineIcon
-            kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-            className="size-3.5"
-          />
-        }
-      >
-        {!connected ? (
-          <SettingsRow
-            title="Environment disconnected"
-            description={`Reconnect ${environment.label} to view its scheduled tasks.`}
-          />
-        ) : tasksQuery.error ? (
-          <SettingsRow title="Could not load scheduled tasks" description={tasksQuery.error} />
-        ) : !tasks ? (
-          <SettingsRow title="Loading scheduled tasks…" role="status" />
-        ) : (
-          <>
-            {taskId && !linkedTask ? (
-              <SettingsRow
-                title="Task unavailable"
-                description="This task was deleted or belongs to a different project. Check your project filter."
-                role="status"
-              />
-            ) : null}
-            {tasks.length === 0 ? (
-              <div className="py-8">
-                {hasAnyTask ? (
-                  <PageEmptyState
-                    icon={<Clock3Icon />}
-                    title="No scheduled tasks"
-                    description="No tasks match this environment and project selection."
-                  />
-                ) : (
-                  <PageEmptyState
-                    icon={<Clock3Icon />}
-                    title={t("No scheduled tasks yet")}
-                    description={t(SCHEDULED_TASK_EXPLANATION)}
-                  />
-                )}
-              </div>
-            ) : (
-              <AnimatedHeight>
-                <div className="[&>*+*]:relative [&>*+*]:before:pointer-events-none [&>*+*]:before:absolute [&>*+*]:before:top-0 [&>*+*]:before:left-3.5 [&>*+*]:before:right-0 [&>*+*]:before:h-px [&>*+*]:before:bg-border [&>*+*]:before:content-['']">
-                  {tasks.map((task) => (
-                    <ScheduledTaskRow
-                      key={task.id}
-                      environmentId={environment.environmentId}
-                      task={task}
-                      onEdit={() => onEdit(environment.environmentId, task)}
+    <Swap swapKey={viewKey} className="flex flex-col" contentClassName="flex flex-col">
+      <div className="flex flex-col gap-4">
+        <SettingsSection
+          title={environment.label}
+          hideTitle
+          icon={
+            <EnvironmentMachineIcon
+              kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+              className="size-3.5"
+            />
+          }
+        >
+          {!connected ? (
+            <SettingsRow
+              title="Environment disconnected"
+              description={`Reconnect ${environment.label} to view its scheduled tasks.`}
+            />
+          ) : tasksQuery.error ? (
+            <SettingsRow title="Could not load scheduled tasks" description={tasksQuery.error} />
+          ) : !tasks ? (
+            <SettingsRow title="Loading scheduled tasks…" role="status" />
+          ) : (
+            <>
+              {taskId && !linkedTask ? (
+                <SettingsRow
+                  title="Task unavailable"
+                  description="This task was deleted or belongs to a different project. Check your project filter."
+                  role="status"
+                />
+              ) : null}
+              {tasks.length === 0 ? (
+                <div className="py-8">
+                  {hasAnyTask ? (
+                    <PageEmptyState
+                      icon={<Clock3Icon />}
+                      title="No scheduled tasks"
+                      description="No tasks match this environment and project selection."
                     />
-                  ))}
+                  ) : (
+                    <PageEmptyState
+                      icon={<Clock3Icon />}
+                      title={t("No scheduled tasks yet")}
+                      description={t(SCHEDULED_TASK_EXPLANATION)}
+                    />
+                  )}
                 </div>
-              </AnimatedHeight>
-            )}
-          </>
-        )}
-      </SettingsSection>
-      {viewKey === "loaded" && tasks?.length === 0 && !hasAnyTask && onUseStarter ? (
-        <ScheduledTaskStarters onUseStarter={onUseStarter} />
-      ) : null}
+              ) : (
+                <AnimatedHeight>
+                  <div className="[&>*+*]:relative [&>*+*]:before:pointer-events-none [&>*+*]:before:absolute [&>*+*]:before:top-0 [&>*+*]:before:left-3.5 [&>*+*]:before:right-0 [&>*+*]:before:h-px [&>*+*]:before:bg-border [&>*+*]:before:content-['']">
+                    {tasks.map((task) => (
+                      <ScheduledTaskRow
+                        key={task.id}
+                        environmentId={environment.environmentId}
+                        task={task}
+                        onEdit={() => onEdit(environment.environmentId, task)}
+                      />
+                    ))}
+                  </div>
+                </AnimatedHeight>
+              )}
+            </>
+          )}
+        </SettingsSection>
+        {viewKey === "loaded" && tasks?.length === 0 && !hasAnyTask && onUseStarter ? (
+          <ScheduledTaskStarters onUseStarter={onUseStarter} />
+        ) : null}
+      </div>
     </Swap>
   );
 }

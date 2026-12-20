@@ -1,5 +1,5 @@
 import { CircleAlertIcon } from "lucide-react";
-import { lazy, Suspense, useState, type ComponentType } from "react";
+import { createElement, Suspense, use, useState, type ComponentType } from "react";
 
 import { RenderErrorBoundary } from "../components/RenderErrorBoundary";
 import { Button } from "../components/ui/button";
@@ -19,21 +19,30 @@ const PAGE_LOADERS: Record<LayoutPageContent["kind"], () => Promise<ComponentTyp
   tasks: () => import("../components/tasks/TasksPage").then((module) => module.TasksPage),
 };
 
-const pageComponents = new Map<string, ComponentType>();
+const pageLoads = new Map<string, Promise<ComponentType>>();
 
 /**
- * The page's lazy component for one load attempt. `lazy` keeps a rejected import for good, so a
- * retry asks for a new component instead of rendering the failed one again.
+ * The page's module for one load attempt. A rejected load stays rejected for that attempt, so a
+ * retry starts a new one instead of rendering the failure again.
  */
-function pageComponent(kind: LayoutPageContent["kind"], attempt: number): ComponentType {
+function loadPage(kind: LayoutPageContent["kind"], attempt: number): Promise<ComponentType> {
   const key = `${kind}:${attempt}`;
-  let component = pageComponents.get(key);
-  if (component === undefined) {
-    const load = PAGE_LOADERS[kind];
-    component = lazy(() => load().then((page) => ({ default: page })));
-    pageComponents.set(key, component);
+  let load = pageLoads.get(key);
+  if (load === undefined) {
+    load = PAGE_LOADERS[kind]();
+    pageLoads.set(key, load);
   }
-  return component;
+  return load;
+}
+
+function PageContent({
+  kind,
+  attempt,
+}: {
+  readonly kind: LayoutPageContent["kind"];
+  readonly attempt: number;
+}) {
+  return createElement(use(loadPage(kind, attempt)));
 }
 
 function PageFailure({ onRetry }: { readonly onRetry: () => void }) {
@@ -55,7 +64,6 @@ function PageFailure({ onRetry }: { readonly onRetry: () => void }) {
 /** A page opened as a tab, rendered in the pane against the tab's own URL. */
 export function LayoutPageTab({ content }: { readonly content: LayoutPageContent }) {
   const [attempt, setAttempt] = useState(0);
-  const Page = pageComponent(content.kind, attempt);
   const parsed = parseLayoutPageLocation(content);
   // The route validates its own search, so the tab sees the same shape the routed page does.
   const location =
@@ -86,7 +94,7 @@ export function LayoutPageTab({ content }: { readonly content: LayoutPageContent
               </div>
             }
           >
-            <Page />
+            <PageContent kind={content.kind} attempt={attempt} />
           </Suspense>
         </RenderErrorBoundary>
       </div>

@@ -164,13 +164,14 @@ vi.mock(import("../../state/query"), async (original) => ({
       request === null || request === threadFamilyRead
         ? request
         : {
-            tasks: state.tasksLoaded || state.hiddenByScope
-              ? [
-                  state.lastRunNote === undefined
-                    ? task
-                    : { ...task, lastRunNote: state.lastRunNote },
-                ]
-              : [],
+            tasks:
+              state.tasksLoaded || state.hiddenByScope
+                ? [
+                    state.lastRunNote === undefined
+                      ? task
+                      : { ...task, lastRunNote: state.lastRunNote },
+                  ]
+                : [],
           },
     error: null,
     isPending: false,
