@@ -62,6 +62,10 @@ weekly window for all models and a weekly window for each model with its own lim
 whose reset time passed after the last reading shows as empty of use until the next reading
 reports its new period. Reset countdowns advance every minute without a refresh.
 
+A thread's details panel shows the limits of the account the thread runs on under the provider's
+name. Clicking the name folds its windows into one row with the share left of each; the choice is
+kept per account. Clicking a window opens **Usage** on **Limits**.
+
 ### Usage button
 
 The **Usage** button in the sidebar footer, beside **Settings** and the theme button, opens

@@ -174,6 +174,10 @@ as a card above the layout.
   strip's edge. Drag a changed file, a file chip or a pull request chip or badge to a pane's
   edge to open its file or pull request surface there. A source whose surface this provider or
   device cannot open does not drag. `Escape` cancels the drag.
+- `Ctrl`-click (`Cmd`-click on macOS) adds or removes a tab from a selection in its pane, and
+  `Shift`-click selects the tabs between. Closing, moving or dragging a selected tab acts on the
+  whole selection; `Escape` clears it. Closing tabs that run terminals, one at a time or with
+  **Close others**, asks once before the terminals end.
 - Closing a tab closes that view only; the thread keeps its history, and an unsent draft keeps
   its text until you send it. Closing a draft with text offers **Reopen** in a notice.
   **Reopen closed tab** (its rebindable shortcut, or the command palette) brings back the most
