@@ -1371,6 +1371,39 @@ describe("MessagesTimeline expanded work group", () => {
     });
   });
 
+  it("shows a row's chevron only while it is hovered", async () => {
+    setup();
+    await using screen = await renderTimeline(groupEntries("atlas-api/README.md"));
+    await expandGroup(screen);
+    const row = await vi.waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>(
+        '[aria-label="Tool calls"] [aria-label="ls -la"]',
+      );
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const chevron = row.querySelector(".lucide-chevron-right")!.parentElement!;
+    expect(getComputedStyle(chevron).opacity).toBe("0");
+    await userEvent.hover(row);
+    await expect.poll(() => getComputedStyle(chevron).opacity).toBe("1");
+  });
+
+  it("indents an open group's rows under its header", async () => {
+    setup();
+    await using screen = await renderTimeline(groupEntries("atlas-api/README.md"));
+    await expandGroup(screen);
+    const region = screen.container.querySelector<HTMLElement>('[aria-label="Tool calls"]')!;
+    const row = await vi.waitFor(() => {
+      const found = region.querySelector<HTMLElement>('[aria-label="ls -la"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const header = screen.container.querySelector<HTMLElement>("button[aria-expanded=true]")!;
+    expect(
+      row.getBoundingClientRect().left - header.getBoundingClientRect().left,
+    ).toBeGreaterThanOrEqual(16);
+  });
+
   it("keeps the card when the edit is to another file", async () => {
     setup();
     await using screen = await renderTimeline(groupEntries("atlas-api/README.md"));

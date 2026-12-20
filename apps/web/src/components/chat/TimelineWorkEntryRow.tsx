@@ -697,6 +697,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             className={cn(
               "flex size-4 shrink-0 items-center justify-center",
               !canExpandProjectedItem && "invisible",
+              !expanded &&
+                "opacity-0 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100 pointer-coarse:opacity-100",
             )}
             aria-hidden
           >
@@ -779,7 +781,7 @@ function QuestionAnswerHistory({
   }));
   const urls = useAssetUrls(activeThreadEnvironmentId, resources);
   return (
-    <div className="ms-7 mt-2 space-y-2" onClick={stopRowToggle}>
+    <div className="ms-5.5 mt-2 space-y-2" onClick={stopRowToggle}>
       {[
         ...new Set([
           ...Object.keys(answer.questionTextById ?? {}),
