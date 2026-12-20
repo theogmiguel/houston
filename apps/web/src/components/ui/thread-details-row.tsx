@@ -1,7 +1,8 @@
 import type { ComponentProps, ReactNode } from "react";
 
-import { formatDiffCount } from "@houston-app/client-runtime/diff-count";
+import { formatDiffTotal } from "@houston-app/client-runtime/diff-count";
 
+import { useLocale } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
 
 const ROW_CLASS =
@@ -89,7 +90,7 @@ export function ThreadDetailsRowMono({
   return <span className={cn("min-w-0 truncate font-mono", className)}>{children}</span>;
 }
 
-/** Added and removed line counts, each coloured only when it is not zero. */
+/** Added and removed line counts, each coloured only when it is not zero. Large totals are shortened to stay on one line. */
 export function ThreadDetailsRowDiffCount({
   insertions,
   deletions,
@@ -97,13 +98,14 @@ export function ThreadDetailsRowDiffCount({
   readonly insertions: number;
   readonly deletions: number;
 }) {
+  const locale = useLocale();
   return (
     <span className="flex gap-1.5 font-mono tabular-nums">
       <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
-        +{formatDiffCount(insertions)}
+        +{formatDiffTotal(insertions, locale)}
       </span>
       <span className={deletions ? "text-diff-deletion-foreground" : "text-muted-foreground"}>
-        -{formatDiffCount(deletions)}
+        -{formatDiffTotal(deletions, locale)}
       </span>
     </span>
   );

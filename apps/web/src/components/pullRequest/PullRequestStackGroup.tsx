@@ -2,12 +2,17 @@ import type { ComponentProps } from "react";
 import { ArrowRightIcon, ChevronDownIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 
+import { useT } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
 
 import { Separator } from "../ui/separator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { EnvironmentPullRequestEntry } from "./pullRequestList.logic";
-import { pullRequestStackLayerRank } from "./pullRequestList.logic";
+import {
+  PULL_REQUEST_WAITING_ON_LABEL,
+  pullRequestStackLayerRank,
+  pullRequestWaitingOn,
+} from "./pullRequestList.logic";
 import { PullRequestRow } from "./PullRequestRow";
 import {
   STACK_BRANCH,
@@ -51,20 +56,6 @@ function layerDotClass(entry: EnvironmentPullRequestEntry) {
   if (rank <= 2) return stackLayerDotClass("failing");
   if (rank === 3) return stackLayerDotClass("pending");
   return stackLayerDotClass("ready");
-}
-
-/** How the worst layer stands, in the same terms the single-row list uses. */
-function layerStatusLabel(entry: EnvironmentPullRequestEntry): string {
-  if (entry.state === "merged") return "Merged";
-  if (entry.state === "closed") return "Closed";
-  if (entry.isDraft) return "Draft";
-  if (entry.checksState === "failing") return "Checks failing";
-  if (entry.mergeability === "conflicting") return "Conflicts with the base branch";
-  if (entry.reviewDecision === "changes-requested") return "Changes requested";
-  if (entry.checksState === "pending") return "Checks running";
-  if (entry.viewerReviewRequested) return "Review requested";
-  if (entry.reviewDecision === "review-required") return "Review required";
-  return "Ready to merge";
 }
 
 /**
@@ -148,6 +139,7 @@ export function PullRequestStackGroup({
   isSelected: (entry: EnvironmentPullRequestEntry) => boolean;
   rowProps: (entry: EnvironmentPullRequestEntry) => RowProps;
 }) {
+  const t = useT();
   const holdsSelection = entries.some(isSelected);
   const [open, setOpen] = useState(holdsSelection);
   const [wasSelected, setWasSelected] = useState(holdsSelection);
@@ -168,7 +160,7 @@ export function PullRequestStackGroup({
       entry.updatedAt && (latest === null || entry.updatedAt > latest) ? entry.updatedAt : latest,
     null,
   );
-  const status = layerStatusLabel(worst);
+  const status = t(PULL_REQUEST_WAITING_ON_LABEL[pullRequestWaitingOn(worst)]);
   const rank = pullRequestStackLayerRank(worst);
   const tone =
     rank <= 2

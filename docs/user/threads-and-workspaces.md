@@ -174,6 +174,10 @@ as a card above the layout.
   strip's edge. Drag a changed file, a file chip or a pull request chip or badge to a pane's
   edge to open its file or pull request surface there. A source whose surface this provider or
   device cannot open does not drag. `Escape` cancels the drag.
+- `Ctrl`-click (`Cmd`-click on macOS) adds or removes a tab from a selection in its pane, and
+  `Shift`-click selects the tabs between. Closing, moving or dragging a selected tab acts on the
+  whole selection; `Escape` clears it. Closing tabs that run terminals, one at a time or with
+  **Close others**, asks once before the terminals end.
 - Double-click a thread's chat tab, or choose **Rename** in its right-click menu, to edit the
   thread's title in place. `Enter` or leaving the field saves, `Escape` cancels, and a blank
   title is not saved. It is the same rename as the sidebar's, so the new title shows everywhere.

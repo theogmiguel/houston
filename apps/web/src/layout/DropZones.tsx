@@ -11,6 +11,7 @@ import {
   LayoutPassiveLayer,
 } from "../components/ui/layout-pane";
 import {
+  dragSourceTabIds,
   LAYOUT_DROP_CHROME_HEIGHT,
   layoutDropLabel,
   useLayoutDragState,
@@ -85,8 +86,8 @@ export function dropInsertMark(
 ): { left: number; top: number; height: number } | null {
   if (target.kind !== "into" || target.index === undefined) return null;
   const pane = state.panes.find((candidate) => candidate.paneId === target.paneId);
-  const draggedTabId = state.source.kind === "tab" ? state.source.tabId : null;
-  const tabs = pane?.tabs?.filter((tab) => tab.id !== draggedTabId) ?? [];
+  const draggedTabIds = new Set(state.source.kind === "tab" ? dragSourceTabIds(state.source) : []);
+  const tabs = pane?.tabs?.filter((tab) => !draggedTabIds.has(tab.id)) ?? [];
   const last = tabs.at(-1);
   if (last === undefined) return null;
   const next = tabs[target.index];

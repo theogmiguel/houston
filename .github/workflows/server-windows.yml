@@ -13,12 +13,12 @@ env:
 jobs:
   server-windows:
     runs-on: windows-latest
-    # Three Windows server shards; the old advisory job was the slowest.
+    # Four shards keep each under the timeout: with three, shard 2 had grown to 59-60 minutes.
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          pnpm --filter @houston-app/cli exec vp test run src/ scripts/ --shard=${{ matrix.shard }}/3 \
+          pnpm --filter @houston-app/cli exec vp test run src/ scripts/ --shard=${{ matrix.shard }}/4 \
             --reporter=default --reporter=json \
             --outputFile.json="$GITHUB_WORKSPACE/windows-server-${{ matrix.shard }}.json"
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"

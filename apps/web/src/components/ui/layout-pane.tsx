@@ -215,6 +215,7 @@ export function LayoutTabShell({
   active,
   ghost,
   first,
+  selected = false,
   editing = false,
   className,
   children,
@@ -223,6 +224,8 @@ export function LayoutTabShell({
   active: boolean;
   ghost: boolean;
   first: boolean;
+  /** Part of a multi-selection the next close, move or drag acts on. */
+  selected?: boolean;
   /** The title is an input, which a button cannot hold: the shell is a div while it is edited. */
   editing?: boolean;
 }) {
@@ -232,6 +235,7 @@ export function LayoutTabShell({
       {...(editing ? {} : { type: "button" as const })}
       data-active={active ? "" : undefined}
       data-ghost={ghost ? "" : undefined}
+      data-selected-tab={selected ? "" : undefined}
       className={cn(
         "relative flex min-w-0 items-center gap-1.5 px-3 text-xs outline-none transition-colors duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
         "h-8 self-end",
@@ -239,6 +243,7 @@ export function LayoutTabShell({
           ? "rounded-t-(--r-group) bg-(--pane) font-medium text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground"
           : "rounded-(--r-ctl) text-muted-foreground hover:text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground/70 group-data-[pane-dimmed]/pane:hover:text-foreground",
         ghost && "italic",
+        selected && "bg-(--accent-ink)/15 text-foreground",
         className,
       )}
       {...props}

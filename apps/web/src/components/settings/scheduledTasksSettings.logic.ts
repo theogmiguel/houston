@@ -106,6 +106,45 @@ export const WEBHOOK_SIGNATURE_DEFAULTS = {
   signaturePrefix: "sha256=",
 } as const;
 
+export type ScheduledTaskStarterId = "nightly-check" | "issue-triage" | "flaky-test-watch";
+
+/**
+ * Starting points offered while an environment has no tasks. The editor opens with the draft
+ * applied over its blank state; nothing is saved until the user saves it.
+ */
+export const SCHEDULED_TASK_STARTERS: ReadonlyArray<{
+  readonly id: ScheduledTaskStarterId;
+  readonly draft: Pick<DraftState, "prompt"> & Partial<DraftState>;
+}> = [
+  {
+    id: "nightly-check",
+    draft: {
+      prompt:
+        "Check for outdated dependencies, update the ones that are safe to update, run the tests and open a pull request if they pass.",
+      timeOfDay: "02:00",
+      weekdays: new Set([0, 1, 2, 3, 4, 5, 6]),
+    },
+  },
+  {
+    id: "issue-triage",
+    draft: {
+      prompt:
+        "Triage the issues opened since the last run: label each one and summarize them for me.",
+      timeOfDay: "09:30",
+      weekdays: new Set([1, 2, 3, 4, 5]),
+    },
+  },
+  {
+    id: "flaky-test-watch",
+    draft: {
+      prompt:
+        "Rerun the test suite and report any test that fails twice in a row, with the failure output.",
+      scheduleMode: "interval",
+      intervalMinutes: "360",
+    },
+  },
+];
+
 /** Formats a date as a `datetime-local` input value in the browser's time zone. */
 export function toDateTimeLocalValue(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");

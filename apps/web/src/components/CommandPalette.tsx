@@ -110,6 +110,7 @@ import {
   copyPromptLink,
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
+import { composerRequiresModifier } from "../composer-logic";
 import { useClientSettings } from "../hooks/useSettings";
 import { useDebouncedValue } from "../state/queries";
 import { useT } from "~/i18n/useT";
@@ -268,7 +269,11 @@ import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { settingsForThisPlatform, SETTINGS_SECTION_LABELS } from "./settings/settingsSearch";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
+import {
+  resolveShortcutCommand,
+  shortcutContextForCommand,
+  threadJumpIndexFromCommand,
+} from "../keybindings";
 import { CommandFooterAction, CommandScopeBar, CommandStatus } from "./ui/command";
 import { Kbd } from "./ui/kbd";
 import { stackedThreadToast, toastManager } from "./ui/toast";
@@ -402,6 +407,10 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
+  // The composer's send keys differ by this preference, so its settings rows name the active ones.
+  const settingsComposerRequiresModifier = useClientSettings((settings) =>
+    composerRequiresModifier(settings.sendShortcut, ""),
+  );
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
@@ -1926,8 +1935,17 @@ function OpenCommandPaletteDialog(props: {
     value: `setting:${item.id}`,
     searchTerms: [item.title, SETTINGS_SECTION_LABELS[item.to], ...(item.searchTerms ?? [])],
     title: item.title,
-    description: `Settings · ${SETTINGS_SECTION_LABELS[item.to]}`,
+    // The group is already headed "Settings"; the row names only its section.
+    description: SETTINGS_SECTION_LABELS[item.to],
     ...(item.secondary ? { secondary: true } : {}),
+    ...(item.keybindingCommand
+      ? {
+          shortcutCommand: item.keybindingCommand,
+          shortcutContext: shortcutContextForCommand(keybindings, item.keybindingCommand, {
+            context: { composerRequiresModifier: settingsComposerRequiresModifier },
+          }),
+        }
+      : {}),
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       await navigate({
@@ -2774,7 +2792,8 @@ function OpenCommandPaletteDialog(props: {
     const matchingItem =
       isJump || isNewThread
         ? navigableGroups
-            .flatMap((group) => group.items)
+            // A setting row only shows its keybinding; pressing those keys never opens the setting.
+            .flatMap((group) => (group.value === "settings-search" ? [] : group.items))
             .find((item) => item.shortcutCommand === command)
         : undefined;
     if (isJump || matchingItem) {

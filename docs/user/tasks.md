@@ -131,6 +131,9 @@ or your own decision.
 A scheduled task survives closing the window because the server owns it. **New task** sets
 the prompt, schedule, project, provider and model; each row can be enabled, run now or
 deleted, and shows its next run and webhook deliveries.
+With no task yet, the page explains what a task does and offers three starters (a nightly check,
+issue triage on weekdays and a flaky-test watch); a starter fills in **New task** and creates
+nothing until you save.
 A task not bound to a thread runs in a new worktree, which follows **Settings ▸ Worktrees ▸
 Start from remote** (or the project's override).
 

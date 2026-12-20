@@ -644,7 +644,7 @@ it.each([390, 320])(
     const headerText = toggle.querySelector<HTMLElement>(
       '[data-slot="composer-banner-content"] > span',
     )!;
-    const radio = document.querySelector<HTMLElement>("button[aria-pressed] > span")!;
+    const radio = document.querySelector<HTMLElement>("button[aria-pressed] > div > span")!;
     expect(rect(headerText).left).toBeCloseTo(rect(radio).left, 0);
     expect(rect(radio).left - rect(form).left).toBeGreaterThanOrEqual(GUTTER);
 
