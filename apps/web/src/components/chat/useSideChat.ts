@@ -9,6 +9,7 @@ import { useRef } from "react";
 
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { holdLayoutSurfacePlacement } from "../../layout/surfaceSync";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -34,7 +35,11 @@ export function useSideChat(input: {
     const error = squashAtomCommandFailure(failure);
     input.onError(error instanceof Error ? error.message : fallback);
   };
-  const start = async (threadRef: ScopedThreadRef, prompt: string | undefined) => {
+  const start = async (
+    threadRef: ScopedThreadRef,
+    prompt: string | undefined,
+    place: <T>(add: () => T) => T,
+  ) => {
     const targetThreadId = newThreadId();
     const text = prompt?.trim() ?? "";
     const aside = await startAside({
@@ -55,14 +60,14 @@ export function useSideChat(input: {
       input.onError("The aside was created, but it did not reach this client.");
       return false;
     }
-    useRightPanelStore.getState().openSideChat(threadRef, targetThreadId);
+    place(() => useRightPanelStore.getState().openSideChat(threadRef, targetThreadId));
     return true;
   };
   const open = async (prompt?: string) => {
     const { threadRef } = input;
     if (!threadRef || pendingRef.current) return false;
     pendingRef.current = true;
-    return start(threadRef, prompt).finally(() => {
+    return start(threadRef, prompt, holdLayoutSurfacePlacement(threadRef)).finally(() => {
       pendingRef.current = false;
     });
   };

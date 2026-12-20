@@ -46,7 +46,7 @@ import { useLayoutPane } from "./layoutPaneContext";
 import { chatTargetThreadRef } from "./layoutThreadRef";
 import { runInNewLayoutTab, useLayoutStore } from "./layoutStore";
 import { useOpenLayoutPage } from "./pageNavigation";
-import { requestLayoutSurfacePlacement } from "./surfaceSync";
+import { openLayoutSurfaceAt } from "./surfaceSync";
 import { useThreadSurfaceOpeners, type LauncherSurfaceKind } from "./useThreadSurfaceOpeners";
 
 const SURFACES: ReadonlyArray<{
@@ -208,13 +208,13 @@ function LauncherSurfaces({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
 
   const show = (kind: LauncherSurfaceKind, browserProfileId?: string) => {
-    requestLayoutSurfacePlacement(
+    openLayoutSurfaceAt(
       threadRef,
       tabId !== null && paneId !== null
         ? { kind: "pane", paneId, replaceTabId: tabId }
         : { kind: "workspace", workspaceId: focusedWorkspaceId },
+      () => openers.open(kind, browserProfileId),
     );
-    openers.open(kind, browserProfileId);
     if (!IMMEDIATE_SURFACES.has(kind)) return;
     // A surface that already had a tab is focused instead of placed, which leaves the launcher.
     const store = useLayoutStore.getState();

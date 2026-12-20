@@ -4,7 +4,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { usePullRequestPreviewTarget } from "../lib/openPullRequestLink";
 import { pullRequestSurfaceId, useRightPanelStore } from "../rightPanelStore";
 import { beginLayoutSurfaceDrag } from "./layoutTabDrag";
-import { layoutSurfacePlacementForDestination, requestLayoutSurfacePlacement } from "./surfaceSync";
+import { layoutSurfacePlacementForDestination, openLayoutSurfaceAt } from "./surfaceSync";
 
 export interface SurfaceDragProps {
   readonly onPointerDown?: ((event: ReactPointerEvent<HTMLElement>) => void) | undefined;
@@ -57,17 +57,15 @@ export function usePullRequestSurfaceDrag({
         surfaceId,
         ...(title === undefined ? {} : { title }),
         open: (destination) => {
-          requestLayoutSurfacePlacement(
-            threadRef,
-            layoutSurfacePlacementForDestination(destination),
+          openLayoutSurfaceAt(threadRef, layoutSurfacePlacementForDestination(destination), () =>
+            useRightPanelStore.getState().openPullRequest(threadRef, {
+              ...panelTarget,
+              ...(target.environmentId !== threadRef.environmentId
+                ? { environmentId: target.environmentId }
+                : {}),
+              url,
+            }),
           );
-          useRightPanelStore.getState().openPullRequest(threadRef, {
-            ...panelTarget,
-            ...(target.environmentId !== threadRef.environmentId
-              ? { environmentId: target.environmentId }
-              : {}),
-            url,
-          });
         },
       });
     },
