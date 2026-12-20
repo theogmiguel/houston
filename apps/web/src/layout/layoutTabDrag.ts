@@ -16,6 +16,11 @@ import {
 } from "./layoutDrag";
 import { findLayoutTab } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
+import {
+  clearPaneTabSelection,
+  isLayoutTabSelected,
+  readSelectedLayoutTabIds,
+} from "./paneTabSelection";
 
 /** Pointer travel before a press on a tab becomes a drag, so clicks keep working. */
 const DRAG_THRESHOLD = 6;
@@ -36,12 +41,21 @@ function tabDragSourceOf(tabId: string): TabDragSource | null {
 }
 
 /**
- * Start dragging a tab on a press that travels past the threshold. Below it the press stays a
- * click (menus, rename, focus). Once dragging, the click that ends the gesture is swallowed and
- * Escape cancels. Over a sidebar workspace the sidebar takes the drag; elsewhere the layout's
- * pane targets do.
+ * Start dragging a tab (with its whole selection, when it is part of one) on a press that
+ * travels past the threshold. Below it the press stays a click (menus, rename, focus). Once
+ * dragging, the click that ends the gesture is swallowed and Escape cancels. Over a sidebar
+ * workspace the sidebar takes the drag; elsewhere the layout's pane targets do.
  */
 export function beginLayoutTabDrag(event: ReactPointerEvent, tabId: string): void {
+  // A press with a selection modifier selects; it never starts a drag.
+  if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+  const selected = isLayoutTabSelected(tabId) ? readSelectedLayoutTabIds() : [];
+  if (selected.length > 1) {
+    // The sidebar moves one thread between workspaces, so a group drags over panes only.
+    beginLayoutPointerDrag(event, { kind: "tab", tabId, tabIds: selected }, null);
+    return;
+  }
+  clearPaneTabSelection();
   beginLayoutPointerDrag(event, { kind: "tab", tabId }, tabDragSourceOf(tabId));
 }
 

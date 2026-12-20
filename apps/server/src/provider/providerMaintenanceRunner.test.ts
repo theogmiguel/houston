@@ -23,6 +23,7 @@ import * as HostProcess from "@houston-app/shared/HostProcess";
 import { SpawnExecutableResolution } from "@houston-app/shared/shell";
 
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as ProviderUpdateGate from "../houston/runStart/ProviderUpdateGate.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import * as ProviderLatestVersions from "@houston-app/provider-core/server/ProviderLatestVersions";
@@ -219,6 +220,7 @@ function makeRegistry(
       getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
         Effect.succeed(lifecycleFor(provider)),
       setProviderMaintenanceActionState,
+      setProviderAutoUpdateState: () => Ref.get(providersRef),
       streamChanges: Stream.empty,
     };
 
@@ -242,6 +244,7 @@ const makeTestRunner = (
     })),
   },
   latestVersions: Layer.Layer<ProviderLatestVersions.ProviderLatestVersions> = ProviderLatestVersions.layer,
+  gate: Layer.Layer<ProviderUpdateGate.ProviderUpdateGate> = ProviderUpdateGate.layer,
 ) =>
   Effect.service(ProviderMaintenanceRunner.ProviderMaintenanceRunner).pipe(
     Effect.provide(
@@ -257,6 +260,7 @@ const makeTestRunner = (
               refreshInBackground: Effect.void,
             }),
             latestVersions,
+            gate,
           ),
         ),
       ),
@@ -317,6 +321,72 @@ describe("providerMaintenanceRunner", () => {
       ),
     );
   });
+
+  it.effect("holds new runs back from the instances sharing the install while it runs", () => {
+    const seenWhileInstalling: Array<[string, boolean]> = [];
+    const secondCodexId = ProviderInstanceId.make("codex_work");
+    const instanceIds = [CODEX_INSTANCE_ID, secondCodexId, OPENCODE_INSTANCE_ID];
+    return Effect.gen(function* () {
+      const gate = yield* Effect.service(ProviderUpdateGate.ProviderUpdateGate).pipe(
+        Effect.provide(ProviderUpdateGate.layer),
+      );
+      const { registry } = yield* makeRegistry([
+        baseProvider,
+        { ...baseProvider, instanceId: secondCodexId },
+        baseOpenCodeProvider,
+      ]);
+      const updater = yield* makeTestRunner(
+        registry,
+        undefined,
+        ProviderLatestVersions.layer,
+        Layer.succeed(ProviderUpdateGate.ProviderUpdateGate, gate),
+      ).pipe(
+        Effect.provide(
+          layerMockSpawner(() => ({
+            exitCode: Effect.gen(function* () {
+              for (const id of instanceIds) {
+                seenWhileInstalling.push([id, yield* gate.isUpdating(id)]);
+              }
+              return ChildProcessSpawner.ExitCode(0);
+            }),
+          })),
+        ),
+      );
+      yield* updater.updateProvider(CODEX_DRIVER);
+      assert.deepStrictEqual(seenWhileInstalling, [
+        [CODEX_INSTANCE_ID, true],
+        [secondCodexId, true],
+        [OPENCODE_INSTANCE_ID, false],
+      ]);
+      for (const id of instanceIds) assert.isFalse(yield* gate.isUpdating(id));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerNonWindowsPlatform, layerLatestVersionHttpClient("1.0.0")),
+      ),
+    );
+  });
+
+  it.effect("releases the hold when the update fails", () =>
+    Effect.gen(function* () {
+      const gate = yield* Effect.service(ProviderUpdateGate.ProviderUpdateGate).pipe(
+        Effect.provide(ProviderUpdateGate.layer),
+      );
+      const { registry } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner(
+        registry,
+        undefined,
+        ProviderLatestVersions.layer,
+        Layer.succeed(ProviderUpdateGate.ProviderUpdateGate, gate),
+      ).pipe(Effect.provide(layerMockSpawner(() => ({ code: 1, stderr: "boom" }))));
+      const result = yield* updater.updateProvider(CODEX_DRIVER);
+      assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+      assert.isFalse(yield* gate.isUpdating(CODEX_INSTANCE_ID));
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerNonWindowsPlatform, layerLatestVersionHttpClient("1.0.0")),
+      ),
+    ),
+  );
 
   it.effect.each([
     { name: "current", probe: {}, skip: true },
@@ -701,6 +771,12 @@ describe("providerMaintenanceRunner", () => {
         "Update command exited with code 1: Error: Could not detect the Codex installation method.",
       );
       assert.include(updateState?.output ?? "", "checking install");
+      assert.strictEqual(updateState?.command, "npm install -g @openai/codex@latest");
+      assert.strictEqual(updateState?.exitCode, 1);
+      assert.strictEqual(
+        updateState?.stderrTail,
+        "Error: Could not detect the Codex installation method.",
+      );
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

@@ -15,6 +15,7 @@ export const MessageDeliveryQueueHoldReasonKind = Schema.Literals([
   "context_compaction",
   "stopped_thread",
   "load",
+  "provider_update",
 ]);
 export type MessageDeliveryQueueHoldReasonKind = typeof MessageDeliveryQueueHoldReasonKind.Type;
 

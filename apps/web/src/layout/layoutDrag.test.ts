@@ -178,6 +178,31 @@ describe("isLayoutDropUseful", () => {
     ).toBe(true);
   });
 
+  it("counts a dragged group: it fills its pane, so an edge drop leaves it as it is", () => {
+    open(chat("one"), "active-pane");
+    open(chat("two"), "active-pane");
+    open(chat("three"), "new-column");
+    const one = tabOf(chat("one"));
+    const two = tabOf(chat("two"));
+    const group = { kind: "tab", tabId: one.tab.id, tabIds: [one.tab.id, two.tab.id] } as const;
+    const single = { kind: "tab", tabId: one.tab.id } as const;
+    const side = { kind: "side", paneId: one.pane.id, side: "left" } as const;
+    expect(isLayoutDropUseful(layout(), group, side)).toBe(false);
+    expect(isLayoutDropUseful(layout(), single, side)).toBe(true);
+  });
+
+  it("reorders a dragged group only when its position changes", () => {
+    open(chat("one"), "active-pane");
+    open(chat("two"), "active-pane");
+    open(chat("three"), "active-pane");
+    const one = tabOf(chat("one"));
+    const two = tabOf(chat("two"));
+    const group = { kind: "tab", tabId: one.tab.id, tabIds: [one.tab.id, two.tab.id] } as const;
+    const into = (index: number) => ({ kind: "into", paneId: one.pane.id, index }) as const;
+    expect(isLayoutDropUseful(layout(), group, into(0))).toBe(false);
+    expect(isLayoutDropUseful(layout(), group, into(1))).toBe(true);
+  });
+
   it("accepts a dragged thread anywhere a destination exists", () => {
     open(chat("one"), "active-pane");
     const paneId = tabOf(chat("one")).pane.id;

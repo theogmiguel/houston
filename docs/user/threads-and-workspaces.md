@@ -191,12 +191,22 @@ as a card above the layout.
   strip's edge. Drag a changed file, a file chip or a pull request chip or badge to a pane's
   edge to open its file or pull request surface there. A source whose surface this provider or
   device cannot open does not drag. `Escape` cancels the drag.
+- `Ctrl`-click (`Cmd`-click on macOS) adds or removes a tab from a selection in its pane, and
+  `Shift`-click selects the tabs between. Closing, moving or dragging a selected tab acts on the
+  whole selection; `Escape` clears it. Closing tabs that run terminals, one at a time or with
+  **Close others**, asks once before the terminals end.
+- Double-click a thread's chat tab, or choose **Rename** in its right-click menu, to edit the
+  thread's title in place. `Enter` or leaving the field saves, `Escape` cancels, and a blank
+  title is not saved. It is the same rename as the sidebar's, so the new title shows everywhere.
 - Closing a tab closes that view only; the thread keeps its history, and an unsent draft keeps
   its text until you send it. Closing a draft with text offers **Reopen** in a notice.
   **Reopen closed tab** (its rebindable shortcut, or the command palette) brings back the most
   recent one. A workspace's last tab gives way to a launcher; closing that launcher removes the
   workspace only when it is unnamed and holds no threads.
-- **Fill the window** gives the focused pane the whole window, and the same command undoes it.
+- **Fill the window** gives the focused pane the whole window, and the same command undoes it
+  (**Show every pane** in the tab's menu). It is in a tab's right-click menu when the workspace
+  has more than one pane, under **Layout…** in the command palette, and on `Ctrl+Alt+F`
+  (`Cmd+Option+F` on macOS), which is rebindable.
   **Column width** cycles ⅓, ½, ⅔ and full width; **Center column**, **Pull pane into the left
   column** and **Push pane out to its own column** rearrange the strip. Drag the edge between
   two columns or stacked panes to resize them, or double-click it to split their room evenly.
@@ -228,12 +238,16 @@ and expands the group, which keeps its state; a search opens every group it matc
 opens the project picker: the projects scroll and filter as you type, and **Add project…** and
 **No project** stay under the list. A search that matches no project selects **Add project…**.
 
-The **Workspaces** header carries **Filter by project**, the **Hidden workspaces** menu and
+The **Workspaces** header carries the filter (**Filter by project**, or **Filter by machine or
+project** when several machines are connected), the **Hidden workspaces** menu and
 **New workspace**.
 **View options** sorts threads (**Workspace order**, **Last activity** or **Created**), opens
 **Customize rows…** and holds **New workspace**. A workspace's menu offers
 **New thread**, **Rename workspace** (`F2`), **Workspace icon…**, **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
+You can also drag a workspace heading to reorder it, or run **Move workspace up** and **Move
+workspace down** from **Layout…** in the command palette; [Keybindings](keybindings.md#layout)
+lists their shortcut.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
 switcher still lists it, and **Hidden workspaces** restores it. Deleting a workspace deletes its
 active threads after confirmation; its **Closed** and **Archived** threads stay intact, and
@@ -284,6 +298,15 @@ the sub-agent. Text from agents is shown as plain text.
 older Closed threads Houston loads to the projects you pick. Click a project to choose only
 that one, `Shift`-click to add or remove others, and choose it again to clear the filter.
 The filter persists across restarts.
+
+With more than one machine connected, the filter menu opens with a **Machine** section above
+**Project**. Choose **All machines** (the default), **This computer** or another machine by its
+name to hide every thread, rollup and project from the others; a workspace stays listed with
+only its threads on that machine. The project list narrows to that machine, and projects you had
+chosen that have none there are cleared. The rail header's filter button shows a dot and reads
+**Filter: <machine>** while a machine is chosen. Opening a thread on a machine the filter hides
+clears the filter, and a machine that disconnects falls back to **All machines**. With one
+machine connected the menu has no Machine section.
 
 ### Search
 
@@ -433,6 +456,17 @@ A message can be sent while its attachments are still uploading: it appears as s
 turn starts when the uploads finish. Answering a question or redirecting a pending approval
 waits for the uploads first. A failed upload blocks the send until it is retried or removed.
 
+Typing `:` at the start of a word lists the skills the thread's provider found on the machine
+the thread runs on, including a remote machine. The list narrows as you type; the right side
+previews the highlighted skill's text. Enter or a click puts the text itself in the message,
+not a reference to the skill, so every provider receives it the same way. It appears as a row,
+`tdd · 42 lines · edit`, that opens in place for editing; what you send is the text as edited.
+The text comes from the skill file without its frontmatter, up to 64 KB. A longer skill is cut
+there and says so in the preview and at the end of the inserted text. `:` inside a word, a
+URL, a time such as `10:30`, an emoji shortcode such as `:smile:`, a code span or a code block
+does not open the list, and a `:word` that matches no skill shows nothing. With **Rich text
+composer** off the text is inserted as plain lines, with no row.
+
 Typing `@` also lists the models of your enabled providers. Choosing one inserts a model chip
 that names that model for the agent, for example to have a subagent use it. The chip is sent as
 the text `model:<provider>/<model>`. The `@` list and the chips are in the web and desktop apps.
@@ -543,9 +577,21 @@ in another project works in that project's folder, or in a new worktree of it st
 current commit, and still reports to its parent.
 
 **Settings ▸ Providers ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
-a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools and without the
-Artifact environment switch; skills, connectors and browser tools stay available. Root threads,
-side threads and Claude's own native subagents are unchanged.
+a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools, without the
+Artifact environment switch and without your claude.ai connectors (chat, docs and tracker
+connectors, whose tool names and instructions otherwise open every child's first request).
+Skills, Houston's own tools, the project's MCP servers and browser tools stay available. Root
+threads, side threads and Claude's own native subagents are unchanged.
+
+An agent that delegates a task which reads chat, docs or a tracker names the connectors to keep in
+`delegate_task`: `target.options.connectors: ["Slack"]` keeps one, `"all"` keeps every connector.
+The child then loads only those; the rest stay off. A name is matched without case and with or
+without the `claude.ai ` prefix. Houston checks the names against the connectors the latest Claude
+session in this app listed, and refuses an unknown name before the child starts, with the valid
+names in the message. Until a Claude session has started in this app there is no list to check
+against, so a named list is refused and `"all"` still works. Only a Claude child takes
+`connectors`; another provider refuses it. With the switch off the option changes nothing, since
+every connector is already loaded.
 
 Agents also manage workspaces through the `houston_workspace_*` tools, with the app closed: list,
 create, rename, hide, pin, reorder and delete a workspace, and add a thread's chat to one or take

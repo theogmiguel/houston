@@ -9,7 +9,7 @@ import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
 import { AppRouteModal, AppRouteModalClose } from "../components/AppRouteModal";
 import { useIsPhone } from "../mobile/usePhone";
-import { PHONE_PAGE_BAR_CLS } from "../components/ui/phone-recipes";
+import { SettingsContentHeader } from "../components/settings/SettingsContentHeader";
 import { SettingsBreadcrumb } from "../components/settings/SettingsBreadcrumb";
 import { SettingsSidebarNav } from "../components/settings/SettingsSidebarNav";
 import {
@@ -138,34 +138,27 @@ function SettingsContentLayout() {
 
   const content = (
     <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header
-        data-drag-region="deep"
-        className={
-          isPhone
-            ? PHONE_PAGE_BAR_CLS
-            : "flex h-12 shrink-0 items-center gap-2 ps-5 pe-3 custom-chrome:pe-(--workspace-native-controls-inset)"
+      <SettingsContentHeader
+        phone={isPhone}
+        back={
+          isPhone ? (
+            <Button
+              size="icon-phone-back"
+              variant="ghost"
+              aria-label="Back to settings sections"
+              onClick={() => setPhoneSectionsOpen(true)}
+            >
+              <ArrowLeftIcon className="size-4" />
+            </Button>
+          ) : null
         }
+        breadcrumb={<SettingsBreadcrumb pathname={location.pathname} />}
       >
-        {isPhone ? (
-          <Button
-            size="icon-phone-back"
-            variant="ghost"
-            aria-label="Back to settings sections"
-            onClick={() => setPhoneSectionsOpen(true)}
-          >
-            <ArrowLeftIcon className="size-4" />
-          </Button>
+        {hasRestore ? (
+          <RestoreDeviceDefaultsButton onRestored={() => setRestoreSignal((value) => value + 1)} />
         ) : null}
-        <SettingsBreadcrumb pathname={location.pathname} />
-        <div className="ms-auto flex items-center gap-1">
-          {hasRestore ? (
-            <RestoreDeviceDefaultsButton
-              onRestored={() => setRestoreSignal((value) => value + 1)}
-            />
-          ) : null}
-          {isPhone ? null : <AppRouteModalClose />}
-        </div>
-      </header>
+        {isPhone ? null : <AppRouteModalClose />}
+      </SettingsContentHeader>
       <Swap
         swapKey={`${location.pathname}:${contentScopeKey}:${restoreSignal}`}
         className="min-h-0 flex flex-1 flex-col"

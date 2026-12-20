@@ -48,7 +48,12 @@ export const compareMuseVersions = (current: string, latest: string) =>
 export const museMaintenance: ProviderMaintenanceCapabilitiesResolver = {
   resolve: Effect.fn("MuseMaintenance.resolve")(function* (context) {
     const manual = {
-      ...makeManualOnlyProviderMaintenanceCapabilities({ provider: DRIVER, packageName: null }),
+      ...makeManualOnlyProviderMaintenanceCapabilities({
+        provider: DRIVER,
+        packageName: null,
+        manualReason:
+          "only the official Muse launcher on Linux and macOS has an update channel Houston can run",
+      }),
       compareVersions: compareMuseVersions,
     };
     if (!context || context.platform === "win32") return manual;

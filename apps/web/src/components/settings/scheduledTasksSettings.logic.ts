@@ -5,8 +5,10 @@ import {
   type ProjectId,
   ScheduledTaskId,
   type ScheduledTask,
+  type ScheduledTaskDelivery,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertSchedule,
+  scheduledTaskDelivery,
   scheduledTaskThreadMode,
   type ModelSelection,
   type RuntimeMode,
@@ -73,6 +75,7 @@ export interface DraftState {
   readonly projectId: string;
   readonly threadId: string;
   readonly threadMode: ScheduledTaskThreadMode;
+  readonly delivery: ScheduledTaskDelivery;
   readonly workspaceMode: WorkspaceMode;
   readonly baseRef: string;
   readonly startFromOrigin: boolean;
@@ -102,6 +105,45 @@ export const WEBHOOK_SIGNATURE_DEFAULTS = {
   signatureEncoding: "hex",
   signaturePrefix: "sha256=",
 } as const;
+
+export type ScheduledTaskStarterId = "nightly-check" | "issue-triage" | "flaky-test-watch";
+
+/**
+ * Starting points offered while an environment has no tasks. The editor opens with the draft
+ * applied over its blank state; nothing is saved until the user saves it.
+ */
+export const SCHEDULED_TASK_STARTERS: ReadonlyArray<{
+  readonly id: ScheduledTaskStarterId;
+  readonly draft: Pick<DraftState, "prompt"> & Partial<DraftState>;
+}> = [
+  {
+    id: "nightly-check",
+    draft: {
+      prompt:
+        "Check for outdated dependencies, update the ones that are safe to update, run the tests and open a pull request if they pass.",
+      timeOfDay: "02:00",
+      weekdays: new Set([0, 1, 2, 3, 4, 5, 6]),
+    },
+  },
+  {
+    id: "issue-triage",
+    draft: {
+      prompt:
+        "Triage the issues opened since the last run: label each one and summarize them for me.",
+      timeOfDay: "09:30",
+      weekdays: new Set([1, 2, 3, 4, 5]),
+    },
+  },
+  {
+    id: "flaky-test-watch",
+    draft: {
+      prompt:
+        "Rerun the test suite and report any test that fails twice in a row, with the failure output.",
+      scheduleMode: "interval",
+      intervalMinutes: "360",
+    },
+  },
+];
 
 /** Formats a date as a `datetime-local` input value in the browser's time zone. */
 export function toDateTimeLocalValue(date: Date): string {
@@ -236,6 +278,20 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
   };
 }
 
+/** Only a task that continues one conversation has a running turn to steer into. */
+export function offersSteerDelivery(threadMode: ScheduledTaskThreadMode): boolean {
+  return threadMode === "continue";
+}
+
+/** A mode that cannot steer drops a steer choice, which the server would refuse for it. */
+export function withThreadMode(draft: DraftState, threadMode: ScheduledTaskThreadMode): DraftState {
+  return {
+    ...draft,
+    threadMode,
+    delivery: offersSteerDelivery(threadMode) ? draft.delivery : "queue",
+  };
+}
+
 export function taskToDraft(task: ScheduledTask): DraftState {
   const schedule = task.schedule;
   const filters = webhookFilterDrafts(schedule.type === "webhook" ? schedule.filters : undefined);
@@ -258,6 +314,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     projectId: task.projectId,
     threadId: task.threadId ?? "",
     threadMode: scheduledTaskThreadMode(task),
+    delivery: scheduledTaskDelivery(task),
     workspaceMode: task.workspaceStrategy.type,
     baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "main",
     startFromOrigin:

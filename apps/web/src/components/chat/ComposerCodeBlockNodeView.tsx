@@ -1,3 +1,4 @@
+import { skillNameFromBlockInfo } from "@houston-app/shared/composerSkillBlock";
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 
 import { languageOfInfoString, withInfoStringLanguage } from "~/composer-code-languages";
@@ -5,8 +6,20 @@ import { languageOfInfoString, withInfoStringLanguage } from "~/composer-code-la
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { MarkdownCodeBlockFrame } from "./MarkdownCodeBlock";
 import { ComposerCodeBlockLanguagePicker } from "./ComposerCodeBlockLanguagePicker";
+import { ComposerSkillBlockNodeView } from "./ComposerSkillBlockNodeView";
 
-export function ComposerCodeBlockNodeView({
+/** A fence whose info string is `skill:<name>` is an expanded skill; any other fence is code. */
+export function ComposerCodeBlockNodeView(props: NodeViewProps) {
+  const info = typeof props.node.attrs.language === "string" ? props.node.attrs.language : "";
+  const skillName = skillNameFromBlockInfo(info);
+  return skillName === null ? (
+    <ComposerFencedCodeBlockNodeView {...props} />
+  ) : (
+    <ComposerSkillBlockNodeView {...props} name={skillName} />
+  );
+}
+
+function ComposerFencedCodeBlockNodeView({
   node,
   editor,
   getPos,

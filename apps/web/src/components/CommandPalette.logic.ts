@@ -37,6 +37,7 @@ import {
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { filterFilesystemBrowseEntries } from "@houston-app/client-runtime/state/filesystem";
 import { type ReactNode } from "react";
+import type { ShortcutMatchContext } from "../keybindings";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
 import { isSidebarHiddenThread } from "./Sidebar.logic";
@@ -273,6 +274,8 @@ export interface CommandPaletteItem {
   /** The title as plain text, for searching, when `title` is styled. */
   readonly searchTitle?: string;
   readonly description?: ReactNode;
+  /** Keeps the description on its own line (a project's path) instead of beside the title. */
+  readonly descriptionBelow?: boolean;
   readonly threadContentMatch?: CommandPaletteThreadContentMatch;
   readonly timestamp?: string;
   /** Thread rows rank by this, with use history, instead of by `searchTerms`. */
@@ -288,6 +291,8 @@ export interface CommandPaletteItem {
   readonly titleLeadingContent?: ReactNode;
   readonly titleTrailingContent?: ReactNode;
   readonly shortcutCommand?: KeybindingCommand;
+  /** The focus or panel state a context-only binding needs for its shortcut to be named. */
+  readonly shortcutContext?: Partial<ShortcutMatchContext>;
   readonly secondary?: boolean;
   /** A thread row can be dragged into the layout, which opens this thread's chat. */
   readonly dragThread?: { readonly threadRef: ScopedThreadRef; readonly title: string };
@@ -475,6 +480,7 @@ export function buildProjectActionItems(input: {
       ],
       title: project.displayName,
       description: input.renderDescription?.(project) ?? project.workspaceRoot,
+      descriptionBelow: true,
       icon: null,
       ...(input.shortcutCommand !== undefined ? { shortcutCommand: input.shortcutCommand } : {}),
       ...(pin ? { pin } : {}),

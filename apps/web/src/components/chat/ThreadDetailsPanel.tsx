@@ -125,6 +125,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       : {}),
   };
 
+  const runContextProps = {
+    layout: "panel",
+    availableEnvironments: props.availableEnvironments,
+    ...(props.onEnvironmentChange ? { onEnvironmentChange: props.onEnvironmentChange } : {}),
+    autoEnvironmentLabel: props.autoEnvironmentLabel,
+    onAutoEnvironment: props.onAutoEnvironment,
+    ...branchToolbarProps,
+  } satisfies ComponentProps<typeof BranchToolbar>;
+
   return (
     <ThreadDetailsCard
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
@@ -162,6 +171,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
         const show = {
           environment: density !== "essential" && visible.environment,
+          workspace: density !== "essential" && visible.workspace,
           openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
           scripts: visible.scripts && props.activeProjectScripts !== undefined,
           branch: props.gitCwd !== null && props.isGitRepo && visible.branch,
@@ -173,7 +183,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         return (
           <>
             <div className="group/details-items">
-              {show.environment || show.openIn || show.scripts ? (
+              {show.environment || show.workspace || show.openIn || show.scripts ? (
                 <ThreadDetailsSection
                   headingId="thread-details-workspace-heading"
                   title={t("Workspace")}
@@ -183,16 +193,14 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   <div className="flex flex-col">
                     {show.environment ? (
                       <BranchToolbar
-                        layout="panel"
-                        panelSection="workspace"
-                        availableEnvironments={props.availableEnvironments}
-                        {...(props.onEnvironmentChange
-                          ? { onEnvironmentChange: props.onEnvironmentChange }
-                          : {})}
-                        autoEnvironmentLabel={props.autoEnvironmentLabel}
-                        onAutoEnvironment={props.onAutoEnvironment}
-                        {...branchToolbarProps}
+                        {...runContextProps}
+                        panelSection="machine"
+                        badgeWorkspaceMode={!show.workspace}
                       />
+                    ) : null}
+
+                    {show.workspace ? (
+                      <BranchToolbar {...runContextProps} panelSection="workspace" />
                     ) : null}
 
                     {show.openIn ? (

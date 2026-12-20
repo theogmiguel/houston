@@ -58,6 +58,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
+import { PrivacyModePill } from "../houston/privacy/PrivacyModeHost";
 import { PhoneShell } from "../mobile/PhoneTabBar";
 import { useIsPhone } from "../mobile/usePhone";
 
@@ -310,7 +311,7 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
-function SidebarControl() {
+export function SidebarControl() {
   const router = useRouter();
   const usagePageOpen = useLocation({
     select: (location) => isUsagePagePath(location.pathname),
@@ -402,7 +403,7 @@ function SidebarControl() {
     <div
       ref={appShellCommandsRef}
       className={cn(
-        "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-controls-top)] z-50 ml-px flex h-[var(--workspace-topbar-height)] items-center",
+        "pointer-events-none fixed left-[var(--workspace-controls-left)] top-[var(--workspace-controls-top)] z-50 ml-px flex h-[var(--workspace-topbar-height)] items-center gap-(--workspace-titlebar-control-gap)",
         // The open rail owns the hide control in its brand row; the titlebar
         // toggle returns once the rail is collapsed.
         isSidebarVisible && "dock:hidden",
@@ -435,6 +436,7 @@ function SidebarControl() {
           </TooltipPopup>
         </Tooltip>
       )}
+      <PrivacyModePill />
     </div>
   );
 }

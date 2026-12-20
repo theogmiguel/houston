@@ -169,10 +169,36 @@ describe("the upstream resolver reads settings", () => {
     }),
   );
 
+  it.effect("lists only the http servers that are on, with their owners", () =>
+    Effect.gen(function* () {
+      const keys = yield* resolver.list;
+      expect(keys).toContainEqual({ owner: "environment", server: "linear" });
+      expect(keys).toContainEqual({ owner: `project:${PROJECT}`, server: "tracker" });
+      const off = makeFromSettings(
+        Effect.succeed({
+          ...settings,
+          mcpServers: {
+            ...settings.mcpServers,
+            linear: { ...settings.mcpServers.linear, enabled: false },
+          },
+          projectSettingsOverrides: {
+            [PROJECT]: { mcpServers: { linear: { enabled: false }, tracker: { enabled: false } } },
+          },
+        } as ServerSettings),
+      );
+      const remaining = yield* off.list;
+      expect(remaining).not.toContainEqual({ owner: "environment", server: "linear" });
+      expect(remaining).not.toContainEqual({ owner: `project:${PROJECT}`, server: "tracker" });
+      // A project entry with no transport only switches a machine server; it is not a server.
+      expect(remaining.some(({ owner }) => owner.startsWith("project:"))).toBe(false);
+    }),
+  );
+
   it.effect("returns nothing when settings cannot be read", () =>
     Effect.gen(function* () {
       const failing = makeFromSettings(Effect.fail({ _tag: "ServerSettingsError" } as never));
       expect(yield* failing.resolve("environment", "linear")).toBeUndefined();
+      expect(yield* failing.list).toEqual([]);
     }),
   );
 });

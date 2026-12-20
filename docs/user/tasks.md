@@ -131,5 +131,17 @@ or your own decision.
 A scheduled task survives closing the window because the server owns it. **New task** sets
 the prompt, schedule, project, provider and model; each row can be enabled, run now or
 deleted, and shows its next run and webhook deliveries.
+With no task yet, the page explains what a task does and offers three starters (a nightly check,
+issue triage on weekdays and a flaky-test watch); a starter fills in **New task** and creates
+nothing until you save.
 A task not bound to a thread runs in a new worktree, which follows **Settings ▸ Worktrees ▸
 Start from remote** (or the project's override).
+
+A task that continues one conversation can choose what happens when a run fires while that
+thread is busy. **Wait for the turn to finish** (the default, and what every earlier task does)
+queues the prompt behind the running turn. **Steer into the running turn** delivers it inside
+that turn, as a message sent while the agent works. An idle thread starts a new turn either way.
+If the thread's provider cannot steer a running turn, the prompt waits for the turn to end
+instead, and the task's row says which provider could not steer. Fresh-session and
+new-thread tasks have no running turn to join, so the choice is not offered for them, and an
+agent saving a task with `delivery: "steer"` and either of those modes gets an error naming both.

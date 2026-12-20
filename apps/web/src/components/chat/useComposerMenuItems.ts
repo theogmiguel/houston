@@ -47,6 +47,7 @@ import {
 import type { TerminalCommandEntry } from "../../composerTerminalCommands";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
+import { skillExpandMenuItems } from "./composerSkillExpansion";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import {
@@ -312,6 +313,14 @@ export function useComposerMenuItems({
           (skill.scope ? t("{scope} skill", { scope: skill.scope }) : t("Run provider skill")),
       }));
     }
+    if (composerTrigger.kind === "skill-expand") {
+      return skillExpandMenuItems({
+        skills: selectedProviderSkills,
+        provider: selectedProvider,
+        query: composerTrigger.query,
+        t,
+      });
+    }
     if (
       composerTrigger.kind === "pull-request" &&
       pullRequestProjectId !== null &&
@@ -377,7 +386,9 @@ export function useComposerMenuItems({
   })();
   const isLoading =
     (composerTriggerKind === "path" && pathTriggerQuery.length > 0 && workspaceEntries.isPending) ||
-    ((composerTriggerKind === "skill" || composerTriggerKind === "slash-command") &&
+    ((composerTriggerKind === "skill" ||
+      composerTriggerKind === "skill-expand" ||
+      composerTriggerKind === "slash-command") &&
       workspaceSkillsScanning) ||
     (composerTriggerKind === "pull-request" &&
       pullRequestProjectId !== null &&
@@ -389,6 +400,9 @@ export function useComposerMenuItems({
   const emptyState = (() => {
     if (composerTriggerKind === "skill") {
       return t("No skills found. Try / to browse provider commands.");
+    }
+    if (composerTriggerKind === "skill-expand") {
+      return t("No local skills found.");
     }
     if (composerTriggerKind === "pull-request") {
       if (pullRequestProjectId === null || pullRequestRepository === null) {

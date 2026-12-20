@@ -9,6 +9,12 @@ import {
 const usage = THREAD_DETAILS_ITEMS.find((item) => item.id === "usage")!;
 const memory = THREAD_DETAILS_ITEMS.find((item) => item.id === "memory")!;
 const servers = THREAD_DETAILS_ITEMS.find((item) => item.id === "servers")!;
+const environment = THREAD_DETAILS_ITEMS.find((item) => item.id === "environment")!;
+const workspace = THREAD_DETAILS_ITEMS.find((item) => item.id === "workspace")!;
+const pick = (visibility: Record<string, boolean>) => [
+  visibility.environment,
+  visibility.workspace,
+];
 
 describe("thread details items", () => {
   it.each([
@@ -57,5 +63,34 @@ describe("thread details items", () => {
 
     const hidden = { threadDetailsItems: { servers: false }, threadDetailsUsageEnabled: false };
     expect(setThreadDetailsItem(hidden, servers, true)).toEqual({});
+  });
+
+  it("keeps the stored Machine choice working and starts Workspace from it", () => {
+    const base = { threadDetailsUsageEnabled: false };
+    const resolve = (threadDetailsItems: Record<string, boolean>) =>
+      resolveThreadDetailsVisibility({ ...base, threadDetailsItems });
+    expect(pick(resolve({}))).toEqual([true, true]);
+    expect(pick(resolve({ environment: false }))).toEqual([false, false]);
+    expect(pick(resolve({ environment: true }))).toEqual([true, true]);
+    expect(pick(resolve({ environment: false, workspace: true }))).toEqual([false, true]);
+    expect(pick(resolve({ workspace: false }))).toEqual([true, false]);
+  });
+
+  it("pins Workspace when Machine changes, so the older choice does not move it", () => {
+    const hiddenMachine = {
+      threadDetailsItems: { environment: false },
+      threadDetailsUsageEnabled: false,
+    };
+    expect(setThreadDetailsItem(hiddenMachine, environment, true)).toEqual({ workspace: false });
+    expect(setThreadDetailsItem(hiddenMachine, workspace, true)).toEqual({
+      environment: false,
+      workspace: true,
+    });
+
+    const untouched = { threadDetailsItems: {}, threadDetailsUsageEnabled: false };
+    expect(setThreadDetailsItem(untouched, environment, false)).toEqual({
+      environment: false,
+      workspace: true,
+    });
   });
 });

@@ -15,16 +15,18 @@ state directory on the machine that runs it.
   Houston contacts its URL, and the authorization server that URL advertises when you sign in to
   it, so agents can use it. A saved sign-in is sent only to the URL it was made for; changing the
   URL asks you to sign in again. Tokens stay in the secret store, and an agent never receives
-  one: it reaches the server through Houston. Signing out asks the authorization server to revoke
+  one: it reaches the server through Houston. While Houston runs it also asks the authorization
+  server for a new token shortly before the saved one expires, without waiting for an agent.
+  Signing out asks the authorization server to revoke
   the tokens, then deletes them. Turn the server off or remove it and Houston sends nothing to it.
 - **Features you turn on.** Integrations such as GitHub, Slack, Notion, Linear, usage hubs and
   transcript cleanup contact the services you configure for them, and nothing while they are off.
   A connected Linear tracker sends the API key with each request and reads the teams, issues,
-  comments and people you open; remove the key under **Settings ? Source control** to disconnect
+  comments and people you open; remove the key under **Settings ▸ Source control** to disconnect
   it, after which Houston sends nothing to Linear. A connected Notion tracker does the same with
   its integration token: it sends the token with each request and reads the data sources, pages,
   comments and people the bound data source holds, and writes the title, body, labels, assignees,
-  state, pull request URL and comment you ask for. Remove the token under **Settings ? Source
+  state, pull request URL and comment you ask for. Remove the token under **Settings ▸ Source
   control** to disconnect it, after which Houston sends nothing to Notion.
 - **Workflows.** Workflows are off by default; while off, Houston reads no workflow file and sends
   nothing for one. When on, an agent step sends its prompt to the provider you chose for it, and
@@ -62,7 +64,17 @@ state directory on the machine that runs it.
   [Local models](local-models.md). **Check images** sends four generated solid-colour test
   images and a short question only to the server being checked, and stores the answer it found
   without keeping the images.
-- **Updates.** Houston checks for new versions of the app and of each agent CLI.
+- **Updates.** Houston checks for new versions of the app and of each agent CLI. Turning off
+  **Provider update checks** under **Settings ▸ Maintenance** stops the CLI checks.
+- **Automatic CLI updates.** Off by default, under **Settings ▸ Maintenance** for every provider
+  or **Settings ▸ Providers ▸ Update automatically** for one. While every such switch is off,
+  the automatic updater does nothing: no extra version lookup, no updater run, no network
+  request. While one is on, the
+  server checks that provider's CLI about every six hours, and installs a newer version only when
+  no run is using the provider, by running the CLI's own updater or the package manager that
+  installed it. While it installs, new runs of that provider wait and start when it ends. That
+  command contacts the registry or vendor server the updater normally uses (for example npm, Homebrew or the provider's download host); Houston sends no prompts, files,
+  paths or account details with it. Turning the switch off stops further checks at once.
 
 ## Usage and crash data
 

@@ -55,11 +55,13 @@ import {
   type OrchestratorMcpThreadWaitResult,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
+  type ProviderInstanceId,
   type ProviderOptionSelection,
   ProviderRequestKind,
   type RuntimeMode,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
+  scheduledTaskDelivery,
   scheduledTaskThreadMode,
   type ServerProvider,
   type ServerProviderModel,
@@ -67,6 +69,10 @@ import {
   isOrchestrationV2WorkActive,
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
+  DELEGATED_CONNECTORS_ALL,
+  DELEGATED_CONNECTORS_OPTION_ID,
+  parseConnectorsOptionValue,
+  type OrchestrationV2DelegatedConnectors,
 } from "@houston-app/contracts";
 import {
   getProviderOptionCurrentValue,
@@ -92,6 +98,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import { ClaudeConnectorCatalog, planDelegatedConnectors } from "../houston/claudeConnectors.ts";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -291,9 +299,11 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     projectId: task.projectId,
     boundThreadId: task.threadId,
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
+    delivery: scheduledTaskDelivery(task),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
+    ...(task.lastRunNote == null ? {} : { lastRunNote: task.lastRunNote }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -1073,6 +1083,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const connectorCatalog = yield* Effect.serviceOption(ClaudeConnectorCatalog);
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
       Effect.mapError((error) =>
@@ -1599,6 +1610,59 @@ const make = Effect.gen(function* () {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
+  });
+
+  /** `connectors` is read by `planConnectors`; it is no model option, so option checks never see it. */
+  const withoutConnectorsOption = (
+    target: OrchestratorMcpTarget | undefined,
+  ): OrchestratorMcpTarget | undefined => {
+    if (target?.options === undefined) return target;
+    const options = target.options.filter((option) => option.id !== DELEGATED_CONNECTORS_OPTION_ID);
+    if (options.length === target.options.length) return target;
+    // An empty list means "clear inherited options", which naming only connectors must not do.
+    const { options: _options, ...rest } = target;
+    return options.length === 0 ? rest : { ...rest, options };
+  };
+
+  const planConnectors = Effect.fn("OrchestratorMcpService.planConnectors")(function* (input: {
+    readonly request: ProviderOptionSelection;
+    readonly instanceId: ProviderInstanceId;
+    readonly providers: ReadonlyArray<ServerProvider>;
+    readonly isRetryOfAcceptedDelegation: boolean;
+  }): Effect.fn.Return<OrchestrationV2DelegatedConnectors | undefined, OrchestratorMcpFailure> {
+    const driver = input.providers.find(
+      (candidate) => candidate.instanceId === input.instanceId,
+    )?.driver;
+    if (driver !== "claudeAgent") {
+      return yield* failure(
+        "invalid_request",
+        `Provider ${input.instanceId} (${driver ?? "unknown driver"}) cannot take target.options.connectors: it has no claude.ai connectors to keep. Drop connectors or delegate to a Claude provider.`,
+      );
+    }
+    const requested = parseConnectorsOptionValue(input.request.value);
+    if (requested === undefined) {
+      return yield* failure(
+        "invalid_request",
+        `target.options.connectors must be a list of connector names or "all"; got ${String(input.request.value)}.`,
+      );
+    }
+    const known = Option.isSome(connectorCatalog) ? yield* connectorCatalog.value.servers : [];
+    const plan = planDelegatedConnectors(requested, known);
+    if (plan._tag === "Planned") return plan.connectors;
+    // With Leaner delegated children off every connector loads, so a name that cannot be checked
+    // changes nothing and is not refused; the child keeps every connector if the switch is turned
+    // on later.
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((error) =>
+        failure("orchestration_error", `Unable to read settings: ${errorMessage(error)}`),
+      ),
+    );
+    const config = settings.providerInstances[input.instanceId]?.config;
+    const leanOn = Predicate.isObject(config) && config["leanDelegatedChildren"] === true;
+    if (!leanOn) return DELEGATED_CONNECTORS_ALL;
+    return input.isRetryOfAcceptedDelegation
+      ? undefined
+      : yield* failure("invalid_request", plan.message);
   });
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
@@ -2198,6 +2262,7 @@ const make = Effect.gen(function* () {
           : bindToCurrentThread
             ? "continue"
             : "new_thread",
+        ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
         workspaceStrategy: yield* scheduledTaskWorkspaceStrategy(bindToCurrentThread, projectId),
         modelSelection,
         runtimeMode: limits.runtimeMode,
@@ -2303,6 +2368,7 @@ const make = Effect.gen(function* () {
                       scheduledTaskThreadMode(existing) === "new_thread")
                   ? "new_thread"
                   : "continue",
+          ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
           workspaceStrategy,
           modelSelection: existing.modelSelection,
           runtimeMode: existing.runtimeMode,
@@ -2584,11 +2650,20 @@ const make = Effect.gen(function* () {
       requested,
     ) {
       const input = requested;
+      const connectorsRequest = input.target?.options?.find(
+        (option) => option.id === DELEGATED_CONNECTORS_OPTION_ID,
+      );
       const environmentId =
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
       if (input.target !== undefined && environmentId !== undefined) {
+        if (connectorsRequest !== undefined) {
+          return yield* failure(
+            "invalid_request",
+            `target.options.connectors applies to a child that starts in this environment; environment ${environmentId} starts its own children. Drop connectors or drop target.environmentId.`,
+          );
+        }
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
@@ -2647,10 +2722,20 @@ const make = Effect.gen(function* () {
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
         parent: parentInChildProject,
-        target: input.target,
+        target: withoutConnectorsOption(input.target),
         providers,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
       });
+      const connectors =
+        connectorsRequest === undefined
+          ? undefined
+          : yield* planConnectors({
+              request: connectorsRequest,
+              instanceId: target.modelSelection.instanceId,
+              providers,
+              // A replay starts no child, so a catalog that changed since must not fail it.
+              isRetryOfAcceptedDelegation,
+            });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -2725,6 +2810,7 @@ const make = Effect.gen(function* () {
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,
+              ...(connectors === undefined ? {} : { connectors }),
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call, so a wake is

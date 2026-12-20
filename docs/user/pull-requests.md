@@ -42,7 +42,7 @@ the issues they work on with the `link_issue` tool, and can list, read, file and
 and change their state through the other issue tools.
 
 To list a Linear team's or a Notion data source's issues beside a project's, connect the
-tracker under **Settings ? Source control**, then choose the team or data source for that
+tracker under **Settings ▸ Source control**, then choose the team or data source for that
 project there. A Notion binding also maps the data source's title, status and optional
 description, assignee, labels and pull request URL properties; its status options are the
 issue states, in the data source's own order, and a status group named Complete closes one.

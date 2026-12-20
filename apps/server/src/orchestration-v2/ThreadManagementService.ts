@@ -59,7 +59,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
-import { resolveAutomaticSteer } from "./CommandPolicy.ts";
+import { providerTurnCapabilities, resolveAutomaticSteer } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import {
@@ -83,7 +83,11 @@ import { projectTurnItemForDetail } from "./WireProjection.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
-export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
+/**
+ * `steer_or_queue` steers a running turn, and queues instead when there is none to steer or the
+ * provider cannot steer one. It never interrupts the turn.
+ */
+export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart" | "steer_or_queue";
 
 export interface ThreadManagementProvenance {
   readonly createdBy: OrchestrationV2Actor;
@@ -190,6 +194,8 @@ export interface ThreadManagementSendResult {
   readonly run: OrchestrationV2Run;
   readonly turnItem: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> | null;
   readonly delivery: "started" | "queued" | "steered" | "restarted";
+  /** Set when a `steer_or_queue` send queued behind a running turn its provider cannot steer. */
+  readonly steerUnsupported?: { readonly providerInstanceId: ProviderInstanceId };
 }
 
 export interface ThreadManagementWaitInput {
@@ -912,7 +918,10 @@ const make = Effect.gen(function* () {
     // to steer or restart.
     const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
     const mode =
-      startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
+      startsNewTurn &&
+      (input.mode === "steer" || input.mode === "restart" || input.mode === "steer_or_queue")
+        ? "queue"
+        : input.mode;
     const schemaProblem =
       input.outputSchema === undefined ? null : outputRequestProblem(input.outputSchema, input);
     if (schemaProblem !== null) {
@@ -925,6 +934,7 @@ const make = Effect.gen(function* () {
       OrchestrationV2Command,
       { readonly type: "message.dispatch" }
     >["dispatchMode"];
+    let steerUnsupported: ThreadManagementSendResult["steerUnsupported"];
     if (mode === "steer" || mode === "restart") {
       if (steerableRun === undefined) {
         return yield* new ThreadManagementNoSteerableRunError({
@@ -940,9 +950,21 @@ const make = Effect.gen(function* () {
       };
     } else if (mode === "auto" && steerableRun !== undefined) {
       dispatchMode = resolveAutomaticSteer(target, steerableRun);
+    } else if (mode === "steer_or_queue" && steerableRun !== undefined) {
+      const turns = providerTurnCapabilities(target, steerableRun);
+      // Without a session to ask, steer as an automatic send does.
+      if (turns === undefined || turns.supportsActiveSteering) {
+        dispatchMode = { type: "steer_active", targetRunId: steerableRun.id };
+      } else {
+        steerUnsupported = { providerInstanceId: steerableRun.providerInstanceId };
+        dispatchMode = { type: "queue_after_active" };
+      }
     } else {
       dispatchMode = {
-        type: mode === "queue" ? "queue_after_active" : "start_immediately",
+        type:
+          mode === "queue" || mode === "steer_or_queue"
+            ? "queue_after_active"
+            : "start_immediately",
       };
     }
 
@@ -1002,7 +1024,15 @@ const make = Effect.gen(function* () {
           : mode === "restart"
             ? "restarted"
             : "steered";
-    return { dispatch: dispatched, projection, message, run, turnItem, delivery };
+    return {
+      dispatch: dispatched,
+      projection,
+      message,
+      run,
+      turnItem,
+      delivery,
+      ...(steerUnsupported === undefined ? {} : { steerUnsupported }),
+    };
   });
 
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(

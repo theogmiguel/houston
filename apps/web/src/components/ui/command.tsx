@@ -14,6 +14,7 @@ import {
 } from "~/components/ui/autocomplete";
 import { COMMAND_INPUT_CLASS, COMMAND_INPUT_FRAME_CLASS } from "~/components/ui/command-dialog";
 import { Button } from "~/components/ui/button";
+import { Kbd, KbdGroup } from "./kbd";
 
 function Command({
   autoHighlight = "always",
@@ -143,16 +144,17 @@ function CommandItem({
   );
 }
 
-function CommandShortcut({ className, ...props }: React.ComponentProps<"kbd">) {
+// "Ctrl+Shift+N" and "⌘⇧N" become one key each; a trailing "+" is the plus key itself.
+const SHORTCUT_KEY_SEPARATOR = /\+(?!$)|(?<=[⌃⌥⇧⌘])/;
+
+function CommandShortcut({ className, children, ...props }: React.ComponentProps<"kbd">) {
+  const keys = typeof children === "string" ? children.split(SHORTCUT_KEY_SEPARATOR) : null;
   return (
-    <kbd
-      className={cn(
-        "ms-auto font-medium font-sans text-secondary-label text-xs tracking-widest",
-        className,
-      )}
-      data-slot="command-shortcut"
-      {...props}
-    />
+    <KbdGroup className={cn("ms-auto", className)} data-slot="command-shortcut" {...props}>
+      {keys
+        ? keys.map((key, index) => <Kbd key={index === keys.length - 1 ? "key" : key}>{key}</Kbd>)
+        : children}
+    </KbdGroup>
   );
 }
 

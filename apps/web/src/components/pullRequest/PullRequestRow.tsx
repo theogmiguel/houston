@@ -9,15 +9,25 @@ import {
 } from "./PullRequestSpeedActions";
 import { memo, type RefCallback } from "react";
 
+import { useT } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
-import { useIsPhone } from "~/mobile/usePhone";
 import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
 
 import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
 import { PullRequestChecksUnknown } from "../ui/pull-request-checks-unknown";
-import type { EnvironmentPullRequestEntry } from "./pullRequestList.logic";
+import {
+  PULL_REQUEST_WAITING_ON_LABEL,
+  pullRequestWaitingOn,
+  type EnvironmentPullRequestEntry,
+  type PullRequestWaitingOn,
+} from "./pullRequestList.logic";
+import {
+  STACK_TONE_DRAFT,
+  STACK_TONE_READY,
+  STACK_TONE_WARNING,
+} from "../ui/pull-request-stack-recipes";
 import { openOnHostLabel, showPullRequestLinkContextMenu } from "./pullRequestLinkContextMenu";
 import {
   PULL_REQUEST_ROW_CLASS,
@@ -60,6 +70,35 @@ function PullRequestRowLabels({ labels }: { labels: EnvironmentPullRequestEntry[
           </PullRequestLabelChip>
         );
       })}
+    </span>
+  );
+}
+
+const WAITING_ON_TONE: Readonly<Record<PullRequestWaitingOn, string>> = {
+  merged: STACK_TONE_DRAFT,
+  closed: STACK_TONE_DRAFT,
+  draft: STACK_TONE_DRAFT,
+  "checks-failing": STACK_TONE_WARNING,
+  conflicts: STACK_TONE_WARNING,
+  "changes-requested": STACK_TONE_WARNING,
+  "checks-running": STACK_TONE_DRAFT,
+  "review-requested": STACK_TONE_DRAFT,
+  "review-required": STACK_TONE_DRAFT,
+  ready: STACK_TONE_READY,
+};
+
+/** One short status for an open pull request; merged and closed ones already say so in their glyph. */
+function PullRequestRowWaitingOn({ entry }: { entry: EnvironmentPullRequestEntry }) {
+  const t = useT();
+  if (entry.state !== "open") return null;
+  const waitingOn = pullRequestWaitingOn(entry);
+  return (
+    <span
+      data-testid="pull-request-waiting-on"
+      data-waiting-on={waitingOn}
+      className={cn("min-w-0 max-w-40 truncate", WAITING_ON_TONE[waitingOn])}
+    >
+      {t(PULL_REQUEST_WAITING_ON_LABEL[waitingOn])}
     </span>
   );
 }
@@ -112,7 +151,6 @@ function PullRequestRowImpl({
   sweeping?: boolean;
   onCloseSweepStart?: (entry: EnvironmentPullRequestEntry, event: PointerEvent) => void;
 }) {
-  const phone = useIsPhone();
   const { Icon, providerName, terminology } = getSourceControlPresentationForKind(entry.provider);
   return (
     <div
@@ -204,13 +242,14 @@ function PullRequestRowImpl({
           }
           trailing={
             <>
+              <PullRequestRowWaitingOn entry={entry} />
               {entry.checksState === undefined ? (
                 CHECK_STATE_KNOWN_PROVIDERS.has(entry.provider) ? null : (
                   <PullRequestChecksUnknown provider={entry.provider} />
                 )
               ) : (
                 <PullRequestChecksPopover
-                  variant={phone ? "icon" : "label"}
+                  variant="icon"
                   checksState={entry.checksState}
                   environmentId={entry.environmentId}
                   reference={{

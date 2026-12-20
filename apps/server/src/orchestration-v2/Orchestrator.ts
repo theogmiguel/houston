@@ -95,6 +95,7 @@ import {
   type RunStartHold,
 } from "../houston/runStart/RunStartGate.ts";
 import { limitsAdmission } from "../houston/runStart/LimitsAdmission.ts";
+import { ProviderUpdateGate, providerUpdateHold } from "../houston/runStart/ProviderUpdateGate.ts";
 import {
   describeStaleWakeOneShot,
   staleWakeCompactionCommandId,
@@ -451,6 +452,14 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
+  /**
+   * Clears the provider-update hold of the thread's queued runs whose provider is no longer
+   * installing, then starts the queue through normal admission, so limit, Stop and load holds
+   * still apply.
+   */
+  readonly releaseProviderUpdateHolds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<void, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (threadId: ThreadId, sourceRunId: RunId) => Effect.Effect<void>;
   readonly delegatedTaskResultPending: (
@@ -1564,8 +1573,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           maxRuntimeMode: managedPolicy.limits.maxRuntimeMode,
         };
 
+  // Absent where nothing installs provider CLIs, such as a harness without a maintenance runner.
+  const providerUpdateGate = yield* Effect.serviceOption(ProviderUpdateGate);
   // The single admission step every run start passes under the thread lock. Only automatic
-  // work may be held; a typed send and provider output always start.
+  // work may be held by a limit or by load; a typed send and provider output always start those.
+  // A provider update holds every origin, because a half-replaced CLI cannot run any of them.
   const loadReservations = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   let nextLoadReservation = 0;
   const admitRunStart = <E = never, R = never>(
@@ -1637,11 +1649,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       );
     });
-    return enterRunStartGate({
+    const gate = enterRunStartGate({
       origin: input.origin,
       admission,
       context: context ?? (() => Effect.succeed(null)),
     });
+    if (Option.isNone(providerUpdateGate) || input.bypassAdmission === true) return gate;
+    // Send now and Resume queue stay the user's way out of an installer that hangs.
+    return providerUpdateGate.value
+      .isUpdating(input.providerInstanceId)
+      .pipe(
+        Effect.flatMap((updating): Effect.Effect<RunStartAdmission, E | OrchestratorV2Error, R> =>
+          updating ? Effect.succeed(providerUpdateHold(input.providerInstanceId)) : gate,
+        ),
+      );
   };
 
   /** The driver when this provider runs `/goal` natively, else undefined. */
@@ -3660,6 +3681,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
     ),
   );
+
+  const releaseProviderUpdateHolds: OrchestratorV2Shape["releaseProviderUpdateHolds"] = (
+    threadId,
+  ) =>
+    threadDispatch
+      .withLock(
+        threadId,
+        Effect.gen(function* () {
+          const projection = yield* readCommandProjection(threadId);
+          const released: Array<OrchestrationV2Run> = [];
+          for (const run of projection.runs) {
+            if (
+              run.status !== "queued" ||
+              run.queueHeld !== true ||
+              run.queueHeldReason?.kind !== "provider_update"
+            ) {
+              continue;
+            }
+            const updating =
+              Option.isSome(providerUpdateGate) &&
+              (yield* providerUpdateGate.value.isUpdating(run.providerInstanceId));
+            if (!updating) released.push(run);
+          }
+          if (released.length === 0) return;
+          yield* writeSystemEvents(
+            releaseQueueHoldEvents({
+              threadId,
+              runs: released,
+              messages: projection.messages,
+              occurredAt: yield* DateTime.now,
+            }),
+          );
+          yield* startNextQueuedRun(threadId);
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorDispatchError({
+              commandId: CommandId.make("command:system:release-provider-update-holds"),
+              commandType: "message.dispatch",
+              cause,
+            }),
+        ),
+      );
 
   const dispatchDelegatedTaskCompletionDeliveryResolution = Effect.fn(
     "Orchestrator.dispatchDelegatedTaskCompletionDeliveryResolution",
@@ -9937,6 +10003,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.connectors === undefined ? {} : { delegatedConnectors: command.connectors }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
         // The parent's checkout and pull request belong to its own repository.
         ...(otherProjectId === undefined
@@ -17253,6 +17320,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
+    releaseProviderUpdateHolds,
     recoverDelegatedTasks,
     recoverDelegatedTask,
     delegatedTaskResultPending,
