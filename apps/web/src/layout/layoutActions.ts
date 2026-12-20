@@ -7,7 +7,7 @@ import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../
 import { requestReopenClosedView } from "../components/ReopenClosedViewShortcut";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { confirmTerminalClose } from "../lib/terminalCloseConfirm";
-import { readSurfaceTerminalLabels } from "./closeThreadSurface";
+import { readSurfaceTerminalLabels } from "./surfaceTerminalLabels";
 import { getLayoutBehavior } from "./layoutBehavior";
 import {
   createLayoutLauncherContent,
