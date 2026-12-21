@@ -8,6 +8,7 @@ import {
   ModelSelection,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
+  type DiscoveredLocalServer,
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
@@ -50,6 +51,7 @@ import {
   withMetrics,
 } from "../observability/Metrics.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
 import * as TraceContext from "../houston/observability/TraceContext.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@houston-app/provider-core/server/McpProviderSessions";
@@ -404,6 +406,22 @@ function sessionKey(providerSessionId: ProviderSessionId): string {
   return String(providerSessionId);
 }
 
+/** Whether a listener the scanner attributes to the thread's agent belongs to the session. */
+function hasAttributedListener(
+  servers: ReadonlyArray<DiscoveredLocalServer>,
+  threadIds: ReadonlySet<ThreadId>,
+): boolean {
+  return servers.some((server) => {
+    const threadId = server.agent?.threadId;
+    return threadId !== undefined && threadId !== null && threadIds.has(threadId);
+  });
+}
+
+/** How a release record names a listener: `<process name> listening on port <port>`. */
+function listenerWorkLabel(server: DiscoveredLocalServer): string {
+  return `${server.processName ?? "a background process"} listening on port ${server.port}`;
+}
+
 function sessionScopedRuntimeRequestThreadId(
   event: ProviderAdapter.ProviderAdapterV2Event,
 ): ThreadId | undefined {
@@ -498,6 +516,7 @@ export const layerWithOptions = (
   | ProjectionStore.ProjectionStoreV2
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ProviderAdapterRegistry.ProviderAdapterRegistryV2
+  | PortScanner.PortDiscovery
 > =>
   Layer.effect(
     ProviderSessionManagerV2,
@@ -523,6 +542,7 @@ export const layerWithOptions = (
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const houstonReadOnlyThreads = yield* HoustonReadOnlyThreads;
       const agentScope = yield* AgentScope;
+      const portDiscovery = yield* PortScanner.PortDiscovery;
       // The scope reads its ceiling at each launch: seed it before any session opens and
       // follow later changes, so a setting change applies to the next launch.
       const readAgentMemoryLimit = Option.isNone(serverSettings)
@@ -1300,6 +1320,89 @@ export const layerWithOptions = (
         return false;
       });
 
+      /**
+       * TCP listeners the port scanner attributes to a thread attached to this session: work the
+       * provider never reports, such as a dev server the agent left running.
+       */
+      const readAttributedListeners = Effect.fn("ProviderSessionManager.readAttributedListeners")(
+        function* (
+          entry: LiveSessionEntry,
+        ): Effect.fn.Return<ReadonlyArray<DiscoveredLocalServer>> {
+          // Windows has no per-process environment read, so the scanner never attributes listeners.
+          if ((yield* HostProcess.Platform) === "win32") return [];
+          const scanned = yield* portDiscovery.scan();
+          return scanned.filter((server) => {
+            const threadId = server.agent?.threadId;
+            return (
+              threadId !== undefined && threadId !== null && entry.attachedThreadIds.has(threadId)
+            );
+          });
+        },
+      );
+
+      /** Records the listeners a release stopped, on the run each attached thread lost them on. */
+      const writeStoppedListenerWork = Effect.fn("ProviderSessionManager.writeStoppedListenerWork")(
+        function* (input: {
+          readonly entry: LiveSessionEntry;
+          readonly listenersBefore: ReadonlyArray<DiscoveredLocalServer>;
+          readonly releasedAt: DateTime.Utc;
+        }) {
+          if (input.listenersBefore.length === 0) return;
+          const providerSessionId = input.entry.runtime.providerSessionId;
+          // A listener the second scan still finds answers the release: it was not lost to it.
+          const after = yield* portDiscovery.scan();
+          const stillListening = new Set(after.map((server) => server.port));
+          const byThread = new Map<ThreadId, Array<DiscoveredLocalServer>>();
+          for (const server of input.listenersBefore) {
+            if (stillListening.has(server.port)) continue;
+            const threadId = server.agent?.threadId;
+            if (threadId === undefined || threadId === null) continue;
+            const listeners = byThread.get(threadId) ?? [];
+            listeners.push(server);
+            byThread.set(threadId, listeners);
+          }
+          yield* Effect.forEach(
+            byThread,
+            ([threadId, listeners]) =>
+              Effect.gen(function* () {
+                // The record belongs to this session's conversation on the thread.
+                const projection = yield* projectionStore.getThreadRecords(threadId, [
+                  "providerThreads",
+                ]);
+                const providerThreadIds = projection.providerThreads
+                  .filter(
+                    (providerThread) => providerThread.providerSessionId === providerSessionId,
+                  )
+                  .map((providerThread) => providerThread.id);
+                if (providerThreadIds.length === 0) return;
+                yield* writeLostBackgroundWork(
+                  {
+                    readRuns: (id) =>
+                      projectionStore
+                        .getThreadRecords(id, ["runs"])
+                        .pipe(Effect.map(({ runs }) => runs)),
+                    eventSink,
+                    allocateEventId: idAllocator.allocate.event({ threadId, providerSessionId }),
+                  },
+                  {
+                    threadId,
+                    providerThreadIds,
+                    tasks: [],
+                    work: listeners.map((server) => ({
+                      kind: "shell" as const,
+                      label: listenerWorkLabel(server),
+                      id: `listener:${server.port}`,
+                    })),
+                    cause: "idle_release",
+                    notAfter: input.releasedAt,
+                  },
+                );
+              }),
+            { discard: true },
+          );
+        },
+      );
+
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedBackgroundTasks>,
@@ -1356,6 +1459,7 @@ export const layerWithOptions = (
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
         readonly releasedBackgroundTasks: ReadonlyArray<ReleasedBackgroundTasks>;
+        readonly listenersBefore: ReadonlyArray<DiscoveredLocalServer>;
         readonly releasedAt: DateTime.Utc;
         readonly replaced: boolean;
       }) =>
@@ -1398,7 +1502,7 @@ export const layerWithOptions = (
                         },
                       ),
                     { discard: true },
-                  ),
+                  ).pipe(Effect.andThen(writeStoppedListenerWork(input))),
                 )
               : Effect.succeed(Exit.void),
             Effect.exit(writeReleasedBackgroundWorkEvents(input.releasedBackgroundTasks)),
@@ -1565,6 +1669,20 @@ export const layerWithOptions = (
                       ? {}
                       : { detachedThreadId: input.detachedThreadId }),
                   });
+                  // Snapshot before the release stops the process, so what it takes can be named.
+                  const listenersBefore =
+                    input.reason === "idle_timeout"
+                      ? yield* readAttributedListeners(entry).pipe(
+                          Effect.catchCauseIf(
+                            (cause) => !Cause.hasInterruptsOnly(cause),
+                            (cause) =>
+                              Effect.logWarning(
+                                "orchestration-v2.driver-session.idle-release-listeners-failed",
+                                { providerSessionId: input.providerSessionId, cause },
+                              ).pipe(Effect.as([] as ReadonlyArray<DiscoveredLocalServer>)),
+                          ),
+                        )
+                      : [];
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
@@ -1587,6 +1705,7 @@ export const layerWithOptions = (
                     reason: input.reason,
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedBackgroundTasks,
+                    listenersBefore,
                     releasedAt,
                   };
                   const recorded = yield* Effect.exit(
@@ -1697,6 +1816,8 @@ export const layerWithOptions = (
           readonly generation: number;
         }): Effect.fn.Return<void> {
           const key = sessionKey(input.providerSessionId);
+          // Host attribution is fixed for the process; read it once for every window below.
+          const hostPlatform = yield* HostProcess.Platform;
           // Loop instead of recursing: an exempt pin has no ceiling, so nesting a call and a span
           // every idle window would grow without bound for as long as the work runs.
           while (true) {
@@ -1726,6 +1847,25 @@ export const layerWithOptions = (
                 yield* Effect.logWarning(
                   "orchestration-v2.driver-session.idle-release-probe-failed",
                   { providerSessionId: input.providerSessionId, cause: probed.cause },
+                );
+              }
+            }
+            // Work outside the provider's roster: a dev server an attached thread started is
+            // pending, but capped - it never ends on its own, so it cannot exempt the pin.
+            if (hostPlatform !== "win32") {
+              const scanned = yield* portDiscovery.scan().pipe(Effect.exit);
+              if (Exit.isSuccess(scanned)) {
+                if (hasAttributedListener(scanned.value, entry.attachedThreadIds)) {
+                  hasPendingWork = true;
+                }
+              } else if (Cause.hasInterruptsOnly(scanned.cause)) {
+                return;
+              } else {
+                // An unread listener list pins this window like a broken probe, never exempt.
+                hasPendingWork = true;
+                yield* Effect.logWarning(
+                  "orchestration-v2.driver-session.idle-release-listeners-failed",
+                  { providerSessionId: input.providerSessionId, cause: scanned.cause },
                 );
               }
             }
@@ -1782,6 +1922,13 @@ export const layerWithOptions = (
               });
             }
             // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
+            if (hostPlatform === "win32") {
+              // No per-process attribution exists there, so work outside the task list is unseen.
+              yield* Effect.logInfo("orchestration-v2.driver-session.outside-work-unverifiable", {
+                providerSessionId: input.providerSessionId,
+                platform: hostPlatform,
+              });
+            }
             yield* releaseEntry({
               providerSessionId: input.providerSessionId,
               reason: "idle_timeout",

@@ -5,6 +5,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
   OrchestrationV2TurnItem,
+  ProviderThreadId,
 } from "@houston-app/contracts";
 import {
   latestRootProviderFailure,
@@ -206,14 +207,18 @@ export function runOutcome(
     : run.status;
 }
 
-/** The run whose note carries a provider thread's lost background work. */
+/** The run whose note carries lost background work, for one provider thread or any of a set. */
 export function latestStartedRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
-  providerThreadId: OrchestrationV2Run["providerThreadId"],
+  providerThread: OrchestrationV2Run["providerThreadId"] | ReadonlySet<ProviderThreadId>,
 ): OrchestrationV2Run | undefined {
+  const matchesProviderThread = (run: OrchestrationV2Run): boolean =>
+    typeof providerThread === "object" && providerThread !== null
+      ? run.providerThreadId !== null && providerThread.has(run.providerThreadId)
+      : run.providerThreadId === providerThread;
   return runs.reduce<OrchestrationV2Run | undefined>(
     (latest, run) =>
-      run.providerThreadId === providerThreadId &&
+      matchesProviderThread(run) &&
       run.status !== "queued" &&
       run.status !== "rolled_back" &&
       !neverStarted(run) &&

@@ -6,6 +6,7 @@ import { AgentScope, type AgentScopeShape } from "@houston-app/shared/AgentScope
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import {
   DEFAULT_SERVER_SETTINGS,
+  type DiscoveredLocalServer,
   EnvironmentId,
   type AgentMemoryLimit,
   type ModelSelection,
@@ -49,6 +50,7 @@ import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
 import * as TraceContext from "../houston/observability/TraceContext.ts";
 import * as WideEvents from "../houston/observability/WideEvents.ts";
 import * as RecordingTracer from "../observability/testing/RecordingTracer.ts";
@@ -846,6 +848,8 @@ function layerTest(input: {
   readonly readOnlyThreadsLayer?: Layer.Layer<HoustonReadOnlyThreads>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly capturedEffects?: CapturedEffects;
+  readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
+  readonly platform?: NodeJS.Platform;
 }) {
   const layerConfiguredEventSink =
     input.capturedEffects !== undefined
@@ -929,6 +933,9 @@ function layerTest(input: {
     layerConfiguredMcpRegistry,
     McpProviderSessions.layer,
     ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+    // In the output too: the idle fiber is forked from the test's context, where a Reference
+    // provided only at construction would fall back to the host platform.
+    ...(input.platform === undefined ? [] : [Layer.succeed(HostProcess.Platform, input.platform)]),
     ProviderSessionManager.layerWithOptions({
       idleTimeoutMs: input.idleTimeoutMs,
       ...(input.resumableIdleTimeoutMs === undefined
@@ -950,6 +957,10 @@ function layerTest(input: {
           input.readOnlyThreadsLayer ?? layerNoReadOnlyThreads,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
+          input.portDiscoveryLayer ?? PortScanner.layerTest,
+          ...(input.platform === undefined
+            ? []
+            : [Layer.succeed(HostProcess.Platform, input.platform)]),
         ),
       ),
     ),
@@ -996,6 +1007,34 @@ const layerPausingMcpRegistry = (pause: {
       });
     }),
   ).pipe(Layer.provide(layerTestMcpRegistry));
+
+/** A PortDiscovery whose listeners answer from the test's runtime, so they can die with its process. */
+const layerPortDiscoveryTest = (input: {
+  readonly state: Ref.Ref<TestProviderRuntimeState>;
+  readonly listeners: (state: TestProviderRuntimeState) => ReadonlyArray<DiscoveredLocalServer>;
+}) =>
+  Layer.mock(PortScanner.PortDiscovery)({
+    scan: () => Ref.get(input.state).pipe(Effect.map(input.listeners)),
+    trackAgent: () => () => undefined,
+  });
+
+/** A TCP listener the port scanner attributes to the thread's agent through its environment. */
+const agentListener = (input: {
+  readonly threadId: ThreadId;
+  readonly port?: number;
+  readonly processName?: string;
+}): DiscoveredLocalServer => {
+  const port = input.port ?? 5173;
+  return {
+    host: "localhost",
+    port,
+    url: `http://localhost:${port}`,
+    processName: input.processName ?? "node",
+    pid: 4242,
+    terminal: null,
+    agent: { threadId: input.threadId },
+  };
+};
 
 function makeBrowserAccessProject(projectId: ProjectId): Project {
   return {
@@ -3762,6 +3801,319 @@ it.effect(
             hasPendingBackgroundWork: Effect.die("probe failed"),
             capturedEffects: effects,
           }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 pins while an agent listener outside the roster belongs to an attached thread",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      const threadId = ThreadId.make("thread-idle-pin-agent-listener");
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // The probe sees no roster work; the dev server the agent left running is the only work.
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isTrue(
+          yield* manager.isLive(providerSessionId),
+          "a listener the port scanner attributes to the thread holds the idle window",
+        );
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+        // Pending, not exempt: the pin ceiling still releases the session.
+        yield* TestClock.adjust(Duration.seconds(121));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.lengthOf(yield* Ref.get(effects), 0, "a dev server never wakes the agent");
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+            capturedEffects: effects,
+            portDiscoveryLayer: layerPortDiscoveryTest({
+              state,
+              listeners: () => [agentListener({ threadId })],
+            }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 ignores a listener the port scanner attributes to another thread",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const threadId = ThreadId.make("thread-idle-listener-other-thread");
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isFalse(
+          yield* manager.isLive(providerSessionId),
+          "another thread's dev server is not this session's pending work",
+        );
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+            portDiscoveryLayer: layerPortDiscoveryTest({
+              state,
+              listeners: () => [agentListener({ threadId: ThreadId.make("thread-unattached") })],
+            }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 records a listener the idle release stopped, without continuing the run",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      const threadId = ThreadId.make("thread-idle-release-listener");
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // The listener dies with the released process, so the scan after the release misses it.
+        yield* TestClock.adjust(Duration.minutes(3));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs
+            .find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork?.map((work) => [
+              work.kind,
+              work.label,
+              work.cause,
+              work.awaited,
+            ]),
+          [["shell", "node listening on port 5173", "idle_release", undefined]],
+          "the run records the dev server the release stopped",
+        );
+        assert.lengthOf(
+          yield* Ref.get(effects),
+          0,
+          "a dev server the agent did not wait on wakes no one",
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+            capturedEffects: effects,
+            portDiscoveryLayer: layerPortDiscoveryTest({
+              state,
+              listeners: (runtime) =>
+                runtime.closeCount === 0 ? [agentListener({ threadId })] : [],
+            }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 records nothing for a detached listener still running after the release",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      const threadId = ThreadId.make("thread-idle-release-detached-listener");
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const run = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // The detached server outlives the release, so it was not lost to it.
+        yield* TestClock.adjust(Duration.minutes(3));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.isUndefined(
+          projection.runs.find((candidate) => candidate.id === run.id)
+            ?.restartCancelledBackgroundWork,
+          "a listener still running after the release is not recorded as lost",
+        );
+        assert.lengthOf(yield* Ref.get(effects), 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 120_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+            capturedEffects: effects,
+            portDiscoveryLayer: layerPortDiscoveryTest({
+              state,
+              listeners: () => [agentListener({ threadId })],
+            }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 does not treat listeners as pending work on Windows and logs it once",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const logs: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-idle-release-windows");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        // A scan here would die: Windows has no per-process attribution to count.
+        yield* TestClock.adjust(Duration.seconds(60));
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.equal(
+          logs.filter((line) =>
+            line.includes("orchestration-v2.driver-session.outside-work-unverifiable"),
+          ).length,
+          1,
+          "the release says once that work outside the task list is not checked",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            layerTest({
+              state,
+              idleTimeoutMs: 60_000,
+              hasPendingBackgroundWork: Effect.succeed(false),
+              platform: "win32",
+              portDiscoveryLayer: Layer.mock(PortScanner.PortDiscovery)({
+                scan: () => Effect.die("Windows does not attribute listeners to a thread"),
+                trackAgent: () => () => undefined,
+              }),
+            }),
+            Logger.layer([
+              Logger.make((options) => {
+                logs.push(String(options.message));
+              }),
+            ]),
+          ),
         ),
       );
     }),

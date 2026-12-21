@@ -32,29 +32,39 @@ export const writeLostBackgroundWork = Effect.fn("houston.writeLostBackgroundWor
   },
   input: {
     readonly threadId: ThreadId;
-    readonly providerThreadId: ProviderThreadId;
+    /** The provider conversation whose run lost the work. */
+    readonly providerThreadId?: ProviderThreadId;
+    /** Work a session lost outside one conversation: the provider threads it served on the thread. */
+    readonly providerThreadIds?: ReadonlyArray<ProviderThreadId>;
     readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+    /** Work collected outside a roster, such as a listener a release stopped; it gains the cause. */
+    readonly work?: ReadonlyArray<Omit<OrchestrationV2RestartCancelledBackgroundWork, "cause">>;
     /** Why the work is lost: a process exit, or Houston releasing an idle session. */
     readonly cause: NonNullable<OrchestrationV2RestartCancelledBackgroundWork["cause"]>;
     /** The release time: a run requested later belongs to a message the user sent afterwards. */
     readonly notAfter?: DateTime.Utc;
   },
 ) {
-  if (input.tasks.length === 0) return;
+  const collected = input.work ?? [];
+  if (input.tasks.length === 0 && collected.length === 0) return;
   const runs = yield* deps.readRuns(input.threadId);
   const notAfter = input.notAfter;
+  const providerThreadIds =
+    input.providerThreadIds ??
+    (input.providerThreadId === undefined ? [] : [input.providerThreadId]);
   const run = latestStartedRun(
     notAfter === undefined
       ? runs
       : runs.filter((candidate) => DateTime.isLessThanOrEqualTo(candidate.requestedAt, notAfter)),
-    input.providerThreadId,
+    new Set(providerThreadIds),
   );
   if (run === undefined) return;
   const recorded = run.restartCancelledBackgroundWork ?? [];
   const recordedIds = new Set(recorded.map((work) => work.id));
-  const lost = input.tasks
-    .map((task) => ({ ...cancelledRosterTaskWork(task), cause: input.cause }))
-    .filter((work) => !recordedIds.has(work.id));
+  const lost = [
+    ...input.tasks.map((task) => ({ ...cancelledRosterTaskWork(task), cause: input.cause })),
+    ...collected.map((work) => ({ ...work, cause: input.cause })),
+  ].filter((work) => !recordedIds.has(work.id));
   if (lost.length === 0) return;
   // One wake per user message: a continuation of a run already released for idleness must not
   // wake again, even though its own release is recorded.
