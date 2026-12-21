@@ -119,6 +119,9 @@ export function runLayoutCommand(command: LayoutKeybindingCommand): void {
       if (column) store.cycleColumnWidth(column.id);
       break;
     }
+    case "layout.arrangeEvenly":
+      store.evenWorkspace();
+      break;
     case "layout.centerColumn":
       store.requestCenter();
       break;

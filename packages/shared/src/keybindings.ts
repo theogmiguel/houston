@@ -114,6 +114,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+alt+home", command: "layout.focusFirstColumn" },
   { key: "mod+alt+end", command: "layout.focusLastColumn" },
   { key: "mod+alt+r", command: "layout.cycleColumnWidth" },
+  { key: "mod+alt+e", command: "layout.arrangeEvenly" },
   { key: "mod+alt+c", command: "layout.centerColumn" },
   { key: "mod+alt+[", command: "layout.pullLeft" },
   { key: "mod+alt+]", command: "layout.pullRight" },

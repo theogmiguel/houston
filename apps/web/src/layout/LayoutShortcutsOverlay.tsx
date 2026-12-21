@@ -12,6 +12,7 @@ import { resolveEventKeys } from "@houston-app/shared/keybindingMatching";
 import { useAtomValue } from "@effect/atom-react";
 import {
   Columns2Icon,
+  Columns3Icon,
   LayersIcon,
   LayoutGridIcon,
   Maximize2Icon,
@@ -154,6 +155,11 @@ const MENU_GROUPS: ReadonlyArray<{ label: string; rows: ReadonlyArray<MenuRow> }
         icon: RulerIcon,
         label: "Width: ⅓ ½ ⅔",
         keys: [{ key: "r", command: "layout.cycleColumnWidth" }],
+      },
+      {
+        icon: Columns3Icon,
+        label: "Arrange panes evenly",
+        keys: [{ key: "e", command: "layout.arrangeEvenly" }],
       },
     ],
   },
@@ -425,6 +431,7 @@ const SHEET_LAYOUT_GROUPS: ReadonlyArray<{
     label: "Columns",
     rows: [
       { label: "Cycle ⅓ ½ ⅔", commands: ["layout.cycleColumnWidth"] },
+      { label: "Arrange panes evenly", commands: ["layout.arrangeEvenly"] },
       { label: "Fill the window", commands: ["layout.fill"] },
       { label: "Center it", commands: ["layout.centerColumn"] },
       { label: "Pull in / push out", commands: ["layout.pullLeft", "layout.pullRight"] },
