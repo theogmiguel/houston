@@ -56,6 +56,8 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@houston-app/provider-core/server/snapshotSettings";
+import { withProviderAccount } from "@houston-app/provider-core/server/providerAccount";
+import { readClaudeAccountIdentity } from "../../houston/providerAccount/ProviderAccountIdentity.ts";
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
@@ -74,6 +76,8 @@ const withoutUsage = (capabilities: ClaudeCapabilitiesProbe): ClaudeCapabilities
   delete result.usage;
   return result;
 };
+
+const readAccount = readClaudeAccountIdentity;
 
 export type ClaudeDriverEnv =
   | ClaudeAdapterV2DriverEnv
@@ -97,6 +101,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
   },
   configSchema: ClaudeSettings,
   defaultConfig: (): ClaudeSettings => decodeClaudeSettings({}),
+  readAccount,
   usage: claudeUsageReader,
   create: Effect.fn("ClaudeDriver.create")(function* ({
     instanceId,
@@ -298,9 +303,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               ? Cache.invalidateAll(capabilitiesProbeCache)
               : Effect.void,
           ),
-          Effect.map((provider) =>
-            stampIdentity(withClaudeGatewayStatus(provider, gatewayResolution)),
-          ),
+          Effect.flatMap((provider) => {
+            const stamped = stampIdentity(withClaudeGatewayStatus(provider, gatewayResolution));
+            return readAccount({ auth: stamped.auth, config: effectiveConfig, environment }).pipe(
+              Effect.map((account) => withProviderAccount(stamped, account)),
+            );
+          }),
         ),
       ),
       // Disabled, failed version checks and interruption never reach the probe.

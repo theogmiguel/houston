@@ -348,6 +348,20 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
   streamChanges: instance.snapshot.streamChanges,
 });
 
+/**
+ * The snapshot as the status cache stores it: no workspace inventory and no derived account.
+ * The account is re-read on every probe; a cached one would drive a duplicate or a block
+ * until the first probe of the next start.
+ */
+export const providerStatusCacheSnapshot = (provider: ServerProvider): ServerProvider => {
+  const {
+    workspaceSnapshots: _workspaceSnapshots,
+    account: _account,
+    ...machineProvider
+  } = provider;
+  return machineProvider;
+};
+
 export const layer = Layer.effect(
   ProviderRegistry,
   Effect.gen(function* () {
@@ -458,7 +472,9 @@ export const layer = Layer.effect(
         cacheDir: config.providerStatusCacheDir,
         instanceId: key,
       }).pipe(Effect.provideService(Path.Path, path));
-      const { workspaceSnapshots: _workspaceSnapshots, ...machineProvider } = provider;
+      // The account is derived per snapshot and must never be rehydrated: a stale cached id
+      // would drive a duplicate or a block until the first probe.
+      const machineProvider = providerStatusCacheSnapshot(provider);
       yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),

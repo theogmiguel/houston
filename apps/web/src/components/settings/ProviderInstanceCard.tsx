@@ -41,6 +41,7 @@ import {
   readCustomModelEntries,
   toCustomModelSetting,
 } from "@houston-app/shared/model";
+import { providerAccountLabel } from "@houston-app/contracts/houston/providerAccount";
 import { cn } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { normalizeProviderAccentColor } from "../../providerInstances";
@@ -828,6 +829,29 @@ export function ProviderInstanceCard({
     enabled && liveProvider?.auth.status === "authenticated"
       ? (liveProvider.auth.label ?? liveProvider.auth.type ?? null)
       : null;
+  const account = liveProvider?.account;
+  // The probe's email wins; when it reports none, the account file's is shown the same masked way.
+  const shownEmail = authEmail ?? account?.email?.trim();
+  const accountPlan = account?.plan?.trim();
+  // The status line already names the plan ("Claude Max Subscription"), so it is not repeated.
+  const statusNamesPlan = (text: string | null | undefined) =>
+    accountPlan !== undefined &&
+    text !== null &&
+    text !== undefined &&
+    text.toLowerCase().includes(accountPlan.toLowerCase());
+  const statusText = isAuthenticated && authEmail ? authLabel : summary.headline;
+  // A label ending in "Subscription" is the fresher plan, but only while that label is the text on
+  // screen; otherwise the headline or the account's own plan is what the card shows.
+  const authLabelVisible = isAuthenticated && authEmail !== undefined && authLabel !== null;
+  const accountPlanDetail =
+    accountPlan === undefined ||
+    (authLabelVisible && (authLabel?.trim().toLowerCase().endsWith("subscription") ?? false)) ||
+    statusNamesPlan(statusText)
+      ? undefined
+      : accountPlan;
+  const accountDetail = [accountPlanDetail, account?.organization?.trim()]
+    .filter((value): value is string => value !== undefined && value.length > 0)
+    .join(" · ");
   const versionLabel = getProviderVersionLabel(liveProvider?.version);
   const versionAdvisory = getProviderVersionAdvisoryPresentation(
     liveProvider?.versionAdvisory,
@@ -1016,19 +1040,32 @@ export function ProviderInstanceCard({
   const inlineStatusDotNode = statusDotNode ? (
     <span className="me-1.5 inline-flex align-middle">{statusDotNode}</span>
   ) : null;
+  // Every branch shows the email only through ProviderAuthEmail, and the plan and organization
+  // once; "Account unknown" is stated only when the instance reports no account at all.
+  const accountUnknownNode = account === undefined ? ` · ${providerAccountLabel(account)}` : null;
   const editorStatusNode =
     isAuthenticated && authEmail ? (
       <>
         {inlineStatusDotNode}
-        Authenticated as <ProviderAuthEmail email={authEmail} />
+        Authenticated as <ProviderAuthEmail email={shownEmail} />
         {authLabel ? ` · ${authLabel}` : null}
+        {accountDetail ? ` · ${accountDetail}` : null}
         {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
+        {accountUnknownNode}
       </>
     ) : (
       <>
         {inlineStatusDotNode}
         {summary.headline}
+        {shownEmail ? (
+          <>
+            {" · "}
+            <ProviderAuthEmail email={shownEmail} />
+          </>
+        ) : null}
+        {accountDetail ? ` · ${accountDetail}` : null}
         {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
+        {accountUnknownNode}
       </>
     );
   const versionAdvisoryNode = versionAdvisory ? (

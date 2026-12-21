@@ -16,6 +16,7 @@ import { runtimeModeConfig, runtimeModeOptions } from "./runtimeModeConfig";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ComposerEffortPanel, ComposerPickerFooter } from "../ui/composer-model-effort";
 import { TooltipProvider } from "../ui/tooltip";
+import { REDACTED_EMAIL_MASK } from "../settings/RedactedSensitiveText";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const CLAUDE = ProviderInstanceId.make("claude");
@@ -848,6 +849,71 @@ describe("Ultracode in the picker's footer", () => {
     expect(permissionChanges).toEqual([]);
     expect(menuItems().length).toBeGreaterThan(0);
   });
+});
+
+it("names each instance's account beside its label in the picker", async () => {
+  const withAccount: ServerProvider = {
+    ...provider,
+    auth: { ...provider.auth, email: "dev@example.com" },
+    account: {
+      id: "opaque-digest",
+      email: "dev@example.com",
+      plan: "Max",
+      organization: "Acme",
+    },
+  };
+  await using _screen = await render(
+    <TooltipProvider delay={0}>
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={CLAUDE}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={deriveProviderInstanceEntries([withAccount])}
+        keybindings={compileResolvedKeybindingsConfig([])}
+        modelOptionsByInstance={new Map([[CLAUDE, withAccount.models]])}
+        isComposerOwned
+        onInstanceModelChange={() => {}}
+      />
+    </TooltipProvider>,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: /Opus 5\.5/ }).click();
+  const entry = page.getByRole("button", { name: /Claude · / });
+  await expect.element(entry).toBeVisible();
+  const label = entry.element().getAttribute("aria-label");
+  // The email is masked as Settings hides it; the plan and organization stay visible.
+  expect(label).not.toContain("dev@example.com");
+  expect(label).toContain(REDACTED_EMAIL_MASK);
+  expect(label).toContain("Max");
+  expect(label).toContain("Acme");
+  // The opaque id is for comparison, never for display.
+  expect(document.body.textContent).not.toContain("opaque-digest");
+});
+
+it("states an unknown account for an instance that stores none", async () => {
+  await using _screen = await render(
+    <TooltipProvider delay={0}>
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={CLAUDE}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={entries}
+        keybindings={compileResolvedKeybindingsConfig([])}
+        modelOptionsByInstance={new Map([[CLAUDE, provider.models]])}
+        isComposerOwned
+        onInstanceModelChange={() => {}}
+      />
+    </TooltipProvider>,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: /Opus 5\.5/ }).click();
+  await expect
+    .element(page.getByRole("button", { name: /Claude · Account unknown/ }))
+    .toBeVisible();
 });
 
 it("sizes the options band to its rows", async () => {

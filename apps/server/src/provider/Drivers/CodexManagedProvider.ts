@@ -34,6 +34,8 @@ import {
 } from "@houston-app/provider-core/server/driver";
 import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@houston-app/provider-core/server/instanceIdentity";
+import { withProviderAccount } from "@houston-app/provider-core/server/providerAccount";
+import { codexAccountIdentityFromIdToken } from "../../houston/providerAccount/CodexAccountIdentity.ts";
 import { HttpClient } from "effect/http";
 const DRIVER = ProviderDriverKind.make("codex");
 
@@ -165,14 +167,19 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
               operation: "models",
               detail: "The ChatGPT connection changed while checking Codex. Retry.",
             });
+          // The managed profile's id token names the same ChatGPT account a file-based home does.
+          const account = codexAccountIdentityFromIdToken(
+            credentials.idToken,
+            saved.value.email ?? undefined,
+          );
           const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
             Effect.provideService(HttpClient.HttpClient, http),
           );
-          return { ...draft, models };
+          return { draft: { ...draft, models }, account };
         }),
       ),
-      Effect.map((draft) =>
-        stamp(
+      Effect.map(({ draft, account }) => {
+        const snapshot = stamp(
           withCodexGatewayStatus(
             {
               ...draft,
@@ -204,8 +211,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
             },
             gatewayResolution,
           ),
-        ),
-      ),
+        );
+        return withProviderAccount(snapshot, account);
+      }),
       Effect.catch(() =>
         runtime.auth.read.pipe(
           Effect.orElseSucceed(() => Option.none()),
