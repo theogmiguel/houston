@@ -1010,6 +1010,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["about check for updates download install upgrade release"],
   },
   {
+    id: "invite-someone",
+    title: "Invite someone",
+    to: "/settings/about",
+    searchTerms: ["invite share recommend link download"],
+  },
+  {
     id: "telemetry-export",
     title: "OpenTelemetry export",
     to: "/settings/diagnostics",

@@ -125,7 +125,8 @@ import {
   resolveLocale,
   SUPPORTED_LOCALES,
 } from "../../i18n/translate";
-import { useT } from "../../i18n/useT";
+import { useLocale, useT } from "../../i18n/useT";
+import { inviteMessage } from "./inviteMessage";
 import { searchableSetting } from "./settingsSearch";
 import { BackgroundActivitySettingsRow, GitFetchIntervalRow } from "./BackgroundActivitySettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
@@ -261,6 +262,41 @@ function AboutVersionSection() {
         }
       />
     </>
+  );
+}
+
+function AboutInviteRow() {
+  const t = useT();
+  const locale = useLocale();
+  const copyButtonRef = useRef<HTMLButtonElement>(null);
+  const { copyToClipboard } = useCopyToClipboard<void>({
+    target: "invite message",
+    onCopy: () => showAnchoredCopySuccessToast(copyButtonRef, t("Copied!")),
+    onError: (error) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: t("Could not copy invite message"),
+          description: error.message,
+        }),
+      );
+    },
+  });
+  return (
+    <SettingsRow
+      {...searchableSetting("invite-someone")}
+      description="Copy a short message with the download link to send yourself. Houston sends nothing."
+      control={
+        <Button
+          ref={copyButtonRef}
+          size="sm"
+          variant="outline"
+          onClick={() => copyToClipboard(inviteMessage(locale), undefined)}
+        >
+          {t("Copy message")}
+        </Button>
+      }
+    />
   );
 }
 
@@ -2393,6 +2429,7 @@ export function AboutSettingsPanel() {
             description="Current version of the application."
           />
         )}
+        <AboutInviteRow />
       </SettingsSection>
 
       <SettingsSection id="legal" title="Legal">
