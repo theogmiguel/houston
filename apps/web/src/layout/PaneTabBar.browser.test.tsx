@@ -277,6 +277,193 @@ describe("long titles and overflow", () => {
     expect(strip.dataset.overflow).toBe("both");
   });
 
+  it("leaves a strip the user scrolled away alone when another tab's title changes", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `tab-${index}`);
+    let renamed = false;
+    const tabLabel = vi.fn((tab: LayoutTab): LayoutTabLabel => {
+      return renamed && tab.id === "tab-2" ? { title: "tab-2 renamed" } : label(tab);
+    });
+    using _layout = openLayout([[[names]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "tab-23";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<BarOf width={420} tabLabel={tabLabel} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    await vi.waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+
+    // The user wheels away from the active tab to look at the first tabs.
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(strip.dataset.overflow).toBe("end"));
+
+    renamed = true;
+    const rendered = tabLabel.mock.calls.length;
+    useLayoutStore
+      .getState()
+      .setLayoutFromServer(structuredClone(useLayoutStore.getState().layout));
+    await vi.waitFor(() => expect(tabLabel.mock.calls.length).toBeGreaterThan(rendered));
+    await screen.getByText("tab-2 renamed").element();
+    expect(strip.scrollLeft).toBe(0);
+  });
+
+  it("brings the active tab back when a change before it pushes it out of view", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `tab-${index}`);
+    using _layout = openLayout([[[names]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "tab-12";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<BarOf width={420} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    const active = () =>
+      screen.container.querySelector<HTMLElement>("[data-layout-pane-tab='tab-12']")!;
+    await vi.waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+
+    // The user scrolls until the active tab sits just inside the left fade.
+    strip.scrollLeft +=
+      active().getBoundingClientRect().left - strip.getBoundingClientRect().left - 32;
+    strip.dispatchEvent(new Event("scroll"));
+    const inside = active().getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    expect(inside).toBeGreaterThanOrEqual(27);
+
+    // Another client closes a tab hidden before it; the active tab slides left under the fade.
+    const next = structuredClone(useLayoutStore.getState().layout);
+    const pane = next.workspaces[0]!.columns[0]!.panes[0]!;
+    pane.tabs = pane.tabs.filter((tab) => tab.id !== "tab-0");
+    useLayoutStore.getState().setLayoutFromServer(next);
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector("[data-layout-pane-tab='tab-0']")).toBeNull(),
+    );
+    await vi.waitFor(() =>
+      expect(active().getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        strip.getBoundingClientRect().left + 27,
+      ),
+    );
+  });
+
+  describe("an active tab pushed along by a change before or after it", () => {
+    const LONG = "A much longer automatic title for a thread";
+    const titles = new Map<string, string>();
+    const titled = (tab: LayoutTab): LayoutTabLabel => ({ title: titles.get(tab.id) ?? tab.id });
+    const edge = 28;
+
+    /** Opens `count` tabs with `active` chosen and the bar `width` wide, and waits for the reveal. */
+    async function openBar(count: number, active: string, width: number, longActive = false) {
+      titles.clear();
+      if (longActive) titles.set(active, LONG);
+      const names = Array.from({ length: count }, (_, index) => `tab-${index}`);
+      const layout = buildLayout([[[names]]]);
+      layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = active;
+      useLayoutStore.getState().reset();
+      useLayoutStore.getState().setLayoutFromServer(layout);
+      const screen = await render(<BarOf width={width} tabLabel={titled} />, { router: false });
+      const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+      const tab = () =>
+        screen.container.querySelector<HTMLElement>(`[data-layout-pane-tab='${active}']`)!;
+      // How far the active tab is out of the strip, and how far into the fade at each edge.
+      const out = () => {
+        const bounds = strip.getBoundingClientRect();
+        const rect = tab().getBoundingClientRect();
+        return {
+          left: Math.max(0, Math.round(bounds.left - rect.left)),
+          right: Math.max(0, Math.round(rect.right - bounds.right)),
+        };
+      };
+      return { screen, strip, tab, out };
+    }
+
+    /** Waits until `count` tabs show the long title, so the change has been drawn. */
+    const longTitles = (container: HTMLElement, count: number) =>
+      vi.waitFor(() =>
+        expect(
+          [...container.querySelectorAll("[data-layout-pane-tab]")].filter((tab) =>
+            tab.textContent?.includes(LONG),
+          ),
+        ).toHaveLength(count),
+      );
+
+    const change = (edit: (tabs: LayoutTab[]) => LayoutTab[]) => {
+      const next = structuredClone(useLayoutStore.getState().layout);
+      const pane = next.workspaces[0]!.columns[0]!.panes[0]!;
+      pane.tabs = edit(pane.tabs);
+      useLayoutStore.getState().setLayoutFromServer(next);
+    };
+    const added = (id: string): LayoutTab =>
+      ({ id, content: { kind: "launcher", id, context: null } }) as unknown as LayoutTab;
+
+    it("keeps the last tab in view when an earlier tab gets a longer title", async () => {
+      const { screen, out } = await openBar(12, "tab-11", 420);
+      await using _screen = screen;
+      await vi.waitFor(() => expect(out()).toEqual({ left: 0, right: 0 }));
+      titles.set("tab-3", LONG);
+      change((tabs) => tabs);
+      await longTitles(screen.container, 1);
+      await vi.waitFor(() => expect(out()).toEqual({ left: 0, right: 0 }));
+    });
+
+    it("keeps the last tab in view when long tabs are added before it", async () => {
+      const { screen, out } = await openBar(12, "tab-11", 420);
+      await using _screen = screen;
+      await vi.waitFor(() => expect(out()).toEqual({ left: 0, right: 0 }));
+      titles.set("new-1", LONG);
+      titles.set("new-2", LONG);
+      change((tabs) => [added("new-1"), added("new-2"), ...tabs]);
+      await longTitles(screen.container, 2);
+      await vi.waitFor(() => expect(out()).toEqual({ left: 0, right: 0 }));
+    });
+
+    it("keeps the last tab in view when a strip that fitted starts to overflow", async () => {
+      const { screen, out } = await openBar(5, "tab-4", 420);
+      await using _screen = screen;
+      expect(out()).toEqual({ left: 0, right: 0 });
+      for (const [index, id] of ["tab-0", "tab-1"].entries()) {
+        titles.set(id, LONG);
+        change((tabs) => tabs);
+        await longTitles(screen.container, index + 1);
+      }
+      await vi.waitFor(() => expect(out()).toEqual({ left: 0, right: 0 }));
+    });
+
+    it("keeps the start of a tab wider than the space between the fades in view when earlier tabs grow", async () => {
+      const { screen, tab, strip } = await openBar(12, "tab-6", 200, true);
+      await using _screen = screen;
+      await longTitles(screen.container, 1);
+      for (const [index, id] of ["tab-1", "tab-2"].entries()) {
+        titles.set(id, LONG);
+        change((tabs) => tabs);
+        await longTitles(screen.container, index + 2);
+      }
+      await vi.waitFor(() => {
+        const start = tab().getBoundingClientRect().left - strip.getBoundingClientRect().left;
+        expect(start).toBeGreaterThanOrEqual(-1);
+        expect(start).toBeLessThanOrEqual(strip.getBoundingClientRect().width - edge);
+      });
+    });
+
+    it("moves the last tab clear of the new fade when a tab is added after it", async () => {
+      const { screen, tab, strip, out } = await openBar(12, "tab-11", 420);
+      await using _screen = screen;
+      await vi.waitFor(() => expect(out()).toEqual({ left: 0, right: 0 }));
+      change((tabs) => [...tabs, added("tab-12")]);
+      await vi.waitFor(() =>
+        expect(
+          strip.getBoundingClientRect().right - tab().getBoundingClientRect().right,
+        ).toBeGreaterThanOrEqual(edge - 1),
+      );
+    });
+
+    it("leaves a strip the user scrolled away alone when an earlier tab gets a longer title", async () => {
+      const { screen, strip } = await openBar(24, "tab-20", 420);
+      await using _screen = screen;
+      await vi.waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+      strip.scrollLeft = 0;
+      strip.dispatchEvent(new Event("scroll"));
+      titles.set("tab-3", LONG);
+      change((tabs) => tabs);
+      await longTitles(screen.container, 1);
+      expect(strip.scrollLeft).toBe(0);
+    });
+  });
+
   it("settles on a tab wider than the space between the fades instead of alternating", async () => {
     const names = Array.from({ length: 8 }, (_, index) => `tab-${index}`);
     const tabLabel = vi.fn(label);

@@ -300,6 +300,28 @@ describe("scrolling strip", () => {
   });
 });
 
+describe("tab strip of a pane", () => {
+  it("shows a pane's active tab when its thread is opened again after its strip was scrolled away", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `a${index}`);
+    using _layout = openLayout([[[names], [["b"]]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "a20";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<Harness width={1400} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    const hidden = () =>
+      rect(screen.container.querySelector("[data-layout-pane-tab='a20']")!).right -
+      rect(strip).right;
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(0));
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new Event("scroll"));
+    await act(() => useLayoutStore.getState().focusTab("b"));
+    expect(hidden()).toBeGreaterThan(0);
+    await act(() => useLayoutStore.getState().focusTab("a20"));
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(0));
+  });
+});
+
 describe("workspaces", () => {
   it("shows the focused workspace and switches to another", async () => {
     using _layout = openLayout([[[["a"]]], [[["b"]]]]);
