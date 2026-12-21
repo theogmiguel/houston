@@ -10,6 +10,7 @@ import {
 } from "@houston-app/contracts/houston/layoutWorkspaces";
 
 import {
+  appendEmptyLayoutWorkspace,
   findLayoutPane,
   findLayoutTabByContent,
   focusLayoutPane,
@@ -89,14 +90,27 @@ export function nextDefaultWorkspaceName(state: LayoutState): string {
   return `Workspace ${number}`;
 }
 
-/** Go to the empty workspace at the bottom of the stack and name it. It stays after its last tab closes. */
+/**
+ * Go to a new workspace at the end of the list and name it. It stays after its last tab closes.
+ * Only the unused spare at the bottom is taken over, shown if it was hidden; a workspace the user
+ * made, empty or not, hidden or not, keeps its name, id and threads.
+ */
 export function createLayoutWorkspaceNamed(state: LayoutState, name: string): WorkspaceResult {
   const refusal = nameRefusal(name);
   if (refusal) return { state, refusal };
-  const trailing = state.workspaces.at(-1)!;
-  const focused = focusLayoutWorkspace(state, trailing.id);
-  const named = renameLayoutWorkspace(focused, trailing.id, name);
-  return { state: keepLayoutWorkspaceWhenEmpty(named, trailing.id), refusal: null };
+  const last = state.workspaces.at(-1)!;
+  let base = state;
+  let id = last.id;
+  if (!isTrailingBlankWorkspace(last)) {
+    const appended = appendEmptyLayoutWorkspace(state);
+    base = appended.state;
+    id = appended.workspaceId;
+  }
+  const focused = focusLayoutWorkspace(base, id);
+  const named = renameLayoutWorkspace(focused, id, name);
+  // The spare can be a hidden one; the workspace being named must be shown.
+  const shown = setLayoutWorkspaceHidden(named, id, false);
+  return { state: keepLayoutWorkspaceWhenEmpty(shown, id), refusal: null };
 }
 
 export function renameLayoutWorkspaceChecked(
