@@ -358,6 +358,47 @@ describe("resizing", () => {
     expect(document.querySelector("[data-layout-pill]")).toBeNull();
   });
 
+  it("keeps panes where they are when a handle is pressed, and inside the stage while it drags", async () => {
+    using _layout = openLayout([[[["a"]], [["b"]]]]);
+    await using screen = await render(<Harness />, { router: false });
+    const handle = separators(screen.container, "vertical")[0]!;
+    const at = rect(handle);
+    const x = at.left + at.width / 2;
+    const y = at.top + 200;
+    const stage = rect(screen.container.querySelector("[data-layout-stage]")!);
+    const placed = () =>
+      frames(screen.container).map((frame) => [rect(frame).left, rect(frame).width] as const);
+    const before = placed();
+    await act(() => pointer("pointerdown", handle, x, y));
+    await act(() => pointer("pointermove", handle, x, y));
+    await vi.waitFor(() => expect(document.querySelector("[data-layout-pill]")).not.toBeNull());
+    expect(placed()).toEqual(before);
+    await act(() => pointer("pointermove", handle, x - 60, y));
+    const last = rect(frames(screen.container).at(-1)!);
+    expect(last.right).toBeLessThanOrEqual(stage.right + 0.5);
+    await act(() => pointer("pointerup", handle, x - 60, y));
+  });
+
+  it("moves a column edge with the pointer from the first pixel, to the left and to the right", async () => {
+    using _layout = openLayout([[[["a"]], [["b"]], [["c"]]]]);
+    await using screen = await render(<Harness width={1400} />, { router: false });
+    const handle = separators(screen.container, "vertical")[0]!;
+    const at = rect(handle);
+    const x = at.left + at.width / 2;
+    const y = at.top + 200;
+    const first = rect(frameOf(screen.container, "w0c0p0")).width;
+    const edge = () => rect(handle).left + rect(handle).width / 2 - x;
+    await act(() => pointer("pointerdown", handle, x, y));
+    await act(() => pointer("pointermove", handle, x - 1, y));
+    await vi.waitFor(() => expect(edge()).toBeLessThan(0));
+    expect(Math.abs(edge() + 1)).toBeLessThanOrEqual(1.5);
+    await act(() => pointer("pointermove", handle, x + 1, y));
+    await vi.waitFor(() => expect(edge()).toBeGreaterThan(0));
+    // A wider column makes the strip start to scroll, which draws every column about 1% wider.
+    expect(edge() - 1).toBeLessThanOrEqual(first * 0.014);
+    await act(() => pointer("pointerup", handle, x + 1, y));
+  });
+
   it("paints the resize guide and pill above hosted webviews, on the dragged edge", async () => {
     using _layout = openLayout([[[["a"]], [["b"]]]]);
     await using screen = await render(<Harness />, { router: false });
