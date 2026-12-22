@@ -98,7 +98,7 @@ export function PairingRouteSurface({
         <StandalonePageHeader
           title={t("Waiting for approval")}
           description={t(
-            "This device is waiting for approval on {host}. Ask the owner to approve it under Settings → Connections → Sharing & access → Require approval for new devices.",
+            "This device is waiting for approval on {host}. Ask the owner to approve it under Settings → Connections → Access → Require approval for new devices.",
             { host: pendingApproval.hostLabel },
           )}
         />

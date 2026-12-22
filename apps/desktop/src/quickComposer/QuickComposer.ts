@@ -134,7 +134,8 @@ export const make = Effect.gen(function* () {
     }
     const shortcut = settings.shortcut;
     if (shortcut === null) {
-      next.reason = "No shortcut is configured. Choose one in Settings > Keybindings.";
+      next.reason =
+        "No shortcut is configured. Choose one in Settings > App > Shortcuts > Keybindings.";
       status = next;
       return status;
     }

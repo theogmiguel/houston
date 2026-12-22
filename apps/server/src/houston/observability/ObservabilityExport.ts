@@ -99,7 +99,7 @@ export const pausedMessage = (
   read: Exclude<DatadogKeyRead, { _tag: "Present" }>,
 ) =>
   read._tag === "Absent"
-    ? `Datadog ${signal} export is off: no Datadog API key is stored (Settings, Diagnostics, OpenTelemetry export).`
+    ? `Datadog ${signal} export is off: no Datadog API key is stored (Settings, App, Diagnostics, OpenTelemetry export).`
     : `Datadog ${signal} export is off: the Datadog API key could not be read from the secret store (${read.reason}).`;
 
 /**

@@ -129,11 +129,11 @@ describe("searching the shipped user docs", () => {
     expect(text).toContain("Cmd+Option+Shift+I");
   });
 
-  it("finds the setting that notifies when a thread finishes, and that it is off by default", () => {
+  it("finds the setting that notifies when a thread finishes, and that it is quiet by default", () => {
     const [first] = top("notify me when a thread finishes");
-    expect(first?.settingsPaths).toContain("Settings ▸ General ▸ Notifications");
-    expect(first?.text).toContain("off by default");
-    expect(first?.text).toContain("In-app notifications");
+    expect(first?.settingsPaths).toContain("Settings ▸ Threads ▸ Notifications");
+    expect(first?.text).toContain("quiet by default");
+    expect(first?.text).toContain("In-app notice");
   });
 
   it("finds Fill the window with its shortcut", () => {
@@ -149,7 +149,7 @@ describe("searching the shipped user docs", () => {
       const [first] = top(query);
       expect(first?.text, query).toContain("Automatically pull");
       expect(first?.settingsPaths, query).toContain(
-        "Settings ▸ Source control ▸ Pull requests ▸ Automatically pull",
+        "Settings ▸ Threads ▸ New threads ▸ Automatically pull",
       );
     }
   });

@@ -353,7 +353,7 @@ function statusVariant(status: ScheduledTask["lastRunStatus"]) {
   return "outline";
 }
 
-/** The scheduled tasks section of Settings → Automations. */
+/** The scheduled tasks section of Settings → Threads → Automations. */
 export function ScheduledTasksSection(target: {
   readonly environmentId?: EnvironmentId;
   readonly taskId?: ScheduledTaskId | undefined;

@@ -1075,7 +1075,7 @@ export function buildPaletteRemoteSourceReadiness(
           ...entry,
           hint: entry.hint.replace(
             "Open source control settings",
-            "Open Settings -> Source control",
+            "Open Settings -> Connections -> Source control and issue trackers",
           ),
         };
   };

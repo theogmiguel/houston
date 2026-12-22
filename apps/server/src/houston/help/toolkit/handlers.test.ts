@@ -64,7 +64,11 @@ it.effect("answers a how-do-I question with the section and its settings path", 
     expect(found.hint).toBeUndefined();
     expect(found.results[0]).toMatchObject({
       page: "Settings",
-      settingsPaths: ["Settings ▸ Source control ▸ Pull requests ▸ Automatically pull"],
+      settingsPaths: [
+        "Settings ▸ Connections ▸ Source control and issue trackers",
+        "Settings ▸ Threads ▸ Commits and merging",
+        "Settings ▸ Threads ▸ New threads ▸ Automatically pull",
+      ],
     });
   }).pipe(Effect.provide(layerTools)),
 );

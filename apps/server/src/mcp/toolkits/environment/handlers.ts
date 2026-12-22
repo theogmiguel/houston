@@ -275,7 +275,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
-            "Linked environments is off on this machine. Turn it on in Settings → Labs before pairing a client.",
+            "Linked environments is off on this machine. Turn it on in Settings → App → Labs before pairing a client.",
         });
       }
       const client = scope.client;
