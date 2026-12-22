@@ -49,12 +49,12 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useT } from "~/i18n/useT";
 import { isDesktopHost } from "../../env";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
+import { useMacWindowHeaderStyle } from "../../hooks/useMacWindowControlsInset";
 import { useNowMinuteMs } from "../../hooks/useNowMinute";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
-import { isMacPlatform } from "../../lib/utils";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import {
@@ -66,7 +66,6 @@ import {
 } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveHour12 } from "../../timestampFormat";
-import { MACOS_TRAFFIC_LIGHTS_LEFT_INSET } from "../../workspaceTitlebar";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { Alert, AlertAction, AlertTitle } from "../ui/alert";
@@ -185,6 +184,7 @@ function rankingQueries(
 
 export function UsagePage() {
   const t = useT();
+  const headerStyle = useMacWindowHeaderStyle();
   const navigate = useNavigate();
   const hash = useLocation({ select: (location) => location.hash });
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
@@ -656,13 +656,12 @@ export function UsagePage() {
     );
   }
 
-  const isMacDesktop = isDesktopHost && isMacPlatform(navigator.platform);
   return (
     <>
       <WorkspacePageHeader
         desktop={isDesktopHost}
         className="border-b border-border max-sm:gap-1"
-        style={isMacDesktop ? { paddingLeft: MACOS_TRAFFIC_LIGHTS_LEFT_INSET } : undefined}
+        style={headerStyle}
       >
         <DialogPrimitive.Close
           aria-label={t("Back to threads")}

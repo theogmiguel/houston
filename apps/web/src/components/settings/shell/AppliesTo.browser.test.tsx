@@ -7,10 +7,10 @@ import "~/index.css";
 import type {
   SidebarProjectGroupMember,
   SidebarProjectSnapshot,
-} from "../../sidebarProjectGrouping";
-import { render } from "../../../test/render";
-import { SettingsScopeSentence } from "./SettingsScopeSentence";
-import type { SettingsScopeSearch } from "./settingsScope";
+} from "../../../sidebarProjectGrouping";
+import { render } from "../../../../test/render";
+import { AppliesTo } from "./AppliesTo";
+import type { SettingsScopeSearch } from "../settingsScope";
 
 const laptopId = EnvironmentId.make("laptop");
 const remoteId = EnvironmentId.make("remote");
@@ -28,11 +28,11 @@ const state = vi.hoisted(() => ({
   primaryId: null as EnvironmentId | null,
 }));
 
-vi.mock(import("./SettingsScopeContext"), () => ({
+vi.mock(import("../SettingsScopeContext"), () => ({
   useOptionalSettingsScope: (() => state.scope) as never,
 }));
 
-vi.mock(import("../../state/environments"), async (original) => ({
+vi.mock(import("../../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironments: (() => ({ environments: state.environments })) as never,
   usePrimaryEnvironmentId: () => state.primaryId,
@@ -134,37 +134,37 @@ const choice = (name: RegExp) => page.getByRole("menuitemradio", { name });
 describe("settings scope sentence", () => {
   it("reads as a muted sentence with two plain triggers", async () => {
     setup();
-    await using screen = await render(<SettingsScopeSentence />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
 
-    expect(screen.getByText("Applying settings for")).not.toBeNull();
-    await expect.element(projectTrigger()).toHaveTextContent("All projects");
-    await expect.element(environmentTrigger()).toHaveTextContent("All environments");
+    expect(screen.getByText("Applies to")).not.toBeNull();
+    await expect.element(projectTrigger()).toHaveTextContent("Every project");
+    await expect.element(environmentTrigger()).toHaveTextContent("Every machine");
     expect(projectTrigger().element().querySelector("svg")).not.toBeNull();
   });
 
   it("keeps the sentence at body size, regular weight, with the chosen values medium", async () => {
     setup();
-    await using screen = await render(<SettingsScopeSentence />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
 
-    const sentence = screen.getByText("Applying settings for").element().closest("p")!;
+    const sentence = screen.getByText("Applies to").element().closest("div")!;
     const sentenceStyle = getComputedStyle(sentence);
     expect(sentenceStyle.fontSize).toBe("13px");
     expect(sentenceStyle.fontWeight).toBe("400");
     for (const trigger of [projectTrigger(), environmentTrigger()]) {
       const style = getComputedStyle(trigger.element());
-      expect(style.fontSize).toBe("13px");
+      expect(style.fontSize).toBe("12px");
       expect(style.fontWeight).toBe("500");
     }
   });
 
   it("keeps the project selection and its menu primitive rows", async () => {
     const scope = setup();
-    await using _screen = await render(<SettingsScopeSentence />, {
+    await using _screen = await render(<AppliesTo />, {
       router: "/settings/providers",
     });
 
     await userEvent.click(projectTrigger());
-    await expect.element(choice(/^All projects/)).toBeVisible();
+    await expect.element(choice(/^Every project/)).toBeVisible();
     await expect.element(choice(/^Houston/)).toBeVisible();
     expect(
       choice(/^Houston/)
@@ -190,12 +190,12 @@ describe("settings scope sentence", () => {
         ),
       ],
     });
-    await using screen = await render(<SettingsScopeSentence />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
 
     expect(screen.getByText("on")).not.toBeNull();
     await userEvent.click(environmentTrigger());
-    await expect.element(choice(/^All environments/)).toBeVisible();
-    expect(choice(/^All environments/).element().textContent).toContain("Every connected machine");
+    await expect.element(choice(/^Every machine/)).toBeVisible();
+    expect(choice(/^Every machine/).element().textContent).toContain("Every connected machine");
     expect(choice(/^theo-Latitude-3550/).element().textContent).toContain("This machine");
     expect(choice(/^studio-ubuntu/).element().textContent).toContain("192.168.0.42:3773");
     expect(choice(/^build-server-rack-07/).element().textContent).toContain("Offline");
@@ -213,7 +213,7 @@ describe("settings scope sentence", () => {
         environment(laptopId, "theo-Latitude-3550", "http://localhost:3773", "connected"),
       ],
     });
-    await using _screen = await render(<SettingsScopeSentence />, {
+    await using _screen = await render(<AppliesTo />, {
       router: "/settings/providers",
     });
 
@@ -235,7 +235,7 @@ describe("settings scope sentence", () => {
         environment(laptopId, "theo-Latitude-3550", "http://localhost:3773", "connected"),
       ],
     });
-    await using _screen = await render(<SettingsScopeSentence />, {
+    await using _screen = await render(<AppliesTo />, {
       router: "/settings/providers",
     });
 
@@ -248,7 +248,7 @@ describe("settings scope sentence", () => {
 
   it("shows no scope line on a device-only page", async () => {
     setup();
-    await using screen = await render(<SettingsScopeSentence />, {
+    await using screen = await render(<AppliesTo />, {
       router: "/settings/appearance",
     });
 
@@ -270,7 +270,7 @@ describe("settings scope sentence", () => {
         ),
       ],
     });
-    await using screen = await render(<SettingsScopeSentence />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
 
     await expect.element(environmentTrigger()).toBeVisible();
     expect(environmentTrigger().element().textContent).toContain("build-server-rack-07");
@@ -280,7 +280,7 @@ describe("settings scope sentence", () => {
 
   it("opens from the keyboard and moves between rows", async () => {
     setup();
-    await using _screen = await render(<SettingsScopeSentence />, {
+    await using _screen = await render(<AppliesTo />, {
       router: "/settings/providers",
     });
 
@@ -293,7 +293,7 @@ describe("settings scope sentence", () => {
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(choice(/^Houston/)).toHaveFocus();
     await userEvent.keyboard("{Home}");
-    await expect.element(choice(/^All projects/)).toHaveFocus();
+    await expect.element(choice(/^Every project/)).toHaveFocus();
     await userEvent.keyboard("{End}");
     await expect.element(choice(/^Houston/)).toHaveFocus();
   });

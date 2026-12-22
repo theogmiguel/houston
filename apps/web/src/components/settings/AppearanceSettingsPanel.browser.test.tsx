@@ -1,4 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
+import type { ComponentType } from "react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -12,6 +13,7 @@ import "~/index.css";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { render } from "../../../test/render";
 import { AppearanceSettingsPanel } from "./AppearanceSettingsPanel";
+import { WindowSection } from "./tabs/app/WindowSection";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 import { validateSettingsScopeSearch } from "./settingsScope";
 
@@ -32,12 +34,12 @@ const buttonNamed = (container: HTMLElement, name: string) =>
     (button) => button.textContent?.trim() === name,
   );
 
-async function mountAppearance() {
+async function mountAppearance(Panel: ComponentType = AppearanceSettingsPanel) {
   const route = createRootRoute({
     validateSearch: validateSettingsScopeSearch,
     component: () => (
       <SettingsScopeProvider search={route.useSearch()} onChange={() => {}}>
-        <AppearanceSettingsPanel />
+        <Panel />
       </SettingsScopeProvider>
     ),
   });
@@ -56,7 +58,7 @@ async function mountAppearance() {
 }
 
 describe("AppearanceSettingsPanel", () => {
-  it("starts every section label, the Color scheme label included, at the same left edge", async () => {
+  it("starts every section label at the same left edge", async () => {
     await page.viewport(1440, 900);
     await using screen = await mountAppearance();
 
@@ -74,7 +76,7 @@ describe("AppearanceSettingsPanel", () => {
       range.selectNodeContents(element);
       return range.getBoundingClientRect().left;
     };
-    const labels = ["Color scheme", "Theme", "Typography", "Chat"];
+    const labels = ["Interface", "Typography", "Chat"];
     const edges = labels.map((name) => textLeft(heading(name)));
     expect(edges, `left edges of ${labels.join(", ")}`).toEqual(edges.map(() => edges[0]));
   });
@@ -104,7 +106,7 @@ describe("AppearanceSettingsPanel", () => {
         chooseCustomFrontend,
         restoreBundledFrontend: () => Promise.resolve(),
       });
-      await using screen = await mountAppearance();
+      await using screen = await mountAppearance(WindowSection);
 
       await expect.element(page.getByText("Custom frontend")).toBeInTheDocument();
       expect(buttonNamed(screen.container, "Use bundled")).toBeUndefined();
@@ -120,7 +122,7 @@ describe("AppearanceSettingsPanel", () => {
         chooseCustomFrontend: () => Promise.resolve(),
         restoreBundledFrontend,
       });
-      await using screen = await mountAppearance();
+      await using screen = await mountAppearance(WindowSection);
 
       await expect.element(page.getByText("Custom frontend")).toBeInTheDocument();
       expect(buttonNamed(screen.container, "Choose…")).toBeDefined();
@@ -131,10 +133,10 @@ describe("AppearanceSettingsPanel", () => {
     it("hides the row when the host has no picker", async () => {
       await page.viewport(1440, 900);
       using _bridge = installBridge({ isCustomFrontend: () => false });
-      await using screen = await mountAppearance();
+      await using screen = await mountAppearance(WindowSection);
 
-      // The Color scheme label proves the panel rendered before the row's absence means anything.
-      await expect.element(page.getByText("Color scheme").first()).toBeInTheDocument();
+      // The language row proves the section rendered before the row's absence means anything.
+      await expect.element(page.getByText("Time format").first()).toBeInTheDocument();
       expect(screen.container.textContent).not.toContain("Custom frontend");
       expect(buttonNamed(screen.container, "Choose…")).toBeUndefined();
     });

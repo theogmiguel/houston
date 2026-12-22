@@ -6,7 +6,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { getLocalStorageItem, removeLocalStorageItem } from "../../hooks/useLocalStorage";
-import { TypographySection } from "./TypographySettings";
+import { InterfaceFontRow, TypographySection } from "./TypographySettings";
 
 const state = vi.hoisted(() => ({ searchTargetId: null as string | null }));
 
@@ -17,7 +17,6 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
 }));
 // The previews mount Ghostty and Shiki, which this test does not exercise.
 vi.mock(import("./SettingsFontPreviews"), () => ({
-  CodeFontPreview: () => <div />,
   PromptFontPreview: () => <div />,
   TerminalFontPreview: () => <div />,
 }));
@@ -60,7 +59,7 @@ describe("TypographySection", () => {
 
   it("shows the default family at full ink so an empty font field does not read as disabled", async () => {
     using _storage = setup(null);
-    await using screen = await render(<TypographySection />);
+    await using screen = await render(<InterfaceFontRow />);
 
     const field = screen.getByRole("textbox", { name: "Interface font family" });
     await expect.element(field).toBeVisible();

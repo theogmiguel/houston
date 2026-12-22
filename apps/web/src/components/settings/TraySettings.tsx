@@ -36,10 +36,8 @@ export function KeepInTraySetting() {
   return (
     <SettingsRow
       {...searchableSetting("keep-in-tray")}
-      description={
-        error ??
-        "Closing the window hides Houston instead of quitting. Agents keep running, and the tray icon shows what they are doing."
-      }
+      description="Closing the window hides Houston instead of quitting. Agents keep running, and the tray icon shows what they are doing."
+      status={error}
       control={
         <Switch
           checked={state.keepInTray}

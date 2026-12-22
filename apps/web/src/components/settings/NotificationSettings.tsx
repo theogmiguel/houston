@@ -71,10 +71,8 @@ export function NotificationSettings() {
     <>
       <SettingsRow
         {...searchableSetting("thread-notifications")}
-        description={
-          permissionMessage ??
-          "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Houston is open."
-        }
+        description="System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Houston is open."
+        status={permissionMessage}
         control={
           <Switch
             checked={mode !== "off"}

@@ -7,7 +7,6 @@ import {
 import { createModelSelection } from "@houston-app/shared/model";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
-import type { ReactNode } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import {
@@ -31,14 +30,12 @@ import { TraitsPicker } from "../chat/TraitsPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
-import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
 import { searchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
   SettingResetButton,
   SettingsRow,
-  SettingsSection,
 } from "./settingsLayout";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import {
@@ -53,13 +50,8 @@ function isWorktreeSubmodules(value: string | null): value is WorktreeSubmodules
   return value !== null && (WORKTREE_SUBMODULES_OPTIONS as readonly string[]).includes(value);
 }
 
-export function ProjectDefaultsSettings({
-  category,
-  extraRows,
-}: {
-  category: ProjectSettingsCategory;
-  extraRows?: ReactNode;
-}) {
+/** What every new-thread and pull-request default row reads. */
+function useProjectDefaults() {
   const { scope, target, targets, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
   const clientSettings = useClientSettings();
@@ -136,7 +128,65 @@ export function ProjectDefaultsSettings({
     updateSettings({ defaultModelSelection: value });
   };
 
-  const modelRow = (
+  return {
+    connectedEnvironments,
+    targets,
+    target,
+    scope,
+    settings,
+    clientSettings,
+    updateSettings,
+    navigate,
+    providersByEnvironment,
+    representative,
+    providers,
+    storedSelection,
+    selection,
+    entries,
+    modelOptions,
+    activeEntry,
+    mixedModel,
+    automaticModel,
+    mixedFallback,
+    fallbackSelection,
+    fallbackEntry,
+    fallbackModelOptions,
+    mixedPermissions,
+    PermissionIcon,
+    mixedWorkspace,
+    mixedAutoPull,
+    mixedAgentCredits,
+    mixedMergeMethod,
+    modelSource,
+    isProjectScope,
+    unavailable,
+    effective,
+    modelDisabledReason,
+    effortDisabledReason,
+    setModel,
+    environments,
+  };
+}
+
+export function DefaultModelRow() {
+  const {
+    settings,
+    navigate,
+    representative,
+    selection,
+    entries,
+    modelOptions,
+    activeEntry,
+    mixedModel,
+    automaticModel,
+    modelSource,
+    isProjectScope,
+    unavailable,
+    modelDisabledReason,
+    effortDisabledReason,
+    setModel,
+  } = useProjectDefaults();
+  return (
     <SettingsRow
       serverScoped
       settingKeys={["defaultModelSelection"]}
@@ -209,55 +259,22 @@ export function ProjectDefaultsSettings({
       }
     />
   );
-  const workspaceRow = (
-    <SettingsRow
-      serverScoped
-      settingKeys={["defaultThreadEnvMode"]}
-      mixed={mixedWorkspace}
-      id={searchableSetting("new-threads").id}
-      title="New threads"
-      description={
-        isProjectScope
-          ? "Where new threads in this project start."
-          : "Where new threads start. Projects can override it; if unset, a project's houston.json applies."
-      }
-      resetAction={
-        !isProjectScope && settings.defaultThreadEnvMode !== null ? (
-          <SettingResetButton
-            label="default workspace"
-            onClick={() => updateSettings({ defaultThreadEnvMode: null })}
-          />
-        ) : null
-      }
-      control={
-        <Select
-          value={mixedWorkspace ? null : (effective?.defaultThreadEnvMode ?? null)}
-          onValueChange={(value) => {
-            if (value === "local" || value === "worktree")
-              updateSettings({ defaultThreadEnvMode: value });
-          }}
-        >
-          <SelectTrigger size="sm" aria-label="Default workspace">
-            <SelectValue>
-              {(value: string | null) =>
-                value === "local" || value === "worktree"
-                  ? resolveEnvModeLabel(value)
-                  : unavailable
-                    ? "Unavailable"
-                    : "Mixed"
-              }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem value="local">{resolveEnvModeLabel("local")}</SelectItem>
-            <SelectItem value="worktree">{resolveEnvModeLabel("worktree")}</SelectItem>
-          </SelectPopup>
-        </Select>
-      }
-    />
-  );
+}
 
-  const fallbackRow = !isProjectScope ? (
+export function FallbackModelRow() {
+  const {
+    settings,
+    updateSettings,
+    representative,
+    entries,
+    mixedFallback,
+    fallbackSelection,
+    fallbackEntry,
+    fallbackModelOptions,
+    isProjectScope,
+    modelDisabledReason,
+  } = useProjectDefaults();
+  return isProjectScope ? null : (
     <SettingsRow
       serverScoped
       settingKeys={["fallbackModelSelection"]}
@@ -329,206 +346,258 @@ export function ProjectDefaultsSettings({
         )
       }
     />
-  ) : null;
+  );
+}
 
+export function DefaultPermissionsRow() {
+  const {
+    settings,
+    updateSettings,
+    mixedPermissions,
+    PermissionIcon,
+    isProjectScope,
+    connectedEnvironments,
+  } = useProjectDefaults();
   return (
-    <SettingsSection
-      id={category === "source-control" ? "source-control-defaults" : "project-defaults"}
-      title={category === "source-control" ? "Pull requests" : "New threads"}
-    >
-      {category === "project" ? (
-        <>
-          {modelRow}
-          {fallbackRow}
-          {workspaceRow}
-        </>
-      ) : category === "general" ? (
-        <>
-          {modelRow}
-          {fallbackRow}
-          <SettingsRow
-            serverScoped
-            settingKeys={["defaultRuntimeMode"]}
-            mixed={mixedPermissions}
-            {...searchableSetting("default-permissions")}
-            description={
-              isProjectScope
-                ? "Permissions for new threads in this project."
-                : "Default permissions for new threads. Projects can override them."
-            }
-            resetAction={
-              settings.defaultRuntimeMode !== DEFAULT_SERVER_SETTINGS.defaultRuntimeMode ? (
-                <SettingResetButton
-                  label="default permissions"
-                  onClick={() =>
-                    updateSettings({
-                      defaultRuntimeMode: DEFAULT_SERVER_SETTINGS.defaultRuntimeMode,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <Select
-                value={mixedPermissions ? null : settings.defaultRuntimeMode}
-                onValueChange={(value) => {
-                  if (value) updateSettings({ defaultRuntimeMode: value });
-                }}
-              >
-                <SelectTrigger size="sm" aria-label="Default permissions">
-                  {!mixedPermissions && (
-                    <PermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <SelectValue>
-                    {mixedPermissions
-                      ? "Mixed"
-                      : runtimeModeConfig[settings.defaultRuntimeMode].label}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {runtimeModeOptions.map((mode) => {
-                    const option = runtimeModeConfig[mode];
-                    const Icon = option.icon;
-                    const managedReason = firstManagedDenial(
-                      connectedEnvironments.map(
-                        (environment) => environment.serverConfig?.managedPolicy,
-                      ),
-                      (policy) => managedRuntimeModeDenial(policy, mode),
-                    );
-                    return (
-                      <SelectItem
-                        key={mode}
-                        value={mode}
-                        disabled={managedReason !== undefined}
-                        className="min-w-64"
-                      >
-                        <div className="grid gap-0.5">
-                          <span className="inline-flex items-center gap-1.5 font-medium">
-                            <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                            {option.label}
-                          </span>
-                          <span className="text-xs leading-4 text-muted-foreground">
-                            {managedReason ?? option.description}
-                          </span>
-                        </div>
-                      </SelectItem>
-                    );
-                  })}
-                </SelectPopup>
-              </Select>
+    <SettingsRow
+      serverScoped
+      settingKeys={["defaultRuntimeMode"]}
+      mixed={mixedPermissions}
+      {...searchableSetting("default-permissions")}
+      description={
+        isProjectScope
+          ? "Permissions for new threads in this project."
+          : "Default permissions for new threads. Projects can override them."
+      }
+      resetAction={
+        settings.defaultRuntimeMode !== DEFAULT_SERVER_SETTINGS.defaultRuntimeMode ? (
+          <SettingResetButton
+            label="default permissions"
+            onClick={() =>
+              updateSettings({
+                defaultRuntimeMode: DEFAULT_SERVER_SETTINGS.defaultRuntimeMode,
+              })
             }
           />
-          {workspaceRow}
-          {extraRows}
-        </>
-      ) : (
-        <>
-          <SettingsRow
-            serverScoped
-            settingKeys={["pullRequestMergeMethod"]}
-            mixed={mixedMergeMethod}
-            {...searchableSetting("pull-request-merge-method")}
-            description={
-              isProjectScope
-                ? "Pull requests in this project start with this method."
-                : "Pull requests start with this method. Last selected reuses whatever you chose most recently on this device."
-            }
-            resetAction={
-              settings.pullRequestMergeMethod !== null ? (
-                <SettingResetButton
-                  label="default merge method"
-                  tooltip="Reset to last selected"
-                  onClick={() => updateSettings({ pullRequestMergeMethod: null })}
-                />
-              ) : null
-            }
-            control={
-              <Select
-                value={mixedMergeMethod ? null : (settings.pullRequestMergeMethod ?? "last")}
-                onValueChange={(value) => {
-                  if (value === "last") updateSettings({ pullRequestMergeMethod: null });
-                  else if (value === "merge" || value === "squash" || value === "rebase")
-                    updateSettings({ pullRequestMergeMethod: value });
-                }}
-              >
-                <SelectTrigger size="sm" aria-label="Default pull request merge method">
-                  <SelectValue>
-                    {(value: string | null) =>
-                      value === "merge" || value === "squash" || value === "rebase"
-                        ? PULL_REQUEST_MERGE_METHOD_LABELS[value]
-                        : value === "last"
-                          ? "Last selected"
-                          : "Mixed"
-                    }
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="last">Last selected</SelectItem>
-                  <SelectItem value="merge">{PULL_REQUEST_MERGE_METHOD_LABELS.merge}</SelectItem>
-                  <SelectItem value="squash">{PULL_REQUEST_MERGE_METHOD_LABELS.squash}</SelectItem>
-                  <SelectItem value="rebase">{PULL_REQUEST_MERGE_METHOD_LABELS.rebase}</SelectItem>
-                </SelectPopup>
-              </Select>
-            }
+        ) : null
+      }
+      control={
+        <Select
+          value={mixedPermissions ? null : settings.defaultRuntimeMode}
+          onValueChange={(value) => {
+            if (value) updateSettings({ defaultRuntimeMode: value });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label="Default permissions">
+            {!mixedPermissions && (
+              <PermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <SelectValue>
+              {mixedPermissions ? "Mixed" : runtimeModeConfig[settings.defaultRuntimeMode].label}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {runtimeModeOptions.map((mode) => {
+              const option = runtimeModeConfig[mode];
+              const Icon = option.icon;
+              const managedReason = firstManagedDenial(
+                connectedEnvironments.map((environment) => environment.serverConfig?.managedPolicy),
+                (policy) => managedRuntimeModeDenial(policy, mode),
+              );
+              return (
+                <SelectItem
+                  key={mode}
+                  value={mode}
+                  disabled={managedReason !== undefined}
+                  className="min-w-64"
+                >
+                  <div className="grid gap-0.5">
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                      {option.label}
+                    </span>
+                    <span className="text-xs leading-4 text-muted-foreground">
+                      {managedReason ?? option.description}
+                    </span>
+                  </div>
+                </SelectItem>
+              );
+            })}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+export function DefaultWorkspaceRow() {
+  const { settings, updateSettings, mixedWorkspace, isProjectScope, unavailable, effective } =
+    useProjectDefaults();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["defaultThreadEnvMode"]}
+      mixed={mixedWorkspace}
+      id={searchableSetting("new-threads").id}
+      title="New threads"
+      description={
+        isProjectScope
+          ? "Where new threads in this project start."
+          : "Where new threads start. Projects can override it; if unset, a project's houston.json applies."
+      }
+      resetAction={
+        !isProjectScope && settings.defaultThreadEnvMode !== null ? (
+          <SettingResetButton
+            label="default workspace"
+            onClick={() => updateSettings({ defaultThreadEnvMode: null })}
           />
-          <SettingsRow
-            serverScoped
-            settingKeys={["defaultAutoPull"]}
-            mixed={mixedAutoPull}
-            id="automatic-pull"
-            title="Automatically pull"
-            description={
-              isProjectScope
-                ? "Keeps this project's default branch current when the checkout has no local changes or commits."
-                : "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it."
-            }
-            resetAction={
-              settings.defaultAutoPull ? (
-                <SettingResetButton
-                  label="default automatic pull"
-                  tooltip="Reset automatic pull to off"
-                  onClick={() => updateSettings({ defaultAutoPull: false })}
-                />
-              ) : null
-            }
-            control={
-              <Switch
-                aria-label="Default automatic pull"
-                mixed={mixedAutoPull}
-                checked={mixedAutoPull ? false : settings.defaultAutoPull}
-                onCheckedChange={(enabled) => updateSettings({ defaultAutoPull: enabled })}
-              />
-            }
+        ) : null
+      }
+      control={
+        <Select
+          value={mixedWorkspace ? null : (effective?.defaultThreadEnvMode ?? null)}
+          onValueChange={(value) => {
+            if (value === "local" || value === "worktree")
+              updateSettings({ defaultThreadEnvMode: value });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label="Default workspace">
+            <SelectValue>
+              {(value: string | null) =>
+                value === "local" || value === "worktree"
+                  ? resolveEnvModeLabel(value)
+                  : unavailable
+                    ? "Unavailable"
+                    : "Mixed"
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem value="local">{resolveEnvModeLabel("local")}</SelectItem>
+            <SelectItem value="worktree">{resolveEnvModeLabel("worktree")}</SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+export function MergeMethodRow() {
+  const { settings, updateSettings, mixedMergeMethod, isProjectScope } = useProjectDefaults();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["pullRequestMergeMethod"]}
+      mixed={mixedMergeMethod}
+      {...searchableSetting("pull-request-merge-method")}
+      description={
+        isProjectScope
+          ? "Pull requests in this project start with this method."
+          : "Pull requests start with this method. Last selected reuses whatever you chose most recently on this device."
+      }
+      resetAction={
+        settings.pullRequestMergeMethod !== null ? (
+          <SettingResetButton
+            label="default merge method"
+            tooltip="Reset to last selected"
+            onClick={() => updateSettings({ pullRequestMergeMethod: null })}
           />
-          <SettingsRow
-            serverScoped
-            settingKeys={["removeAgentCreditsOnMerge"]}
-            mixed={mixedAgentCredits}
-            {...searchableSetting("remove-agent-credits-on-merge")}
-            description="On GitHub, remove recognized agent credit lines from merge and squash messages (including auto-merge), keeping human co-authors. Rebase merges, merge queues and stack merges are unchanged."
-            resetAction={
-              settings.removeAgentCreditsOnMerge ? (
-                <SettingResetButton
-                  label="agent credit removal"
-                  tooltip="Keep agent credits"
-                  onClick={() => updateSettings({ removeAgentCreditsOnMerge: false })}
-                />
-              ) : null
-            }
-            control={
-              <Switch
-                aria-label="Remove agent credits when merging"
-                mixed={mixedAgentCredits}
-                checked={mixedAgentCredits ? false : settings.removeAgentCreditsOnMerge}
-                onCheckedChange={(enabled) =>
-                  updateSettings({ removeAgentCreditsOnMerge: enabled })
-                }
-              />
-            }
+        ) : null
+      }
+      control={
+        <Select
+          value={mixedMergeMethod ? null : (settings.pullRequestMergeMethod ?? "last")}
+          onValueChange={(value) => {
+            if (value === "last") updateSettings({ pullRequestMergeMethod: null });
+            else if (value === "merge" || value === "squash" || value === "rebase")
+              updateSettings({ pullRequestMergeMethod: value });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label="Default pull request merge method">
+            <SelectValue>
+              {(value: string | null) =>
+                value === "merge" || value === "squash" || value === "rebase"
+                  ? PULL_REQUEST_MERGE_METHOD_LABELS[value]
+                  : value === "last"
+                    ? "Last selected"
+                    : "Mixed"
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem value="last">Last selected</SelectItem>
+            <SelectItem value="merge">{PULL_REQUEST_MERGE_METHOD_LABELS.merge}</SelectItem>
+            <SelectItem value="squash">{PULL_REQUEST_MERGE_METHOD_LABELS.squash}</SelectItem>
+            <SelectItem value="rebase">{PULL_REQUEST_MERGE_METHOD_LABELS.rebase}</SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+export function AutoPullRow() {
+  const { settings, updateSettings, mixedAutoPull, isProjectScope } = useProjectDefaults();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["defaultAutoPull"]}
+      mixed={mixedAutoPull}
+      id="automatic-pull"
+      title="Automatically pull"
+      description={
+        isProjectScope
+          ? "Keeps this project's default branch current when the checkout has no local changes or commits."
+          : "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it."
+      }
+      resetAction={
+        settings.defaultAutoPull ? (
+          <SettingResetButton
+            label="default automatic pull"
+            tooltip="Reset automatic pull to off"
+            onClick={() => updateSettings({ defaultAutoPull: false })}
           />
-        </>
-      )}
-    </SettingsSection>
+        ) : null
+      }
+      control={
+        <Switch
+          aria-label="Default automatic pull"
+          mixed={mixedAutoPull}
+          checked={mixedAutoPull ? false : settings.defaultAutoPull}
+          onCheckedChange={(enabled) => updateSettings({ defaultAutoPull: enabled })}
+        />
+      }
+    />
+  );
+}
+
+export function AgentCreditsRow() {
+  const { settings, updateSettings, mixedAgentCredits } = useProjectDefaults();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["removeAgentCreditsOnMerge"]}
+      mixed={mixedAgentCredits}
+      {...searchableSetting("remove-agent-credits-on-merge")}
+      description="On GitHub, remove recognized agent credit lines from merge and squash messages (including auto-merge), keeping human co-authors. Rebase merges, merge queues and stack merges are unchanged."
+      resetAction={
+        settings.removeAgentCreditsOnMerge ? (
+          <SettingResetButton
+            label="agent credit removal"
+            tooltip="Keep agent credits"
+            onClick={() => updateSettings({ removeAgentCreditsOnMerge: false })}
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          aria-label="Remove agent credits when merging"
+          mixed={mixedAgentCredits}
+          checked={mixedAgentCredits ? false : settings.removeAgentCreditsOnMerge}
+          onCheckedChange={(enabled) => updateSettings({ removeAgentCreditsOnMerge: enabled })}
+        />
+      }
+    />
   );
 }
 

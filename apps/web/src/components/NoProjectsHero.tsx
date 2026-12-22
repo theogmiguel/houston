@@ -112,7 +112,7 @@ export function NoProjectsHero() {
   const providersOk = summarizeProviders(knownProviders).needsAttention === 0;
   const scratchTargetEnvironmentId = scratchEnvironmentId(primaryEnvironmentId);
   const openProviderSetup = () => {
-    void navigate({ to: "/settings/providers" });
+    void navigate({ to: "/settings/connections" });
   };
   const serverAddress = (() => {
     if (environmentHttpBaseUrl === null) return null;
