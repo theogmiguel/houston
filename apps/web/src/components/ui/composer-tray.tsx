@@ -46,6 +46,13 @@ const ICON_TONE_CLS: Record<TrayTone, string> = {
 /** A line whose own details open under its row; the rule above it covers both. */
 export const COMPOSER_TRAY_BLOCK_CLS = "flex min-w-0 flex-col border-t border-(--card-edge)";
 
+/**
+ * A notice's title, then its muted detail. The detail gives way first; in a narrow composer it
+ * takes a second line, so the title and the actions keep the first one.
+ */
+export const COMPOSER_TRAY_NOTICE_CLS =
+  "flex min-w-0 grow items-center gap-x-2 [&>*]:min-w-0 [&>*]:truncate [&>*+*]:w-0 [&>*+*]:grow [&>*+*]:text-muted-foreground @max-[400px]/composer-surface:flex-col @max-[400px]/composer-surface:items-stretch @max-[400px]/composer-surface:py-1 @max-[400px]/composer-surface:[&>*+*]:w-auto";
+
 /** One line's layout: icon, text, muted detail, then actions at the end. */
 export function ComposerTrayRow({
   icon,

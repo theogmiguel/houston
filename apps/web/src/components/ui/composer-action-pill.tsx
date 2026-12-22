@@ -23,7 +23,7 @@ const TONE_CLS: Record<ComposerActionPillTone, string> = {
 export function ComposerActionPill({
   tone = "primary",
   segment,
-  corner = segment !== undefined,
+  corner,
   className,
   type = "button",
   ...props
@@ -31,7 +31,7 @@ export function ComposerActionPill({
   readonly tone?: ComposerActionPillTone;
   /** One half of a split pill: the label, or the chevron that opens its menu. */
   readonly segment?: "label" | "chevron" | undefined;
-  /** Stands where the round send button does, beside the model. */
+  /** Stands where the round send button does, beside the model; a segment always does. */
   readonly corner?: boolean;
 }) {
   return (
@@ -41,7 +41,7 @@ export function ComposerActionPill({
       className={cn(
         PILL_CLS,
         TONE_CLS[tone],
-        corner ? PHONE_CORNER_CLS : PHONE_DECISION_CLS,
+        (corner ?? segment !== undefined) ? PHONE_CORNER_CLS : PHONE_DECISION_CLS,
         segment === "label" && "rounded-e-none pe-2.5",
         segment === "chevron" &&
           "rounded-s-none border-s border-(--primary-foreground)/25 ps-1.5 pe-2",

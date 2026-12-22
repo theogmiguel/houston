@@ -12,6 +12,7 @@ import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { Button } from "../ui/button";
 import {
   COMPOSER_TRAY_BLOCK_CLS,
+  COMPOSER_TRAY_NOTICE_CLS,
   ComposerTrayRow,
   type TrayLine,
   type TrayTone,
@@ -60,16 +61,6 @@ function BannerTrayRow({ item }: { readonly item: ComposerBannerStackItem }) {
         icon={item.icon}
         tone={BANNER_TONE[item.variant]}
         iconInheritsColor={Boolean(item.iconClassName)}
-        meta={
-          item.description ? (
-            <NoticeText
-              detailsLabel={title === null ? "Show notice details" : `Show details: ${title}`}
-              className="w-0 min-w-0 grow truncate @max-[400px]/composer-surface:sr-only"
-            >
-              {item.description}
-            </NoticeText>
-          ) : null
-        }
         actions={
           item.actions || item.onDismiss ? (
             <>
@@ -89,10 +80,16 @@ function BannerTrayRow({ item }: { readonly item: ComposerBannerStackItem }) {
         }
       >
         <NoticeText
-          detailsLabel={title === null ? "Show title details" : `Show full title: ${title}`}
-          className="min-w-0 truncate"
+          detailsLabel={title === null ? "Show notice details" : `Show details: ${title}`}
+          className={COMPOSER_TRAY_NOTICE_CLS}
         >
-          {item.title}
+          <span>{item.title}</span>
+          {item.description ? (
+            <>
+              {" "}
+              <span>{item.description}</span>
+            </>
+          ) : null}
         </NoticeText>
       </ComposerTrayRow>
       {item.children ? <ComposerBanner.Children>{item.children}</ComposerBanner.Children> : null}

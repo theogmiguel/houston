@@ -233,7 +233,7 @@ function RecoveryActions({
         </Menu>
       )}
       <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("resume")}>
-        {pending ? t("Saving...") : scheduled ? t("Cancel auto-resume") : t("Resume at reset")}
+        {pending ? t("Saving…") : scheduled ? t("Cancel auto-resume") : t("Resume at reset")}
       </InlineButton>
     </span>
   );

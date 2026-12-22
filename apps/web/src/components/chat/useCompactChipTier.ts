@@ -4,9 +4,9 @@ import { observeResize } from "~/lib/observeResize";
 
 /**
  * The most steps a toolbar can give way: the pull request's label, then the branch's, then the
- * model's (on a phone, both context chips). Tier 0 shows every label.
+ * model's (on a phone, both context chips, then the effort word). Tier 0 shows every label.
  */
-export const COMPACT_CHIP_MAX_TIER = 3;
+export const COMPACT_CHIP_MAX_TIER = 4;
 
 /** Sub-pixel layout rounding is not overflow. */
 const OVERFLOW_TOLERANCE_PX = 1;

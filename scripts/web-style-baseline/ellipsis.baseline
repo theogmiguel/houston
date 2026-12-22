@@ -7,7 +7,6 @@
 1 apps/web/src/components/chat/ProposedPlanCard.tsx
 3 apps/web/src/components/chat/ThreadActivityBanners.tsx
 4 apps/web/src/components/chat/ThreadDetailsPrRow.tsx
-2 apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx
 2 apps/web/src/components/chat/useThreadLifecycle.tsx
 2 apps/web/src/components/CommandPalette.logic.ts
 2 apps/web/src/components/CommandPalette.tsx

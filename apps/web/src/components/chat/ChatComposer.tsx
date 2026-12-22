@@ -4558,9 +4558,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {composerControls}
                     {isPhone && contextControls && composerNarrow ? (
                       // Hidden, not unmounted: the tier restarts when the toolbar's children change.
-                      <div
-                        className={compactChipTier >= COMPACT_CHIP_MAX_TIER ? "hidden" : "contents"}
-                      >
+                      <div className={compactChipTier >= 3 ? "hidden" : "contents"}>
                         {cloneElement(contextControls, {
                           forceNarrow: true,
                           workspaceIconOnly: compactChipTier >= 2,

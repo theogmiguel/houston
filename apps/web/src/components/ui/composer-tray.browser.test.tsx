@@ -65,3 +65,47 @@ it("puts machine notices first and dismisses a dismissible one", async () => {
   await screen.getByRole("button", { name: "Dismiss" }).click();
   expect(onDismiss).toHaveBeenCalledOnce();
 });
+
+it("gives a narrow notice's detail its own line, with one details button for whatever is cut", async () => {
+  const notice = (description: string): TrayLine[] =>
+    bannerTrayLines([
+      {
+        id: "limit",
+        variant: "warning",
+        icon: <InfoIcon />,
+        title: "Usage limit reached",
+        description,
+        actions: <button type="button">Resume at reset</button>,
+      },
+    ]);
+  const tray = (width: number, description: string) => (
+    <div className="@container/composer-surface" style={{ width }}>
+      <ComposerTray lines={notice(description)} />
+    </div>
+  );
+  const box = (text: string) => page.getByText(text, { exact: true }).element();
+  const details = page.getByRole("button", { name: "Show details: Usage limit reached" });
+
+  await using screen = await render(tray(360, "Resets 14:32"), { router: false });
+  const title = box("Usage limit reached");
+  expect(box("Resets 14:32").getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    title.getBoundingClientRect().bottom,
+  );
+  expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth);
+  await expect.element(details).not.toBeInTheDocument();
+
+  const long = "Resets 14:32 · 3 automatic starts wait until the limit resets (overdue)";
+  await screen.rerender(tray(360, long));
+  await expect.element(details).toBeVisible();
+  expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth);
+  await details.click();
+  await expect
+    .element(page.getByLabelText("Notice details"))
+    .toHaveTextContent(`Usage limit reached ${long}`);
+
+  await screen.rerender(tray(720, "Resets 14:32"));
+  expect(box("Resets 14:32").getBoundingClientRect().top).toBeCloseTo(
+    title.getBoundingClientRect().top,
+    0,
+  );
+});

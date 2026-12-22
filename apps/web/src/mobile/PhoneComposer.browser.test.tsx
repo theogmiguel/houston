@@ -858,14 +858,14 @@ it.each([390, 320])("never stacks the footer's controls on each other at %ipx", 
   await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
   await vi.waitFor(expectApart);
   expect(footerHeight()).toBeCloseTo(restingHeight, 0);
-  // The model's name outranks the effort word when only one of them fits.
+  // The context chips give way first, then the effort word; the model's name goes last.
   const [name, effort] = ["GPT-5.4", "Medium"].map((text) =>
     [...modelTrigger()!.querySelectorAll<HTMLElement>("span")].findLast(
       (span) => span.textContent === text,
     ),
   );
   if (width >= 390) expect(name!.scrollWidth).toBeLessThanOrEqual(name!.clientWidth);
-  expect(effort?.getClientRects().length ?? 0).toBe(0);
+  expect(effort?.getClientRects().length ?? 0).toBe(width >= 390 ? 1 : 0);
 });
 
 it("puts the running status row on the message gutter", async () => {
