@@ -1011,7 +1011,7 @@ describe("MessagesTimeline agent messages", () => {
       "10px",
     ]);
     expect(screen.text()).toContain("The migration drops the index before backfilling it.");
-    expect(screen.buttons("Show full message")).toHaveLength(0);
+    expect(screen.buttons("Show more")).toHaveLength(0);
   });
 
   it("folds a long agent prompt on whole lines and opens it from a click on the text or its inline button", async () => {
@@ -1029,7 +1029,7 @@ describe("MessagesTimeline agent messages", () => {
     expect(Math.abs(shown[3]!.getBoundingClientRect().bottom - box.bottom)).toBeLessThanOrEqual(1);
     expect(getComputedStyle(body()).maskImage).toBe("none");
     // The control sits on the last line, inside the body's box.
-    const control = screen.button("Show full message").getBoundingClientRect();
+    const control = screen.button("Show more").getBoundingClientRect();
     expect(control.bottom).toBeLessThanOrEqual(body().getBoundingClientRect().bottom + 1);
 
     await click(body());
@@ -1039,7 +1039,7 @@ describe("MessagesTimeline agent messages", () => {
 
     await click(screen.button("Show less"));
     await vi.waitFor(() => expect(body().dataset.userMessageCollapsed).toBe("true"));
-    await click(screen.button("Show full message"));
+    await click(screen.button("Show more"));
     await vi.waitFor(() => expect(body().dataset.userMessageCollapsed).toBe("false"));
   });
 
@@ -1079,7 +1079,7 @@ describe("MessagesTimeline agent messages", () => {
     const body = () => screen.container.querySelector<HTMLElement>("[data-user-message-body]")!;
     const fullMessageButtons = () =>
       [...screen.container.querySelectorAll("button")].filter(
-        (button) => button.textContent === "Show full message",
+        (button) => button.textContent === "Show more",
       );
     await vi.waitFor(() => expect(body()).not.toBeNull());
     await vi.waitFor(() => expect(body().dataset.userMessageCollapsed).toBe("false"));
@@ -2936,20 +2936,21 @@ describe("MessagesTimeline rhythm", () => {
         if (!found) throw new Error("Missing timestamp");
         return found;
       });
-      const line = time.parentElement!.parentElement!;
+      const line = time.parentElement!;
       const buttons = [...line.querySelectorAll<HTMLElement>("button")];
       expect(buttons).toHaveLength(rollback ? 2 : 1);
       const group = buttons[0]!.parentElement!;
-      const right = (element: Element) => element.getBoundingClientRect().right;
-      // At rest the buttons are invisible and the time is flush with the end of the line.
+      // At rest neither shows; on hover both do, the time last at the end of the line.
       expect(Number(getComputedStyle(group).opacity)).toBe(0);
-      await expect.poll(() => right(time)).toBeCloseTo(right(group), 0);
-      // On hover the time slides 8px clear of the buttons, which sit where the time was.
+      expect(Number(getComputedStyle(time).opacity)).toBe(0);
       await userEvent.hover(
         screen.container.querySelector<HTMLElement>('[data-timeline-row-id$="time-user"]')!,
       );
-      await expect.poll(() => right(time)).toBeCloseTo(group.getBoundingClientRect().left - 8, 0);
       await expect.poll(() => Number(getComputedStyle(group).opacity)).toBe(1);
+      await expect.poll(() => Number(getComputedStyle(time).opacity)).toBe(1);
+      expect(time.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        group.getBoundingClientRect().right,
+      );
     },
   );
 
