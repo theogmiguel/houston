@@ -970,6 +970,7 @@ function sameThreadCardProps(previous: ThreadCardProps, next: ThreadCardProps): 
     previous.selected !== next.selected ||
     previous.dragging !== next.dragging ||
     previous.projectTitle !== next.projectTitle ||
+    previous.projectsDiffer !== next.projectsDiffer ||
     previous.timeLabel !== next.timeLabel ||
     previous.shelf !== next.shelf ||
     previous.runningSubagents !== next.runningSubagents ||

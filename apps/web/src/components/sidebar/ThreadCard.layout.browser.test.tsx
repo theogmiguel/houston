@@ -189,6 +189,15 @@ describe("ThreadCard layout", () => {
     expect(mixed.container.querySelector("[data-thread-project]")).not.toBeNull();
   });
 
+  it("redraws a row when a neighbour from another project joins it", async () => {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const value = thread();
+    const screen = await render(card(value, 0, PROVIDER_ENTRIES, false));
+    await screen.rerender(card(value, 0, PROVIDER_ENTRIES, true));
+    expect(screen.container.querySelector("[data-thread-project]")).not.toBeNull();
+    await screen.unmount();
+  });
+
   it("moves an item to the line it was dragged to and drops a hidden one", async () => {
     useLayout({
       top: ["projectName", "spacer", "tags", "time"],
