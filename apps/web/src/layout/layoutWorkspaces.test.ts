@@ -18,6 +18,7 @@ import {
   type LayoutState,
   type LayoutTabContent,
 } from "./layoutModel";
+import { layoutStateFromRecords, layoutStateToRecords } from "./layoutRecords";
 import {
   createLayoutWorkspaceNamed,
   deleteLayoutWorkspace,
@@ -93,6 +94,57 @@ describe("createLayoutWorkspaceNamed", () => {
     expect(refusal).toBeNull();
     expect(selectFocusedWorkspace(next).name).toBe("Research");
     expect(isBlankLayoutWorkspace(selectFocusedWorkspace(next))).toBe(true);
+  });
+
+  it("shows the trailing empty workspace when it was hidden before it is named", () => {
+    const base = openLayoutTab(createLayoutState(), chat("a"));
+    const trailing = base.workspaces.at(-1)!;
+    const hidden = setLayoutWorkspaceHidden(base, trailing.id, true);
+    const { state, refusal } = createLayoutWorkspaceNamed(hidden, "Research");
+    expect(refusal).toBeNull();
+    expect(selectFocusedWorkspace(state).name).toBe("Research");
+    expect(selectFocusedWorkspace(state).hidden).not.toBe(true);
+  });
+
+  describe("when the last workspace is one the user made", () => {
+    /** A layout as the server returns it: the stored workspaces, the empty last one kept. */
+    function loaded(hidden: boolean): LayoutState {
+      let state = openLayoutTab(createLayoutState(), chat("a"));
+      state = createLayoutWorkspaceNamed(state, "Research").state;
+      if (hidden) state = setLayoutWorkspaceHidden(state, state.workspaces.at(-1)!.id, true);
+      const records = layoutStateToRecords(state, new Map(), "2026-12-20T00:00:00.000Z");
+      return layoutStateFromRecords(records, null, new Set());
+    }
+
+    it.each([
+      ["hidden", true],
+      ["shown", false],
+    ])("adds a new workspace at the end and leaves a %s one as it was", (_label, hidden) => {
+      const before = loaded(hidden);
+      const research = before.workspaces.at(-1)!;
+      expect(research.name).toBe("Research");
+      expect(research.keepWhenEmpty).toBe(true);
+      expect(research.hidden === true).toBe(hidden);
+
+      const offered = nextDefaultWorkspaceName(before);
+      const { state, refusal } = createLayoutWorkspaceNamed(before, offered);
+      expect(refusal).toBeNull();
+      const kept = state.workspaces.find((workspace) => workspace.id === research.id)!;
+      expect(kept.name).toBe("Research");
+      expect(kept.hidden === true).toBe(hidden);
+      expect(state.workspaces.at(-1)!.id).not.toBe(research.id);
+      expect(selectFocusedWorkspace(state).id).toBe(state.workspaces.at(-1)!.id);
+      expect(selectFocusedWorkspace(state).name).toBe(offered);
+      expect(selectFocusedWorkspace(state).hidden).not.toBe(true);
+      expect(nextDefaultWorkspaceName(state)).not.toBe(offered);
+
+      // Escape takes the new workspace back and leaves the other one, and the next name, alone.
+      const undone = deleteLayoutWorkspace(state, selectFocusedWorkspace(state).id).state;
+      const after = undone.workspaces.find((workspace) => workspace.id === research.id)!;
+      expect(after.name).toBe("Research");
+      expect(after.hidden === true).toBe(hidden);
+      expect(nextDefaultWorkspaceName(undone)).toBe(offered);
+    });
   });
 
   it("refuses a name over the limit, naming the limit and the length", () => {
