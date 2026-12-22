@@ -1231,8 +1231,6 @@ function withHoustonLabel(theme: ThemeDefinition): ThemeDefinition {
   return label === undefined ? theme : { ...theme, label };
 }
 
-export const HOUSTON_CHAT_THEME: ThemeDefinition = withHoustonLabel(BASE_CHAT_THEME);
-
 const BUILT_IN_THEME_DEFINITIONS: ReadonlyArray<ThemeDefinition> =
   BUILT_IN_THEMES.map(withHoustonLabel);
 

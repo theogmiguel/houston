@@ -702,7 +702,7 @@ export function UsageLimitsPooled({
   );
 }
 
-export function ProvidersWithoutLimits({
+function ProvidersWithoutLimits({
   providers,
 }: {
   readonly providers: ReturnType<typeof collectProvidersWithoutLimits>;

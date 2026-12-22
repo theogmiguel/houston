@@ -21,7 +21,7 @@ export const connectionsMinWidth = (machineCount: number): CSSProperties => ({
   minWidth: `${(machineCount + 1) * 9.5 + machineCount + 2}rem`,
 });
 
-export function ConnectionCell({
+function ConnectionCell({
   cell,
   label,
   onPress,

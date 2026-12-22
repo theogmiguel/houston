@@ -39,7 +39,7 @@ export function ThemeAppearanceTiles() {
       role="group"
       aria-label={t("Color scheme")}
       data-slot="settings-row"
-      className="grid grid-cols-3 gap-4 px-4 py-4 outline-none max-phone:gap-2"
+      className="grid grid-cols-3 gap-4 px-4 py-4 max-phone:gap-2"
     >
       {MODES.map(({ mode, label, name }) => {
         const active = appearanceMode === mode;

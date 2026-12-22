@@ -84,6 +84,7 @@ import {
 } from "../ui/menu";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { Skeleton } from "../ui/skeleton";
+import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { UsageCursorPrompt } from "./UsageCursorPrompt";
 import { UsageDetailsDialog, type UsageSourceLine } from "./UsageDetailsDialog";
@@ -752,12 +753,13 @@ export function UsagePage() {
         data-usage-scroll=""
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto max-phone:[scrollbar-gutter:auto]"
       >
-        <div
+        <WorkspacePageContainer
+          width="wide"
           data-usage-body=""
-          className="@container mx-auto w-full max-w-[1240px] px-8 pt-8 pb-12 max-sm:px-4 max-sm:pt-4"
+          className="@container block px-4 pt-4 sm:px-8 sm:pt-8"
         >
           {body}
-        </div>
+        </WorkspacePageContainer>
       </div>
 
       {dialog === "details" && merged ? (

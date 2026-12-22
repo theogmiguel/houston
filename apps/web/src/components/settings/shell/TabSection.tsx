@@ -36,7 +36,7 @@ export function TabSection({
         id={settingsSectionDomId(id)}
         data-settings-section={id}
         tabIndex={-1}
-        className="scroll-mt-4 space-y-2 outline-none"
+        className="scroll-mt-4 space-y-2"
       >
         <div
           data-settings-scroll-target

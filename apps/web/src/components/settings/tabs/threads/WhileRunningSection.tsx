@@ -4,7 +4,6 @@ import {
   AGENT_MEMORY_LIMIT_AUTO_GIB,
   type AgentMemoryLimit,
   type AgentMemoryLimitStatus,
-  type AgentMemoryPressureStop,
   type AgentMemoryPressureStopStatus,
   MAX_AGENT_MEMORY_LIMIT_GIB,
   MIN_AGENT_MEMORY_LIMIT_GIB,
@@ -313,7 +312,7 @@ function KeepAwakeRow() {
   );
 }
 
-export function CompactIdleThreadsRow() {
+function CompactIdleThreadsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { targets } = useSettingsScope();
@@ -352,7 +351,7 @@ export function CompactIdleThreadsRow() {
   );
 }
 
-export function HoldAgentMessagesAfterStopRow() {
+function HoldAgentMessagesAfterStopRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["holdAgentMessagesAfterStop"]);
@@ -504,10 +503,6 @@ export function agentMemoryPressureStatusText(
     default:
       return "Not available on this system";
   }
-}
-
-export function agentMemoryPressureStopLabel(value: AgentMemoryPressureStop): string {
-  return value === "off" ? "Off" : "On";
 }
 
 export function AgentMemoryPressureRow() {

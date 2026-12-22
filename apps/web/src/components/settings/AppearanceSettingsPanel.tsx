@@ -69,7 +69,7 @@ function LookCard({
   const t = useT();
   const targetRef = useSettingsSearchTarget<HTMLElement>(id);
   return (
-    <section ref={targetRef} id={id} tabIndex={-1} className="space-y-2 outline-none">
+    <section ref={targetRef} id={id} tabIndex={-1} className="space-y-2">
       <h2
         data-settings-scroll-target
         className="flex min-h-7 items-center gap-2 text-heading font-semibold"

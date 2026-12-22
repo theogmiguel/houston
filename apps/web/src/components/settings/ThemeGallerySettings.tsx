@@ -276,12 +276,7 @@ export function ThemeGallerySettings() {
 
   return (
     <SettingsPageContainer headerAction={newTheme}>
-      <div
-        ref={searchTargetRef}
-        id={searchableSetting("theme").id}
-        tabIndex={-1}
-        className="outline-none"
-      >
+      <div ref={searchTargetRef} id={searchableSetting("theme").id} tabIndex={-1}>
         <InputGroup>
           <InputGroupAddon>
             <SearchIcon aria-hidden className="size-3.5 text-muted-foreground" />

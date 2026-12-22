@@ -38,13 +38,7 @@ function ScreenRow({
   const targetRef = useSettingsSearchTarget<HTMLDivElement>(settingsSectionDomId(id));
   const { section } = findSettingsSection(id)!;
   return (
-    <div
-      ref={targetRef}
-      id={settingsSectionDomId(id)}
-      data-settings-section={id}
-      tabIndex={-1}
-      className="outline-none"
-    >
+    <div ref={targetRef} id={settingsSectionDomId(id)} data-settings-section={id} tabIndex={-1}>
       <LinkRow label={section.title} icon={section.icon} to={to} value={value} />
     </div>
   );
