@@ -12,7 +12,6 @@ import { useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/re
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
-import { isDesktopHost } from "../env";
 import {
   releaseThreadUndoShortcut,
   threadUndoClaimsShortcut,
@@ -30,7 +29,7 @@ import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { cn, isMacPlatform } from "../lib/utils";
+import { cn } from "../lib/utils";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { ThreadSidebar } from "./sidebar/ThreadSidebar";
@@ -61,8 +60,7 @@ import { resolveThreadRouteRef } from "../threadRoutes";
 import { PrivacyModePill } from "../houston/privacy/PrivacyModeHost";
 import { PhoneShell } from "../mobile/PhoneTabBar";
 import { useIsPhone } from "../mobile/usePhone";
-
-const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
+import { useMacWindowControlsInsetStyle } from "../hooks/useMacWindowControlsInset";
 
 function subscribeToViewportWidth(onChange: () => void): () => void {
   window.addEventListener("resize", onChange);
@@ -71,43 +69,6 @@ function subscribeToViewportWidth(onChange: () => void): () => void {
 
 function readViewportWidth(): number {
   return window.innerWidth;
-}
-
-// Cache the synchronous fullscreen IPC read until subscription.
-let windowFullscreenSnapshot: boolean | null = null;
-
-function macosHostBridge() {
-  if (!isDesktopHost || !isMacPlatform(navigator.platform)) return null;
-  return window.hostBridge ?? null;
-}
-
-function subscribeToWindowFullscreen(onChange: () => void): () => void {
-  const bridge = macosHostBridge();
-  if (
-    typeof bridge?.getWindowFullscreenState !== "function" ||
-    typeof bridge.onWindowFullscreenStateChange !== "function"
-  ) {
-    return () => {};
-  }
-  const unsubscribe = bridge.onWindowFullscreenStateChange((fullscreen) => {
-    windowFullscreenSnapshot = fullscreen;
-    onChange();
-  });
-  // The window may have changed state between the first render and this subscription.
-  windowFullscreenSnapshot = bridge.getWindowFullscreenState();
-  return () => {
-    unsubscribe();
-    windowFullscreenSnapshot = null;
-  };
-}
-
-function readWindowFullscreen(): boolean {
-  if (windowFullscreenSnapshot === null) {
-    const getWindowFullscreenState = macosHostBridge()?.getWindowFullscreenState;
-    windowFullscreenSnapshot =
-      typeof getWindowFullscreenState === "function" ? getWindowFullscreenState() : false;
-  }
-  return windowFullscreenSnapshot;
 }
 
 function readInitialThreadSidebarWidth(): number {
@@ -443,7 +404,6 @@ export function SidebarControl() {
 
 export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const sidebarArea = workspaceAreaProps("sidebar", 0, "Threads");
-  const isMacosDesktop = isDesktopHost && isMacPlatform(navigator.platform);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
@@ -458,15 +418,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
     }
     setSidebarWidth(resolveInitialThreadSidebarWidth(null, viewportWidth));
   };
-  const isWindowFullscreen = useSyncExternalStore(
-    subscribeToWindowFullscreen,
-    readWindowFullscreen,
-  );
-  const windowControlsInsetStyle = (
-    isMacosDesktop && !isWindowFullscreen
-      ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
-      : {}
-  ) as CSSProperties;
+  const windowControlsInsetStyle = useMacWindowControlsInsetStyle();
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     ...windowControlsInsetStyle,
