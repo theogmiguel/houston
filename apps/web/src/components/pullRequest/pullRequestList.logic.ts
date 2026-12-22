@@ -997,6 +997,56 @@ export function pullRequestStackLayerRank(
   return 6;
 }
 
+export type PullRequestWaitingOn =
+  | "merged"
+  | "closed"
+  | "draft"
+  | "checks-failing"
+  | "conflicts"
+  | "changes-requested"
+  | "checks-running"
+  | "review-requested"
+  | "review-required"
+  | "ready";
+
+/** English source text per status; callers translate it. */
+export const PULL_REQUEST_WAITING_ON_LABEL: Readonly<Record<PullRequestWaitingOn, string>> = {
+  merged: "Merged",
+  closed: "Closed",
+  draft: "Draft",
+  "checks-failing": "Checks failing",
+  conflicts: "Conflicts with the base branch",
+  "changes-requested": "Changes requested",
+  "checks-running": "Checks running",
+  "review-requested": "Review requested",
+  "review-required": "Review required",
+  ready: "Ready to merge",
+};
+
+/** What a pull request is waiting on, the first blocker that applies. */
+export function pullRequestWaitingOn(
+  entry: Pick<
+    PullRequestListEntry,
+    | "state"
+    | "isDraft"
+    | "checksState"
+    | "mergeability"
+    | "reviewDecision"
+    | "viewerReviewRequested"
+  >,
+): PullRequestWaitingOn {
+  if (entry.state === "merged") return "merged";
+  if (entry.state === "closed") return "closed";
+  if (entry.isDraft) return "draft";
+  if (entry.checksState === "failing") return "checks-failing";
+  if (entry.mergeability === "conflicting") return "conflicts";
+  if (entry.reviewDecision === "changes-requested") return "changes-requested";
+  if (entry.checksState === "pending") return "checks-running";
+  if (entry.viewerReviewRequested) return "review-requested";
+  if (entry.reviewDecision === "review-required") return "review-required";
+  return "ready";
+}
+
 export type PullRequestQuickAction = "close" | "merge" | "ready" | "reopen";
 
 export function pullRequestHostActions(

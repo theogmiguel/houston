@@ -62,7 +62,7 @@ xattr -dr com.apple.quarantine /Applications/Houston.app
 
 ## Providers
 
-Add and configure providers in **Settings ▸ Providers**. Houston can run threads with:
+Add and configure providers in **Settings ▸ Connections ▸ Agents**. Houston can run threads with:
 
 | Provider            | Notes                                             |
 | ------------------- | ------------------------------------------------- |
@@ -109,7 +109,7 @@ start coding) and **Import your projects** (import projects and conversations fr
 Code and Codex on the selected computers).
 
 The server listens on this machine only unless network access is turned on in
-**Settings ▸ Connections ▸ Sharing & access**. Each agent sends your prompts and the files it
+**Settings ▸ Connections ▸ Access**. Each agent sends your prompts and the files it
 reads to its own provider. See [Privacy and diagnostics](privacy.md).
 
 ## Platform differences

@@ -31,7 +31,7 @@ const TAIL_MAX_LINES = 40;
 const TAIL_MAX_CHARS = 4_000;
 const SHOWN_CHECK_NAMES = 3;
 
-export const SETTINGS_PATH = "Settings ▸ Workspaces ▸ Merge queue";
+export const SETTINGS_PATH = "Settings ▸ Threads ▸ Project details ▸ Merge queue";
 
 /** What the latest GitHub read said about an entry; a failed read keeps no earlier answer. */
 export interface Facts {

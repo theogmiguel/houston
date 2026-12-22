@@ -1,11 +1,14 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
+import { AppRouteModal } from "../components/AppRouteModal";
 import { UsagePage } from "../components/usage/UsagePage";
-import { useIsPhone } from "../mobile/usePhone";
 
-/** A phone keeps Usage as a page of its own; a desktop window shows it as a Settings section. */
 function UsageRoute() {
-  return useIsPhone() ? <UsagePage /> : <Navigate to="/settings/usage" replace />;
+  return (
+    <AppRouteModal label="Usage" fullscreen>
+      <UsagePage />
+    </AppRouteModal>
+  );
 }
 
 export const Route = createFileRoute("/_chat/usage")({

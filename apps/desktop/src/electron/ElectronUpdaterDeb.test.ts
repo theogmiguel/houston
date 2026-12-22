@@ -187,5 +187,93 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         assert.strictEqual(electronApp.quits, quitsBefore);
       }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
     );
+
+    it.live(
+      "fails without running apt-get when dpkg fails for a non-dependency reason like a lock",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const { dir } = yield* fakeDebInstall({
+            pkexec: '[ "$1" = --disable-internal-agent ] && shift\nexec "$@"',
+            dpkg: () =>
+              'echo "dpkg: error: dpkg frontend lock was locked by another process" >&2\nexit 2',
+            aptGet: (dir) => `touch '${dir}/apt-get-ran'\nexit 0`,
+          });
+          const relaunchesBefore = electronApp.relaunches;
+          const quitsBefore = electronApp.quits;
+          let beforeQuitRan = false;
+
+          const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+          const error = yield* electronUpdater
+            .quitAndInstall({
+              isSilent: true,
+              isForceRunAfter: true,
+              beforeQuit: Effect.sync(() => {
+                beforeQuitRan = true;
+              }),
+            })
+            .pipe(Effect.flip);
+
+          assert.strictEqual(error._tag, "ElectronUpdaterQuitAndInstallError");
+          assert.isTrue(isDebInstallCommandError(error.cause));
+          assert.include(
+            String((error.cause as Error).message),
+            "dpkg frontend lock was locked by another process",
+          );
+          assert.isFalse(NodeFS.existsSync(path.join(dir, "apt-get-ran")));
+          assert.isFalse(beforeQuitRan);
+          assert.strictEqual(electronApp.relaunches, relaunchesBefore);
+          assert.strictEqual(electronApp.quits, quitsBefore);
+        }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
+    );
+
+    it.live("runs apt-get install -f -y when dpkg reports unmet dependencies", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { dir } = yield* fakeDebInstall({
+          pkexec: '[ "$1" = --disable-internal-agent ] && shift\nexec "$@"',
+          dpkg: () =>
+            'echo "dpkg: dependency problems prevent configuration of houston:" >&2\nexit 1',
+          aptGet: (dir) => `touch '${dir}/apt-get-ran'\nexit 0`,
+        });
+        const quit = yield* Deferred.make<void>();
+        electronApp.onQuit = () => Deferred.doneUnsafe(quit, Effect.void);
+        const relaunchesBefore = electronApp.relaunches;
+
+        const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+        yield* electronUpdater.quitAndInstall({
+          isSilent: true,
+          isForceRunAfter: true,
+        });
+        yield* Deferred.await(quit);
+
+        assert.isTrue(NodeFS.existsSync(path.join(dir, "apt-get-ran")));
+        assert.strictEqual(electronApp.relaunches - relaunchesBefore, 1);
+      }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
+    );
+
+    it.live("explains missing polkit agent on pkexec exit 127", () =>
+      Effect.gen(function* () {
+        yield* fakeDebInstall({
+          pkexec:
+            'echo "Error executing command as another user: No authentication agent found" >&2\nexit 127',
+          dpkg: () => "exit 0",
+          aptGet: () => "exit 0",
+        });
+
+        const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+        const error = yield* electronUpdater
+          .quitAndInstall({
+            isSilent: true,
+            isForceRunAfter: true,
+          })
+          .pipe(Effect.flip);
+
+        assert.strictEqual(error._tag, "ElectronUpdaterQuitAndInstallError");
+        assert.isTrue(isDebInstallCommandError(error.cause));
+        assert.include(String((error.cause as Error).message), "no polkit authentication agent");
+        assert.include(String((error.cause as Error).message), "No authentication agent found");
+      }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
+    );
   },
 );

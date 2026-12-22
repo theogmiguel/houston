@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderAutoUpdateState,
   type ServerProviderUpdateState,
 } from "@houston-app/contracts";
 import * as Cause from "effect/Cause";
@@ -98,6 +99,12 @@ export class ProviderRegistry extends Context.Service<
       readonly instanceId: ProviderInstanceId;
       readonly action: ProviderMaintenanceActionKind;
       readonly state: ServerProviderUpdateState | null;
+    }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+    /** Publishes what the automatic updater last did for an instance; null clears it. */
+    readonly setProviderAutoUpdateState: (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly state: ServerProviderAutoUpdateState | null;
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly streamChanges: Stream.Stream<ReadonlyArray<ServerProvider>>;
@@ -434,6 +441,9 @@ export const layer = Layer.effect(
     const maintenanceActionStatesRef = yield* Ref.make<
       ReadonlyMap<ProviderInstanceId, { readonly update?: ServerProviderUpdateState | undefined }>
     >(new Map());
+    const autoUpdateStatesRef = yield* Ref.make<
+      ReadonlyMap<ProviderInstanceId, ServerProviderAutoUpdateState>
+    >(new Map());
 
     const liveSubsRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, ProviderInstance>>(
       new Map(),
@@ -461,14 +471,17 @@ export const layer = Layer.effect(
       provider: ServerProvider,
     ) {
       const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
+      const autoUpdate = (yield* Ref.get(autoUpdateStatesRef)).get(provider.instanceId);
       const updateState = maintenanceActionStates.get(provider.instanceId)?.update;
-      if (!updateState) {
-        const { updateState: _updateState, ...providerWithoutUpdateState } = provider;
-        return providerWithoutUpdateState;
-      }
+      const {
+        updateState: _updateState,
+        autoUpdate: _autoUpdate,
+        ...providerWithoutUpdateState
+      } = provider;
       return {
-        ...provider,
-        updateState,
+        ...providerWithoutUpdateState,
+        ...(updateState ? { updateState } : {}),
+        ...(autoUpdate ? { autoUpdate } : {}),
       };
     });
 
@@ -592,6 +605,28 @@ export const layer = Layer.effect(
         });
       },
     );
+
+    const setProviderAutoUpdateState = Effect.fn("setProviderAutoUpdateState")(function* (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly state: ServerProviderAutoUpdateState | null;
+    }) {
+      yield* Ref.update(autoUpdateStatesRef, (previous) => {
+        const next = new Map(previous);
+        if (input.state === null) next.delete(input.instanceId);
+        else next.set(input.instanceId, input.state);
+        return next;
+      });
+      const existingProviders = yield* Ref.get(providersRef);
+      const matchingProvider = existingProviders.find(
+        (candidate) => candidate.instanceId === input.instanceId,
+      );
+      if (!matchingProvider) {
+        return existingProviders;
+      }
+      return yield* upsertProviders([yield* applyProviderUpdateState(matchingProvider)], {
+        persist: false,
+      });
+    });
 
     const isCurrentInstance = (instance: ProviderInstance) =>
       instanceRegistry
@@ -1073,6 +1108,7 @@ export const layer = Layer.effect(
       ),
       getProviderMaintenanceCapabilitiesForInstance,
       setProviderMaintenanceActionState,
+      setProviderAutoUpdateState,
       get streamChanges() {
         return Stream.fromPubSub(changesPubSub);
       },

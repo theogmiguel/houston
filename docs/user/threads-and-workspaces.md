@@ -23,7 +23,7 @@ turned into a project from its thread actions later.
 The first screen also defines project, thread and workspace in one line each.
 
 To clone into `<host>/<owner>/<repo>` folders, turn on **Clone into host folders** under
-**Settings ▸ Threads**. Clones then default to that path under the add-project base directory,
+**Settings ▸ Threads ▸ New threads ▸ Clone into host folders**. Clones then default to that path under the add-project base directory,
 and you can still change the destination before cloning.
 
 **Add project**, in the new-thread project picker or the command palette, offers **Open folder**,
@@ -53,7 +53,7 @@ or the command palette renames a project, pins it, archives it and changes its c
 Pinned projects lead the list.
 
 Project actions are commands a project can run from a thread, such as a dev server, tests
-or lint. Add them under **Settings ▸ Projects ▸ Actions** or from the thread's action menu.
+or lint. Add them under **Settings ▸ Threads ▸ Project details ▸ Actions** or from the thread's action menu.
 An action with **Stop this action when the thread settles** turned on stops its terminal and child
 processes when the thread settles; an agent's own shell command is never attached to it.
 
@@ -95,8 +95,8 @@ A bound that trips keeps what was found so far and is reported with the bound, t
 and the repository requested.
 
 **Tracked folders** add a repository that lives elsewhere on disk. Houston stores the absolute
-folder with the project. Add, review and remove them in **Settings ▸ Projects ▸ <project> ▸
-Repositories**, which also lists the repositories found in the project folder and the ignore
+folder with the project. Add, review and remove them in **Settings ▸ Threads ▸ Project details ▸
+Repositories** with the project picked at the top, which also lists the repositories found in the project folder and the ignore
 patterns saved with the project. A tracked folder must exist, be a git repository, lie outside
 the project folder, and not already be tracked. A project tracks at most 128 folders; past that, adding one is refused with
 the limit, the current count and the folder.
@@ -116,11 +116,28 @@ The project's own repository and tracked folders are never ignored. The same **R
 section edits the patterns saved with the project; patterns from `houston.json` stay listed and
 ignored.
 
-Claude can read every repository directory of a project-folder thread. Every other provider
-(Codex and Antigravity among them) cannot read directories outside the thread's `cwd`: when any
-repository lies outside it, such as a tracked folder, it refuses to start a turn, naming the
-provider and the folders it cannot reach. A repository at or below the thread's `cwd` needs
-nothing extra.
+Which agents can work in a project-folder thread depends on where its repositories are:
+
+| The project                                                                         | Who can work in it                     | Where the agent starts                                                     |
+| ----------------------------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------- |
+| Its folder is a repository that holds all the others, or it has a single repository | Every provider                         | In that repository                                                         |
+| Its folder only holds repositories, side by side                                    | Every provider                         | Claude in the first repository, every other provider in the project folder |
+| It also tracks a folder elsewhere on disk                                           | Claude, and Antigravity 1.6.0 or newer | Claude in the first repository, Antigravity in the project folder          |
+
+An agent that starts in the project folder is given the list of repositories and told to read a
+repository's own `AGENTS.md` or `CLAUDE.md` before changing it. In **Auto-accept edits** it edits
+anything in the project folder, and Antigravity also in the tracked folders, without asking.
+
+Antigravity treats a tracked folder like the project's own, so that folder's own hooks and MCP
+servers run too. After you remove a tracked folder, a conversation that was opened with it can
+still read it, but asks before editing it.
+
+Any other provider, or an older Antigravity, refuses to start a turn in a project with a tracked
+folder, and says which folders it cannot reach. An agent that delegates work sees the same reason,
+both in its list of providers and when a task is refused; it can run the task in a project
+without tracked folders instead.
+
+A thread whose working directory is not itself a repository has no rewind points.
 
 In a thread that covers several repositories, Changes groups each repository's files under its
 own heading and offers a repository picker. The first view lists every repository; commits need
@@ -136,9 +153,10 @@ one cannot be restored, the others are still restored and the failure names the 
 ## Creating a thread
 
 Choose **New thread** from a workspace's **+** or from the **New thread** action of an empty
-workspace to start a draft in that workspace, from the command palette, or press `Ctrl+N`.
-The draft belongs to the project of the thread in focus, else to the most recently active
-project; with no project yet, the project picker opens instead. With a chat already on screen,
+workspace to start a draft in that workspace: the project picker asks which project it is for,
+unless there is only one. From the command palette or with `Ctrl+N`, the draft belongs to the
+project of the thread in focus, else to the most recently active project; with no project yet,
+the project picker opens instead. With a chat already on screen,
 a new thread opens in a new tab of that pane, and a draft's tab names its project. The new-tab
 launcher lists projects in the project picker's order and can also add a project.
 
@@ -148,10 +166,10 @@ message. A new thread starts in a local checkout or in a new worktree, according
 thread.
 
 The default model, fallback model and default permissions for new threads are set in
-**Settings ▸ Threads**. The model picker is also bound to `Ctrl+Shift+M`.
+**Settings ▸ Threads ▸ New threads**. The model picker is also bound to `Ctrl+Shift+M`.
 Opening the model picker checks for newly released models and for the CLI update that supports
 them, at most every five minutes. The check is skipped when **Provider update checks** is turned
-off in **Settings ▸ Maintenance**.
+off in **Settings ▸ Threads ▸ While running ▸ Continue threads after restarts**.
 
 ## Workspaces
 
@@ -159,12 +177,12 @@ The main area shows one workspace at a time: a strip of columns, each a stack of
 pane a bar of tabs. A tab is a thread's chat, a surface of a thread (changes, files, a file, a
 browser, a terminal, a pull request, a device), a launcher that starts a thread or opens a
 surface, or the **Pull requests** or **Tasks** page. A thread's chat has one tab across all workspaces;
-opening a thread that is already open focuses its tab. Settings, which includes Usage, opens
-as a card above the layout.
+opening a thread that is already open focuses its tab. Settings opens
+as a card above the layout, and Usage as a full window page.
 
 - **New workspace** (on the **Workspaces** label, also in the **View options** menu and the command
   palette) adds one at the end of the list under a numbered name, with that name selected for
-  editing: `Enter` keeps it and opens a new thread there, `Escape` takes the workspace back. The
+  editing: `Enter` keeps it and starts a new thread there, `Escape` takes the workspace back. The
   sidebar lists them all, and at least one always exists.
 - A column and its panes share the strip: **New pane to the right** and **New pane below**
   (under **Layout…** in the command palette) open a new tab in a new column or pane, a tab's
@@ -174,17 +192,27 @@ as a card above the layout.
   strip's edge. Drag a changed file, a file chip or a pull request chip or badge to a pane's
   edge to open its file or pull request surface there. A source whose surface this provider or
   device cannot open does not drag. `Escape` cancels the drag.
+- `Ctrl`-click (`Cmd`-click on macOS) adds or removes a tab from a selection in its pane, and
+  `Shift`-click selects the tabs between. Closing, moving or dragging a selected tab acts on the
+  whole selection; `Escape` clears it. Closing tabs that run terminals, one at a time or with
+  **Close others**, asks once before the terminals end.
+- Double-click a thread's chat tab, or choose **Rename** in its right-click menu, to edit the
+  thread's title in place. `Enter` or leaving the field saves, `Escape` cancels, and a blank
+  title is not saved. It is the same rename as the sidebar's, so the new title shows everywhere.
 - Closing a tab closes that view only; the thread keeps its history, and an unsent draft keeps
   its text until you send it. Closing a draft with text offers **Reopen** in a notice.
   **Reopen closed tab** (its rebindable shortcut, or the command palette) brings back the most
   recent one. A workspace's last tab gives way to a launcher; closing that launcher removes the
   workspace only when it is unnamed and holds no threads.
-- **Fill the window** gives the focused pane the whole window, and the same command undoes it.
+- **Fill the window** gives the focused pane the whole window, and the same command undoes it
+  (**Show every pane** in the tab's menu). It is in a tab's right-click menu when the workspace
+  has more than one pane, under **Layout…** in the command palette, and on `Ctrl+Alt+F`
+  (`Cmd+Option+F` on macOS), which is rebindable.
   **Column width** cycles ⅓, ½, ⅔ and full width; **Center column**, **Pull pane into the left
   column** and **Push pane out to its own column** rearrange the strip. Drag the edge between
   two columns or stacked panes to resize them, or double-click it to split their room evenly.
   The workspaces overview zooms out to every workspace.
-- Columns always fill at least the window's width. **Settings ▸ Appearance ▸ Behavior** sets
+- Columns always fill at least the window's width. **Settings ▸ App ▸ Look ▸ More ▸ Behavior** sets
   what happens when a new pane has no room (**When it doesn't fit**): **Shrink, then scroll**
   (the default) narrows columns to 420px before the strip scrolls, **Always shrink** keeps every
   column in view, and **Always scroll** keeps column widths and scrolls. The same block sets where
@@ -211,14 +239,21 @@ and expands the group, which keeps its state; a search opens every group it matc
 opens the project picker: the projects scroll and filter as you type, and **Add project…** and
 **No project** stay under the list. A search that matches no project selects **Add project…**.
 
-The **Workspaces** header carries **Filter by project**, the **Hidden workspaces** menu and
+The **Workspaces** header carries the filter (**Filter by project**, or **Filter by machine or
+project** when several machines are connected), the **Hidden workspaces** menu and
 **New workspace**.
 **View options** sorts threads (**Workspace order**, **Last activity** or **Created**), opens
 **Customize rows…** and holds **New workspace**. A workspace's menu offers
 **New thread**, **Rename workspace** (`F2`), **Workspace icon…**, **Pin workspace** / **Unpin workspace**,
 **Move workspace up** / **Move workspace down**, **Hide workspace** and **Delete workspace**.
+You can also drag a workspace heading to reorder it, or run **Move workspace up** and **Move
+workspace down** from **Layout…** in the command palette; [Keybindings](keybindings.md#layout)
+lists their shortcut.
 Pinned workspaces come first. Hiding removes a workspace from the sidebar only; the workspace
-switcher still lists it, and **Hidden workspaces** restores it. The last workspace cannot be
+switcher still lists it, and **Hidden workspaces** restores it. Deleting a workspace deletes its
+active threads after confirmation; its **Closed** and **Archived** threads stay intact, and
+reopening or unarchiving one restores the workspace with its name and icon (dragging a **Closed**
+thread onto another workspace moves it there instead). The last workspace cannot be
 deleted: the sidebar says so in a message. Names are limited in length; a longer name is
 refused with a message naming the limit.
 
@@ -245,7 +280,7 @@ and threads that came back. Those threads leave their groups while the rail is n
 on desktop and on by default in a phone-width browser; a saved choice wins on either. The
 section is hidden when nothing is waiting.
 
-**Customize rows…** (or **Settings ▸ Appearance ▸ Sidebar thread rows ▸ Customize**) chooses what
+**Customize rows…** (or **Settings ▸ App ▸ Look ▸ More ▸ Thread rows ▸ Customize**) chooses what
 each thread card shows and on which line. Drag items between the **Top**, **Middle** and
 **Bottom** lines, or into **Hidden**; with the keyboard, use the arrow keys or an item's
 **Move to** menu. An item's menu switches its form, such as a wrapping title or a compact
@@ -264,6 +299,15 @@ the sub-agent. Text from agents is shown as plain text.
 older Closed threads Houston loads to the projects you pick. Click a project to choose only
 that one, `Shift`-click to add or remove others, and choose it again to clear the filter.
 The filter persists across restarts.
+
+With more than one machine connected, the filter menu opens with a **Machine** section above
+**Project**. Choose **All machines** (the default), **This computer** or another machine by its
+name to hide every thread, rollup and project from the others; a workspace stays listed with
+only its threads on that machine. The project list narrows to that machine, and projects you had
+chosen that have none there are cleared. The rail header's filter button shows a dot and reads
+**Filter: <machine>** while a machine is chosen. Opening a thread on a machine the filter hides
+clears the filter, and a machine that disconnects falls back to **All machines**. With one
+machine connected the menu has no Machine section.
 
 ### Search
 
@@ -350,7 +394,7 @@ asks for confirmation.
 The foot of the rail carries two shelves:
 
 - **On hold** lists threads with a hold that has not expired. **Wake thread now** returns
-  one early. Hold presets are set in **Settings ▸ Threads ▸ Hold options**.
+  one early. Hold presets are set in **Settings ▸ Threads ▸ While running ▸ Hold options**.
 - **Closed** lists closed threads. **Reopen thread** returns one to its workspace. A thread can
   also be dragged onto **Closed**. Houston loads older closed threads from the server as
   you choose **Show more**; the button reads **Loading** while it works and offers **Retry**
@@ -367,7 +411,7 @@ A thread's menu offers, from the most used actions to the least:
 
 - **Hold** with a preset, or **Bring thread back**; **Close thread** (`Ctrl+Shift+S`) or
   **Reopen thread**; **Mark unread**
-- **Rename thread** (`F2`), **Regenerate title**, **Find in thread**
+- **Rename thread** (`F2`), **Regenerate title**, **Auto-close behavior**, **Find in thread**
 - **Hand off** holds **New thread on `<branch>`** and **Fork thread**. A fork opens a new thread
   with the conversation up to the latest run; it is unavailable while the thread runs and for a
   thread with no run yet. The submenu is left out when neither applies.
@@ -376,21 +420,19 @@ A thread's menu offers, from the most used actions to the least:
 - **Copy** path, branch, thread or thread ID
 - **Archive thread**, **Delete**
 
-**Auto-close behavior** is in the menu of the thread's own header, not in the rail's menu.
-
 Closing a thread leaves its history intact, moves it to **Closed** and closes its chat tab,
 whether you closed it or its pull request merged. A thread opened from **Closed** keeps its tab
 until it is closed again. A stopped thread with queued messages stays open: a notice offers
 **Send now**, which starts the queue and leaves the thread open, or **Remove and close**, which
 discards every message it counts and then closes the thread. **Archive** removes
-it from the rail into **Settings ▸ Archive**, and is refused while a run is active.
+it from the rail into **Settings ▸ Threads ▸ Cleanup ▸ Archived threads**, and is refused while a run is active.
 **Delete** removes the thread and its conversation from Houston's database after confirmation.
 The agent CLI keeps its own session files (for example Claude Code's or Codex's transcripts in
 their own folders), and deleting a thread does not remove them. Confirmation prompts are
-configurable in **Settings ▸ General ▸ Confirmations**.
+configurable in **Settings ▸ App ▸ Window ▸ Ask before**.
 
-**Settings ▸ Threads ▸ Auto-close** is off by default, so a merged pull request leaves its
-thread open. Turn on **Auto-close merged threads** to close a thread when its pull request
+Closing on merge, in **Settings ▸ Threads ▸ Cleanup**, is off by default, so a merged pull request leaves its
+thread open. Set **When the pull request merges** to **Close the thread** to close a thread when its pull request
 merges; Houston says so in a notice whose **Reopen** action returns it. A closed thread whose
 chat tab is still open stays in its workspace until the tab closes.
 The same page can close threads with no activity after a chosen number of days, and a thread
@@ -399,12 +441,12 @@ thread back.
 
 ## The composer
 
-`/mcp` in the composer opens **Settings ▸ Agents ▸ Tools**, where MCP servers are managed once
+`/mcp` in the composer opens **Settings ▸ Connections ▸ MCP servers, skills, rules and plugins**, where MCP servers are managed once
 for every agent (see [Tools](tools.md)).
 
 The composer sends a message to the thread's provider. It accepts pasted images and files,
-`@` file references, slash commands and provider skills. **Rich text composer**, the send
-shortcut and skill visibility are in **Settings ▸ Chat**.
+`@` file references, slash commands and provider skills. **Format text as you type**, the send
+shortcut and skill visibility are in **Settings ▸ App ▸ Writing**.
 
 Drag a file chip shown in the composer or a message within the window to open its file
 surface where you drop it. In the desktop app, drag the same chip out of the window to drop the
@@ -414,6 +456,17 @@ path that resolves outside it is refused.
 A message can be sent while its attachments are still uploading: it appears as sending and the
 turn starts when the uploads finish. Answering a question or redirecting a pending approval
 waits for the uploads first. A failed upload blocks the send until it is retried or removed.
+
+Typing `:` at the start of a word lists the skills the thread's provider found on the machine
+the thread runs on, including a remote machine. The list narrows as you type; the right side
+previews the highlighted skill's text. Enter or a click puts the text itself in the message,
+not a reference to the skill, so every provider receives it the same way. It appears as a row,
+`tdd · 42 lines · edit`, that opens in place for editing; what you send is the text as edited.
+The text comes from the skill file without its frontmatter, up to 64 KB. A longer skill is cut
+there and says so in the preview and at the end of the inserted text. `:` inside a word, a
+URL, a time such as `10:30`, an emoji shortcode such as `:smile:`, a code span or a code block
+does not open the list, and a `:word` that matches no skill shows nothing. With **Rich text
+composer** off the text is inserted as plain lines, with no row.
 
 Typing `@` also lists the models of your enabled providers. Choosing one inserts a model chip
 that names that model for the agent, for example to have a subagent use it. The chip is sent as
@@ -432,7 +485,7 @@ it does. If Claude drops a steer without reading it, the message is sent as the 
 the place it was sent among queued messages. If Claude neither reads nor drops it, the turn
 keeps showing as working until you press Stop. If Claude's process exits first, the turn fails
 and the steer shows as unconfirmed; it is not sent again, so send it again if needed.
-**Follow-up behavior** in **Settings ▸ Chat** sets what a plain send does while a turn runs.
+**Follow-up behavior** in **Settings ▸ Threads ▸ While running** sets what a plain send does while a turn runs.
 
 Hovering a finished assistant response shows **Reply to this response**. It adds a quote chip
 with the opening of that response (up to 300 characters) to the composer, which the chip's
@@ -464,14 +517,14 @@ Houston opens its action for those four.
 | `/keybindings`                            | Keyboard shortcut settings                 |
 | `/config`                                 | Settings                                   |
 | `/status`, `/login`, `/logout`, `/doctor` | Provider status, health and sign-in        |
-| `/mcp`                                    | Provider settings for MCP servers          |
+| `/mcp`                                    | MCP server settings                        |
 | `/voice`                                  | Voice settings                             |
 
 `/terminal-setup`, `/statusline`, `/exit`, `/quit`, `/ide`, `/tui`, `/vim`, `/hooks` and
 `/memory` work only in a terminal. Houston says so in place and sends nothing. `/plan <text>` enters plan mode and
 sends `<text>` as the message.
 
-**Plan mode** is optional and off by default (**Settings ▸ Labs**). Enter it with `/plan` or
+**Plan mode** is optional and off by default (**Settings ▸ App ▸ Labs**). Enter it with `/plan` or
 `Shift+Tab`; a **Plan** chip then shows in the composer and returns to the default mode when
 clicked. It asks the agent to propose a plan before acting; the proposed plan card can implement it in a new thread.
 **Side chat** opens a read-only aside beside the thread: it can read the conversation and
@@ -489,7 +542,7 @@ thread can open now, the command palette or the shortcut. A thread's **details**
 and usage limits. The card starts closed and stays as you leave it.
 
 In the layout a thread's surfaces open as tabs, beside or below its chat as set in the layout
-settings in **Settings ▸ Appearance**, instead of a panel that follows the focused pane.
+settings in **Settings ▸ App ▸ Look ▸ More**, instead of a panel that follows the focused pane.
 A thread's surfaces follow its chat: when another thread's chat takes its place in a pane, by
 any route, the surfaces and terminal that sit where the settings put them hide, and the new
 chat's own show again. Nothing is closed, so pages, logins and shells keep running, and both
@@ -507,7 +560,8 @@ chat** to attach it to the next message.
 
 A thread that starts in a new worktree gets its own checkout and branch, so several threads
 in one project can work at once. Worktree location, branch naming, submodule handling and
-cleanup are in **Settings ▸ Worktrees**. Worktrees Houston created can be removed after
+submodules are under
+**Settings ▸ Threads ▸ New threads**, and cleanup under **Settings ▸ Threads ▸ Cleanup**. Worktrees Houston created can be removed after
 their work is merged or closed, depending on those settings.
 
 ## Agent-to-agent work
@@ -524,10 +578,22 @@ A delegated child works in the parent's project unless the agent names another p
 in another project works in that project's folder, or in a new worktree of it started from its
 current commit, and still reports to its parent.
 
-**Settings ▸ Providers ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
-a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools and without the
-Artifact environment switch; skills, connectors and browser tools stay available. Root threads,
-side threads and Claude's own native subagents are unchanged.
+**Settings ▸ Connections ▸ Agents ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
+a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools, without the
+Artifact environment switch and without your claude.ai connectors (chat, docs and tracker
+connectors, whose tool names and instructions otherwise open every child's first request).
+Skills, Houston's own tools, the project's MCP servers and browser tools stay available. Root
+threads, side threads and Claude's own native subagents are unchanged.
+
+An agent that delegates a task which reads chat, docs or a tracker names the connectors to keep in
+`delegate_task`: `target.options.connectors: ["Slack"]` keeps one, `"all"` keeps every connector.
+The child then loads only those; the rest stay off. A name is matched without case and with or
+without the `claude.ai ` prefix. Houston checks the names against the connectors the latest Claude
+session in this app listed, and refuses an unknown name before the child starts, with the valid
+names in the message. Until a Claude session has started in this app there is no list to check
+against, so a named list is refused and `"all"` still works. Only a Claude child takes
+`connectors`; another provider refuses it. With the switch off the option changes nothing, since
+every connector is already loaded.
 
 Agents also manage workspaces through the `houston_workspace_*` tools, with the app closed: list,
 create, rename, hide, pin, reorder and delete a workspace, and add a thread's chat to one or take
@@ -583,9 +649,9 @@ handles itself, such as `/compact`, `/logout` and `/goal`, cannot be sent with a
 
 ## Closing
 
-Closing the window hides Houston in the tray when **Settings ▸ General ▸ Background ▸ Keep
-in tray** is on, and the server and its runs continue; otherwise it quits the app.
-`Ctrl+Q` follows **Settings ▸ General ▸ Confirmations ▸ Quit shortcut**: **Direct**, **Hold** or
+Closing the window hides Houston in the tray when **Settings ▸ App ▸ Window ▸ Closing the
+window** is set to keep Houston in the tray, and the server and its runs continue; otherwise it quits the app.
+`Ctrl+Q` follows **Settings ▸ App ▸ Window ▸ Quit shortcut**: **Direct**, **Hold** or
 **Press twice**. Quitting, from the tray's **Quit Houston** or the shortcut, stops the server Houston
 started, which ends its running agents; threads and their history are kept. A server that was
 already running when Houston started keeps running.

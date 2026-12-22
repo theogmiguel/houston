@@ -1542,6 +1542,11 @@ export default function ChatView(props: ChatViewProps) {
     composerRef,
     setThreadError,
   });
+  const questionProvider = activePendingUserInput
+    ? serverProjection?.runtimeRequests.find(
+        (request) => request.id === activePendingUserInput.requestId,
+      )?.nativeRequestRef?.driver
+    : undefined;
   const [heldApprovalRequestIds, setHeldApprovalRequestIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -3284,9 +3289,10 @@ export default function ChatView(props: ChatViewProps) {
           },
         }
       : {}),
-    "settings-appearance": () => void navigate({ to: "/settings/appearance" }),
+    "settings-appearance": () =>
+      void navigate({ to: "/settings/app", hash: "settings-section-look" }),
     "settings-keybindings": () => void navigate({ to: "/settings/keybindings" }),
-    "settings-general": () => void navigate({ to: "/settings/general" }),
+    "settings-general": () => void navigate({ to: "/settings/app" }),
     "settings-tools": () => void navigate({ to: "/settings/tools" }),
     "settings-voice": () => void navigate({ to: "/settings/voice" }),
     "settings-providers": () =>
@@ -4340,6 +4346,7 @@ export default function ChatView(props: ChatViewProps) {
                               pendingApprovals={pendingApprovals}
                               onHeldRequestIdsChange={onHeldRequestIdsChange}
                               pendingUserInputs={pendingUserInputs}
+                              questionProvider={questionProvider}
                               activePendingProgress={activePendingProgress}
                               activePendingResolvedAnswers={activePendingResolvedAnswers}
                               activePendingIsResponding={activePendingIsResponding}

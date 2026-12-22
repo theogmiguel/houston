@@ -28,10 +28,21 @@ const make = Effect.gen(function* () {
 
   const handle: HoustonThreadMembership["Service"]["handle"] = Effect.fnUntraced(
     function* (event) {
-      if (event.type !== "thread.created" && event.type !== "thread.deleted") return;
+      if (
+        event.type !== "thread.created" &&
+        event.type !== "thread.deleted" &&
+        event.type !== "thread.unsettled" &&
+        event.type !== "thread.unarchived"
+      ) {
+        return;
+      }
       const environmentId = yield* environment.getEnvironmentId;
       if (event.type === "thread.deleted") {
         yield* workspaces.removeThread({ environmentId, threadId: event.threadId });
+        return;
+      }
+      if (event.type === "thread.unsettled" || event.type === "thread.unarchived") {
+        yield* workspaces.restoreForThread({ environmentId, threadId: event.threadId });
         return;
       }
       const thread = event.payload;

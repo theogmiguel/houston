@@ -42,7 +42,7 @@ the issues they work on with the `link_issue` tool, and can list, read, file and
 and change their state through the other issue tools.
 
 To list a Linear team's or a Notion data source's issues beside a project's, connect the
-tracker under **Settings ? Source control**, then choose the team or data source for that
+tracker under **Settings ▸ Connections ▸ Source control and issue trackers**, then choose the team or data source for that
 project there. A Notion binding also maps the data source's title, status and optional
 description, assignee, labels and pull request URL properties; its status options are the
 issue states, in the data source's own order, and a status group named Complete closes one.
@@ -71,7 +71,7 @@ Open a request to read it in the right panel:
 
 - **Summary** — description, branches, reviewers and merge readiness. Where you can edit the
   description, you can also tick its checkboxes here.
-- **Guide** — appears when review guides are turned on in **Settings ▸ Source control**.
+- **Guide** — appears when review guides are turned on in **Settings ▸ Threads ▸ Commits and merging ▸ Review guides (beta)**.
 - **Timeline** — comments and review activity.
 - **Files** — the diff; each file carries a **Viewed** toggle. A viewed file that changes
   after a new push reads unviewed and shows **Changed since viewed**.
@@ -125,7 +125,7 @@ moved, the base moved or a gate fails, nothing merges. To merge another queued r
 
 ### Verification and automatic merging
 
-Set the queue up in **Settings ▸ Projects ▸ Merge queue**:
+Set the queue up in **Settings ▸ Threads ▸ Project details ▸ Merge queue**:
 
 - **Verification command** — the command that proves a request works, such as
   `cargo nextest run`. It is stored in Houston, never read from the repository, so a request
@@ -148,16 +148,16 @@ reason. Pushing a new commit to the branch puts it back in line; **Retry** does 
 the same commit. **Hand to a new thread** opens a thread in the request's worktree with the
 failure as its first message.
 
-**Pause** on the queue view or in Settings, or the command palette's pause command, stops
+**Pause** on the queue view or in **Settings ▸ Threads ▸ Project details**, or the command palette's pause command, stops
 pushes and merges at once; entries keep their place. Every push and merge the queue makes is
-logged under **Merge history** in Settings. **Revert** on a merge opens a revert pull request
+logged under **Merge history** there. **Revert** on a merge opens a revert pull request
 on GitHub; Houston never pushes to the base to undo a merge.
 
 When the queue merged or parked requests on its own, one notice at the top says how many,
 with **Acknowledge** to dismiss it.
 
 A pull request Houston cannot read from its host shows no state. A private Bitbucket
-repository without API credentials in **Settings ▸ Source control** is one example. An agent
+repository without API credentials in **Settings ▸ Connections ▸ Source control and issue trackers** is one example. An agent
 that links or watches such a request is told so, and a watch on it stops at once with a notice
 that names what the host needs.
 
@@ -168,5 +168,5 @@ read the request again.
 ## What leaves the machine
 
 Reads, merges, reviews and reverts use your Git credentials and the repository's host
-through the source control integration configured in **Settings ▸ Source control**. Nothing
+through the source control integration configured in **Settings ▸ Connections ▸ Source control and issue trackers**. Nothing
 is sent to Houston.

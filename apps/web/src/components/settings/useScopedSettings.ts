@@ -6,6 +6,7 @@ import {
 } from "@houston-app/contracts";
 import { readEnvironmentScope } from "../../state/session";
 import * as Cause from "effect/Cause";
+import { useContext } from "react";
 import { AsyncResult } from "effect/reactivity";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -18,6 +19,7 @@ import { persistClientSettingsPatch, useMergedSettings } from "../../hooks/useSe
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
+import { SaveFailuresContext, settingPatchPaths } from "./saveFailures";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import {
   persistScopedSettingsPatch,
@@ -54,11 +56,13 @@ function useRunScopedPlan() {
   return (plan: ReturnType<typeof planScopedSettingsPatch>, options?: ScopedWriteOptions) => {
     const onFailed = options?.onFailed;
     if (plan.unavailableReason) {
-      toastManager.add({
-        type: "warning",
-        title: "Setting not saved",
-        description: plan.unavailableReason,
-      });
+      if (options?.onError) options.onError(plan.unavailableReason);
+      else
+        toastManager.add({
+          type: "warning",
+          title: "Setting not saved",
+          description: plan.unavailableReason,
+        });
       onFailed?.();
       options?.onSettled?.();
       return;
@@ -85,18 +89,21 @@ function useRunScopedPlan() {
       options?.onSettled?.();
       if (failedEnvironments.length === 0) return;
       onFailed?.();
+      const description = [
+        ...failedEnvironments.map(({ label, message }) => `Could not save on ${label}: ${message}`),
+        ...(savedEnvironmentCount > 0
+          ? [`Saved on ${savedEnvironments.map(({ label }) => label).join(", ")}.`]
+          : []),
+      ].join("\n");
+      if (options?.onError) {
+        options.onError(description);
+        return;
+      }
       toastManager.add({
         type: "error",
         title:
           savedEnvironmentCount > 0 ? "Setting saved on some environments" : "Setting not saved",
-        description: [
-          ...failedEnvironments.map(
-            ({ label, message }) => `Could not save on ${label}: ${message}`,
-          ),
-          ...(savedEnvironmentCount > 0
-            ? [`Saved on ${savedEnvironments.map(({ label }) => label).join(", ")}.`]
-            : []),
-        ].join("\n"),
+        description,
       });
     });
   };
@@ -105,6 +112,8 @@ function useRunScopedPlan() {
 interface ScopedWriteOptions {
   /** Runs when any target rejects or drops the patch, so a draft can fall back. */
   readonly onFailed?: () => void;
+  /** Takes over reporting the failure from the toast. */
+  readonly onError?: (message: string) => void;
   /** Runs once every target answered, so a view that reads the saved value can read it again. */
   readonly onSettled?: () => void;
 }
@@ -112,8 +121,21 @@ interface ScopedWriteOptions {
 export function useUpdateScopedSettings() {
   const { scope, environments } = useSettingsScope();
   const run = useRunScopedPlan();
-  return (patch: ScopedSettingsPatch, options?: ScopedWriteOptions) =>
-    run(planScopedSettingsPatch(scope, environments, patch), options);
+  const failures = useContext(SaveFailuresContext);
+  const update = (patch: ScopedSettingsPatch, options?: ScopedWriteOptions) => {
+    const paths = settingPatchPaths(patch);
+    failures?.clear(paths);
+    run(planScopedSettingsPatch(scope, environments, patch), {
+      ...options,
+      ...(failures
+        ? {
+            onError: (message: string) =>
+              failures.report({ paths, message, retry: () => update(patch, options) }),
+          }
+        : {}),
+    });
+  };
+  return update;
 }
 
 export function useClearScopedSettings() {

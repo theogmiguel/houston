@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { ForwardCompatibleArray, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  ForwardCompatibleArray,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 
 /** Bump for incompatible UsageSummary changes; skipped unknown array variants need no bump. */
 export const USAGE_CONTRACT_VERSION = 6 as const;
@@ -111,8 +117,27 @@ export const UsageSource = Schema.Struct({
   action: Schema.optionalKey(Schema.Literal("enableCursorKeychain")),
   /** Cached response during refresh; repeat with awaitRefresh for fresh data. */
   refreshing: Schema.optionalKey(Schema.Literal(true)),
+  /** Ties `threadRows` to this source; unique in one summary, set only with a thread breakdown. */
+  breakdownKey: Schema.optionalKey(NonNegativeInt),
 });
 export type UsageSource = typeof UsageSource.Type;
+
+/**
+ * Usage of one Houston thread from one source, provider and model. Ids are local to the
+ * environment that sent them. Null ids are the remainder that matches no thread.
+ */
+export const UsageThreadRow = Schema.Struct({
+  threadId: Schema.NullOr(ThreadId),
+  projectId: Schema.NullOr(ProjectId),
+  provider: UsageProviderKind,
+  model: TrimmedNonEmptyString,
+  /** The `breakdownKey` of the source these records came from. */
+  sourceKey: NonNegativeInt,
+  totals: UsageTokenTotals,
+  costUsd: Schema.Number,
+  cacheSavingsUsd: Schema.Number,
+});
+export type UsageThreadRow = typeof UsageThreadRow.Type;
 
 export const UsagePricingStatus = Schema.Literals(["fresh", "cached", "unavailable"]);
 export type UsagePricingStatus = typeof UsagePricingStatus.Type;
@@ -152,6 +177,8 @@ export const UsageSummaryInput = Schema.Struct({
   untilTime: Schema.optional(TrimmedNonEmptyString),
   awaitRefresh: Schema.optional(Schema.Boolean),
   modelFilter: Schema.optional(UsageModelFilter),
+  /** Also return `threadRows`. Servers that predate it ignore it and return none. */
+  threadBreakdown: Schema.optional(Schema.Boolean),
 });
 export type UsageSummaryInput = typeof UsageSummaryInput.Type;
 
@@ -167,6 +194,8 @@ export const UsageSummary = Schema.Struct({
   scanDurationMs: NonNegativeInt,
   /** The filter the server applied; absent means unfiltered, including servers that predate filters. */
   modelFilter: Schema.optional(UsageModelFilter),
+  /** Present only when requested; the rows add up to the buckets. */
+  threadRows: Schema.optional(ForwardCompatibleArray(UsageThreadRow)),
 });
 export type UsageSummary = typeof UsageSummary.Type;
 

@@ -482,13 +482,14 @@ const openRuntime = Effect.fnUntraced(function* (
   providerSessionId = SESSION_ID,
   forkFake?: FakePi,
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = runtimePolicy,
 ) {
   const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests);
   const runtime = yield* adapter.openSession({
     threadId,
     providerSessionId,
     modelSelection: modelSelection(model),
-    runtimePolicy,
+    runtimePolicy: policy,
   });
   const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
   yield* runtime.events.pipe(
@@ -2045,6 +2046,25 @@ describe("PiAdapterV2", () => {
       assert.equal(spawn.env.HOUSTON_MCP_URL, "http://127.0.0.1:43123/mcp");
       assert.equal(spawn.env.HOUSTON_MCP_BEARER_TOKEN, "secret-pi-token");
       assert.equal(spawn.env.HOUSTON_PI_RUNTIME_MODE, "full-access");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("hands Pi the repositories of a multi-folder thread", () =>
+    Effect.gen(function* () {
+      const plain = yield* makeFakePi;
+      yield* openRuntime(plain);
+      assert.isUndefined(plain.lastSpawn().env.HOUSTON_PI_WORKSPACE);
+
+      const fake = yield* makeFakePi;
+      const folders = [{ name: "api", path: "/work/dev/api", isGitRepository: true }];
+      yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, undefined, undefined, {
+        ...runtimePolicy,
+        workspace: { folders, extraRoots: [] },
+      });
+      assert.include(
+        fake.lastSpawn().env.HOUSTON_PI_WORKSPACE ?? "",
+        "- api (Git repository): /work/dev/api",
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

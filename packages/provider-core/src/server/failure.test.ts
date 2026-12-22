@@ -176,6 +176,24 @@ it("uses the innermost category without carrying an outer reason into it", () =>
   );
 });
 
+it("names the folders a running provider does not accept", () => {
+  const driver = ProviderDriverKind.make("antigravity");
+  const cause = new ProviderAdapter.ProviderAdapterTurnStartError({
+    driver,
+    threadId: ThreadId.make("thread:folders"),
+    providerThreadId: ProviderThreadId.make("provider-thread:folders"),
+    runId: RunId.make("run:folders"),
+    cause: new ProviderAdapter.ProviderAdditionalDirectoriesUnsupportedError({
+      driver,
+      folders: ["/tracked"],
+    }),
+  });
+  assert.equal(
+    makeProviderFailure({ cause: Cause.fail(cause) }).message,
+    "The running Antigravity does not accept folders outside its working directory, so it cannot reach /tracked. Update Antigravity, then retry.",
+  );
+});
+
 it("explains a native thread another client is writing to", () => {
   const inUse = new ProviderAdapter.ProviderAdapterThreadInUseError({
     driver: ProviderDriverKind.make("codex"),

@@ -45,12 +45,14 @@ if (!version) throw new Error("Pass --version <X.Y.Z> so the archive name matche
 const serverDir = join(ROOT, "apps/server");
 const executable = join(serverDir, "dist-exe", "houston");
 const client = join(serverDir, "dist", "client");
+const helpDocs = join(serverDir, "dist", "docs");
 for (const [path, hint] of [
   [executable, "run `pnpm --filter @houston-app/cli run build:exe` first"],
   [
     join(client, "index.html"),
     "run `pnpm --filter @houston-app/web build` and the server build first",
   ],
+  [join(helpDocs, "threads-and-workspaces.md"), "run the server build first"],
 ]) {
   if (!existsSync(path)) throw new Error(`Missing ${path}; ${hint}.`);
 }
@@ -66,6 +68,7 @@ try {
   for (const entry of readdirSync(join(content, "client"), { recursive: true })) {
     if (entry.endsWith(".map")) rmSync(join(content, "client", entry), { force: true });
   }
+  cpSync(helpDocs, join(content, "docs"), { recursive: true });
   const resourceMonitor = join(serverDir, "dist", "resource-monitor");
   if (existsSync(resourceMonitor)) {
     cpSync(resourceMonitor, join(content, "resource-monitor"), { recursive: true });

@@ -6,8 +6,8 @@ import { searchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 const QUIT_SHORTCUT_LABELS = {
-  direct: "Direct",
-  hold: "Hold",
+  direct: "Quit immediately",
+  hold: "Hold to quit",
   "double-click": "Press twice",
 } as const;
 

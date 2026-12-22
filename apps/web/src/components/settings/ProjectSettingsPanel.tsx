@@ -38,13 +38,10 @@ import {
 } from "./settingsLayout";
 import { MergeQueueSettingsSection } from "./MergeQueueSettingsSection";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
-import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { projectGroupTitleNeedsUpdate, SCRATCH_PROJECT_TITLE } from "./ProjectSettingsPanel.logic";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
-
-export type ProjectSettingsCategory = "general" | "source-control" | "project";
 
 interface ProjectSelection {
   readonly key: string;
@@ -460,7 +457,6 @@ function ProjectDetail({
             </>
           ) : null}
         </SettingsSection>
-        <ProjectDefaultsSettings category="project" />
         {group.memberProjects.map((member) => (
           <MergeQueueSettingsSection
             key={`${member.environmentId}:${member.id}`}

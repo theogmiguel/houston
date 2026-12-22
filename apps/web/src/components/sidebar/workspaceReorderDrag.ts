@@ -17,13 +17,23 @@ const DRAG_THRESHOLD_PX = 6;
 
 /** Marks a rail group that can be reordered. */
 export const WORKSPACE_REORDER_ATTRIBUTE = "data-workspace-reorder";
+/** Marks a pinned rail group so a drag only targets workspaces in the same pinned/unpinned group. */
+export const WORKSPACE_PINNED_ATTRIBUTE = "data-workspace-pinned";
 /** Marks the gap a drag opens where the workspace will land; over it the target stays as it is. */
 export const WORKSPACE_GAP_ATTRIBUTE = "data-workspace-gap";
+
+/** Horizontal slack outside the rail column where a drop still snaps to the nearest workspace. */
+const RAIL_HORIZONTAL_SLACK_PX = 32;
+
+function sectionPinned(section: HTMLElement): boolean {
+  return section.hasAttribute(WORKSPACE_PINNED_ATTRIBUTE);
+}
 
 function targetUnderPointer(
   x: number,
   y: number,
   draggedKey: string,
+  draggedPinned: boolean,
 ): { key: string; side: WorkspaceDropSide } | "gap" | null {
   for (const element of document.elementsFromPoint(x, y)) {
     if (element.closest(`[${WORKSPACE_GAP_ATTRIBUTE}]`) !== null) return "gap";
@@ -31,10 +41,51 @@ function targetUnderPointer(
     if (section === null) continue;
     const key = section.dataset.workspaceKey;
     if (key === undefined || key === draggedKey) return null;
+    if (sectionPinned(section) !== draggedPinned) continue;
     const rect = section.getBoundingClientRect();
     return { key, side: y < rect.top + rect.height / 2 ? "before" : "after" };
   }
-  return null;
+
+  // Between sections (1px gap) or above/below the list inside the rail column: snap to the nearest
+  // eligible section so dropping at the top or bottom of the list still lands instead of cancelling.
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(`[${WORKSPACE_REORDER_ATTRIBUTE}]`),
+  )
+    .map((section) => ({
+      key: section.dataset.workspaceKey,
+      pinned: sectionPinned(section),
+      rect: section.getBoundingClientRect(),
+    }))
+    .filter(
+      (entry): entry is { key: string; pinned: boolean; rect: DOMRect } =>
+        entry.key !== undefined &&
+        entry.key !== draggedKey &&
+        entry.pinned === draggedPinned &&
+        entry.rect.height > 0,
+    );
+  if (candidates.length === 0) return null;
+
+  const left = Math.min(...candidates.map((entry) => entry.rect.left));
+  const right = Math.max(...candidates.map((entry) => entry.rect.right));
+  if (x < left - RAIL_HORIZONTAL_SLACK_PX || x > right + RAIL_HORIZONTAL_SLACK_PX) return null;
+
+  const first = candidates[0]!;
+  if (y <= first.rect.top + first.rect.height / 2) return { key: first.key, side: "before" };
+  const last = candidates.at(-1)!;
+  if (y >= last.rect.top + last.rect.height / 2) return { key: last.key, side: "after" };
+
+  let nearest = first;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const entry of candidates) {
+    const center = entry.rect.top + entry.rect.height / 2;
+    const distance = Math.abs(y - center);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      nearest = entry;
+    }
+  }
+  const center = nearest.rect.top + nearest.rect.height / 2;
+  return { key: nearest.key, side: y < center ? "before" : "after" };
 }
 
 /**
@@ -58,6 +109,10 @@ export function useWorkspaceReorderDrag(
   const begin = (event: ReactPointerEvent<HTMLElement>, workspaceKey: string) => {
     if (event.button !== 0 || event.pointerType === "touch" || stopRef.current !== null) return;
     const { pointerId, clientX: startX, clientY: startY } = event;
+    const originSection = event.currentTarget.closest<HTMLElement>(
+      `[${WORKSPACE_REORDER_ATTRIBUTE}]`,
+    );
+    const draggedPinned = originSection !== null && sectionPinned(originSection);
     let dragging = false;
     let published = false;
     let current: WorkspaceReorderDrag = {
@@ -81,7 +136,12 @@ export function useWorkspaceReorderDrag(
       }
       moveEvent.preventDefault();
       moveLift({ x: moveEvent.clientX, y: moveEvent.clientY });
-      const hit = targetUnderPointer(moveEvent.clientX, moveEvent.clientY, workspaceKey);
+      const hit = targetUnderPointer(
+        moveEvent.clientX,
+        moveEvent.clientY,
+        workspaceKey,
+        draggedPinned,
+      );
       if (hit === "gap" && published) return;
       const found = hit === "gap" ? null : hit;
       const next: WorkspaceReorderDrag = {

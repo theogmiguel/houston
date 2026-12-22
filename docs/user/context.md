@@ -4,7 +4,7 @@ A thread's context use is shown in its **details** card under **Usage** when the
 reports it: tokens used, the limit and the percentage left. The latest completed reading is
 kept while the agent works and is replaced after compaction.
 
-**Settings ▸ Labs ▸ Context window indicator** adds a small meter to the composer. It is
+**Settings ▸ App ▸ Labs ▸ Context window indicator** adds a small meter to the composer. It is
 optional and off by default. The meter stays visible while the thread has a context reading
 and turns into a warning from 80% of the window used.
 
@@ -21,7 +21,7 @@ percentage.
 ## Automatic compaction
 
 For Claude threads, the meter's details say where the thread compacts automatically.
-**Settings ▸ Providers ▸ Claude ▸ Auto-compact after**, when set, decides it: Houston passes it
+**Settings ▸ Connections ▸ Agents ▸ Claude ▸ Auto-compact after**, when set, decides it: Houston passes it
 to Claude as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and as `autoCompactWindow`. When it is empty,
 Houston reads the window from Claude's own configuration: the variable from a `--settings`
 launch argument, then from Claude's settings files, then from the environment; then the
@@ -35,7 +35,7 @@ Other providers choose their own compaction point and Houston does not show it.
 
 ## Compacting a stale thread before it wakes
 
-**Settings ▸ Providers ▸ Claude ▸ Compact stale threads on wake** is off by default. When it
+**Settings ▸ Connections ▸ Agents ▸ Claude ▸ Compact stale threads on wake** is off by default. When it
 is on, a Claude thread whose context is at or above Claude's own auto-compact point and whose
 prompt cache has expired is compacted before its next turn starts, whatever woke it: your own
 message, an agent message, a delegated result, a usage-limit resume, a background completion,

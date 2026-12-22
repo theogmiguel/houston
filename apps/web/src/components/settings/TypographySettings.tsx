@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   MAX_CODE_FONT_SIZE,
@@ -16,6 +16,7 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { isMacPlatform } from "../../lib/utils";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Input } from "../ui/input";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_SANS_FONT_STACK,
@@ -23,18 +24,24 @@ import {
   isMonospaceFamily,
   resolveDefaultFamilyLabel,
   resolveTerminalFontPreference,
-  resolveTerminalFontSizePreference,
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
 } from "../../appearanceFonts";
-import { CodeFontPreview, PromptFontPreview, TerminalFontPreview } from "./SettingsFontPreviews";
+import { PromptFontPreview, TerminalFontPreview } from "./SettingsFontPreviews";
 import { discoverInstalledFonts, FontFamilyPicker, useFontEnumeration } from "./FontFamilyPicker";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import {
+  Select,
+  SelectButton,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   SettingResetButton,
   SettingsRow,
-  SettingsSection,
+  SettingsRowLayoutContext,
   useSettingsSearchTargetId,
 } from "./settingsLayout";
 import {
@@ -56,7 +63,7 @@ function useFontDefaultFamilies() {
   };
 }
 
-function InterfaceFontRow({
+export function InterfaceFontRow({
   preview,
   sizeInline = true,
 }: {
@@ -125,7 +132,7 @@ function PromptFontRow() {
   );
 }
 
-function CodeFontRow({
+export function CodeFontRow({
   title,
   description = "Code blocks, diffs, and file previews.",
   preview,
@@ -273,17 +280,6 @@ export function WordWrapRow() {
   );
 }
 
-function FontSettingsGroup() {
-  return (
-    <>
-      <InterfaceFontRow />
-      <PromptFontRow />
-      <CodeFontRow preview={<CodeFontPreview />} />
-      <TerminalFontRow />
-    </>
-  );
-}
-
 function SeparateFontsRow({
   checked,
   onCheckedChange,
@@ -306,113 +302,8 @@ function SeparateFontsRow({
   );
 }
 
-function SimpleFontRows() {
-  return (
-    <>
-      <InterfaceFontRow sizeInline={false} />
-      <CodeFontRow
-        title="Code font"
-        description="Used by code blocks, diffs and the terminal drawer."
-        sizeInline={false}
-      />
-    </>
-  );
-}
-
-function InterfaceFontSizeRow() {
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  return (
-    <SettingsRow
-      title="Interface font size"
-      description="Text size outside code blocks and the terminal."
-      resetAction={
-        settings.fontSizeInterface !== DEFAULT_UNIFIED_SETTINGS.fontSizeInterface ? (
-          <SettingResetButton
-            label="interface font size"
-            onClick={() =>
-              updateSettings({ fontSizeInterface: DEFAULT_UNIFIED_SETTINGS.fontSizeInterface })
-            }
-          />
-        ) : null
-      }
-      control={
-        <FontSizeSelect
-          label="Interface font size"
-          min={MIN_INTERFACE_FONT_SIZE}
-          max={MAX_INTERFACE_FONT_SIZE}
-          value={settings.fontSizeInterface}
-          onChange={(fontSizeInterface) => updateSettings({ fontSizeInterface })}
-        />
-      }
-    />
-  );
-}
-
-function CodeFontSizeRow() {
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  return (
-    <SettingsRow
-      title="Code font size"
-      description="Text size in code blocks, diffs, file previews, and the terminal."
-      resetAction={
-        settings.fontSizeCode !== DEFAULT_UNIFIED_SETTINGS.fontSizeCode ? (
-          <SettingResetButton
-            label="code font size"
-            onClick={() => updateSettings({ fontSizeCode: DEFAULT_UNIFIED_SETTINGS.fontSizeCode })}
-          />
-        ) : null
-      }
-      control={
-        <FontSizeSelect
-          label="Code font size"
-          min={MIN_CODE_FONT_SIZE}
-          max={MAX_CODE_FONT_SIZE}
-          value={settings.fontSizeCode}
-          onChange={(fontSizeCode) => updateSettings({ fontSizeCode })}
-        />
-      }
-    />
-  );
-}
-
-function FontSizeSelect({
-  label,
-  min,
-  max,
-  value,
-  onChange,
-}: {
-  label: string;
-  min: number;
-  max: number;
-  value: number;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <Select
-      value={String(value)}
-      onValueChange={(next) => {
-        const parsed = Number(next);
-        if (Number.isInteger(parsed) && parsed >= min && parsed <= max) onChange(parsed);
-      }}
-    >
-      <SelectTrigger size="sm" className="w-22" aria-label={label}>
-        <SelectValue>{value} px</SelectValue>
-      </SelectTrigger>
-      <SelectPopup align="end" alignItemWithTrigger={false}>
-        {Array.from({ length: max - min + 1 }, (_, index) => min + index).map((px) => (
-          <SelectItem hideIndicator key={px} value={String(px)}>
-            {px} px
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
-  );
-}
-
-export function TypographySection() {
+/** The prompt, terminal and smoothing rows, for the card that also holds the other fonts. */
+export function TypographyRows() {
   const [advanced, setAdvanced] = useLocalStorage(
     TYPOGRAPHY_ADVANCED_STORAGE_KEY,
     false,
@@ -429,17 +320,16 @@ export function TypographySection() {
   const showAdvanced =
     advanced || (searchTargetId !== null && isAdvancedTypographyTarget(searchTargetId));
   return (
-    <SettingsSection id="typography" title="Typography">
-      {showAdvanced ? <FontSettingsGroup /> : <SimpleFontRows />}
-      <SeparateFontsRow checked={showAdvanced} onCheckedChange={setAdvanced} />
-      {isMacPlatform(navigator.platform) ? <FontSmoothingRow /> : null}
-      {!showAdvanced ? (
+    <>
+      {showAdvanced ? (
         <>
-          <InterfaceFontSizeRow />
-          <CodeFontSizeRow />
+          <PromptFontRow />
+          <TerminalFontRow />
         </>
       ) : null}
-    </SettingsSection>
+      <SeparateFontsRow checked={showAdvanced} onCheckedChange={setAdvanced} />
+      {isMacPlatform(navigator.platform) ? <FontSmoothingRow /> : null}
+    </>
   );
 }
 
@@ -477,6 +367,8 @@ function FontFamilySettingsRow({
     onChange: (v: number) => void;
   };
 }) {
+  // A one-line row shows the choice as a value and keeps the fields in its menu.
+  const line = useContext(SettingsRowLayoutContext) === "line";
   const trimmed = value.trim();
   const [draft, setDraft] = useState(value);
   const [draftSettled, setDraftSettled] = useState(true);
@@ -631,9 +523,27 @@ function FontFamilySettingsRow({
       title={title}
       description={description}
       resetAction={resetAction}
-      control={control}
+      control={
+        line ? (
+          <Popover>
+            <PopoverTrigger
+              render={<SelectButton size="sm" data-slot="select-trigger" aria-label={title} />}
+            >
+              {trimmed || defaultFamily}, {size.value} px
+            </PopoverTrigger>
+            <PopoverPopup align="end" className="w-80 max-w-[calc(100vw-2rem)]">
+              <div className="space-y-2">
+                {control}
+                {preview}
+              </div>
+            </PopoverPopup>
+          </Popover>
+        ) : (
+          control
+        )
+      }
     >
-      {preview}
+      {line ? null : preview}
     </SettingsRow>
   );
 }

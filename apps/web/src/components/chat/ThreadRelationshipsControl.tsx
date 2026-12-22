@@ -155,6 +155,40 @@ const lineageRowStatus = (row: LineageRow) =>
 const isFinishedAgentStatus = (status: string | null | undefined) =>
   ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
 
+function remoteSubagentRank(status: string): number {
+  if (isFinishedAgentStatus(status)) return 0;
+  return status === "running" ? 2 : 1;
+}
+
+/** Each follow-up sent to a linked thread is its own task, but the thread gets one row. */
+function latestRemoteSubagentPerThread(
+  subagents: ReadonlyArray<OrchestrationV2Subagent>,
+): ReadonlyArray<RemoteSubagent> {
+  const byThread = new Map<string, RemoteSubagent>();
+  for (const agent of subagents) {
+    if (agent.remoteChild === undefined) continue;
+    const remote = agent as RemoteSubagent;
+    const key = scopedThreadKey(
+      scopeThreadRef(remote.remoteChild.environmentId, remote.remoteChild.threadId),
+    );
+    const current = byThread.get(key);
+    if (current === undefined || isPreferredRemoteSubagent(remote, current)) {
+      byThread.set(key, remote);
+    }
+  }
+  return [...byThread.values()];
+}
+
+/** A live task beats a finished one; among equals the later start shows the thread's state. */
+function isPreferredRemoteSubagent(candidate: RemoteSubagent, current: RemoteSubagent): boolean {
+  const rankDiff = remoteSubagentRank(candidate.status) - remoteSubagentRank(current.status);
+  return rankDiff !== 0 ? rankDiff > 0 : remoteStartedAtMs(candidate) >= remoteStartedAtMs(current);
+}
+
+function remoteStartedAtMs(agent: RemoteSubagent): number {
+  return agent.startedAt === null ? 0 : DateTime.toEpochMillis(agent.startedAt);
+}
+
 function ThreadLineageGroup<Row extends LineageRow>(props: {
   readonly label: string | null;
   readonly rows: ReadonlyArray<Row>;
@@ -598,9 +632,7 @@ export function ThreadRelationshipsPanel(props: {
     return isFinishedAgentStatus(edge.status) ? "previous" : "active";
   });
   const { remoteActive = [], remotePrevious = [] } = groupBy(
-    (projection?.subagents ?? [])
-      .filter((agent): agent is RemoteSubagent => agent.remoteChild !== undefined)
-      .map((remote) => ({ remote })),
+    latestRemoteSubagentPerThread(projection?.subagents ?? []).map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
   const groups: ReadonlyArray<{
@@ -620,8 +652,13 @@ export function ThreadRelationshipsPanel(props: {
   ];
   const runningCount =
     (projection?.subagents.filter(
-      (agent) => agent.childThreadId === null && agent.status === "running",
-    ).length ?? 0) + active.filter(({ edge }) => edge.status === "running").length;
+      (agent) =>
+        agent.childThreadId === null &&
+        agent.remoteChild === undefined &&
+        agent.status === "running",
+    ).length ?? 0) +
+    active.filter(({ edge }) => edge.status === "running").length +
+    remoteActive.filter(({ remote }) => remote.status === "running").length;
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;

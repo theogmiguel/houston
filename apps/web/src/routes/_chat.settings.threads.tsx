@@ -1,6 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ThreadsSettingsPanel } from "../components/settings/SettingsPanels";
 
-export const Route = createFileRoute("/_chat/settings/threads")({
-  component: ThreadsSettingsPanel,
-});
+import { ThreadsTab } from "../components/settings/tabs/threads/ThreadsTab";
+
+export const Route = createFileRoute("/_chat/settings/threads")({ component: ThreadsTab });

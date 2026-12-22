@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
@@ -21,6 +22,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import {
+  ScheduledTaskDelivery,
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
@@ -46,6 +48,11 @@ import {
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
 } from "./orchestrationV2.ts";
+import {
+  ConnectorName,
+  DELEGATED_CONNECTORS_OPTION_ID,
+  encodeConnectorsOptionValue,
+} from "./houston/delegatedConnectors.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
@@ -76,22 +83,45 @@ const OrchestratorMcpSchedule = Schema.Union([
     "Trigger: {type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?}, {type:'once',runAt}, or {type:'webhook'}.",
 });
 
+// Only `connectors` takes a list; it travels on as one comma-joined value. A list under any other
+// id is refused here, so it never reaches a free-form string option as joined text.
 const OrchestratorMcpTargetOptionsFromRecord = Schema.Record(
   Schema.String,
-  ProviderOptionSelectionValue,
-).pipe(
-  Schema.decodeTo(
-    Schema.Array(ProviderOptionSelection),
-    SchemaTransformation.transformEffect({
-      decode: (record) =>
-        Effect.succeed(Object.entries(record).map(([id, value]) => ({ id, value }))),
-      encode: (selections: ReadonlyArray<ProviderOptionSelection>) =>
-        Effect.succeed(
-          Object.fromEntries(selections.map((selection) => [selection.id, selection.value])),
-        ),
+  Schema.Union([ProviderOptionSelectionValue, Schema.Array(ConnectorName)]),
+)
+  .check(
+    Schema.makeFilter((record) => {
+      const listed = Object.keys(record).filter(
+        (id) => id !== DELEGATED_CONNECTORS_OPTION_ID && Array.isArray(record[id]),
+      );
+      return (
+        listed.length === 0 ||
+        new SchemaIssue.InvalidValue({
+          message: `Only target.options.${DELEGATED_CONNECTORS_OPTION_ID} takes a list; option ${listed.map((id) => `"${id}"`).join(", ")} must be a string or boolean.`,
+        })
+      );
     }),
-  ),
-);
+  )
+  .pipe(
+    Schema.decodeTo(
+      Schema.Array(ProviderOptionSelection),
+      SchemaTransformation.transformEffect({
+        decode: (record) =>
+          Effect.succeed(
+            Object.entries(record).map(([id, value]) => ({
+              id,
+              value: Array.isArray(value)
+                ? encodeConnectorsOptionValue(value)
+                : (value as ProviderOptionSelectionValue),
+            })),
+          ),
+        encode: (selections: ReadonlyArray<ProviderOptionSelection>) =>
+          Effect.succeed<
+            Readonly<Record<string, ProviderOptionSelectionValue | ReadonlyArray<string>>>
+          >(Object.fromEntries(selections.map((selection) => [selection.id, selection.value]))),
+      }),
+    ),
+  );
 
 export const OrchestratorMcpTargetOptions = Schema.Union([
   Schema.Array(ProviderOptionSelection),
@@ -742,6 +772,10 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
         "Runs share one thread but each starts a fresh session without earlier runs' context. Unbound: the first run makes the thread.",
     }),
   ),
+  delivery: Schema.optional(ScheduledTaskDelivery).annotate({
+    description:
+      "When the bound thread is mid-turn: queue (default) waits for the turn to end; steer joins it, or queues if the provider cannot steer. Not with freshSession.",
+  }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -764,9 +798,13 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   projectId: ProjectId,
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
+  delivery: ScheduledTaskDelivery,
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  lastRunNote: Schema.optional(Schema.String).annotate({
+    description: "Present when the last run did something unexpected, such as queueing a steer.",
+  }),
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Public URL for the sender when this environment is reachable at one; absent otherwise.",
@@ -807,6 +845,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
+  delivery: Schema.optional(ScheduledTaskDelivery),
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

@@ -661,7 +661,7 @@ function authFromCredential(credential: BitbucketCredential | null): SourceContr
     account: Option.none(),
     host: Option.some("bitbucket.org"),
     detail: Option.some(
-      "Add a Bitbucket token in Settings → Source Control, or set the HOUSTON_BITBUCKET_* environment variables on the server.",
+      "Add a Bitbucket token in Settings → Connections → Source control and issue trackers, or set the HOUSTON_BITBUCKET_* environment variables on the server.",
     ),
   };
 }

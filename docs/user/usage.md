@@ -1,15 +1,30 @@
 # Usage
 
-Open **Settings ▸ Agents ▸ Usage** or press `Ctrl+U` to see token totals and API-equivalent
-costs for the threads Houston runs on this machine.
+Press `Ctrl+U`, or use the **Usage** button in the sidebar footer, to open the Usage page. It fills
+the window; **Back to threads**, `Esc` or the shortcut returns to where you were.
 
-Choose **24 hours**, **7 days**, **30 days** or **90 days**, and switch between **Cost**,
-**Tokens** and **Limits**. The provider filter hides providers you do not want to see.
-**Refresh** reads the current window again.
+The page answers three questions:
+
+- **Can I keep working?** A line says whether a plan limit will run out before it resets. A chart
+  draws the pace of the selected limit window, and the list beside it shows what is left of every
+  window and when it resets. A window with too little data, or none reported, gets no projected
+  line. **Hold threads at the limit** opens the matching setting.
+- **What is using it?** Threads, projects and models ranked by share of API price, or of tokens,
+  for this session, 24 hours, 7, 30 or 90 days. Sub-agents count toward the thread that started
+  them, and a thread row opens the thread. Use from terminal sessions and deleted threads is
+  listed as **Not linked to a thread**. A server too old to report threads shows models only.
+- **How has it been going?** Cost or tokens per day for 30 or 90 days, or per week for a year.
+
+The header chooses the machines and refreshes the page. Its **More** menu holds the provider
+filter, **Usage details**, **Limits by account**, **Model prices** and **History retention**.
+A machine that did not answer is named above the numbers.
+
+`L` scrolls to the limits; the other shortcuts for cost, tokens and period are listed under
+**Settings ▸ App ▸ Shortcuts ▸ Keybindings**.
 
 ## History retention
 
-**History retention** in **Settings ▸ Agents ▸ Usage** sets how many days Houston keeps saved
+**History retention**, in the Usage page's **More** menu, sets how many days Houston keeps saved
 Usage records for transcripts a provider has since removed. The range is 1 to 365 days;
 **Keep all available history** uses the supported maximum of 365 days, and **Reset** restores
 the default of 365 days. The control shows the value currently in effect.
@@ -48,10 +63,10 @@ applies to both cache lifetimes.
 
 ## Limits
 
-**Limits** shows the subscription windows each provider reports: remaining allowance,
+**Limits by account** shows the subscription windows each provider reports: remaining allowance,
 reset time and whether you are ahead of, on or under pace. It also shows shared or external
 usage, such as ChatGPT shared usage, when the provider exposes it. A provider that reports
-no limits is named in a line under the windows rather than shown as unlimited, and an account
+no limits is named in a line under the window list rather than shown as unlimited, and an account
 whose limits could not be read is named with the reason. Antigravity shows limits for a Google
 browser sign-in on Antigravity 1.5.22 or newer, read by running its own `agy usage` command with
 that instance's sign-in; older runtimes and other sign-in methods are named with the reason. Its
@@ -62,17 +77,21 @@ weekly window for all models and a weekly window for each model with its own lim
 whose reset time passed after the last reading shows as empty of use until the next reading
 reports its new period. Reset countdowns advance every minute without a refresh.
 
+A thread's details panel shows the limits of the account the thread runs on under the provider's
+name. Clicking the name folds its windows into one row with the share left of each; the choice is
+kept per account. Clicking a window opens **Usage**.
+
 ### Usage button
 
 The **Usage** button in the sidebar footer, beside **Settings** and the theme button, opens
-**Settings ▸ Usage** (the Usage page on a phone). Hovering it, or focusing it with the
+the Usage page. Hovering it, or focusing it with the
 keyboard, shows the remaining allowance of each account: the window, the share left, a bar and
 the time to reset. The tooltip lists at most four rows, fewer in a short window or at a larger
 interface font, and ends with **and N more** when rows were left out. An email in an account
 name is redacted. With no limit source or no readable limits, the tooltip reads **Usage**.
 
 Limits come from the provider account. Houston does not throttle, stop or extend a provider
-limit; a limited thread is reported and can be held or resumed from **Settings ▸ Threads**
+limit; a limited thread is reported and can be held or resumed from **Settings ▸ Threads ▸ While running**
 and the thread's own banner.
 
 With **Hold until limits reset** on, an automatic turn on a thread whose latest run on that
@@ -109,8 +128,8 @@ backend, is tracked separately by each server, so a limit seen in one is not kno
 
 ## Load
 
-**Hold new sub-agents under load**, in **Settings ▸ Threads**, makes new sub-agent work wait
-instead of starting when too many runs are active or the machine is short of memory. It is off
+Set **New sub-agents under load** to **Wait**, in **Settings ▸ Threads ▸ While running**, to make new sub-agent
+work wait instead of starting when too many runs are active or the machine is short of memory. It is off
 by default. Held work is a delegated child, a thread an agent launches, a new round sent to a
 sub-agent and a sub-agent's continuation. A message you type, a task run you start and a result
 delivered to a parent thread always start.
@@ -159,7 +178,7 @@ server on the same computer. Nothing about processes, paths or prompts leaves th
 ## Agent memory limits
 
 Each agent on a Linux host runs in its own systemd scope inside the agents slice. The slice
-bounds every agent together; **Agent memory limit**, in **Settings ▸ Threads ▸ Load**, also
+bounds every agent together; **Agent memory limit**, in **Settings ▸ Threads ▸ While running**, also
 bounds one agent's scope. Auto is 8 GiB, a number sets 1 to 1024 GiB, and Off removes the
 per-agent bound. A scope at its limit gives up swap, so the ceiling is real memory rather
 than memory plus swap: agent memory is never swapped, and under host memory pressure other
@@ -184,7 +203,7 @@ when that distro runs systemd with the memory controller delegated to the user m
 otherwise the row names the refusal. A Linux host on cgroup v1, or whose systemd user manager
 lacks the memory controller, is likewise named instead of pretending to bound.
 
-**Stop agents under memory pressure**, in the same Load settings, is a second bound for the
+**Stop agents under memory pressure**, in the same While running group, is a second bound for the
 whole machine. Every five seconds Houston reads the host's memory pressure and the agents
 slice's. When both stay at 10% or more for a minute while less than a tenth of RAM is
 available, it stops one eligible single-thread agent scope holding at least 512 MiB of
@@ -202,9 +221,8 @@ keeps its own policy and may act first under an acute spike; Houston changes non
 configuration. On Windows the row says the stop is not available, because the system reports
 no pressure files.
 
-## Breakdowns
+## Usage details
 
-The breakdown groups usage by model or by time, with tokens, cost and share. The year view
-keeps daily totals for up to 365 local calendar days and follows the history retention window
-when that is shorter; its colour always represents daily cost, even when another metric is
-selected. Select a day to filter the breakdown; clear the day to return to the whole window.
+**Usage details**, in the **More** menu, shows the sessions, daily average, output and uncached
+input tokens of the range selected under **How has it been going?**, with the totals by agent,
+by cost type and by day.

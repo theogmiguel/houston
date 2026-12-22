@@ -54,6 +54,9 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [37, "MessageOrdinalIndex"],
   [38, "LayoutThreadRailPosition"],
   [39, "Workflows"],
+  [40, "LayoutWorkspaceDeletedAt"],
+  [41, "ScheduledTaskDelivery"],
+  [42, "AttentionState"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -905,7 +908,7 @@ describe("the layout workspaces migration copies the grids", () => {
         (yield* sql<{ readonly name: string }>`
           SELECT name FROM pragma_table_info('houston_layout_workspaces') ORDER BY cid
         `).map((column) => column.name),
-        ["id", "position", "record_json", "revision", "created_at", "updated_at"],
+        ["id", "position", "record_json", "revision", "created_at", "updated_at", "deleted_at"],
       );
       assert.deepEqual(
         (yield* sql<{ readonly name: string }>`
@@ -1267,7 +1270,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 39 and ends without the table",
+    "a file database at the main track's head applies 18 to 41 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1297,11 +1300,53 @@ describe("the grids removal migration", () => {
               [37, "MessageOrdinalIndex"],
               [38, "LayoutThreadRailPosition"],
               [39, "Workflows"],
+              [40, "LayoutWorkspaceDeletedAt"],
+              [41, "ScheduledTaskDelivery"],
+              [42, "AttentionState"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
       ),
+  );
+});
+
+describe("the scheduled task delivery migration", () => {
+  it.effect("existing tasks keep queueing and carry no run note", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+          task_id: "task:before-delivery",
+          title: "Check in",
+          prompt: "Check progress",
+          enabled: 1,
+          schedule_json: '{"type":"interval","everyMs":60000}',
+          project_id: "project:test",
+          thread_id: "thread:bound",
+          thread_mode: "continue",
+          workspace_strategy_json: '{"type":"root"}',
+          model_selection_json: '{"instanceId":"codex","model":"gpt-5"}',
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_by: "user",
+          creation_source: "web",
+          created_at: "2026-01-01T00:00:00.000Z",
+          updated_at: "2026-01-01T00:00:00.000Z",
+          next_run_at: null,
+          last_run_at: null,
+          last_run_status: "never",
+          last_run_error: null,
+          run_count: 0,
+        })}`;
+        yield* runHoustonMigrations();
+        assert.deepEqual(
+          yield* sql`SELECT delivery, last_run_note FROM scheduled_tasks WHERE task_id = 'task:before-delivery'`,
+          [{ delivery: "queue", last_run_note: null }],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
+    ),
   );
 });
 
@@ -2241,5 +2286,29 @@ describe("the workflows migration", () => {
       `;
       assert.deepEqual(hooks, []);
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the attention state migration", () => {
+  it.effect(
+    "creates the table, accepts only snoozed and dismissed rows, and runs again unchanged",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('failure:t:r', 'failure', 'r', 'dismissed', NULL, '2026-01-01T00:00:00.000Z')
+      `;
+        const refused = yield* sql`
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('question:q', 'question', 'q', 'answered', NULL, '2026-01-01T00:00:00.000Z')
+      `.pipe(Effect.flip);
+        assert.equal(refused.reason._tag, "ConstraintError");
+        yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 42`;
+        assert.deepEqual(yield* runHoustonMigrations(), [[42, "AttentionState"]]);
+        assert.equal((yield* sql`SELECT item_key FROM houston_attention_state`).length, 1);
+      }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
 });

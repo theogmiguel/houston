@@ -120,8 +120,8 @@ export const make = Effect.gen(function* () {
       operation,
       detail:
         operation === "generateReviewGuide"
-          ? "Review guides need a Codex or Claude instance, and no local one is ready. Mark one as running local models, or allow any provider in Settings, Models."
-          : "No local model is ready for background writing. Set up a local model, or allow any provider in Settings, Models.",
+          ? "Review guides need a Codex or Claude instance, and no local one is ready. Mark one as running local models, or allow any provider under Text generation fallback in Settings, Threads, Commits and merging."
+          : "No local model is ready for background writing. Set up a local model, or allow any provider under Text generation fallback in Settings, Threads, Commits and merging.",
     });
 
     let selection = requested;

@@ -15,6 +15,10 @@
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
     },
+    "./houston/attention": {
+      "types": "./src/houston/attention.ts",
+      "import": "./src/houston/attention.ts"
+    },
     "./houston/layoutWorkspaces": {
       "types": "./src/houston/layoutWorkspaces.ts",
       "import": "./src/houston/layoutWorkspaces.ts"

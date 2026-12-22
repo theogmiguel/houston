@@ -11,7 +11,9 @@ A thread can show:
 - **Connecting** — the run is starting or queued.
 - **Running** — a turn is in progress.
 - **Waiting** — the run is waiting on a child thread or on background work.
-- **Needs you** — the agent asked a question.
+- **Needs you** — the agent asked a question through its provider's question tool. Houston's
+  instructions tell agents to ask that way, because a question written only in a reply ends the
+  turn and the thread shows **Ready**.
 - **Pending Approval** — the agent is waiting for you to approve an action.
 - **Plan Ready** — the agent finished a proposed plan and waits for your decision.
 - **Failed** — the last run failed and you have not seen the failure.
@@ -44,7 +46,7 @@ own while its thread is idle, Houston records the background work it took with i
 that was waiting on that work gets a message naming it so the agent can restart what it still
 needs. Houston records the same when it releases an idle agent session with background tasks
 still running: the message says Houston released the idle session instead of saying the process
-exited. **Settings ▸ Maintenance ▸ Continue threads after restarts** turns these messages off
+exited. **Settings ▸ Threads ▸ While running ▸ Continue threads after restarts** turns these messages off
 along with the one sent after a restart; work nobody waited on is mentioned with the next
 message instead.
 
@@ -53,7 +55,7 @@ you left off." When the provider had not yet received the stopped message, Resum
 that message again, with its context and attachments. A stopped compaction is not offered
 for Resume; run it again.
 
-With **Settings ▸ Threads ▸ Hold agent messages after Stop** on, a Stop you press also holds
+With **Settings ▸ Threads ▸ While running ▸ Hold agent messages after Stop** on, a Stop you press also holds
 every automatic run the thread would start later: agent messages, scheduled tasks, merge-queue
 notes and anything else you did not start. Each held run waits in the composer's queued list
 with the reason, and **Send now** starts it at once. Press **Resume** or send a message to
@@ -71,9 +73,8 @@ Messages queued behind it wait, as after any failed turn. When you replace a run
 the provider never stops it, Houston also closes the thread's provider session, unless that
 session also serves other threads.
 
-**Settings ▸ Threads** sets whether a hold and a resume follow usage limits: **Hold until
-limits reset** parks a limited thread, and **Resume after usage limits** continues it when
-the limit clears.
+**Settings ▸ Threads ▸ While running ▸ At a usage limit** sets what a limited thread does: **Stop**, **Hold
+until it resets**, or **Hold, then resume**, which continues it when the limit clears.
 
 ## Provider readiness
 
@@ -81,7 +82,7 @@ A provider can be installed and still unable to run. Settings, the model picker,
 and a thread banner show one readiness state and one action:
 
 - **Not installed** — the provider's executable or runtime is missing.
-- **Turned off** — the provider instance is disabled in **Settings ▸ Providers**.
+- **Turned off** — the provider instance is disabled in **Settings ▸ Connections ▸ Agents**.
 - **Signed out** — sign in with the provider again.
 - **Credentials rejected** — the provider refused the stored credentials.
 - **Out of usage** — the account reached its limit; the reset time is shown when the
@@ -91,7 +92,7 @@ and a thread banner show one readiness state and one action:
 
 A thread cannot start on a provider that is not ready. The refusal names the provider and
 the reason, and the banner's action opens the page that resolves it. A fallback model can be
-set in **Settings ▸ Threads** for new threads when the default provider is out of usage.
+set in **Settings ▸ Threads ▸ New threads ▸ If the model cannot run** for new threads when the default provider is out of usage.
 
 ## Usage limits
 
@@ -102,5 +103,5 @@ the reset when the settings above allow it.
 
 ## Notifications
 
-**Settings ▸ General ▸ Notifications** controls system and in-app notices when a thread
+**Settings ▸ Threads ▸ Notifications** controls system and in-app notices when a thread
 finishes, fails or needs you. See [Notifications](notifications.md).

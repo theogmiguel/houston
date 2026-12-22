@@ -27,10 +27,12 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { writeFileStringAtomically } from "@houston-app/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@houston-app/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
+import { readUsageThreadLookup } from "../houston/usageThreadIndex.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import type { ProviderDriver } from "@houston-app/provider-core/server/driver";
@@ -85,6 +87,12 @@ const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
 
 const transcriptFormats = new Map(
   transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
+);
+
+const providerOfDriver: ReadonlyMap<string, UsageProviderKind> = new Map(
+  BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
+    driver.usage === undefined ? [] : [[driver.driverKind, driver.usage.provider] as const],
+  ),
 );
 
 interface TranscriptSource {
@@ -154,6 +162,7 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
+  const sql = yield* SqlClient.SqlClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostname = yield* HostProcess.Hostname;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
@@ -725,6 +734,20 @@ export const make = Effect.gen(function* () {
       { concurrency: 2 },
     );
 
+    // Read after the scan, so sessions that started while it ran are matched.
+    const threadOf = input.threadBreakdown
+      ? yield* readUsageThreadLookup(sql, providerOfDriver).pipe(
+          Effect.mapError(
+            (cause) =>
+              new UsageReadError({
+                reason: "scanFailed",
+                detail: "Thread sessions could not be read for the usage breakdown.",
+                cause,
+              }),
+          ),
+        )
+      : undefined;
+
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -735,6 +758,7 @@ export const make = Effect.gen(function* () {
       priceOverrides: createOverrideRateTable(settings.usagePriceOverrides),
       modelAliases: resolveModelAliases(settings.usageModelAliases),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      ...(threadOf === undefined ? {} : { threadOf }),
     });
 
     const sources: UsageSource[] = [];
@@ -843,7 +867,7 @@ export const make = Effect.gen(function* () {
             eventOccurrences.set(key, occurrence);
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
-          if (aggregator.add(usageRecord, dir) && record.sessionId.length > 0) {
+          if (aggregator.add(usageRecord, dir, file.path) && record.sessionId.length > 0) {
             sessionIds.add(record.sessionId);
           }
         }
@@ -873,10 +897,18 @@ export const make = Effect.gen(function* () {
             : sourceMessage,
         ...(action ? { action } : {}),
         ...(refreshing ? { refreshing } : {}),
+        ...(threadOf === undefined ? {} : { breakdownKey: index }),
       });
     }
 
     const aggregated = aggregator.finish();
+    const sourceKeys = new Map(
+      scannedDirs.map(({ provider, dir }, index) => [JSON.stringify([provider, dir]), index]),
+    );
+    const threadRows = aggregated.threadRows.map(({ sourcePath, ...row }) => ({
+      ...row,
+      sourceKey: sourceKeys.get(JSON.stringify([row.provider, sourcePath]))!,
+    }));
     const readAt = yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
 
@@ -891,6 +923,7 @@ export const make = Effect.gen(function* () {
       pricing: pricing(),
       scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      ...(threadOf === undefined ? {} : { threadRows }),
     } satisfies UsageSummary;
   });
 
@@ -907,6 +940,7 @@ export const make = Effect.gen(function* () {
       settings,
       input.awaitRefresh === true,
       input.modelFilter ?? null,
+      input.threadBreakdown === true,
     ]);
 
   const readSummary = Effect.fn("UsageService.readSummary")(function* (

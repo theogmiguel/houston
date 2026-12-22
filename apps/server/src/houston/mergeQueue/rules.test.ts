@@ -432,7 +432,7 @@ describe("settings are bounded and the policy needs a command", () => {
     const policy = checkSettings(input({ mergeWhenVerified: true, verificationCommand: "  " }), 0);
     expect(policy).toMatchObject({ kind: "invalid" });
     expect((policy as { message: string }).message).toContain(
-      "Settings ▸ Workspaces ▸ Merge queue",
+      "Settings ▸ Threads ▸ Project details ▸ Merge queue",
     );
 
     const stale = checkSettings(input({ expectedRevision: 2 }), 3);

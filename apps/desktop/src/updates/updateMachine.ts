@@ -85,6 +85,18 @@ export function reduceDesktopUpdateStateOnCheckFailure(
     };
   }
 
+  if (state.availableVersion !== null) {
+    return {
+      ...state,
+      status: "available",
+      message: null,
+      checkedAt,
+      downloadPercent: null,
+      errorContext: null,
+      canRetry: true,
+    };
+  }
+
   return {
     ...state,
     status: "error",

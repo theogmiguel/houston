@@ -90,8 +90,6 @@ export interface ThreadActionMenuState {
   readonly canStartBranchThread?: boolean;
   /** The thread has a run to fork from and the surface can open the fork. */
   readonly canFork?: boolean;
-  /** False on the sidebar, whose menu stays short; the thread header shows Auto-close behavior. */
-  readonly showAutoSettle?: boolean;
   /** False when no thread is behind the surface yet (a draft), so thread actions are left out. */
   readonly hasThread?: boolean;
   readonly branch: string | null;
@@ -218,8 +216,7 @@ export function buildThreadActionMenuItems(
           disabled: state.isRegeneratingTitle,
         }
       : null,
-    // The sidebar keeps the menu short; the thread's own header carries this rarely used setting.
-    state.supports.autoSettleOptOut && state.showAutoSettle !== false
+    state.supports.autoSettleOptOut
       ? {
           id: "auto-settle",
           label: t("Auto-close behavior"),

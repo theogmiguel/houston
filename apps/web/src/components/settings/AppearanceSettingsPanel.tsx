@@ -1,8 +1,13 @@
-import type { CSSProperties } from "react";
-import { useState } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import type { CSSProperties, ReactNode } from "react";
 import {
-  DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
+  AppWindowIcon,
+  MessageSquareTextIcon,
+  PaletteIcon,
+  PanelLeftIcon,
+  TypeIcon,
+  type LucideIcon,
+} from "lucide-react";
+import {
   DEFAULT_UNIFIED_SETTINGS,
   type ChatWidth,
   type EffortDisplay,
@@ -12,34 +17,19 @@ import {
   MIN_GLASS_OPACITY,
 } from "@houston-app/contracts/settings";
 import { formatAppearanceContrast } from "../../appearanceContrast";
-import { useCustomThemes } from "../../hooks/useCustomThemes";
-import { useTheme } from "../../hooks/useTheme";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
-import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
-import { themeLibraryCount, ThemeLibrary } from "./ThemeSettings";
-import { useEnvironmentThemeDefinitions } from "../../hooks/useEnvironmentTheme";
 import {
   SettingResetButton,
   SettingsPageContainer,
   SettingsRow,
-  SettingsSection,
+  SettingsRowLayoutContext,
+  useSettingsSearchTarget,
 } from "./settingsLayout";
-import { canChooseCustomFrontend, searchableSetting } from "./settingsSearch";
-import { AdvancedSettings } from "./AdvancedSettings";
+import { searchableSetting } from "./settingsSearch";
 import { LayoutSettingsSection } from "../../layout/LayoutSettingsSection";
-import { TypographySection, WordWrapRow } from "./TypographySettings";
+import { CodeFontRow, InterfaceFontRow, TypographyRows, WordWrapRow } from "./TypographySettings";
 import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 
@@ -54,58 +44,48 @@ const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string> = {
   bars: "Bars",
 };
 
-function CustomFrontendRow() {
-  // Switching frontends reloads the window, so one read per mount cannot go stale.
-  const [isCustom] = useState(() => window.hostBridge?.isCustomFrontend?.() === true);
-  const bridge = window.hostBridge;
-  if (!canChooseCustomFrontend() || !bridge?.chooseCustomFrontend) return null;
-  const { chooseCustomFrontend, restoreBundledFrontend } = bridge;
+import { useT } from "../../i18n/useT";
+import { SettingsGroup } from "./SettingsGroup";
+import { ThemeAppearanceTiles } from "./ThemeAppearanceTiles";
+import { AnimationsRow, EditOnScreenButton, ThemeLinkRow } from "./tabs/app/LookSection";
+import {
+  CustomFrontendRow,
+  EnvironmentIdentificationRow,
+  ProjectGroupingRow,
+  ProjectOrderRow,
+} from "./tabs/app/WindowSection";
+
+function LookCard({
+  id,
+  title,
+  icon: Icon,
+  children,
+}: {
+  readonly id: string;
+  readonly title: string;
+  readonly icon: LucideIcon;
+  readonly children: ReactNode;
+}) {
+  const t = useT();
+  const targetRef = useSettingsSearchTarget<HTMLElement>(id);
   return (
-    <SettingsRow
-      {...searchableSetting("custom-frontend")}
-      description="Load the interface from a Vite dev server or a build folder. Only use code you trust."
-      control={
-        <div className="flex w-full gap-2 sm:w-auto">
-          {isCustom && restoreBundledFrontend ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void restoreBundledFrontend()}
-            >
-              Use bundled
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void chooseCustomFrontend()}
-          >
-            Choose…
-          </Button>
-        </div>
-      }
-    />
+    <section ref={targetRef} id={id} tabIndex={-1} className="space-y-2">
+      <h2
+        data-settings-scroll-target
+        className="flex min-h-7 items-center gap-2 text-heading font-semibold"
+      >
+        <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        {t(title)}
+      </h2>
+      <SettingsGroup className="rounded-(--r-group) border-(--card-edge) empty:hidden">
+        {children}
+      </SettingsGroup>
+    </section>
   );
 }
 
 export function AppearanceSettingsPanel() {
-  const {
-    appearanceMode,
-    refreshTheme,
-    resolvedTheme,
-    setAppearanceMode,
-    setTheme,
-    setThemeHalf,
-    theme,
-    themeHalves,
-  } = useTheme();
-  const customThemes = useCustomThemes();
-  const environmentThemes = useEnvironmentThemeDefinitions();
-  const themeCount = themeLibraryCount(customThemes, environmentThemes);
-  const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
-  const [isCustomThemesOpen, setIsCustomThemesOpen] = useState(false);
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const glassOpacityRatio =
@@ -123,316 +103,217 @@ export function AppearanceSettingsPanel() {
   } as CSSProperties;
 
   return (
-    <SettingsPageContainer>
-      <SettingsSection id="appearance" title="Colors & themes" variant="plain" hideTitle>
-        <ThemeLibrary
-          appearanceMode={appearanceMode}
-          customThemes={customThemes}
-          initialAppearance={resolvedTheme}
-          refreshTheme={refreshTheme}
-          isImportOpen={isImportThemeOpen}
-          setAppearanceMode={setAppearanceMode}
-          setTheme={setTheme}
-          setThemeHalf={setThemeHalf}
-          theme={theme}
-          themeHalves={themeHalves}
-          onImportOpenChange={setIsImportThemeOpen}
-          view="tiles"
-        />
-      </SettingsSection>
-
-      <SettingsSection id="appearance-interface" title="Theme">
-        <SettingsRow
-          {...searchableSetting("setting-appearance-contrast")}
-          description="Adjust the contrast of colors and borders across the interface."
-          resetAction={
-            settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast ? (
-              <SettingResetButton
-                label="contrast"
-                onClick={() =>
-                  updateSettings({
-                    appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="flex w-full items-center gap-3 sm:w-52">
-              <span
-                aria-hidden="true"
-                className="min-w-9 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
-              >
-                {formatAppearanceContrast(settings.appearanceContrast)}
-              </span>
-              <input
-                aria-label="Contrast"
-                className="settings-slider min-w-0 flex-1"
-                id="appearance-contrast"
-                max={MAX_APPEARANCE_CONTRAST}
-                min={MIN_APPEARANCE_CONTRAST}
-                onChange={(event) => {
-                  const appearanceContrast = Number(event.currentTarget.value);
-                  if (
-                    Number.isInteger(appearanceContrast) &&
-                    appearanceContrast >= MIN_APPEARANCE_CONTRAST &&
-                    appearanceContrast <= MAX_APPEARANCE_CONTRAST
-                  ) {
-                    updateSettings({ appearanceContrast });
+    <SettingsPageContainer headerAction={<EditOnScreenButton />}>
+      <SettingsRowLayoutContext value="line">
+        <LookCard id="appearance-interface" title="Colors" icon={PaletteIcon}>
+          <ThemeAppearanceTiles />
+          <ThemeLinkRow />
+          <SettingsRow
+            {...searchableSetting("setting-appearance-contrast")}
+            description="Adjust the contrast of colors and borders across the interface."
+            resetAction={
+              settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast ? (
+                <SettingResetButton
+                  label="contrast"
+                  onClick={() =>
+                    updateSettings({
+                      appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
+                    })
                   }
-                }}
-                step={5}
-                style={appearanceContrastSliderStyle}
-                type="range"
-                value={settings.appearanceContrast}
-              />
-            </div>
-          }
-        />
+                />
+              ) : null
+            }
+            control={
+              <div className="flex w-full items-center gap-3 sm:w-52">
+                <span
+                  aria-hidden="true"
+                  className="min-w-9 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
+                >
+                  {formatAppearanceContrast(settings.appearanceContrast)}
+                </span>
+                <input
+                  aria-label={t("Contrast")}
+                  className="settings-slider min-w-0 flex-1"
+                  id="appearance-contrast"
+                  max={MAX_APPEARANCE_CONTRAST}
+                  min={MIN_APPEARANCE_CONTRAST}
+                  onChange={(event) => {
+                    const appearanceContrast = Number(event.currentTarget.value);
+                    if (
+                      Number.isInteger(appearanceContrast) &&
+                      appearanceContrast >= MIN_APPEARANCE_CONTRAST &&
+                      appearanceContrast <= MAX_APPEARANCE_CONTRAST
+                    ) {
+                      updateSettings({ appearanceContrast });
+                    }
+                  }}
+                  step={5}
+                  style={appearanceContrastSliderStyle}
+                  type="range"
+                  value={settings.appearanceContrast}
+                />
+              </div>
+            }
+          />
 
-        <SettingsRow
-          {...searchableSetting("animations")}
-          description="Animate menus, dialogs, lists and layout changes. Your system's reduce-motion setting also turns them off."
-          control={
-            <Switch
-              checked={settings.animationsEnabled}
-              onCheckedChange={(animationsEnabled) => updateSettings({ animationsEnabled })}
-              aria-label="Animations"
-            />
-          }
-          resetAction={
-            settings.animationsEnabled !== DEFAULT_UNIFIED_SETTINGS.animationsEnabled ? (
-              <SettingResetButton
-                label="animations"
-                onClick={() =>
-                  updateSettings({
-                    animationsEnabled: DEFAULT_UNIFIED_SETTINGS.animationsEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-        />
-
-        <SettingsRow
-          {...searchableSetting("environment-identification")}
-          description="Show a Dev or Nightly pill beside the name in the sidebar header. Release builds show none."
-          resetAction={
-            settings.environmentIdentificationMode === "none" ? (
-              <SettingResetButton
-                label="environment identification"
-                onClick={() =>
-                  updateSettings({
-                    environmentIdentificationMode: DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.environmentIdentificationMode !== "none"}
-              onCheckedChange={(checked) =>
-                updateSettings({ environmentIdentificationMode: checked ? "pill" : "none" })
-              }
-              aria-label="Environment identification"
-            />
-          }
-        />
-        <SettingsRow
-          {...searchableSetting("setting-glass-opacity")}
-          description="Higher values make composer banners and translucent controls more solid."
-          resetAction={
-            settings.glassOpacity !== DEFAULT_UNIFIED_SETTINGS.glassOpacity ? (
-              <SettingResetButton
-                label="glass opacity"
-                onClick={() =>
-                  updateSettings({ glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="flex w-full items-center gap-3 sm:w-52">
-              <span
-                aria-hidden="true"
-                className="min-w-8 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
-              >
-                {settings.glassOpacity}
-                <span className="phone:hidden">%</span>
-              </span>
-              <input
-                aria-label="Glass opacity"
-                className="settings-slider min-w-0 flex-1"
-                id="glass-opacity"
-                max={MAX_GLASS_OPACITY}
-                min={MIN_GLASS_OPACITY}
-                onChange={(event) => {
-                  const glassOpacity = Number(event.currentTarget.value);
-                  if (
-                    Number.isInteger(glassOpacity) &&
-                    glassOpacity >= MIN_GLASS_OPACITY &&
-                    glassOpacity <= MAX_GLASS_OPACITY
-                  ) {
-                    updateSettings({ glassOpacity });
+          <SettingsRow
+            {...searchableSetting("setting-glass-opacity")}
+            description="Higher values make composer banners and translucent controls more solid."
+            resetAction={
+              settings.glassOpacity !== DEFAULT_UNIFIED_SETTINGS.glassOpacity ? (
+                <SettingResetButton
+                  label="glass opacity"
+                  onClick={() =>
+                    updateSettings({ glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity })
                   }
-                }}
-                step={5}
-                style={glassOpacitySliderStyle}
-                type="range"
-                value={settings.glassOpacity}
-              />
-            </div>
-          }
-        />
-        <SettingsRow
-          {...searchableSetting("theme")}
-          title="Custom themes"
-          description="Choose a built-in theme, or create and import your own."
-          control={
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={`Custom themes: ${themeCount} available`}
-              onClick={() => setIsCustomThemesOpen(true)}
-            >
-              {themeCount} themes
-              <ChevronRightIcon aria-hidden className="size-3.5" />
-            </Button>
-          }
-        />
-        <CustomFrontendRow />
-      </SettingsSection>
-
-      <Dialog open={isCustomThemesOpen} onOpenChange={setIsCustomThemesOpen}>
-        <DialogPopup className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Custom themes</DialogTitle>
-            <DialogDescription>
-              Choose a built-in theme, or create and import your own.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel className="max-h-[70vh] overflow-y-auto">
-            <ThemeLibrary
-              appearanceMode={appearanceMode}
-              customThemes={customThemes}
-              initialAppearance={resolvedTheme}
-              refreshTheme={refreshTheme}
-              isImportOpen={isImportThemeOpen}
-              setAppearanceMode={setAppearanceMode}
-              setTheme={setTheme}
-              setThemeHalf={setThemeHalf}
-              theme={theme}
-              themeHalves={themeHalves}
-              onImportOpenChange={setIsImportThemeOpen}
-              view="library"
-            />
-          </DialogPanel>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Done</DialogClose>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-
-      <TypographySection />
-
-      <LayoutSettingsSection />
-
-      <SettingsSection id="appearance-chat" title="Chat">
-        <SettingsRow
-          {...searchableSetting("chat-width")}
-          description="Set how wide messages and the composer can grow on large screens."
-          resetAction={
-            settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth ? (
-              <SettingResetButton
-                label="chat width"
-                onClick={() => updateSettings({ chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth })}
-              />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-40">
-              <Select
-                value={settings.chatWidth}
-                onValueChange={(value) => {
-                  if (value === "comfortable" || value === "wide" || value === "full")
-                    updateSettings({ chatWidth: value });
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Chat width">
-                  <SelectValue>{CHAT_WIDTH_LABELS[settings.chatWidth]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="comfortable">Comfortable (default)</SelectItem>
-                  <SelectItem value="wide">Wide</SelectItem>
-                  <SelectItem value="full">Full</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
-        <ThreadDetailsItemsRow />
-        <SidebarRowLayoutRow />
-        <SettingsRow
-          {...searchableSetting("effort-display")}
-          description="Show reasoning effort in the composer as its name, such as High, or as bars."
-          resetAction={
-            settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay ? (
-              <SettingResetButton
-                label="effort display"
-                onClick={() =>
-                  updateSettings({ effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay })
+                />
+              ) : null
+            }
+            control={
+              <div className="flex w-full items-center gap-3 sm:w-52">
+                <span
+                  aria-hidden="true"
+                  className="min-w-8 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
+                >
+                  {settings.glassOpacity}
+                  <span className="phone:hidden">%</span>
+                </span>
+                <input
+                  aria-label={t("Glass opacity")}
+                  className="settings-slider min-w-0 flex-1"
+                  id="glass-opacity"
+                  max={MAX_GLASS_OPACITY}
+                  min={MIN_GLASS_OPACITY}
+                  onChange={(event) => {
+                    const glassOpacity = Number(event.currentTarget.value);
+                    if (
+                      Number.isInteger(glassOpacity) &&
+                      glassOpacity >= MIN_GLASS_OPACITY &&
+                      glassOpacity <= MAX_GLASS_OPACITY
+                    ) {
+                      updateSettings({ glassOpacity });
+                    }
+                  }}
+                  step={5}
+                  style={glassOpacitySliderStyle}
+                  type="range"
+                  value={settings.glassOpacity}
+                />
+              </div>
+            }
+          />
+        </LookCard>
+        <LookCard id="appearance-sidebar" title="Sidebar" icon={PanelLeftIcon}>
+          <SidebarRowLayoutRow />
+          <ProjectGroupingRow />
+          <ProjectOrderRow />
+        </LookCard>
+        <LookCard id="appearance-window" title="Interface" icon={AppWindowIcon}>
+          <AnimationsRow />
+          <EnvironmentIdentificationRow />
+          <CustomFrontendRow />
+        </LookCard>
+        <LookCard id="typography" title="Text" icon={TypeIcon}>
+          <InterfaceFontRow />
+          <CodeFontRow />
+          <TypographyRows />
+          <WordWrapRow />
+        </LookCard>
+        <LookCard id="appearance-chat" title="Chat" icon={MessageSquareTextIcon}>
+          <SettingsRow
+            {...searchableSetting("chat-width")}
+            description="Set how wide messages and the composer can grow on large screens."
+            resetAction={
+              settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth ? (
+                <SettingResetButton
+                  label="chat width"
+                  onClick={() => updateSettings({ chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth })}
+                />
+              ) : null
+            }
+            control={
+              <div>
+                <Select
+                  value={settings.chatWidth}
+                  onValueChange={(value) => {
+                    if (value === "comfortable" || value === "wide" || value === "full")
+                      updateSettings({ chatWidth: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full min-w-0" aria-label={t("Chat width")}>
+                    <SelectValue>{t(CHAT_WIDTH_LABELS[settings.chatWidth])}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="comfortable">{t("Comfortable (default)")}</SelectItem>
+                    <SelectItem value="wide">{t("Wide")}</SelectItem>
+                    <SelectItem value="full">{t("Full")}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+          <SettingsRow
+            {...searchableSetting("effort-display")}
+            description="Show reasoning effort in the composer as its name, such as High, or as bars."
+            resetAction={
+              settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay ? (
+                <SettingResetButton
+                  label="effort display"
+                  onClick={() =>
+                    updateSettings({ effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <div>
+                <Select
+                  value={settings.effortDisplay}
+                  onValueChange={(value) => {
+                    if (value === "bars" || value === "label")
+                      updateSettings({ effortDisplay: value });
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full min-w-0"
+                    aria-label={t("Effort display")}
+                  >
+                    <SelectValue>{t(EFFORT_DISPLAY_LABELS[settings.effortDisplay])}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="label">{t("Word (default)")}</SelectItem>
+                    <SelectItem value="bars">{t("Bars")}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+          <SettingsRow
+            {...searchableSetting("math-rendering")}
+            description="Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable."
+            resetAction={
+              settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled ? (
+                <SettingResetButton
+                  label="math rendering"
+                  onClick={() =>
+                    updateSettings({
+                      mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.mathRenderingEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ mathRenderingEnabled: Boolean(checked) })
                 }
+                aria-label={t("Render math")}
               />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-40">
-              <Select
-                value={settings.effortDisplay}
-                onValueChange={(value) => {
-                  if (value === "bars" || value === "label")
-                    updateSettings({ effortDisplay: value });
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Effort display">
-                  <SelectValue>{EFFORT_DISPLAY_LABELS[settings.effortDisplay]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="label">Word (default)</SelectItem>
-                  <SelectItem value="bars">Bars</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
-        <WordWrapRow />
-        <SettingsRow
-          {...searchableSetting("math-rendering")}
-          description="Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable."
-          resetAction={
-            settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled ? (
-              <SettingResetButton
-                label="math rendering"
-                onClick={() =>
-                  updateSettings({
-                    mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.mathRenderingEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ mathRenderingEnabled: Boolean(checked) })
-              }
-              aria-label="Render math"
-            />
-          }
-        />
-        <AdvancedSettings targetIds={[searchableSetting("composer-context").id]}>
+            }
+          />
           <SettingsRow
             {...searchableSetting("composer-context")}
             description="Keep branch and worktree controls below the composer after a thread starts."
@@ -456,12 +337,14 @@ export function AppearanceSettingsPanel() {
                 onCheckedChange={(checked) =>
                   updateSettings({ persistComposerContextStrip: Boolean(checked) })
                 }
-                aria-label="Keep composer context visible in active threads"
+                aria-label={t("Keep composer context visible in active threads")}
               />
             }
           />
-        </AdvancedSettings>
-      </SettingsSection>
+          <ThreadDetailsItemsRow />
+        </LookCard>
+        <LayoutSettingsSection />
+      </SettingsRowLayoutContext>
     </SettingsPageContainer>
   );
 }

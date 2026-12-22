@@ -430,4 +430,91 @@ describe("the popover rows", () => {
     await act(() => vi.advanceTimersByTime(3_100));
     expect(updatesButton()).toBeNull();
   });
+
+  it("reports an async .deb install failure immediately via toast instead of succeeding silently", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const installUpdate = vi.fn(async () => ({
+      accepted: true,
+      completed: false,
+      state: updateState({
+        status: "downloaded",
+        downloadedVersion: "0.9.4",
+        errorContext: "install",
+        message: "pkexec exited with code 126: authentication dialog was dismissed",
+      }),
+    }));
+    (window as { hostBridge?: unknown }).hostBridge = { downloadUpdate: vi.fn(), installUpdate };
+    using _env = setup(updateState({ status: "downloaded", downloadedVersion: "0.9.4" }));
+    await using _screen = await renderButton();
+    await userEvent.click(updatesButton()!);
+    await userEvent.click(page.getByRole("button", { name: "Restart to update" }).element());
+    await vi.waitFor(() =>
+      expect(
+        add.mock.calls.some(
+          ([toast]) =>
+            (toast as { title?: string; description?: string }).title ===
+              "Could not install update" &&
+            String((toast as { description?: string }).description).includes(
+              "pkexec exited with code 126",
+            ),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("shows the error message and retries checking instead of opening Update everything on a check failure", async () => {
+    const checkForUpdate = vi.fn(async () => ({
+      checked: true,
+      state: updateState({ status: "checking", availableVersion: null }),
+    }));
+    (window as { hostBridge?: unknown }).hostBridge = {
+      checkForUpdate,
+      downloadUpdate: vi.fn(),
+      installUpdate: vi.fn(),
+    };
+    using _env = setup(
+      updateState({
+        status: "error",
+        availableVersion: null,
+        errorContext: "check",
+        message: "GitHub feed unreachable",
+        canRetry: true,
+      }),
+      [],
+      true,
+    );
+    await using _screen = await renderButton();
+    await userEvent.click(updatesButton()!);
+    const popup = document.querySelector('[role="dialog"]')!;
+    await vi.waitFor(() => expect(popup.textContent).toContain("GitHub feed unreachable"));
+    await userEvent.click(page.getByRole("button", { name: "Update failed" }).element());
+    expect(checkForUpdate).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it("displays the error reason inside the release notes card when a download or install fails", async () => {
+    using _env = setup(
+      updateState({
+        status: "downloaded",
+        downloadedVersion: "0.9.4",
+        errorContext: "install",
+        message: "dpkg frontend lock was locked by another process",
+        releaseNotes: [
+          {
+            version: "0.9.4",
+            items: ["Faster thread switching in layouts of six."],
+            totalItems: 1,
+            releasedAt: "2026-10-27",
+          },
+        ],
+      }),
+    );
+    await using _screen = await renderButton();
+    await userEvent.click(updatesButton()!);
+    const popup = document.querySelector('[role="dialog"]')!;
+    await vi.waitFor(() =>
+      expect(popup.textContent).toContain("dpkg frontend lock was locked by another process"),
+    );
+    await expect.element(page.getByRole("button", { name: "Restart to update" })).toBeVisible();
+  });
 });

@@ -15,18 +15,28 @@ import {
   remainingPercent,
   sortUsageWindows,
 } from "@houston-app/shared/usageLimits";
+import { Link } from "@tanstack/react-router";
+import * as Schema from "effect/Schema";
 import { CalendarIcon, GaugeIcon, MemoryStickIcon, TimerIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
-import { usageRemainingTone } from "../usage/usageRemaining";
+import { providerClients } from "../settings/providerDriverMeta";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { FoldChevron, FoldSummary } from "../ui/fold-summary";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { UsageLimitValue } from "../ui/usage-limit-value";
+import { usageRemainingTone } from "../usage/usageRemaining";
+import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { useThreadMemoryRow } from "./ThreadDetailsMemory";
+import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { summarizeFoldedLimits } from "./ThreadDetailsUsage.logic";
 import { useT } from "~/i18n/useT";
 
 const PACE_LABEL: Record<LimitPace, string> = {
@@ -72,6 +82,11 @@ export function ThreadDetailsUsage({
   showContext = true,
 }: ThreadDetailsUsageInput) {
   const t = useT();
+  const [folded, setFolded] = useLocalStorage(
+    `houston:thread-details:limits-folded:${providerInstanceId ?? ""}`,
+    false,
+    Schema.Boolean,
+  );
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const report =
@@ -94,6 +109,11 @@ export function ThreadDetailsUsage({
     : undefined;
   const contextWindow = showContext ? contextWindowSnapshot : null;
   const notice = limits ? limitsNotice(limits) : null;
+  const providerName =
+    matchedProvider?.displayName?.trim() ||
+    (matchedProvider
+      ? (providerClients.get(matchedProvider.driver)?.label ?? matchedProvider.driver)
+      : "");
   if (!limits && !contextWindow && !memory) return null;
 
   return (
@@ -109,11 +129,35 @@ export function ThreadDetailsUsage({
             left={null}
             value={t("Unavailable")}
             tooltip={<span className="text-foreground">{notice}</span>}
+            opensUsage
           />
         ) : null}
-        {limits && !notice
-          ? limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />)
-          : null}
+        {limits && matchedProvider && !notice && limits.windows.length > 0 ? (
+          <Collapsible
+            open={!folded}
+            onOpenChange={(open) => setFolded(!open)}
+            className="col-span-3 grid grid-cols-subgrid"
+          >
+            <CollapsibleTrigger render={<ThreadDetailsControl className="group/fold col-span-3" />}>
+              <ProviderInstanceIcon
+                driverKind={matchedProvider.driver}
+                displayName={providerName}
+                accentColor={matchedProvider.accentColor}
+                iconClassName="size-4"
+              />
+              <span className="min-w-0 truncate">{providerName}</span>
+              <span className="ms-auto flex shrink-0 items-center gap-2">
+                <FoldedLimitValues windows={limits.windows} />
+                <FoldChevron />
+              </span>
+            </CollapsibleTrigger>
+            <CollapsiblePanel animate={false} className="col-span-3 grid grid-cols-subgrid">
+              {limits.windows.map((window) => (
+                <LimitRow key={window.id} window={window} now={now} />
+              ))}
+            </CollapsiblePanel>
+          </Collapsible>
+        ) : null}
         {contextWindow ? <ContextRow usage={contextWindow} spaced={limits !== undefined} /> : null}
         {memory ? (
           <MemoryRow
@@ -124,6 +168,33 @@ export function ThreadDetailsUsage({
         ) : null}
       </div>
     </ThreadDetailsSection>
+  );
+}
+
+/** The room left in each window, shown in place of the rows while the provider is folded. */
+function FoldedLimitValues({
+  windows,
+}: {
+  readonly windows: readonly ServerProviderUsageWindow[];
+}) {
+  const t = useT();
+  const { shown, hidden } = summarizeFoldedLimits(windows);
+  return (
+    <FoldSummary>
+      {shown.map((window) => {
+        const left = remainingPercent(window);
+        const tone = usageRemainingTone(left);
+        return (
+          <UsageLimitValue key={window.id} emphasized={tone === "low" || tone === "empty"}>
+            <span className="sr-only">
+              {t("{label}: {percent}% left", { label: window.label, percent: left })}
+            </span>
+            <span aria-hidden>{left}%</span>
+          </UsageLimitValue>
+        );
+      })}
+      {hidden > 0 ? <UsageLimitValue emphasized={false}>+{hidden}</UsageLimitValue> : null}
+    </FoldSummary>
   );
 }
 
@@ -157,8 +228,10 @@ function LimitRow({
             </span>
           ) : null}
           {pace ? <span className="text-muted-foreground">{t(PACE_LABEL[pace])}</span> : null}
+          <span className="text-muted-foreground">{t("Open usage")}</span>
         </>
       }
+      opensUsage
     />
   );
 }
@@ -234,6 +307,7 @@ function UsageRow({
   value,
   className,
   icon,
+  opensUsage = false,
 }: {
   readonly label: string;
   readonly left: number | null;
@@ -243,27 +317,29 @@ function UsageRow({
   readonly className?: string | undefined;
   /** Replaces the glyph chosen from the label. */
   readonly icon?: ReactNode | undefined;
+  /** Makes the row a link to the Usage page's Limits view. */
+  readonly opensUsage?: boolean;
 }) {
   const t = useT();
   const tone = left === null ? null : usageRemainingTone(left);
+  const rowProps = {
+    "aria-label":
+      value !== undefined
+        ? t("{label}: {value}", { label, value })
+        : left !== null
+          ? t("{label}: {percent}% left", { label, percent: left })
+          : label,
+    className: cn(
+      "col-span-3 grid min-h-7 max-phone:min-h-11 max-phone:px-4 grid-cols-subgrid items-center rounded-md px-2 py-0.5 outline-none hover:bg-[var(--hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-[var(--hover)]",
+      opensUsage ? "cursor-pointer" : "cursor-default",
+      className,
+    ),
+  };
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <div
-            tabIndex={0}
-            aria-label={
-              value !== undefined
-                ? t("{label}: {value}", { label, value })
-                : left !== null
-                  ? t("{label}: {percent}% left", { label, percent: left })
-                  : label
-            }
-            className={cn(
-              "col-span-3 grid min-h-7 max-phone:min-h-11 max-phone:px-4 cursor-default grid-cols-subgrid items-center rounded-md px-2 py-0.5 outline-none hover:bg-[var(--hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-[var(--hover)]",
-              className,
-            )}
-          />
+          opensUsage ? <Link to="/usage" {...rowProps} /> : <div tabIndex={0} {...rowProps} />
         }
       >
         <span className="flex min-w-0 max-w-32 items-center gap-1.5 text-muted-foreground">
@@ -283,18 +359,13 @@ function UsageRow({
             ) : null}
           </span>
         ) : null}
-        <span
-          className={cn(
-            // Text-only rows span the bar column so they never widen the shared value column.
-            "text-end tabular-nums",
-            left === null && "col-span-2",
-            tone === "low" || tone === "empty"
-              ? "font-emphasis text-foreground"
-              : "font-medium text-muted-foreground",
-          )}
+        <UsageLimitValue
+          emphasized={tone === "low" || tone === "empty"}
+          // Text-only rows span the bar column so they never widen the shared value column.
+          className={cn("text-end", left === null && "col-span-2")}
         >
           {value ?? `${left}%`}
-        </span>
+        </UsageLimitValue>
       </TooltipTrigger>
       {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
       <TooltipPopup side="left" sideOffset={16}>

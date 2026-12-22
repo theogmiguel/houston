@@ -109,7 +109,7 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.map((item) => item.label)).not.toContain("Unpin thread");
   });
 
-  it("orders the thread actions as one menu of eleven items", () => {
+  it("orders the thread actions as one menu of twelve items", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
       canFind: true,
@@ -117,7 +117,6 @@ describe("buildThreadActionMenuItems", () => {
       canStartBranchThread: true,
       canFork: true,
       projectFilter: { label: "Houston", isActive: false },
-      showAutoSettle: false,
     });
     expect(items.map((item) => item.id)).toEqual([
       "snooze",
@@ -125,6 +124,7 @@ describe("buildThreadActionMenuItems", () => {
       "mark-unread",
       "rename",
       "regenerate-title",
+      "auto-settle",
       "find",
       "hand-off",
       "organise",
@@ -143,9 +143,12 @@ describe("buildThreadActionMenuItems", () => {
     expect(children("organise")).toEqual(["tags", "filter-by-project", "project-settings"]);
   });
 
-  it("shows Auto-close behavior only where the surface asks for it", () => {
-    const ids = (showAutoSettle: boolean) =>
-      buildThreadActionMenuItems({ ...baseState, showAutoSettle }).map((item) => item.id);
+  it("shows Auto-close behavior whenever the server supports auto-settle opt-out", () => {
+    const ids = (autoSettleOptOut: boolean) =>
+      buildThreadActionMenuItems({
+        ...baseState,
+        supports: { ...baseState.supports, autoSettleOptOut },
+      }).map((item) => item.id);
     expect(ids(true)).toContain("auto-settle");
     expect(ids(false)).not.toContain("auto-settle");
   });

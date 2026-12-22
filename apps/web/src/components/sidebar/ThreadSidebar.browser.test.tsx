@@ -416,7 +416,7 @@ describe("ThreadCard", () => {
     expect(onRename).not.toHaveBeenCalled();
   });
 
-  it("leaves Auto-close behavior to the thread header's menu", async () => {
+  it("offers Auto-close behavior in the thread card menu", async () => {
     await using screen = await render(card(thread()));
 
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
@@ -425,7 +425,7 @@ describe("ThreadCard", () => {
     await userEvent.click(trigger);
 
     await expect.element(page.getByRole("menuitem", { name: "Organise" })).toBeVisible();
-    expect(page.getByRole("menuitem", { name: "Auto-close behavior" }).query()).toBeNull();
+    await expect.element(page.getByRole("menuitem", { name: "Auto-close behavior" })).toBeVisible();
   });
 });
 

@@ -23,6 +23,8 @@ import {
   ProviderInstanceId,
   RunId,
   ServerConfig,
+  type ServerSettings,
+  ServerSettingsError,
   type ScheduledTask,
   type ServerProvider,
   ThreadId,
@@ -54,6 +56,8 @@ import {
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
+  type UsageThreadRow,
+  UsageReadError,
   type HoustonProjectRepository,
   type VcsStatusLocalResult,
   type VcsStatusRemoteResult,
@@ -151,6 +155,7 @@ const mutableProvider = (
   serverConfig.providers as unknown as Array<{ models: ServerProvider["models"] }>
 )[0]!;
 const defaultProviderModels = [...mutableProvider.models];
+const defaultProviders = serverConfig.providers;
 
 const project: OrchestrationProjectShell = {
   id: PROJECT_ID,
@@ -645,6 +650,8 @@ let pullRequestListFixture: {
 let usageFixture: {
   readonly buckets: ReadonlyArray<UsageBucket>;
   readonly sources?: ReadonlyArray<UsageSource>;
+  readonly threadRows?: ReadonlyArray<UsageThreadRow>;
+  readonly error?: string;
 } | null = null;
 
 /** What the fake server answers the workflow calls with; null until a test installs it. */
@@ -861,6 +868,10 @@ const handlers: Record<string, (input: never) => unknown> = {
   [WS_METHODS.serverGetUsageSummary]: (input: never) => {
     if (usageFixture === null) return Effect.never;
     const window = input as UsageSummaryInput;
+    if (usageFixture.error !== undefined) {
+      return Effect.fail(new UsageReadError({ reason: "scanFailed", detail: usageFixture.error }));
+    }
+    const threadRows = window.threadBreakdown ? usageFixture.threadRows : undefined;
     const providers = [...new Set(usageFixture.buckets.map((bucket) => bucket.provider))];
     return Effect.succeed({
       contractVersion: USAGE_CONTRACT_VERSION,
@@ -869,7 +880,7 @@ const handlers: Record<string, (input: never) => unknown> = {
       sinceDay: window.sinceDay,
       untilDay: window.untilDay,
       buckets: usageFixture.buckets,
-      sources:
+      sources: (
         usageFixture.sources ??
         providers.map((provider) => ({
           fingerprint: {
@@ -884,7 +895,11 @@ const handlers: Record<string, (input: never) => unknown> = {
           malformedRecords: 0,
           distinctSessions: 1,
           message: null,
-        })),
+        }))
+      ).map((source, breakdownKey) =>
+        threadRows === undefined ? source : { ...source, breakdownKey },
+      ),
+      ...(threadRows === undefined ? {} : { threadRows }),
       pricing: { status: "unavailable", source: "test", fetchedAt: null, knownModels: 0 },
       scanDurationMs: 0,
       ...(window.modelFilter === undefined ? {} : { modelFilter: window.modelFilter }),
@@ -963,6 +978,24 @@ const handlers: Record<string, (input: never) => unknown> = {
           }),
         }),
   [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
+  [WS_METHODS.serverUpdateSettings]: (input: never) => {
+    if (settingsFixture === null) return Effect.never;
+    const { patch } = input as { readonly patch: Partial<ServerSettings> };
+    settingsFixture.writes.push(patch);
+    if (settingsFixture.failure !== null) {
+      return Effect.fail(
+        new ServerSettingsError({
+          settingsPath: settingsFixture.failure,
+          operation: "write-file",
+        }),
+      );
+    }
+    // A new object, so subscribers see that the settings changed.
+    const config = serverConfig as { settings: ServerSettings };
+    config.settings = { ...config.settings, ...patch } as ServerSettings;
+    publishServerConfig();
+    return Effect.succeed(config.settings);
+  },
   [WS_METHODS.scheduledTasksSubscribe]: () =>
     subscribe(scheduledTasksFixture === null ? [] : [{ tasks: scheduledTasksFixture }], (queue) => {
       scheduledTaskSubscribers.add(queue);
@@ -1087,6 +1120,8 @@ export function installFakeEnvironment(
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
     readonly providerModels?: ServerProvider["models"];
+    /** Replaces the server's providers, the signed-in Codex by default. */
+    readonly providers?: ReadonlyArray<ServerProvider>;
     /** Serves a small workspace through the Files, diff and git RPCs. */
     readonly workspaceFiles?: boolean;
     /** The checkout status every VCS subscription reports until disposed. */
@@ -1110,6 +1145,10 @@ export function installFakeEnvironment(
     readonly usage?: {
       readonly buckets: ReadonlyArray<UsageBucket>;
       readonly sources?: ReadonlyArray<UsageSource>;
+      /** Sent only when asked for, with `breakdownKey` set to each source's position. */
+      readonly threadRows?: ReadonlyArray<UsageThreadRow>;
+      /** Fails every usage read with this detail. */
+      readonly error?: string;
     };
   } = {},
 ): Disposable {
@@ -1143,6 +1182,7 @@ export function installFakeEnvironment(
       Effect.runSync(Queue.offer(queue, workflowsFixture.approvals));
     }
   }
+  Object.assign(serverConfig, { providers: options.providers ?? defaultProviders });
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
   globalThis.fetch = async (input, init) => {
@@ -1296,6 +1336,40 @@ export function advertiseCapabilities(extra: Record<string, unknown>): Disposabl
     [Symbol.dispose]: () => {
       globalThis.fetch = baseFetch;
       configEnvironment.capabilities = baseConfigCapabilities;
+      publishServerConfig();
+    },
+  };
+}
+
+let settingsFixture: {
+  readonly writes: Array<Partial<ServerSettings>>;
+  failure: string | null;
+} | null = null;
+
+/**
+ * Serves `settings` over the defaults and takes writes until disposed. `writes` records every
+ * patch; `fail` makes later writes fail naming that path.
+ */
+export function advertiseServerSettings(
+  settings: Partial<ServerSettings>,
+  extra: { readonly managedPolicy?: ServerConfig["managedPolicy"] } = {},
+) {
+  const config = serverConfig as { settings: ServerSettings; managedPolicy?: unknown };
+  const base = config.settings;
+  config.settings = { ...base, ...settings };
+  if (extra.managedPolicy) config.managedPolicy = extra.managedPolicy;
+  const fixture = { writes: [] as Array<Partial<ServerSettings>>, failure: null as string | null };
+  settingsFixture = fixture;
+  publishServerConfig();
+  return {
+    writes: fixture.writes,
+    fail(path: string) {
+      fixture.failure = path;
+    },
+    [Symbol.dispose]: () => {
+      settingsFixture = null;
+      config.settings = base;
+      delete config.managedPolicy;
       publishServerConfig();
     },
   };

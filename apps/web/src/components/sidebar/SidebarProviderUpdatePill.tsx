@@ -94,7 +94,7 @@ export function SidebarProviderUpdateRow({
               data-provider-update-main
               className="relative z-[1] flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               onClick={() => {
-                void navigate({ to: "/settings/providers" });
+                void navigate({ to: "/settings/connections" });
                 onNavigate?.();
               }}
             >

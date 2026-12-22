@@ -1,3 +1,4 @@
+import { wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 import {
   boundAttachmentIds,
   buildExpiredTerminalContextToastCopy,
@@ -1065,6 +1066,33 @@ describe("snapshotComposerSend", () => {
     expect(snapshot.messageText).toBe(
       ensureInlineContextReferences("run", [terminalContextReference(live)]).trim(),
     );
+  });
+});
+
+describe("snapshotComposerSend skill blocks", () => {
+  const send = (prompt: string) =>
+    snapshotComposerSend({
+      prompt,
+      images: [],
+      files: [],
+      terminalContexts: [],
+      sendableTerminalContexts: [],
+      previewAnnotations: [],
+      reviewComments: [],
+      threadContexts: [],
+      environmentContexts: [],
+    }).messageText;
+
+  it("sends an expanded skill as its edited text without the fence or a skill reference", () => {
+    const edited = "# TDD\n\nWrite the failing test first.\nThen the fix.";
+    const message = send(`Use this:\n${wrapSkillBlock("tdd", edited)}\nthanks`);
+    expect(message).toBe(`Use this:\n${edited}\nthanks`);
+    expect(message).not.toContain("skill:tdd");
+    expect(message).not.toContain("```");
+  });
+
+  it("leaves an ordinary code block in the message", () => {
+    expect(send("```ts\nconst a = 1;\n```")).toBe("```ts\nconst a = 1;\n```");
   });
 });
 

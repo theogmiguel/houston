@@ -272,7 +272,7 @@ describe("workspace group", () => {
     );
 
     expect(screen.getByRole("button", { name: /^v2 rebuild$/ }).element()).toBeVisible();
-    expect(screen.getByRole("button", { name: /^Review empty$/ }).element()).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Review$/ }).element()).toBeVisible();
     expect(screen.container.textContent).not.toContain("Projects");
     expect(screen.container.querySelector("[data-project-key]")).toBeNull();
   });
@@ -310,7 +310,7 @@ describe("workspace group", () => {
     expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ id: "thread-c" }));
   });
 
-  it("shows an empty workspace's name, an empty label and a New thread action", async () => {
+  it("shows an empty workspace's name and a New thread action without an empty label", async () => {
     using _session = session();
     useLayoutStore.setState({ layout: layoutOf([{ name: "Scratch", chats: [] }]) });
     const target = listLayoutWorkspaces(useLayoutStore.getState().layout)[0]!;
@@ -319,7 +319,7 @@ describe("workspace group", () => {
       group(workspace({ workspaceId: target.id, name: "Scratch" }), [], { onCreateThread }),
     );
 
-    expect(screen.getByRole("button", { name: /^Scratch empty$/ }).element()).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Scratch$/ }).element()).toBeVisible();
     expect(screen.container.querySelector("[data-workspace-empty]")?.textContent).toContain(
       "No threads yet",
     );
@@ -582,8 +582,8 @@ describe("workspace group", () => {
     }
     const nameOf = (id: string) =>
       screen.container.querySelector(`[data-workspace-key="${id}"] [data-workspace-name]`)!;
-    expect(nameOf("ws-a").className).toContain(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS);
-    expect(nameOf("ws-b").className).not.toContain(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS);
+    expect(nameOf("ws-a").classList.contains(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS)).toBe(true);
+    expect(nameOf("ws-b").classList.contains(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS)).toBe(false);
   });
 
   it("fills the whole heading row, actions included, while it is hovered", async () => {
