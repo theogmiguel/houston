@@ -115,7 +115,7 @@ const modelOptionsByInstance = new Map(
   entries.map((entry) => [entry.instanceId, entry.models] as const),
 );
 
-it("draws the multi-model footer, search hint and collapsed legacy section", async () => {
+it("draws the multi-model footer and collapsed legacy section", async () => {
   const container = document.createElement("div");
   container.style.width = "520px";
   container.style.height = "520px";
@@ -145,11 +145,9 @@ it("draws the multi-model footer, search hint and collapsed legacy section", asy
     { container },
   );
 
-  await expect.element(page.getByPlaceholder("Search models…")).toBeVisible();
-  await expect.element(page.getByText("Shift-click adds a model")).toBeVisible();
-  await expect.element(page.getByText("200k · High").first()).toBeVisible();
+  await expect.element(page.getByPlaceholder("Search models")).toBeVisible();
   await expect.element(page.getByText("2 models selected")).toBeVisible();
-  await expect.element(page.getByText("Show more · 1")).toBeVisible();
+  await expect.element(page.getByText("Show 1 more")).toBeVisible();
 
   await page.getByRole("button", { name: "Send to 2" }).click();
   expect(onSendSelectedModels).toHaveBeenCalledOnce();
@@ -186,7 +184,8 @@ it("keeps cross-provider selected models in the open provider tab", async () => 
 
   const crossProviderRow = page.getByRole("option", { name: /GPT-5\.6 Luna/ });
   await expect.element(crossProviderRow).toBeVisible();
-  expect(crossProviderRow.element().textContent).toContain("Codex");
+  // In a Claude tab the other provider's row is told apart by its icon.
+  expect(crossProviderRow.element().querySelector("svg, img")).not.toBeNull();
 
   await page.getByRole("button", { name: "Codex" }).click();
   await expect.element(page.getByRole("option", { name: /GPT-5\.6 Luna/ })).toBeVisible();
@@ -220,9 +219,15 @@ it("states the reasoning effort only on the selected model row", async () => {
   const other = page.getByRole("option", { name: /Sonnet 5\.5/ });
   await expect.element(selected).toBeVisible();
   await expect.element(other).toBeVisible();
-  expect(selected.element().textContent).toContain("200k · High");
-  expect(other.element().textContent).toContain("200k");
-  expect(other.element().textContent).not.toContain("High");
+  // Rows are one line; what the second line carried is in the row's tooltip.
+  expect(selected.element().textContent).not.toContain("200k");
+  expect(selected.element().getBoundingClientRect().height).toBe(32);
+
+  await userEvent.hover(selected);
+  await expect.element(page.getByText("200k · High")).toBeVisible();
+  await userEvent.hover(other);
+  await expect.element(page.getByText("200k", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("200k · High")).not.toBeInTheDocument();
 });
 
 const JUMP_KEYBINDINGS = compileResolvedKeybindingsConfig([
@@ -254,7 +259,7 @@ function pickerContent(input: { model?: string; keybindings?: boolean } = {}) {
 
 const rowNames = () =>
   Array.from(document.querySelectorAll('[role="option"]'), (row) =>
-    row.querySelector("span.truncate")?.textContent?.trim(),
+    row.querySelector("[data-model-row-name]")?.textContent?.trim(),
   );
 
 it("drops the provider prefix from model names inside a provider's tab", async () => {
@@ -286,7 +291,7 @@ it("shows the jump hints at rest, without holding a modifier", async () => {
   expect(hints[0]!.textContent?.trim()).not.toBe("");
   // The hint sits at the far right of its row, after the model name.
   const row = hints[0]!.closest<HTMLElement>('[role="option"]')!;
-  const name = row.querySelector<HTMLElement>("span.truncate")!;
+  const name = row.querySelector<HTMLElement>("[data-model-row-name]")!;
   expect(hints[0]!.getBoundingClientRect().left).toBeGreaterThan(
     name.getBoundingClientRect().right,
   );
@@ -295,7 +300,7 @@ it("shows the jump hints at rest, without holding a modifier", async () => {
   );
 });
 
-it("gives each provider tab an accessible name, with Favorites first", async () => {
+it("gives each provider tab an accessible name, with Favorites first and the add tab last", async () => {
   await using _screen = await pickerContent();
   const tabs = Array.from(
     document.querySelectorAll<HTMLElement>("[data-model-picker-sidebar] button"),
@@ -304,29 +309,73 @@ it("gives each provider tab an accessible name, with Favorites first", async () 
     "Favorites",
     "Claude",
     "Codex",
+    "Add a provider or a local model",
   ]);
-  // Icon-only: no visible label beside the mark.
-  for (const tab of tabs) expect(tab.textContent?.trim()).toBe("");
+  // Only the open tab says its name beside the mark.
+  expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["", "Claude", "", ""]);
   expect(tabs.find((tab) => tab.getAttribute("aria-label") === "Claude")!.ariaPressed).toBe("true");
 });
 
-it("marks the selected model with a check right after its name, and only that model", async () => {
+it("marks the selected model with a check at the end of its row, and only that model", async () => {
   await using _screen = await pickerContent();
   const selected = page.getByRole("option", { name: /Opus 5\.5/ });
   await expect.element(selected).toBeVisible();
   const check = selected.element().querySelector<SVGElement>(".lucide-check")!;
   expect(check).not.toBeNull();
-  const name = selected.element().querySelector<HTMLElement>("span.truncate")!;
-  const gap = check.getBoundingClientRect().left - name.getBoundingClientRect().right;
-  expect(gap).toBeGreaterThanOrEqual(0);
-  expect(gap).toBeLessThan(16);
+  const row = selected.element().getBoundingClientRect();
+  expect(row.right - check.getBoundingClientRect().right).toBeLessThan(16);
   const other = page.getByRole("option", { name: /Sonnet 5\.5/ });
   expect(other.element().querySelector(".lucide-check")).toBeNull();
 });
 
-it("words the legacy group as Show more and Show less", async () => {
+it("says what matched nothing and how to fill Favorites", async () => {
   await using _screen = await pickerContent();
-  const toggle = page.getByText(/^Show more/);
+  await page.getByRole("button", { name: "Favorites" }).click();
+  await expect.element(page.getByText("Star a model to keep it here.")).toBeVisible();
+  await userEvent.fill(page.getByPlaceholder("Search models"), "gemini");
+  await expect.element(page.getByText("No model matches “gemini”.")).toBeVisible();
+});
+
+it("says when the open provider is out of usage and dots its tab", async () => {
+  const full = deriveProviderInstanceEntries([
+    {
+      ...provider,
+      usageLimits: {
+        checkedAt: "2026-10-30T00:00:00.000Z",
+        windows: [{ id: "five", kind: "session", label: "Session", usedPercent: 100 }],
+      },
+    },
+    codexProvider,
+  ]);
+  await using _screen = await render(
+    <TooltipProvider delay={0}>
+      <ModelPickerContent
+        environmentId={null}
+        activeInstanceId={CLAUDE}
+        model="opus"
+        lockedProvider={null}
+        instanceEntries={full}
+        modelOptionsByInstance={modelOptionsByInstance}
+        terminalOpen={false}
+        onInstanceModelChange={() => {}}
+        searchInputRef={createRef<HTMLInputElement>()}
+      />
+    </TooltipProvider>,
+  );
+
+  await expect.element(page.getByText("Session limit reached")).toBeVisible();
+  expect(document.querySelectorAll("[data-usage-limit-dot]")).toHaveLength(1);
+  expect(
+    document
+      .querySelector("[data-usage-limit-dot]")!
+      .closest("[data-model-picker-provider]")!
+      .getAttribute("data-model-picker-provider"),
+  ).toBe("claude");
+});
+
+it("words the legacy group as Show 1 more and Show less", async () => {
+  await using _screen = await pickerContent();
+  const toggle = page.getByText("Show 1 more");
   await expect.element(toggle).toBeVisible();
   await toggle.click();
   await expect.element(page.getByText(/^Show less/)).toBeVisible();
