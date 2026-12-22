@@ -87,6 +87,7 @@ import {
 } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
+import { SETTINGS_ROW_DIVIDERS_CLASS } from "./settingsRowDividers";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import {
   getProviderVersionAdvisoryPresentation,
@@ -99,7 +100,7 @@ import {
 // The driver settings that decide how a thread's context is compacted.
 const CONTEXT_FIELD_KEYS: ReadonlySet<string> = new Set([
   "autoCompactWindow",
-  "compactIdleThreads",
+  "idleCompaction",
   "compactStaleThreadsOnWake",
 ]);
 const SECTION_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
@@ -703,10 +704,10 @@ function ModelServerRow({
   return (
     <SettingsRow
       title="Model server"
-      description={
+      status={
         missing
           ? "The linked server is no longer registered, so this instance waits until you pick another."
-          : "Route this instance's models through a registered model server and Houston's gateway."
+          : null
       }
       control={
         <Select
@@ -1256,7 +1257,7 @@ export function ProviderInstanceCard({
   ) : (
     <SettingsRow
       title="Driver"
-      description={
+      status={
         <span>
           This instance uses <code className="text-foreground">{String(instance.driver)}</code>,
           which is not available in this build. Its configuration is preserved.
@@ -1384,7 +1385,7 @@ export function ProviderInstanceCard({
           <div
             inert={readOnly}
             aria-disabled={readOnly || undefined}
-            className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
+            className={cn(SETTINGS_ROW_DIVIDERS_CLASS, readOnlyClass)}
           >
             {environmentFields.map((field) => (
               <ProviderEnvironmentFieldRow
@@ -1406,7 +1407,11 @@ export function ProviderInstanceCard({
           </div>
         ) : null}
         {managedCodex || (driverOption && installationKeys.length === 0) ? null : (
-          <div inert={readOnly} aria-disabled={readOnly || undefined} className={readOnlyClass}>
+          <div
+            inert={readOnly}
+            aria-disabled={readOnly || undefined}
+            className={cn(SETTINGS_ROW_DIVIDERS_CLASS, readOnlyClass)}
+          >
             {runtimeFields}
           </div>
         )}

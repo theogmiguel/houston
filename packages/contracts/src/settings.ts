@@ -724,6 +724,8 @@ export interface ProviderSettingsFormAnnotation {
   readonly placeholder?: string | undefined;
   readonly hidden?: boolean | undefined;
   readonly clearWhenEmpty?: "omit" | "persist" | undefined;
+  /** What the person must know before turning this on, shown where descriptions are not. */
+  readonly notice?: string | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
 }
@@ -916,7 +918,11 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         title: "Artifacts",
         description:
           "Let Claude publish pages as private Artifacts on claude.ai. The page's content is sent to your Claude account; needs an account with Artifacts.",
-        providerSettingsForm: { control: "switch", clearWhenEmpty: "persist" },
+        providerSettingsForm: {
+          control: "switch",
+          clearWhenEmpty: "persist",
+          notice: "Sends the page's content to your Claude account.",
+        },
       }),
     ),
     leanDelegatedChildren: Schema.Boolean.pipe(

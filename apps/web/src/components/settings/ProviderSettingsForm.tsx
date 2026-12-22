@@ -35,6 +35,8 @@ export interface ProviderSettingsFieldModel {
   readonly control: ProviderSettingsFormControl;
   readonly label: string;
   readonly description?: string | undefined;
+  /** Stays under the label on rows that show no description. */
+  readonly notice?: string | undefined;
   readonly placeholder?: string | undefined;
   readonly clearWhenEmpty: "omit" | "persist";
   /** Kept in the server's secret store: a saved value arrives as `SECRET_REDACTED` and never shows. */
@@ -140,6 +142,7 @@ export function deriveProviderSettingsFields(
             : formAnnotation.placeholder !== undefined
               ? { placeholder: formAnnotation.placeholder }
               : {}),
+          ...(formAnnotation.notice !== undefined ? { notice: formAnnotation.notice } : {}),
           clearWhenEmpty: formAnnotation.clearWhenEmpty ?? "omit",
           ...(isSecretSetting(fieldSchema) ? { secret: true } : {}),
           ...(acceptsSecretReference(fieldSchema) ? { acceptsSecretReference: true } : {}),
@@ -572,6 +575,7 @@ function ProviderSettingsFieldRow({
         description={
           field.description ? <span id={descriptionId}>{field.description}</span> : undefined
         }
+        status={field.notice}
         control={control}
         managed={managedReason}
       />

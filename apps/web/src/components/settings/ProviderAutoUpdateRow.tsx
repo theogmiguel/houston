@@ -35,9 +35,9 @@ export function ProviderAutoUpdateRow({
   return (
     <SettingsRow
       title="Update automatically"
-      description={
+      status={
         <>
-          {presentation.description}
+          {presentation.lock ? presentation.description : null}
           {presentation.checked && state ? (
             <span className="block">
               Checked <RelativeTime timestamp={state.checkedAt} />
