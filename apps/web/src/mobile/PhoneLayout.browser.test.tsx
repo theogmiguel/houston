@@ -184,7 +184,7 @@ it("closes a tab from the sheet through the layout's close path", async () => {
   await addDiffTab();
 
   await openSheet();
-  await userEvent.click(page.getByRole("button", { name: "Close Diff" }));
+  await userEvent.click(page.getByRole("button", { name: "Close Changes" }));
   await vi.waitFor(() => expect(rows()).toHaveLength(1), { timeout: 5_000 });
   expect(trigger()!.getAttribute("aria-label")).toBe(`${TITLE}, 1 tab`);
   // The blank spare workspace keeps a launcher of its own; only filled workspaces count here.
