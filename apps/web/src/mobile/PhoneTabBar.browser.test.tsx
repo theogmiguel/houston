@@ -236,14 +236,12 @@ it("starts the home at the same top offset as another phone page", async () => {
   expect(homePaddingTop).toBe("0px");
 
   await router.navigate({ to: "/usage" });
-  await vi.waitFor(() => expect(phoneHome()).toBeNull(), { timeout: 5_000 });
-  await vi.waitFor(
-    () => expect(document.querySelector('[data-slot="sidebar-inset"]')).not.toBeNull(),
-    { timeout: 5_000 },
-  );
-  const usageInset = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]')!;
-  expect(getComputedStyle(usageInset).paddingTop).toBe(homePaddingTop);
-  expect(usageInset.querySelector("header")!.getBoundingClientRect().top).toBe(homeTop);
+  await vi.waitFor(() => expect(document.querySelector("[data-usage-body]")).not.toBeNull(), {
+    timeout: 5_000,
+  });
+  const usage = document.querySelector<HTMLElement>("[data-app-modal]")!;
+  expect(getComputedStyle(usage).paddingTop).toBe(homePaddingTop);
+  expect(usage.querySelector("header")!.getBoundingClientRect().top).toBe(homeTop);
 });
 
 it("leaves the desktop layout alone at 1024px", async () => {

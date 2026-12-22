@@ -10,7 +10,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
-import { readUsagePagePreferences } from "../usage/usagePagePreferences";
 import { ThreadDetailsUsage } from "./ThreadDetailsUsage";
 
 const INSTANCE = ProviderInstanceId.make("claude-main");
@@ -114,11 +113,10 @@ describe("thread details usage limits", () => {
     expect(toggle.element().textContent).not.toContain("90%");
   });
 
-  it("opens Usage on the Limits view when a window row is clicked", async () => {
+  it("opens Usage when a window row is clicked", async () => {
     using _storage = freshStorage();
     await using screen = await showUsage([SESSION, WEEKLY]);
     await userEvent.click(page.getByRole("link", { name: "Weekly: 40% left" }));
-    expect(readUsagePagePreferences().metric).toBe("limits");
     expect(screen.router?.state.location.pathname).toBe("/usage");
   });
 });

@@ -54,6 +54,8 @@ import {
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
+  type UsageThreadRow,
+  UsageReadError,
   type HoustonProjectRepository,
   type VcsStatusLocalResult,
   type VcsStatusRemoteResult,
@@ -645,6 +647,8 @@ let pullRequestListFixture: {
 let usageFixture: {
   readonly buckets: ReadonlyArray<UsageBucket>;
   readonly sources?: ReadonlyArray<UsageSource>;
+  readonly threadRows?: ReadonlyArray<UsageThreadRow>;
+  readonly error?: string;
 } | null = null;
 
 /** What the fake server answers the workflow calls with; null until a test installs it. */
@@ -861,6 +865,10 @@ const handlers: Record<string, (input: never) => unknown> = {
   [WS_METHODS.serverGetUsageSummary]: (input: never) => {
     if (usageFixture === null) return Effect.never;
     const window = input as UsageSummaryInput;
+    if (usageFixture.error !== undefined) {
+      return Effect.fail(new UsageReadError({ reason: "scanFailed", detail: usageFixture.error }));
+    }
+    const threadRows = window.threadBreakdown ? usageFixture.threadRows : undefined;
     const providers = [...new Set(usageFixture.buckets.map((bucket) => bucket.provider))];
     return Effect.succeed({
       contractVersion: USAGE_CONTRACT_VERSION,
@@ -869,7 +877,7 @@ const handlers: Record<string, (input: never) => unknown> = {
       sinceDay: window.sinceDay,
       untilDay: window.untilDay,
       buckets: usageFixture.buckets,
-      sources:
+      sources: (
         usageFixture.sources ??
         providers.map((provider) => ({
           fingerprint: {
@@ -884,7 +892,11 @@ const handlers: Record<string, (input: never) => unknown> = {
           malformedRecords: 0,
           distinctSessions: 1,
           message: null,
-        })),
+        }))
+      ).map((source, breakdownKey) =>
+        threadRows === undefined ? source : { ...source, breakdownKey },
+      ),
+      ...(threadRows === undefined ? {} : { threadRows }),
       pricing: { status: "unavailable", source: "test", fetchedAt: null, knownModels: 0 },
       scanDurationMs: 0,
       ...(window.modelFilter === undefined ? {} : { modelFilter: window.modelFilter }),
@@ -1110,6 +1122,10 @@ export function installFakeEnvironment(
     readonly usage?: {
       readonly buckets: ReadonlyArray<UsageBucket>;
       readonly sources?: ReadonlyArray<UsageSource>;
+      /** Sent only when asked for, with `breakdownKey` set to each source's position. */
+      readonly threadRows?: ReadonlyArray<UsageThreadRow>;
+      /** Fails every usage read with this detail. */
+      readonly error?: string;
     };
   } = {},
 ): Disposable {

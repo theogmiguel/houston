@@ -1810,7 +1810,7 @@ function OpenCommandPaletteDialog(props: {
     icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "usage.open",
     run: async () => {
-      await navigate({ to: "/settings/usage" });
+      await navigate({ to: "/usage" });
     },
   });
 

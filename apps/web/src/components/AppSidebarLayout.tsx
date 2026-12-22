@@ -36,6 +36,7 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { ThreadSidebar } from "./sidebar/ThreadSidebar";
 import { ThreadDragOverlay } from "./ui/thread-drag-overlay";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
+import { MACOS_TRAFFIC_LIGHTS_LEFT_INSET } from "../workspaceTitlebar";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import { isUsagePagePath } from "./usage/usageShortcuts";
 import {
@@ -61,8 +62,6 @@ import { resolveThreadRouteRef } from "../threadRoutes";
 import { PrivacyModePill } from "../houston/privacy/PrivacyModeHost";
 import { PhoneShell } from "../mobile/PhoneTabBar";
 import { useIsPhone } from "../mobile/usePhone";
-
-const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
 
 function subscribeToViewportWidth(onChange: () => void): () => void {
   window.addEventListener("resize", onChange);

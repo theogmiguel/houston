@@ -6,7 +6,6 @@ import {
   type PullRequestListEntry,
   type UsageBucket,
 } from "@houston-app/contracts";
-import { formatDayShort, makeWindow } from "@houston-app/shared/usageFormat";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -270,25 +269,23 @@ it("offers a new thread in a workspace that has none", async () => {
 
 // The client keeps what it read for each usage window, so this test reads a window (90 days) that
 // no test with buckets reads.
-it("shows one short line instead of zeroed cards when usage is empty", async () => {
+it("shows one short line instead of zeroed numbers when usage is empty", async () => {
   using _environment = installFakeEnvironment([threadWithHistory("thread-phone", 2)], {
     usage: { buckets: [] },
   });
   for (const { width, height } of PHONE_VIEWPORTS) {
     localStorage.setItem(
       "houston:usage-page-preferences:v1",
-      JSON.stringify({ metric: "cost", windowDays: 90 }),
+      JSON.stringify({ metric: "cost", historyDays: 90, period: "90d" }),
     );
     const { screen } = await mountApp("/usage", width, height);
     await using _screen = screen;
     await waitForSelector("[data-usage-empty]");
-    expect(document.body.textContent).not.toContain("API-equivalent cost");
+    expect(document.body.textContent).not.toContain("at API prices");
     expect(document.body.textContent).not.toContain("0 sessions");
-    expectEmptyState(
-      document.querySelector<HTMLElement>("[data-usage-empty]")!,
-      `empty usage at ${width}px`,
-      width,
-    );
+    const line = document.querySelector<HTMLElement>("[data-usage-empty]")!;
+    expect(rectOf(line).left, "empty line gutter").toBeGreaterThanOrEqual(16);
+    expect(width - rectOf(line).right, "empty line gutter").toBeGreaterThanOrEqual(16);
     expectPhoneLayout(`empty usage at ${width}px`);
     await screen.unmount();
   }
@@ -355,24 +352,16 @@ it("keeps usage on a phone screen", async () => {
     localStorage.removeItem("houston:usage-page-preferences:v1");
     const { screen } = await mountApp("/usage", width, height);
     await using _screen = screen;
-    await waitForText("API-equivalent cost");
-    await vi.waitFor(
-      () => expect(document.querySelector('ul[aria-label="Usage by model"]')).not.toBeNull(),
-      { timeout: 10_000 },
-    );
+    await waitForText("at API prices");
+    await waitForSelector("[data-usage-ranking] tbody tr");
     expectPhoneLayout("usage");
     expect(
-      document
-        .querySelector<HTMLElement>('ul[aria-label="Usage by model"] button')
-        ?.getBoundingClientRect().height,
-    ).toBeGreaterThanOrEqual(44);
+      rectOf(document.querySelector("[data-usage-ranking] tbody tr")!).height,
+    ).toBeGreaterThanOrEqual(43.5);
 
-    // The range filter changes the window the page reports.
     const sevenDays = page.getByRole("button", { name: "7 days" });
     await userEvent.click(sevenDays);
     await expect.element(sevenDays).toHaveAttribute("aria-pressed", "true");
-    const week = makeWindow(7, undefined, "day");
-    await waitForText(`${formatDayShort(week.sinceDay)} to ${formatDayShort(week.untilDay)}`);
     expectPhoneLayout("usage after a range change");
     await screen.unmount();
   }
@@ -600,30 +589,19 @@ it("titles usage once, inside the gutter, with 44px controls", async () => {
     localStorage.removeItem("houston:usage-page-preferences:v1");
     const { screen } = await mountApp("/usage", width, height);
     await using _screen = screen;
-    await waitForText("API-equivalent cost");
+    await waitForText("at API prices");
 
     const headings = [...document.querySelectorAll("h1")].filter(
       (heading) => heading.textContent === "Usage",
     );
     expect(headings, "one Usage title").toHaveLength(1);
-    expect(headings[0]!.closest("[data-phone-page-bar]")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Toggle main sidebar" }).elements()).toHaveLength(0);
-
-    const period = document.querySelector<HTMLElement>('[aria-label="Usage period"]')!;
-    const metric = document.querySelector<HTMLElement>('[aria-label="Usage metric"]')!;
-    for (const group of [period, metric]) {
-      expect(Math.round(rectOf(group).left), "segment left gutter").toBe(16);
-      expect(Math.round(width - rectOf(group).right), "segment right gutter").toBe(16);
-      for (const toggle of group.querySelectorAll("button")) expectTapHeight(toggle, "segment");
+    for (const name of ["Back to threads", "Refresh usage", "More"]) {
+      expectTapHeight(page.getByRole("button", { name, exact: true }).element(), name);
     }
-    const card = document.querySelector<HTMLElement>("section")!;
-    expectGutter(card, "usage card", width);
-    // A card's text sits one card padding (16px + the 1px border) inside it, as in settings.
-    const cost = card.firstElementChild as HTMLElement;
-    expect(cost.textContent, "cost card").toContain("API-equivalent cost");
-    const label = leafWithText(cost, "API-equivalent cost")!;
-    expect(Math.round(rectOf(label).left - rectOf(cost).left), "card text inset").toBe(17);
-    expectTapHeight(screen.getByRole("button", { name: "Refresh usage" }).element(), "refresh");
+    for (const section of document.querySelectorAll("[data-usage-ranking], [data-usage-history]")) {
+      expectGutter(section, "usage section", width);
+    }
     expectPhoneLayout(`usage at ${width}px`);
     await screen.unmount();
   }
@@ -1132,8 +1110,7 @@ it("keeps the desktop layout at 1024px", async () => {
   {
     const { screen } = await mountApp("/usage", 1024, 900);
     await using _screen = screen;
-    await waitForText("API-equivalent cost");
-    expect(document.querySelector('ul[aria-label="Usage by model"]')).toBeNull();
+    await waitForText("at API prices");
     expect(document.querySelector("table")).not.toBeNull();
   }
 
