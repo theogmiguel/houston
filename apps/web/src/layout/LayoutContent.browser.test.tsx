@@ -123,7 +123,7 @@ const APP_BOOT_TEST_TIMEOUT_MS = 45_000;
 const threadPath = (name: string) => `/${ENVIRONMENT_ID}/${name}`;
 
 it(
-  "a chat tab draws no header row; its details toggle is the only control at the end of the pane's tab bar",
+  "a chat tab draws no header row; its branch and details toggle end the pane's tab bar",
   async () => {
     await using app = await bootAt(threadPath("thread-a"));
     const bar = () =>
@@ -134,7 +134,10 @@ it(
     expect(
       app.screen.container.querySelector("[data-layout-chat-tab] [data-chat-header]"),
     ).toBeNull();
-    expect(bar()!.querySelectorAll("button")).toHaveLength(1);
+    expect([...bar()!.querySelectorAll("button")].map((button) => button.ariaLabel)).toEqual([
+      expect.stringMatching(/^Branch .+: show thread details$/u),
+      "Toggle thread details panel",
+    ]);
     expect(app.screen.container.querySelector('[aria-label="Toggle right panel"]')).toBeNull();
     expect(app.screen.container.querySelector('[aria-label="Toggle terminal drawer"]')).toBeNull();
     expect(selectFocusedTab(useLayoutStore.getState().layout)?.content.kind).toBe("chat");
