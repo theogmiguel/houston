@@ -128,8 +128,8 @@ backend, is tracked separately by each server, so a limit seen in one is not kno
 
 ## Load
 
-**Hold new sub-agents under load**, in **Settings ▸ Threads**, makes new sub-agent work wait
-instead of starting when too many runs are active or the machine is short of memory. It is off
+Set **New sub-agents under load** to **Wait**, in **Settings ▸ Threads**, to make new sub-agent
+work wait instead of starting when too many runs are active or the machine is short of memory. It is off
 by default. Held work is a delegated child, a thread an agent launches, a new round sent to a
 sub-agent and a sub-agent's continuation. A message you type, a task run you start and a result
 delivered to a parent thread always start.
@@ -178,7 +178,7 @@ server on the same computer. Nothing about processes, paths or prompts leaves th
 ## Agent memory limits
 
 Each agent on a Linux host runs in its own systemd scope inside the agents slice. The slice
-bounds every agent together; **Agent memory limit**, in **Settings ▸ Threads ▸ Load**, also
+bounds every agent together; **Agent memory limit**, in **Settings ▸ Threads ▸ While running**, also
 bounds one agent's scope. Auto is 8 GiB, a number sets 1 to 1024 GiB, and Off removes the
 per-agent bound. A scope at its limit gives up swap, so the ceiling is real memory rather
 than memory plus swap: agent memory is never swapped, and under host memory pressure other

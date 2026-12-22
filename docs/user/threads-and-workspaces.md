@@ -430,8 +430,8 @@ The agent CLI keeps its own session files (for example Claude Code's or Codex's 
 their own folders), and deleting a thread does not remove them. Confirmation prompts are
 configurable in **Settings ▸ General ▸ Confirmations**.
 
-**Settings ▸ Threads ▸ Auto-close** is off by default, so a merged pull request leaves its
-thread open. Turn on **Auto-close merged threads** to close a thread when its pull request
+Closing on merge, in **Settings ▸ Threads ▸ Cleanup**, is off by default, so a merged pull request leaves its
+thread open. Set **When the pull request merges** to **Close the thread** to close a thread when its pull request
 merges; Houston says so in a notice whose **Reopen** action returns it. A closed thread whose
 chat tab is still open stays in its workspace until the tab closes.
 The same page can close threads with no activity after a chosen number of days, and a thread
