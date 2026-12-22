@@ -87,12 +87,14 @@ function BranchFact({ branch, details }: { branch: string; details: DetailsContr
           )
         }
       >
-        <GitBranchIcon aria-hidden />
-        <MiddleTruncate
-          value={branch}
-          showTitle={false}
-          className="max-w-56 group-data-[compact-facts]/actions:hidden @max-[1000px]/tabbar:hidden"
-        />
+        <span className="flex min-w-0 items-center gap-2">
+          <GitBranchIcon aria-hidden />
+          <MiddleTruncate
+            value={branch}
+            showTitle={false}
+            className="max-w-56 group-data-[compact-facts]/actions:hidden @max-[1000px]/tabbar:hidden"
+          />
+        </span>
       </TooltipTrigger>
       <TooltipPopup side="bottom">{branch}</TooltipPopup>
     </Tooltip>
@@ -142,9 +144,11 @@ function PullRequestFact({
           />
         }
       >
-        <tone.Icon aria-hidden className={tone.toneClassName} />
-        <LayoutBarFactNumber>{pullRequest.number}</LayoutBarFactNumber>
-        {checks === null ? null : <checks.Icon aria-hidden className={checks.toneClassName} />}
+        <span className="flex items-center gap-2">
+          <tone.Icon aria-hidden className={tone.toneClassName} />
+          <LayoutBarFactNumber>{pullRequest.number}</LayoutBarFactNumber>
+          {checks === null ? null : <checks.Icon aria-hidden className={checks.toneClassName} />}
+        </span>
       </TooltipTrigger>
       <TooltipPopup side="bottom">{presentation.label}</TooltipPopup>
     </Tooltip>

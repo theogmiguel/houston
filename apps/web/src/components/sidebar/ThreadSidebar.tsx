@@ -1097,6 +1097,8 @@ export function ThreadSidebar({
     thread.pullRequests.some((pullRequest) => `#${pullRequest.number}`.includes(query));
   const heldShown = searching ? shelves.held.filter(matchesQuery) : shelves.held;
   const closedShown = searching ? shelves.closed.filter(matchesQuery) : shelves.closed;
+  const heldSpansProjects = spansProjects(heldShown);
+  const closedSpansProjects = spansProjects(closedShown);
   const messageSearch = useThreadSearch(
     [...new Set(projects.map((project) => project.environmentId))],
     query,
@@ -1481,7 +1483,7 @@ export function ThreadSidebar({
                         runningSubagentsByThread.get(subagentParentKey(thread)) ?? 0
                       }
                       projectTitle={projectTitleOf(thread)}
-                      projectsDiffer={spansProjects(shelf === "snoozed" ? heldShown : closedShown)}
+                      projectsDiffer={shelf === "snoozed" ? heldSpansProjects : closedSpansProjects}
                       timeLabel={
                         shelf === "snoozed" && thread.snoozedUntil !== null
                           ? formatUpcomingTimestamp(thread.snoozedUntil, timestampFormat)
@@ -1888,6 +1890,7 @@ export function SidebarNeedsYouSection({
             scopedThreadKey(scopeThreadRef(entry.thread.environmentId, entry.thread.id)) ===
             openThreadKey,
         ) ?? null);
+  const projectsDiffer = spansProjects(entries.map((entry) => entry.thread));
   return (
     <section
       aria-label={t("Needs you")}
@@ -1921,7 +1924,7 @@ export function SidebarNeedsYouSection({
                 dragging={dragging?.threadId === thread.id}
                 runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
                 projectTitle={projectTitleOf(thread)}
-                projectsDiffer={spansProjects(entries.map((entry) => entry.thread))}
+                projectsDiffer={projectsDiffer}
                 onOpen={
                   entry.group === "back"
                     ? () => onOpenThread(thread)
@@ -2141,6 +2144,7 @@ function SidebarWorkspaceGroupRow({
       )
     : undefined;
   const shownThreads = revealedThread === undefined ? (collapsed ? [] : threads) : [revealedThread];
+  const projectsDiffer = spansProjects(threads);
   // The thread being dragged leaves its slot while its card is lifted, and the workspace the drop
   // would land in opens a gap where the thread will go.
   const draggedKey = dragState === null ? null : dragSourceThreadKey(dragState.source);
@@ -2503,7 +2507,7 @@ function SidebarWorkspaceGroupRow({
                     dragging={dragging?.threadId === thread.id}
                     runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
                     projectTitle={projectTitleOf(thread)}
-                    projectsDiffer={spansProjects(threads)}
+                    projectsDiffer={projectsDiffer}
                     timeLabel={
                       thread.settledOverride === "settled"
                         ? closedAgeLabel(thread, Date.parse(nowIso))

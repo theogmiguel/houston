@@ -72,7 +72,7 @@ function bar(input: {
 }
 
 const branchText = (root: Element) =>
-  root.querySelector<HTMLElement>("[data-pane-bar-branch] > span")!;
+  root.querySelector<HTMLElement>("[data-pane-bar-branch] svg + *")!;
 
 describe("pane bar facts", () => {
   it("draws nothing for a thread with no branch and no pull request", async () => {
