@@ -18,11 +18,3 @@ export const RESTART_NOTE_TIME_CLS = "tabular-nums";
 /** Ink of the note on a finished turn's fold line and on the running turn's working row. */
 export const RESTART_NOTE_FOLD_CLS = "text-callout text-(--houston)";
 export const RESTART_NOTE_WORKING_CLS = "text-(--t2)";
-
-/**
- * The working row's interrupt hint. Below 28rem of row width (a layout pane of six or more) the
- * timer and restart note need the space, so the hint stays as screen-reader text and the row's
- * tooltip.
- */
-export const WORKING_INTERRUPT_HINT_CLS =
-  "shrink-0 text-callout text-(--houston) @max-md/working:sr-only";

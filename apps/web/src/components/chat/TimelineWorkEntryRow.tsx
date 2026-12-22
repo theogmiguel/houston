@@ -28,6 +28,11 @@ import {
 } from "@houston-app/client-runtime/work-log/item-detail";
 import { claudeSkillInvocation } from "@houston-app/shared/toolActivity";
 import { memo, use, useState, type KeyboardEvent } from "react";
+import type { OrchestrationV2TurnItem } from "@houston-app/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import { serverEnvironment } from "../../state/server";
+import { CopyButton } from "../ui/copy-button";
+import { resolveAssistantModelAttribution } from "./assistantModelAttribution";
 import {
   workEntryDisplayIndicatesToolFailure,
   workEntrySignalsSevereFailure,
@@ -35,14 +40,7 @@ import {
 } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
-import {
-  CheckIcon,
-  ChevronRightIcon,
-  CircleAlertIcon,
-  ExternalLinkIcon,
-  XIcon,
-  RotateCcwIcon,
-} from "lucide-react";
+import { ChevronRightIcon, ExternalLinkIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
 import { REVEAL_ON_TIMELINE_ROW_HOVER_CLASS } from "../ui/timeline-row-reveal";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -52,6 +50,7 @@ import {
   threadReadLabelPrefix,
   threadReadTargetId,
   threadReadTargetTitle,
+  commandName,
   workEntryDisplayLabel,
   workEntryReadOutput,
 } from "./MessagesTimeline.logic";
@@ -196,7 +195,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel, headerCreatedAt } = props;
   const ctx = use(TimelineRowCtx);
   const { threadRef, onImageExpand, timestampFormat } = ctx;
-  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
@@ -305,82 +303,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     );
   }
   if (failureItem?.type === "error" && failureItem.status === "failed") {
-    const verificationUrl = failureItem.failure.verificationUrl;
-    // The composer-slot card carries this failure; the timeline repeats it only once dismissed,
-    // unless the row carries the account verification link the card lacks.
-    if (cardShowsFailure && verificationUrl === undefined) return null;
-    const warning = failureItem.failure.class === "usage_limit";
-    const resetAt = failureItem.failure.resetAt;
-    const resetTime = resetAt ? formatUpcomingTimestamp(resetAt, timestampFormat) : null;
-    const label = warning
-      ? resetTime
-        ? t("Usage limit reached. Retry after {time}.", { time: resetTime })
-        : t("Usage limit reached.")
-      : workEntry.label;
-    const retryRunId =
-      failureItem.runId !== null &&
-      retryableWorkspacePreparationRunIds.has(failureItem.runId) &&
-      failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
-        ? failureItem.runId
-        : null;
-    return (
-      <div
-        role="alert"
-        data-v2-item-type="error"
-        data-v2-item-visibility={workEntry.projectedItem?.visibility}
-        className="mx-1 max-phone:mx-0 flex items-start gap-2.5 rounded-(--r-group) border border-border bg-card px-3 py-2.5"
-      >
-        <CircleAlertIcon
-          aria-hidden
-          className={cn("mt-0.5 size-3.5 shrink-0", warning ? "text-warning" : "text-(--stop-ink)")}
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-w-0 items-baseline gap-2">
-            <span
-              className={cn(
-                "flex-1 text-headline font-semibold",
-                warning ? "text-warning" : "text-foreground",
-              )}
-            >
-              {label}
-            </span>
-            <TimelineRowTimestamp
-              createdAt={workEntry.createdAt}
-              timestampFormat={timestampFormat}
-              alwaysVisible
-            />
-          </div>
-          {!warning ? (
-            <p className="whitespace-pre-wrap wrap-anywhere text-callout text-(--t2)">
-              {failureItem.failure.message}
-            </p>
-          ) : null}
-          {verificationUrl !== undefined ? (
-            <div className="pt-1">
-              <Button
-                size="xs"
-                variant="outline"
-                render={<a href={verificationUrl} target="_blank" rel="noopener noreferrer" />}
-              >
-                {t("Verify Google account")}
-                <ExternalLinkIcon aria-hidden />
-              </Button>
-            </div>
-          ) : null}
-        </div>
-        {retryRunId !== null && onRetryWorkspacePreparation ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() => onRetryWorkspacePreparation(retryRunId)}
-          >
-            <RotateCcwIcon aria-hidden />
-            Retry
-          </Button>
-        ) : null}
-      </div>
-    );
+    // An error with no turn to sit under stays in the composer slot, so this would repeat it.
+    if (cardShowsFailure && failureItem.failure.verificationUrl === undefined) return null;
+    return <RunFailureCard workEntry={workEntry} item={failureItem} />;
   }
   const iconConfig = workToneIcon(workEntry.tone);
   const showWarningIndicator = workEntry.sourceActivityKind === "runtime.warning";
@@ -509,6 +434,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           ? "text-secondary-label"
           : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
+  const name = workEntry.questionAnswer ? null : commandName(workEntry);
   const accessiblePreview = [threadLabel?.text ?? previewText, answerPreview]
     .filter(Boolean)
     .join(": ");
@@ -572,6 +498,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   environmentId={ctx.activeThreadEnvironmentId}
                   linked
                 />
+              ) : name !== null ? (
+                <span className="flex min-w-0 items-baseline gap-2">
+                  <span className="min-w-0 truncate text-body text-(--t2)">{name}</span>
+                  <span className="min-w-0 truncate font-mono text-mono text-(--houston)">
+                    {workEntry.command}
+                  </span>
+                </span>
               ) : toolParts ? (
                 <span className="flex min-w-0 items-baseline gap-2">
                   <span className="shrink-0 text-body text-(--t2)">{toolParts.action}</span>
@@ -645,20 +578,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               {toolParts.results} {toolParts.results === 1 ? "result" : "results"}
             </span>
           ) : null}
-          {toolParts?.exitCode !== undefined ? (
-            <span
-              className={cn(
-                "flex shrink-0 items-center gap-1 text-callout tabular-nums",
-                toolParts.exitCode === 0 ? "text-(--houston)" : "text-(--stop-ink)",
-              )}
-            >
-              {toolParts.exitCode === 0 ? (
-                <CheckIcon aria-hidden className="size-3.5 text-(--ok-ink)" />
-              ) : (
-                <XIcon aria-hidden className="size-3.5" />
-              )}
-              exit {toolParts.exitCode}
-            </span>
+          {showFailedIndicator && workEntry.itemType === "command_execution" ? (
+            <span className="shrink-0 text-callout text-(--stop-ink)">{t("Failed")}</span>
           ) : null}
           {createdThread ? (
             <button
@@ -691,7 +612,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           {showFailedIndicator &&
           !showDestructiveRowStyle &&
           !toolIconAcceptsTint(entryToolIcon) &&
-          toolParts?.exitCode === undefined ? (
+          workEntry.itemType !== "command_execution" ? (
             <XIcon aria-hidden className={cn("size-3 shrink-0", failedToolIconClassName)} />
           ) : null}
           <span
@@ -826,6 +747,99 @@ function QuestionAnswerHistory({
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** The one card a failed run ends with: what went wrong, a copy of it, and a way to go on. */
+function RunFailureCard({
+  workEntry,
+  item,
+}: {
+  workEntry: TimelineWorkEntry;
+  item: Extract<OrchestrationV2TurnItem, { type: "error" }>;
+}) {
+  const t = useT();
+  const ctx = use(TimelineRowCtx);
+  const providers = useAtomValue(
+    serverEnvironment.providersValueAtom(ctx.activeThreadEnvironmentId),
+  );
+  const warning = item.failure.class === "usage_limit";
+  const resetAt = item.failure.resetAt;
+  const resetTime = resetAt ? formatUpcomingTimestamp(resetAt, ctx.timestampFormat) : null;
+  const provider = resolveAssistantModelAttribution({
+    runs: ctx.runs,
+    runId: item.runId,
+    providers,
+  })?.providerDisplayName;
+  const workspaceFailure =
+    item.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE;
+  const title = warning
+    ? resetTime
+      ? t("Usage limit reached. Retry after {time}.", { time: resetTime })
+      : t("Usage limit reached.")
+    : item.runId === null || workspaceFailure
+      ? workEntry.label
+      : provider
+        ? t("{provider} stopped before finishing", { provider })
+        : t("The run stopped before finishing");
+  const retryPreparation =
+    item.runId !== null &&
+    workspaceFailure &&
+    ctx.retryableWorkspacePreparationRunIds.has(item.runId) &&
+    ctx.onRetryWorkspacePreparation
+      ? { runId: item.runId, retry: ctx.onRetryWorkspacePreparation }
+      : null;
+  const retry = retryPreparation
+    ? () => retryPreparation.retry(retryPreparation.runId)
+    : item.runId !== null && ctx.failedRunRetry?.runId === item.runId
+      ? ctx.failedRunRetry.onRetry
+      : null;
+  const verificationUrl = item.failure.verificationUrl;
+  return (
+    <div
+      role="alert"
+      data-v2-item-type="error"
+      data-v2-item-visibility={workEntry.projectedItem?.visibility}
+      className="mx-1 flex flex-wrap items-start gap-2.5 rounded-xl border border-(--card-edge) bg-(--raised) px-3.5 py-3 max-phone:mx-0"
+    >
+      <TriangleAlertIcon
+        aria-hidden
+        className={cn("mt-0.5 size-4 shrink-0", warning ? "text-warning" : "text-(--stop-ink)")}
+      />
+      <div className="min-w-48 flex-1">
+        <p className="m-0 text-sm font-medium text-foreground">{title}</p>
+        {warning ? null : (
+          <p className="m-0 mt-0.5 whitespace-pre-wrap wrap-anywhere text-body text-muted-foreground">
+            {item.failure.message}
+          </p>
+        )}
+        {verificationUrl !== undefined ? (
+          <div className="pt-1">
+            <Button
+              size="xs"
+              variant="outline"
+              render={<a href={verificationUrl} target="_blank" rel="noopener noreferrer" />}
+            >
+              {t("Verify Google account")}
+              <ExternalLinkIcon aria-hidden />
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-1 self-center">
+        <CopyButton
+          label={t("Copy the error")}
+          size="icon-xs"
+          variant="ghost-muted"
+          value={item.failure.message}
+        />
+        {retry ? (
+          <Button type="button" size="xs" variant="secondary" onClick={retry}>
+            {retryPreparation ? t("Retry") : t("Try again")}
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -1236,6 +1236,7 @@ describe("MessagesTimeline work rows ink", () => {
       (button) => /^Worked for/.test(button.textContent ?? ""),
     );
     if (heading) await click(heading);
+    await click(screen.button(/ran 1 command/i));
     // The expanded group renders after the click settles; wait for both rows before measuring.
     const { reasoning, tool } = await vi.waitFor(() => {
       const spans = [...screen.container.querySelectorAll<HTMLElement>("p span")];
@@ -1467,7 +1468,7 @@ describe("MessagesTimeline expanded turn with a read of an edited file", () => {
 });
 
 describe("MessagesTimeline expanded tool rows", () => {
-  it("runs flush with the prose column on both edges, with no border, at 1440x900", async () => {
+  it("runs from the fold rail to the prose end edge, with no border, at 1440x900", async () => {
     await using _viewport = await desktopViewport();
     setup();
     const runId = RunId.make("align-run");
@@ -1499,8 +1500,15 @@ describe("MessagesTimeline expanded tool rows", () => {
     expect(prose).toBeDefined();
     const rowBox = row.getBoundingClientRect();
     const proseBox = prose.getBoundingClientRect();
-    // A child of the group's header is flush with the prose column on both sides.
-    expect(Math.abs(rowBox.left - proseBox.left)).toBeLessThanOrEqual(1);
+    const rail = row.closest<HTMLElement>("[data-turn-fold-rail]")!;
+    const railStyle = getComputedStyle(rail);
+    const railIndent = [
+      railStyle.marginInlineStart,
+      railStyle.borderInlineStartWidth,
+      railStyle.paddingInlineStart,
+    ].reduce((total, value) => total + Number.parseFloat(value), 0);
+    // An opened step is indented by the fold's rail alone and ends with the prose column.
+    expect(Math.abs(rowBox.left - proseBox.left - railIndent)).toBeLessThanOrEqual(1);
     expect(rowBox.right).toBeCloseTo(proseBox.right, 0);
     expect(getComputedStyle(row).borderTopWidth).toBe("0px");
     expect(getComputedStyle(row).borderLeftWidth).toBe("0px");
@@ -2185,27 +2193,27 @@ describe("TimelineChangesRow", () => {
       screen.container.querySelector("[data-timeline-changes]")!.getBoundingClientRect().bottom;
     await vi.waitFor(() => expect(after()).toBe(rowBottom()));
     const topBefore = after();
-    const toggle = screen.getByRole("button", { name: "Collapse 1 file" });
+    expect(screen.container.textContent).not.toContain("inline diff");
+    const press = (name: string) =>
+      screen
+        .getByRole("button", { name })
+        .element()
+        .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await act(() => {
-      flushSync(() => toggle.element().dispatchEvent(new MouseEvent("click", { bubbles: true })));
-      expect(screen.container.textContent).not.toContain("inline diff");
-      expect(after()).toBeLessThan(topBefore);
+      flushSync(() => press("Expand 1 file"));
+      expect(screen.container.textContent).toContain("inline diff");
+      expect(after()).toBeGreaterThan(topBefore);
     });
     await act(() => {
-      flushSync(() =>
-        screen
-          .getByRole("button", { name: "Expand 1 file" })
-          .element()
-          .dispatchEvent(new MouseEvent("click", { bubbles: true })),
-      );
-      expect(screen.container.textContent).toContain("inline diff");
+      flushSync(() => press("Collapse 1 file"));
+      expect(screen.container.textContent).not.toContain("inline diff");
       expect(after()).toBe(topBefore);
     });
   });
 });
 
-describe("turn fold diff stat", () => {
-  it("shows the turn's added and removed lines at the end of the Worked-for row, and only for a turn that changed files", async () => {
+describe("turn changed files", () => {
+  it("keeps line counts off the Worked-for row and lists the changed files under the answer", async () => {
     setup();
     const changed = RunId.make("run-changed");
     const quiet = RunId.make("run-quiet");
@@ -2244,14 +2252,13 @@ describe("turn fold diff stat", () => {
       ...screen.container.querySelectorAll<HTMLElement>('[data-timeline-row-kind="turn-fold"]'),
     ];
     expect(folds).toHaveLength(2);
-    expect(folds[0]!.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(
-      "7 additions, 1 deletions",
-    );
-    expect(folds[1]!.querySelector('[role="group"]')).toBeNull();
+    for (const fold of folds) expect(fold.querySelector('[role="group"]')).toBeNull();
+    expect(screen.container.querySelectorAll('[aria-label="Open diff for a.ts"]')).toHaveLength(1);
+    expect(screen.container.querySelectorAll('[aria-label="Open diff for b.ts"]')).toHaveLength(1);
   });
 });
 
-describe("changed-files card beside the pending-changes row", () => {
+describe("changed files under each answer", () => {
   const diffFor = (runId: RunId, assistantId: string) =>
     ({
       runId,
@@ -2271,35 +2278,14 @@ describe("changed-files card beside the pending-changes row", () => {
     message("Second done", { role: "assistant", runId: latest }, "final-latest"),
   ];
   const turnDiffSummaries = [diffFor(earlier, "final-earlier"), diffFor(latest, "final-latest")];
-  const changeRows = (root: HTMLElement) => root.querySelectorAll("[data-timeline-changes]").length;
+  const changeRows = (root: HTMLElement) =>
+    root.querySelectorAll('[aria-label="Open diff for CHANGELOG.md"]').length;
 
-  it("shows every turn's change row with its file chips when no pending-changes row covers a run", async () => {
+  it("lists every turn's changed files, the latest included", async () => {
     setup();
     await using screen = await renderTimeline(entries, { turnDiffSummaries });
     expect(changeRows(screen.container)).toBe(2);
     expect(screen.container.textContent).toContain("CHANGELOG.md");
-  });
-
-  it("hides the covered turn's row entirely and keeps older turns' rows", async () => {
-    setup();
-    await using screen = await renderTimeline(entries, {
-      turnDiffSummaries,
-      changeBannerRunId: latest,
-    });
-    expect(changeRows(screen.container)).toBe(1);
-    expect(screen.container.textContent).not.toContain("Show changed files");
-    expect(screen.container.querySelectorAll('button[aria-label="Open diff"]')).toHaveLength(1);
-  });
-
-  it("restores the latest turn's row once the pending-changes row goes away", async () => {
-    setup();
-    const props = { ...baseProps(), timelineEntries: entries, turnDiffSummaries };
-    await using screen = await renderElement(
-      <MessagesTimeline {...props} changeBannerRunId={latest} />,
-    );
-    expect(changeRows(screen.container)).toBe(1);
-    await screen.rerender(<MessagesTimeline {...props} changeBannerRunId={null} />);
-    expect(changeRows(screen.container)).toBe(2);
   });
 });
 
@@ -2612,7 +2598,7 @@ function paneBackground(): string {
 }
 
 describe("MessagesTimeline live status", () => {
-  it("shows the needs mark while the turn waits for the user and Running once answered", async () => {
+  it("shows the needs mark while the turn waits for the user and Working once answered", async () => {
     const fixture = makeStreamingTimelineFixture();
     const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
       visibleTurnItems: fixture.visibleTurnItems,
@@ -2642,11 +2628,11 @@ describe("MessagesTimeline live status", () => {
 
     await using screen = await renderElement(ui({ label: "Needs you", state: "needs" }));
     expect(workingRow(screen.container).textContent).toContain("Needs you");
-    expect(workingRow(screen.container).textContent).not.toContain("Running");
+    expect(workingRow(screen.container).textContent).not.toContain("Working");
     expect(workingRow(screen.container).querySelector("[data-streaming-glyph]")).toBeNull();
 
     await screen.rerender(ui({ label: "Running", state: "running" }));
-    expect(workingRow(screen.container).textContent).toContain("Running");
+    expect(workingRow(screen.container).textContent).toContain("Working");
     expect(workingRow(screen.container).querySelector("[data-streaming-glyph]")).not.toBeNull();
   });
 
@@ -2967,7 +2953,7 @@ describe("MessagesTimeline rhythm", () => {
     },
   );
 
-  it("sets the rows of an expanded group flush under the header in 12px muted type", async () => {
+  it("sets the steps of an open fold just inside its rail in 12px muted type", async () => {
     await using _viewport = await desktopViewport();
     setup();
     const runId = RunId.make("nest-run");
@@ -2995,7 +2981,7 @@ describe("MessagesTimeline rhythm", () => {
     expect(nest).not.toBeNull();
     expect(getComputedStyle(nest).borderInlineStartWidth).toBe("0px");
     expect(row.getBoundingClientRect().left).toBeLessThanOrEqual(
-      heading.getBoundingClientRect().left + 8,
+      heading.getBoundingClientRect().left + 22,
     );
     const label = [...row.querySelectorAll<HTMLElement>("*")].find(
       (element) => element.children.length === 0 && element.textContent?.includes("ls -la"),
@@ -3101,7 +3087,7 @@ describe("MessagesTimeline failure card", () => {
 });
 
 describe("MessagesTimeline running colour", () => {
-  it("draws the working row's label and glyph in the running status ink", async () => {
+  it("draws the live line's glyph in the running status ink and its label in the text ink", async () => {
     setup();
     const runId = RunId.make("running-ink-run");
     await using screen = await renderTimeline(
@@ -3118,12 +3104,12 @@ describe("MessagesTimeline running colour", () => {
     const running = getComputedStyle(probe).color;
     const label = await vi.waitFor(() => {
       const found = [...screen.container.querySelectorAll<HTMLElement>("span")].find(
-        (node) => node.textContent === "Running" && node.children.length === 0,
+        (node) => node.textContent === "Working" && node.children.length === 0,
       );
       expect(found).toBeDefined();
       return found!;
     });
-    expect(getComputedStyle(label).color).toBe(running);
+    expect(getComputedStyle(label).color).not.toBe(running);
     const glyph = screen.container.querySelector<SVGElement>("[data-streaming-glyph]")!;
     expect(getComputedStyle(glyph).color).toBe(running);
   });

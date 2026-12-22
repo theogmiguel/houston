@@ -11,8 +11,7 @@ import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
-import { checkpointFileTotals } from "@houston-app/client-runtime/state/thread-checkpoints";
-import { TimelineChangesRow } from "./TimelineChangesRow";
+import { TimelineTouchedFiles } from "./TimelineChangesRow";
 import { useFileContextMenuHandler } from "../../fileContextMenu";
 import { useAssistantMessageText, useProject, useThreadShell } from "../../state/entities";
 import { CopyButton } from "../ui/copy-button";
@@ -541,12 +540,9 @@ const AssistantChangedFilesSection = memo(function AssistantChangedFilesSection(
   displayThreadKey?: string;
   onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
 }) {
-  const ctx = use(TimelineRowCtx);
   if (!turnSummary) return null;
   const checkpointFiles = turnSummary.files;
   if (checkpointFiles.length === 0) return null;
-  // The composer's pending-changes row already summarises this run; one summary per turn.
-  if (ctx.changeBannerRunId === turnSummary.runId) return null;
 
   return (
     <AssistantChangedFilesSectionInner
@@ -575,13 +571,12 @@ function AssistantChangedFilesSectionInner({
       : null,
   );
   const onFileContextMenu = useFileContextMenuHandler(ctx.activeThreadEnvironmentId);
-  const totals = checkpointFileTotals(turnSummary);
 
   return (
     <div className="mt-3">
-      <TimelineChangesRow
+      <TimelineTouchedFiles
         files={checkpointFiles}
-        totals={totals}
+        resolvedTheme={ctx.resolvedTheme}
         workspaceRoot={ctx.workspaceRoot}
         {...(ctx.threadRef === null ? {} : { threadRef: ctx.threadRef })}
         onOpenDiff={() => onOpenTurnDiff(turnSummary.runId, checkpointFiles[0]?.path)}

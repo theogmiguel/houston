@@ -346,6 +346,10 @@ import {
   shouldShowThreadErrorBanner,
   ThreadErrorCardProvider,
 } from "./chat/ThreadErrorBanner";
+import {
+  CHATGPT_USAGE_LIMIT_CODE,
+  CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+} from "@houston-app/shared/usageLimits";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -1167,6 +1171,23 @@ export default function ChatView(props: ChatViewProps) {
     limitRecoveryRun !== null && visibleThreadError === serverRuntime?.lastError
       ? null
       : visibleThreadError;
+
+  // A failed run's own card ends its turn, so the composer slot keeps only errors with no turn
+  // to sit under, and the ChatGPT limits whose actions live in the banner.
+  const failedRunCardShowsError =
+    threadErrorIsServerRuntimeError &&
+    serverRuntime?.lastErrorClass !== "usage_limit" &&
+    serverRuntime?.lastErrorCode !== CHATGPT_USAGE_LIMIT_CODE &&
+    serverRuntime?.lastErrorCode !== CHATGPT_WORKSPACE_USAGE_LIMIT_CODE &&
+    serverProjection?.turnItems.some(
+      (item) =>
+        item.type === "error" &&
+        item.status === "failed" &&
+        item.parentItemId === null &&
+        item.runId !== null &&
+        item.runId === activeThreadShell?.latestRun?.runId,
+    ) === true;
+  const bannerThreadError = failedRunCardShowsError ? null : timelineThreadError;
 
   const [timelineAnchor, setTimelineAnchor] = useState<{
     readonly threadKey: string | null;
@@ -3290,8 +3311,6 @@ export default function ChatView(props: ChatViewProps) {
         },
       }),
   };
-  // The run the composer's pending-changes row already summarises; its turn card folds to a header.
-  const changeBannerRunId = changedFilesBar === null ? null : (latestTurnDiff?.runId ?? null);
   const timelinePendingApprovals =
     activePendingApproval === null
       ? pendingApprovals
@@ -3569,11 +3588,11 @@ export default function ChatView(props: ChatViewProps) {
       ? composerTasks
       : null;
   const stackTrayLines: TrayLine[] = [
-    ...(timelineThreadError && activeThread
+    ...(bannerThreadError && activeThread
       ? [
           threadErrorTrayLine(
             {
-              error: timelineThreadError,
+              error: bannerThreadError,
               errorClass: threadErrorIsServerRuntimeError
                 ? (serverRuntime?.lastErrorClass ?? null)
                 : null,
@@ -3890,7 +3909,7 @@ export default function ChatView(props: ChatViewProps) {
                       onOpen={parentStrip.open}
                     />
                   )}
-                  <ThreadErrorCardProvider value={timelineThreadError}>
+                  <ThreadErrorCardProvider value={bannerThreadError}>
                     <ThreadTimeline
                       pendingApprovals={timelinePendingApprovals}
                       heldApprovalRequestIds={heldApprovalRequestIds}
@@ -3942,6 +3961,14 @@ export default function ChatView(props: ChatViewProps) {
                       {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
                       isPreparingWorktree={isPreparingWorktree}
                       footer={timelineFooter}
+                      {...(resumableRunId === null
+                        ? {}
+                        : {
+                            failedRunRetry: {
+                              runId: resumableRunId,
+                              onRetry: onComposerResumeStable,
+                            },
+                          })}
                       listRef={legendListRef}
                       runs={serverProjection?.runs ?? []}
                       latestRun={activeActivityRun}
@@ -3952,7 +3979,6 @@ export default function ChatView(props: ChatViewProps) {
                       )}
                       runningRunId={activeRunningTurnId}
                       turnDiffSummaries={turnDiffSummaries}
-                      changeBannerRunId={changeBannerRunId}
                       activeThreadEnvironmentId={
                         displayedThreadRef?.environmentId ?? activeThread.environmentId
                       }

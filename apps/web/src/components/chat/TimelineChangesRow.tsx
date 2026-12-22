@@ -5,6 +5,7 @@ import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "re
 
 import { formatWorkspaceRelativePath, splitChangePath } from "../../filePathDisplay";
 import { filePillDragHandlers } from "~/lib/filePillDrag";
+import { PierreEntryIcon } from "./PierreEntryIcon";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -84,7 +85,7 @@ export function TimelineChangesRow({
   onOpenFile,
   onFileContextMenu,
   detail,
-  defaultExpanded = true,
+  defaultExpanded = false,
 }: {
   readonly files: ReadonlyArray<TimelineChangeFile>;
   readonly totals: Pick<OrchestrationV2CheckpointFileTotals, "count" | "additions" | "deletions">;
@@ -184,6 +185,80 @@ export function TimelineChangesRow({
         )}
       </div>
       {expanded && detail !== undefined ? <div className="mt-1">{detail}</div> : null}
+    </div>
+  );
+}
+
+/** Past this the links would push the answer's footer off screen; "+N more" opens the diff. */
+const TOUCHED_FILES_SHOWN = 8;
+
+/** The files a turn changed, as quiet links under its answer. */
+export function TimelineTouchedFiles({
+  files,
+  resolvedTheme,
+  workspaceRoot,
+  threadRef,
+  onOpenDiff,
+  onOpenFile,
+  onFileContextMenu,
+}: {
+  readonly files: ReadonlyArray<TimelineChangeFile>;
+  readonly resolvedTheme: "light" | "dark";
+  readonly workspaceRoot?: string | undefined;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onOpenDiff: () => void;
+  readonly onOpenFile: (path: string) => void;
+  readonly onFileContextMenu: (path: string, event: ReactMouseEvent<HTMLElement>) => void;
+}) {
+  const t = useT();
+  const hidden = files.length - TOUCHED_FILES_SHOWN;
+  return (
+    <div data-timeline-changes="" className="flex min-w-0 flex-wrap items-center gap-x-4">
+      {files.slice(0, TOUCHED_FILES_SHOWN).map((file) => {
+        const label = formatWorkspaceRelativePath(file.path, workspaceRoot);
+        const { name } = splitChangePath(label);
+        return (
+          <Tooltip key={file.path}>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost-muted"
+                  className="-mx-2 max-w-full"
+                  aria-label={t("Open diff for {path}", { path: label })}
+                  onClick={() => onOpenFile(file.path)}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    onFileContextMenu(file.path, event);
+                  }}
+                  {...filePillDragHandlers({
+                    path: file.path,
+                    workspaceRoot,
+                    ...(threadRef === undefined ? {} : { threadRef }),
+                    title: label,
+                  })}
+                />
+              }
+            >
+              <PierreEntryIcon pathValue={file.path} kind="file" theme={resolvedTheme} />
+              <span className="min-w-0 truncate text-body text-(--t1)">{name}</span>
+              <DiffStatLabel
+                additions={file.additions}
+                deletions={file.deletions}
+                layout="inline"
+                className="shrink-0 text-xs"
+              />
+            </TooltipTrigger>
+            <TooltipPopup>{file.path}</TooltipPopup>
+          </Tooltip>
+        );
+      })}
+      {hidden > 0 ? (
+        <Button type="button" size="xs" variant="ghost-muted" onClick={onOpenDiff}>
+          {t("+{count} more", { count: hidden.toLocaleString() })}
+        </Button>
+      ) : null}
     </div>
   );
 }

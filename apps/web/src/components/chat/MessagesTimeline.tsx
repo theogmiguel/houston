@@ -3,7 +3,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
-import { DiffStatLabel } from "./DiffStatLabel";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { useRegisterChatCanvasTimeline } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
@@ -66,8 +65,8 @@ import type { CodexArtifactTemplate } from "@houston-app/shared/codexArtifactTem
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import {
   ArrowRightIcon,
-  BotIcon,
   CircleAlertIcon,
+  CornerUpRightIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
   Minimize2Icon,
@@ -131,8 +130,6 @@ import { RESTART_NOTE_FOLD_CLS } from "../ui/work-log-recipes";
 import {
   WorkGroupSection,
   WorkingTimelineRow,
-  ThinkingTimelineRow,
-  LiveWorkEntryTimelineRow,
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
 import { UserMessageRow } from "./TimelineUserMessageRow";
@@ -260,6 +257,8 @@ interface MessagesTimelineProps {
   onCancelWorktreeSetup?: () => void;
   retryableWorkspacePreparationRunIds?: ReadonlySet<RunId>;
   onRetryWorkspacePreparation?: (runId: RunId) => void;
+  /** The failed run a "Try again" on its failure card resumes; absent when none can. */
+  failedRunRetry?: TimelineRowSharedState["failedRunRetry"] | undefined;
   onWorktreeSetupWorkLocally?: () => void;
   onOpenWorktreeSetupTerminal?: (terminalId: string) => void;
   isPreparingWorktree?: boolean;
@@ -280,8 +279,6 @@ interface MessagesTimelineProps {
   detailBehindShell?: boolean;
   runningRunId?: RunId | null;
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
-  /** The run whose changes the composer's pending-changes row already shows. */
-  changeBannerRunId?: RunId | null;
   routeThreadKey: string;
   displayThreadKey?: string;
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
@@ -381,6 +378,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
+  failedRunRetry,
   onWorktreeSetupWorkLocally,
   onOpenWorktreeSetupTerminal,
   isPreparingWorktree = false,
@@ -400,7 +398,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   detailBehindShell = false,
   runningRunId = null,
   turnDiffSummaries,
-  changeBannerRunId = null,
   routeThreadKey,
   displayThreadKey,
   announceTurnStatus = true,
@@ -748,8 +745,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const rows = useStableRows(rawRows, listIdentityKey);
   const matchedApprovalRequestIds = new Set<string>();
   for (const row of pendingApprovalRequestIds.size > 0 ? rows : []) {
-    const entries =
-      row.kind === "work" ? row.groupedEntries : row.kind === "work-live" ? [row.entry] : [];
+    const entries = row.kind === "work" ? row.groupedEntries : [];
     for (const entry of entries) {
       const item = entry.projectedItem?.item;
       if (item?.type === "approval_request") matchedApprovalRequestIds.add(item.requestId);
@@ -1105,7 +1101,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     openPullRequest,
     onOpenToolDiff,
     onOpenTurnDiff,
-    changeBannerRunId,
     onOpenThread,
     renderHtmlRender,
     turnItemSource,
@@ -1123,6 +1118,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
     retryableWorkspacePreparationRunIds,
     onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
+    failedRunRetry,
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
@@ -1533,16 +1529,10 @@ function rowBottomPadding(row: TimelineRow) {
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
-  const isWorkLogRow =
-    row.kind === "work" ||
-    row.kind === "work-live" ||
-    row.kind === "work-toggle" ||
-    row.kind === "thinking";
-  const isExpandedToolGroupHeader =
-    (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
-    row.expanded === true;
+  const isWorkLogRow = row.kind === "work" || row.kind === "work-toggle";
+  const isExpandedToolGroupHeader = row.kind === "work-toggle" && row.expanded;
 
-  return (
+  const content = (
     <div
       className={cn(
         isWorkLogRow || isSubagentGroup ? undefined : rowBottomPadding(row),
@@ -1586,9 +1576,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
               displayLabel={row.displayLabel}
             />
           ) : null}
-          {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
           {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
-          {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
@@ -1606,9 +1594,30 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
+      {row.kind === "steer-note" ? <SteerNoteTimelineRow row={row} /> : null}
     </div>
   );
+  // The rail runs through the rows' own bottom gaps, so it stays unbroken across rows.
+  return row.inFold ? (
+    <div data-turn-fold-rail="" className="ms-1 border-s border-(--line-strong) ps-3">
+      {content}
+    </div>
+  ) : (
+    content
+  );
 });
+
+/** Where a steer landed, inside the open fold; the message itself sits under the request. */
+function SteerNoteTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "steer-note" }> }) {
+  const t = useT();
+  return (
+    <div className="flex min-h-7 min-w-0 items-center gap-2 px-1 text-body text-muted-foreground">
+      <CornerUpRightIcon aria-hidden className="size-3.5 shrink-0" />
+      <span className="shrink-0 text-(--t2)">{t("You steered")}</span>
+      <span className="min-w-0 truncate">{row.text}</span>
+    </div>
+  );
+}
 
 function WorktreeSetupTimelineRow({
   row,
@@ -1763,22 +1772,11 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
             className="-ms-1 size-3.5 shrink-0 text-(--houston)"
             icon={row.expanded ? ChevronDown : ChevronRight}
           />
-          {row.summary ? (
-            <span className="min-w-0 truncate text-callout text-(--houston)">· {row.summary}</span>
-          ) : null}
           {row.restart ? (
             <RestartNoteTrigger note={row.restart} className={RESTART_NOTE_FOLD_CLS} />
           ) : null}
           {error ? <span className="shrink-0 text-callout text-(--houston)">· {error}</span> : null}
         </button>
-        {row.diffStat ? (
-          <DiffStatLabel
-            additions={row.diffStat.additions}
-            deletions={row.diffStat.deletions}
-            layout="inline"
-            className="me-2 shrink-0 text-callout"
-          />
-        ) : null}
         {row.expanded ? null : (
           // Expanded, the work rows below carry the times; the fold's own would repeat the turn's.
           <TimelineRowTimestamp
