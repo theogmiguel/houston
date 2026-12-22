@@ -39,6 +39,8 @@ import {
 
 export interface LayoutTabLabel {
   icon?: ReactNode;
+  /** The tab bar's mark where it differs from `icon`; null draws the title alone. */
+  barIcon?: ReactNode;
   title: string;
   /** Longer text for the hover label; the title when absent. */
   tooltip?: string;
@@ -53,6 +55,12 @@ export function closeLayoutTabOnMiddleClick(
   event.preventDefault();
   closeLayoutTabOrSelectionByUser(tabId);
 }
+
+/** A resting tab's narrowest width (`min-w-14`) and the gap between tabs (`gap-0.5`). */
+const MIN_TAB_WIDTH_PX = 56;
+const TAB_GAP_PX = 2;
+/** Room the strip leaves for the add button and the icon-only facts and details toggle. */
+const BAR_END_RESERVE = "11rem";
 
 /**
  * Keep overflow reachable by wheel and touch, and reveal the active tab without moving its pane.
@@ -70,6 +78,18 @@ function useTabStripBehavior(
     const tab = [...strip.querySelectorAll<HTMLElement>("[data-layout-pane-tab]")].find(
       (candidate) => candidate.dataset.layoutPaneTab === activeTabId,
     );
+    // Resting tabs give up width before the facts beside them do: the strip holds at the width
+    // its tabs need when all of them are at their narrowest. Set here and not from the resize
+    // observer, which would be resizing what it watches.
+    const slots = [...strip.querySelectorAll<HTMLElement>("[data-layout-tab-slot]")];
+    const floor = slots.reduce(
+      (sum, slot) =>
+        sum +
+        (slot.querySelector("[data-active]") ? slot.offsetWidth : MIN_TAB_WIDTH_PX) +
+        TAB_GAP_PX,
+      -TAB_GAP_PX,
+    );
+    strip.style.minWidth = `min(${Math.max(0, floor)}px, calc(100% - ${BAR_END_RESERVE}))`;
     const reveal = () => {
       onOverflow(strip.scrollWidth > strip.clientWidth + 1);
       if (!tab) return;
@@ -114,34 +134,34 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
   tab,
   label,
   active,
-  first,
   onContextMenu,
 }: {
   tab: LayoutTab;
   label: LayoutTabLabel;
   active: boolean;
-  first: boolean;
   onContextMenu: ((tab: LayoutTab, position: { x: number; y: number }) => void) | undefined;
 }) {
   const selected = useIsLayoutTabSelected(tab.id);
   const renaming = useLayoutTabRenameStore((state) => state.tabId === tab.id);
+  const mark = label.barIcon === undefined ? label.icon : label.barIcon;
+  const icon = mark ? <LayoutTabIcon>{mark}</LayoutTabIcon> : null;
   if (renaming) {
     return (
-      <LayoutTabSlot>
+      <LayoutTabSlot active={active}>
         <LayoutTabShell
           editing
           active={active}
           ghost={false}
-          first={first}
           data-layout-pane-tab={tab.id}
           role="tab"
           aria-selected={active}
         >
-          <LayoutTabIcon>{label.icon}</LayoutTabIcon>
+          {icon}
           <LayoutTabRenameInput tab={tab} title={label.title} />
         </LayoutTabShell>
         <LayoutTabClose
           tabId={tab.id}
+          active={active}
           label={`Close ${label.title}`}
           onClick={() => closeLayoutTabOrSelectionByUser(tab.id)}
         />
@@ -149,14 +169,13 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
     );
   }
   return (
-    <LayoutTabSlot>
+    <LayoutTabSlot active={active}>
       <Tooltip>
         <TooltipTrigger
           render={
             <LayoutTabShell
               active={active}
               ghost={isLayoutGhostTab(tab)}
-              first={first}
               selected={selected}
               data-layout-pane-tab={tab.id}
               role="tab"
@@ -186,19 +205,23 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
             />
           }
         >
-          <LayoutTabIcon>{label.icon}</LayoutTabIcon>
-          <LayoutTabTitle>{label.title}</LayoutTabTitle>
+          {icon}
+          <LayoutTabTitle fades={!active}>{label.title}</LayoutTabTitle>
         </TooltipTrigger>
         <LayoutTabTooltip>{label.tooltip ?? label.title}</LayoutTabTooltip>
       </Tooltip>
       <LayoutTabClose
         tabId={tab.id}
+        active={active}
         label={`Close ${label.title}`}
         onClick={() => closeLayoutTabOrSelectionByUser(tab.id)}
       />
     </LayoutTabSlot>
   );
 });
+
+/** Past this many tabs the bar's facts drop their text, so titles keep the room. */
+const FULL_FACTS_MAX_TABS = 5;
 
 /**
  * A pane's tabs and its `+` button. In a `window` placement the bar is the window chrome row
@@ -232,7 +255,7 @@ export function LayoutPaneTabBar({
   leadingInset?: string;
   trailingInset?: string;
 }) {
-  const { leadingEdge, trailingEdge } = useLayoutPane();
+  const { leadingEdge, trailingEdge, split } = useLayoutPane();
   const [overflowing, setOverflowing] = useState(false);
   const stripRef = useTabStripBehavior(activeTabId, setOverflowing);
   const chrome = placement === "window" ? layoutChromeInsets({ leadingEdge, trailingEdge }) : null;
@@ -261,13 +284,12 @@ export function LayoutPaneTabBar({
           clearPaneTabSelection();
         }}
       >
-        {tabs.map((tab, index) => (
+        {tabs.map((tab) => (
           <LayoutPaneTab
             key={tab.id}
             tab={tab}
             label={tabLabel(tab)}
             active={tab.id === activeTabId}
-            first={index === 0}
             onContextMenu={onTabContextMenu}
           />
         ))}
@@ -284,7 +306,10 @@ export function LayoutPaneTabBar({
           }
         />
       ) : null}
-      <LayoutTabBarActions ref={registerSlot} />
+      <LayoutTabBarActions
+        ref={registerSlot}
+        data-compact-facts={split || tabs.length > FULL_FACTS_MAX_TABS ? "" : undefined}
+      />
       {trailing}
     </LayoutTabBar>
   );

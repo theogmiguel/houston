@@ -158,14 +158,14 @@ it("lists the pane's tabs and moves to a surface tab and back without remounting
   await addDiffTab();
 
   await openSheet();
-  expect(rows().map((row) => row.textContent)).toEqual([TITLE, "Diff"]);
+  expect(rows().map((row) => row.textContent)).toEqual([TITLE, "Changes"]);
   expect(rows()[0]!.querySelector("button")!.getAttribute("aria-current")).toBe("true");
   expect(rows()[1]!.querySelector("button")!.getAttribute("aria-current")).toBeNull();
 
   await userEvent.click(rows()[1]!.querySelector("button")!);
   await vi.waitFor(() => expect(sheet()).toBeNull(), { timeout: 5_000 });
   await vi.waitFor(() => expect(surfaceTab()).not.toBeNull(), { timeout: 5_000 });
-  expect(barTitle()).toBe("Diff");
+  expect(barTitle()).toBe("Changes");
   // The chat stays mounted, out of sight, while its pane shows the surface.
   expect(chatComposer.isConnected).toBe(true);
   expect(chatComposer.closest("[inert]")).not.toBeNull();

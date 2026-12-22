@@ -281,7 +281,7 @@ it("opens Changes and shows the only changed file's diff", async () => {
   await using _screen = screen;
   await openSurface("Changes");
   // The diff is a tab of the thread's pane, named on the bar beside the pane's two tabs.
-  expect(phoneBar()!.textContent).toContain("Diff");
+  expect(phoneBar()!.textContent).toContain("Changes");
 
   // A single changed file loads without a tap: its header is the only row.
   await expect.element(page.getByRole("button", { name: "src/App.tsx" })).toBeVisible();
@@ -561,7 +561,7 @@ it("hides a restored desktop-only terminal tab on phone", async () => {
   );
   const text = rows.map((row) => row.textContent).join("|");
   expect(text).not.toContain("Terminal");
-  expect(text).toContain("Diff");
+  expect(text).toContain("Changes");
 });
 
 it("keeps the details sheet and its controls inside a 320px viewport", async () => {
@@ -639,7 +639,7 @@ it.each([390, 320])(
     expect(panel.querySelector('[aria-label="Add panel surface"]')).toBeNull();
     expect(panel.querySelector('[role="tablist"], [role="tab"]')).toBeNull();
     const title = bar.querySelector<HTMLElement>("[data-phone-bar-title]")!;
-    expect(title.textContent).toBe("Diff");
+    expect(title.textContent).toBe("Changes");
     expect(bar.querySelector("[data-phone-thread-status] svg")).not.toBeNull();
     expect(getComputedStyle(title).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     const back = page.getByRole("button", { name: "Back to threads" }).element();

@@ -103,6 +103,9 @@ describe("selecting several tabs", () => {
     await userEvent.keyboard("{Shift>}");
     await userEvent.click(screen.getByText("c"));
     await userEvent.keyboard("{/Shift}");
+    await userEvent.hover(screen.container.querySelector("[data-layout-pane-tab='b']")!, {
+      position: { x: 4, y: 4 },
+    });
     await userEvent.click(screen.getByRole("button", { name: "Close b" }));
     await vi.waitFor(() =>
       expect(
@@ -118,6 +121,9 @@ describe("closing", () => {
   it("closes a tab from its close button", async () => {
     using _layout = openLayout([[[["a", "b"]]]]);
     await using screen = await render(<BarOf />, { router: false });
+    await userEvent.hover(screen.container.querySelector("[data-layout-pane-tab='b']")!, {
+      position: { x: 4, y: 4 },
+    });
     await userEvent.click(screen.getByRole("button", { name: "Close b" }));
     expect(findLayoutTab(useLayoutStore.getState().layout, (tab) => tab.id === "b")).toBeNull();
   });
@@ -129,7 +135,7 @@ describe("closing", () => {
     expect(findLayoutTab(useLayoutStore.getState().layout, (tab) => tab.id === "b")).toBeNull();
   });
 
-  it("shows the close button in place of the icon while the tab is hovered", async () => {
+  it("shows a resting tab's close button on hover and keeps its icon", async () => {
     using _layout = openLayout([[[["a", "b"]]]]);
     await using screen = await render(
       <BarOf tabLabel={(tab) => ({ ...label(tab), icon: <span data-icon={tab.id}>*</span> })} />,
@@ -139,9 +145,11 @@ describe("closing", () => {
     const icon = screen.container.querySelector<HTMLElement>("[data-icon='b']")!;
     expect(getComputedStyle(close).opacity).toBe("0");
     expect(getComputedStyle(icon.parentElement!).visibility).toBe("visible");
-    await userEvent.hover(screen.getByText("b"));
+    await userEvent.hover(screen.container.querySelector("[data-layout-pane-tab='b']")!, {
+      position: { x: 4, y: 4 },
+    });
     await vi.waitFor(() => expect(getComputedStyle(close).opacity).toBe("1"));
-    expect(getComputedStyle(icon.parentElement!).visibility).toBe("hidden");
+    expect(getComputedStyle(icon.parentElement!).visibility).toBe("visible");
   });
 });
 
@@ -185,7 +193,7 @@ describe("menu and add", () => {
 });
 
 describe("long titles and overflow", () => {
-  it("truncates a long title inside a tab no wider than 12rem", async () => {
+  it("truncates a long title inside an active tab no wider than 20rem", async () => {
     using _layout = openLayout([[[["a"]]]]);
     const title = "Investigate why the nightly release channel mapping drifts after a restart";
     await using screen = await render(
@@ -194,7 +202,7 @@ describe("long titles and overflow", () => {
     );
     const tab = screen.container.querySelector<HTMLElement>("[data-layout-pane-tab]")!;
     const text = screen.getByText(title).element() as HTMLElement;
-    expect(tab.getBoundingClientRect().width).toBeLessThanOrEqual(192);
+    expect(tab.getBoundingClientRect().width).toBeLessThanOrEqual(320);
     expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
     expect(getComputedStyle(text).textOverflow).toBe("ellipsis");
   });
@@ -236,34 +244,71 @@ describe("long titles and overflow", () => {
 });
 
 describe("placements", () => {
-  it("lifts the top pane's bar into a 40px window bar with concave corners on the active tab", async () => {
+  it("draws the top pane's bar as a 40px window bar with a filled 30px tab", async () => {
     using _layout = openLayout([[[["a", "b", "c"]]]]);
-    const layout = useLayoutStore.getState().layout;
-    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "b";
-    useLayoutStore.getState().setLayoutFromServer(layout);
     await using screen = await render(<BarOf placement="window" />, { router: false });
     const bar = screen.container.querySelector<HTMLElement>("[data-layout-tab-bar='window']")!;
     expect(bar.getBoundingClientRect().height).toBe(40);
-    const active = screen.container.querySelector("[data-layout-pane-tab='b']")!;
-    expect(active.querySelectorAll("[data-layout-tab-corner]")).toHaveLength(2);
-    expect(screen.container.querySelectorAll("[data-layout-tab-corner]")).toHaveLength(2);
-  });
-
-  it("gives the first tab no leading corner, so it meets the surface square", async () => {
-    using _layout = openLayout([[[["a", "b"]]]]);
-    await using screen = await render(<BarOf placement="window" />, { router: false });
-    const corners = [...screen.container.querySelectorAll("[data-layout-tab-corner]")].map(
-      (corner) => corner.getAttribute("data-layout-tab-corner"),
+    const [active, resting] = screen.container.querySelectorAll<HTMLElement>(
+      "[data-layout-pane-tab]",
     );
-    expect(corners).toEqual(["end"]);
+    expect(active!.getBoundingClientRect().height).toBe(30);
+    expect(getComputedStyle(active!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(resting!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
   });
 
-  it("keeps a pane's own bar at 32px, with the same concave corners on its active tab", async () => {
+  it("keeps a pane's own bar at 32px", async () => {
     using _layout = openLayout([[[["a", "b"]]]]);
     await using screen = await render(<BarOf placement="pane" />, { router: false });
     const bar = screen.container.querySelector<HTMLElement>("[data-layout-tab-bar='pane']")!;
     expect(bar.getBoundingClientRect().height).toBe(32);
-    expect(screen.container.querySelectorAll("[data-layout-tab-corner]")).toHaveLength(1);
+  });
+
+  it("shows the active tab's close button at its end and the others' on hover or focus", async () => {
+    using _layout = openLayout([[[["a", "b"]]]]);
+    await using screen = await render(<BarOf width={600} />, { router: false });
+    const close = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-tab-close='${id}']`)!;
+    const tab = screen.container.querySelector<HTMLElement>("[data-layout-pane-tab='a']")!;
+    expect(getComputedStyle(close("a")).opacity).toBe("1");
+    expect(getComputedStyle(close("b")).opacity).toBe("0");
+    const tabRect = tab.getBoundingClientRect();
+    expect(close("a").getBoundingClientRect().left).toBeGreaterThan(
+      tabRect.left + tabRect.width / 2,
+    );
+    close("b").focus();
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}{Tab}");
+    await vi.waitFor(() => expect(getComputedStyle(close("b")).opacity).toBe("1"));
+  });
+
+  it("gives the active tab its title's width and shrinks the others first", async () => {
+    const long = "a thread whose title is far too long to ever fit in the bar";
+    using _layout = openLayout([[[["a", "b", "c"]]]]);
+    await using screen = await render(<BarOf width={520} tabLabel={() => ({ title: long })} />, {
+      router: false,
+    });
+    const [active, second, third] = [
+      ...screen.container.querySelectorAll<HTMLElement>("[data-layout-pane-tab]"),
+    ].map((tab) => tab.getBoundingClientRect().width);
+    expect(active).toBe(320);
+    expect(second).toBeLessThan(150);
+    expect(third).toBeGreaterThanOrEqual(56);
+  });
+
+  it("draws the bar's own mark in place of the label's icon", async () => {
+    using _layout = openLayout([[[["a", "b"]]]]);
+    await using screen = await render(
+      <BarOf
+        tabLabel={(tab) => ({
+          title: tab.id,
+          icon: <span data-testid={`icon-${tab.id}`} />,
+          ...(tab.id === "a" ? { barIcon: null } : {}),
+        })}
+      />,
+      { router: false },
+    );
+    expect(screen.container.querySelector("[data-testid='icon-a']")).toBeNull();
+    expect(screen.container.querySelector("[data-testid='icon-b']")).not.toBeNull();
   });
 
   it("leaves room for native window chrome through the insets it is given", async () => {
