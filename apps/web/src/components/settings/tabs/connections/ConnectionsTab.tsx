@@ -42,6 +42,7 @@ import { ConnectionRow, connectionsGrid, connectionsMinWidth } from "./Connectio
 import {
   agentCell,
   agentRows,
+  copyableMcpServer,
   hostCell,
   hostRows,
   inferenceCell,
@@ -61,23 +62,6 @@ type Dialog =
   | { kind: "mcp"; machine: Machine; initial?: { name: string; config: McpServerConfig } }
   | { kind: "inference"; machine: Machine }
   | { kind: "secret"; machine: Machine };
-
-/** A secret's value never travels: the copy starts with it blank for the person to supply. */
-function withoutSecrets(config: McpServerConfig): { config: McpServerConfig; hadSecrets: boolean } {
-  let hadSecrets = false;
-  const blank = <T extends { sensitive: boolean; value: string }>(variables: ReadonlyArray<T>) =>
-    variables.map((variable) => {
-      if (!variable.sensitive) return variable;
-      hadSecrets = true;
-      // Redacted would claim the other machine already holds the value.
-      return { ...variable, value: "", valueRedacted: false };
-    });
-  const transport =
-    config.transport.type === "stdio"
-      ? { ...config.transport, env: blank(config.transport.env) }
-      : { ...config.transport, headers: blank(config.transport.headers) };
-  return { config: { ...config, transport }, hadSecrets };
-}
 
 function machineNote(machine: Machine): string {
   if (machine.primary) return "This computer";
@@ -520,12 +504,12 @@ export function ConnectionsTab() {
                         (snapshot) => snapshot.settings.mcpServers[name] !== undefined,
                       )?.settings.mcpServers[name];
                       if (source === undefined) return;
-                      const { config, hadSecrets } = withoutSecrets(source);
-                      if (hadSecrets) {
-                        setDialog({ kind: "mcp", machine, initial: { name, config } });
-                      } else {
-                        void saveMcp(machine, { [name]: config });
-                      }
+                      // Another machine's command runs here only after the person has read it.
+                      setDialog({
+                        kind: "mcp",
+                        machine,
+                        initial: { name, config: copyableMcpServer(source) },
+                      });
                     }}
                   />
                 ))}

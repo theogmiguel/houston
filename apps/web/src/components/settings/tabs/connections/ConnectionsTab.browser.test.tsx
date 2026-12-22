@@ -277,6 +277,14 @@ describe("the Connections tab", () => {
     expect(value.placeholder).not.toContain("leave blank to keep it");
   });
 
+  it("shows another machine's command before adding it", async () => {
+    machines.list = [laptop, server];
+    await using _app = await open();
+    await button("Copy here: playwright on build-server").click();
+    await expect.element(page.getByRole("dialog").last()).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Add server" })).toBeVisible();
+  });
+
   it("shows a failed update on its cell", async () => {
     machines.list = [{ ...laptop, environmentId: EnvironmentId.make("gone") }];
     await using _app = await open();

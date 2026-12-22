@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   agentCell,
   agentRows,
+  copyableMcpServer,
   mcpCell,
   type AgentRow,
   type MachineSnapshot,
@@ -107,5 +108,33 @@ describe("mcpCell", () => {
   it("is not Ready until a probe says it connected", () => {
     expect(mcpCell(machine({ settings }), "docs").text).toBe("Checking");
     expect(mcpCell(machine({ settings, mcpStatusError: "denied" }), "docs").text).toBe("Unknown");
+  });
+});
+
+describe("copyableMcpServer", () => {
+  it("leaves every credential behind", () => {
+    const stdio = copyableMcpServer({
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "npx",
+        args: ["server", "--api-key", "sk-1", "--token=sk-2", "--port=3000"],
+        env: [{ name: "GITHUB_TOKEN", value: "sk-3", sensitive: false }],
+      },
+    });
+    const http = copyableMcpServer({
+      enabled: true,
+      transport: {
+        type: "http",
+        url: "https://me:sk-4@example.com/mcp?apiKey=sk-5&team=a",
+        headers: [{ name: "Authorization", value: "sk-6", sensitive: false }],
+      },
+    });
+
+    expect(JSON.stringify([stdio, http])).not.toContain("sk-");
+    expect(stdio.transport).toMatchObject({
+      args: ["server", "--api-key", "", "--token=", "--port=3000"],
+    });
+    expect(http.transport).toMatchObject({ url: "https://example.com/mcp?apiKey=&team=a" });
   });
 });

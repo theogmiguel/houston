@@ -219,6 +219,60 @@ export function mcpCell(machine: MachineSnapshot, name: string): Cell {
   }
 }
 
+const CREDENTIAL = /key|token|secret|passw|auth|credential|signature/i;
+
+function urlWithoutCredentials(value: string): string {
+  if (!URL.canParse(value)) return value;
+  const url = new URL(value);
+  const secretParameters = [...url.searchParams.keys()].filter((key) => CREDENTIAL.test(key));
+  if (url.username === "" && url.password === "" && secretParameters.length === 0) return value;
+  url.username = "";
+  url.password = "";
+  for (const key of secretParameters) url.searchParams.set(key, "");
+  return url.toString();
+}
+
+/** Blanks `--token=x` and the value that follows `--token`. */
+function argsWithoutCredentials(args: ReadonlyArray<string>): string[] {
+  return args.map((arg, index) => {
+    const previous = args[index - 1] ?? "";
+    if (previous.startsWith("-") && !previous.includes("=") && CREDENTIAL.test(previous)) {
+      return arg.startsWith("-") ? arg : "";
+    }
+    const equals = arg.indexOf("=");
+    if (equals > 0 && CREDENTIAL.test(arg.slice(0, equals))) return arg.slice(0, equals + 1);
+    return urlWithoutCredentials(arg);
+  });
+}
+
+/**
+ * What another machine is offered of an MCP server: secret values and anything that looks like a
+ * credential are blank, for the person to supply.
+ */
+export function copyableMcpServer(config: McpServerConfig): McpServerConfig {
+  const blank = <T extends { name: string; sensitive: boolean; value: string }>(
+    variables: ReadonlyArray<T>,
+  ) =>
+    variables.map((variable) =>
+      variable.sensitive || CREDENTIAL.test(variable.name)
+        ? // Redacted would claim the other machine already holds the value.
+          { ...variable, value: "", sensitive: true, valueRedacted: false }
+        : variable,
+    );
+  const { transport } = config;
+  return {
+    ...config,
+    transport:
+      transport.type === "stdio"
+        ? { ...transport, args: argsWithoutCredentials(transport.args), env: blank(transport.env) }
+        : {
+            ...transport,
+            url: urlWithoutCredentials(transport.url),
+            headers: blank(transport.headers),
+          },
+  };
+}
+
 export function hostRows(machines: ReadonlyArray<MachineSnapshot>) {
   const rows = new Map<string, SourceControlProviderDiscoveryItem>();
   for (const machine of machines) {

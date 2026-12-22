@@ -1,8 +1,8 @@
 # Tools
 
 **Settings ▸ Connections** lists each machine's MCP servers and their sign-in state. **Copy here**
-copies a server's configuration to another machine. A secret value is never copied: when the
-server has one, the add form opens filled in and you type the secret again.
+copies a server's configuration to another machine. Secret values and anything that looks like a credential are never copied: the
+add form opens filled in so you can read the command or URL and type them again.
 
 **Settings ▸ Connections ▸ MCP servers, skills, rules and plugins** is where Houston keeps the MCP servers, skills, rules and
 plugins agents get. Houston adds a server to each session itself; it never edits a provider's
