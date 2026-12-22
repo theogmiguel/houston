@@ -345,6 +345,7 @@ export function ConnectionsTab() {
                 <Button
                   size="xs"
                   variant="ghost-muted"
+                  inset="end-icon"
                   disabled={isRefreshing || refreshable.size === 0}
                   aria-busy={isRefreshing}
                   aria-label={t("Refresh provider status")}

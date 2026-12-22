@@ -12,14 +12,13 @@ import type { Machine } from "./useMachines";
 
 /** The name column and one column per machine; every card and the headings share it. */
 export function connectionsGrid(machineCount: number): CSSProperties {
-  return {
-    gridTemplateColumns: `minmax(9.5rem,1fr) repeat(${machineCount},minmax(9.5rem,1fr))`,
-  };
+  // One machine always fits; only several need a floor, below which the columns scroll.
+  const column = machineCount > 1 ? "minmax(9.5rem,1fr)" : "minmax(0,1fr)";
+  return { gridTemplateColumns: `${column} repeat(${machineCount},${column})` };
 }
 
-export const connectionsMinWidth = (machineCount: number): CSSProperties => ({
-  minWidth: `${(machineCount + 1) * 9.5 + machineCount + 2}rem`,
-});
+export const connectionsMinWidth = (machineCount: number): CSSProperties =>
+  machineCount > 1 ? { minWidth: `${(machineCount + 1) * 9.5 + machineCount + 2}rem` } : {};
 
 function ConnectionCell({
   cell,

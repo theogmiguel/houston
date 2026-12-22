@@ -1022,7 +1022,7 @@ it("keeps the desktop layout at 1024px", async () => {
   {
     const { screen } = await mountApp("/settings/app", 1024, 900);
     await using _screen = screen;
-    await waitForText("Project grouping");
+    await waitForText("Time format");
     const nav = document.querySelector<HTMLElement>('nav[aria-label="Settings sections"]');
     expect(nav?.getBoundingClientRect().width).toBe(240);
   }
