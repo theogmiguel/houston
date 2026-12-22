@@ -1942,16 +1942,6 @@ export default function ChatView(props: ChatViewProps) {
           providerSubagentModels,
           reportedModelSelection,
         );
-  const showComposerContextStrip =
-    parentPanel === undefined &&
-    shouldShowComposerContextStrip({
-      isDraftHeroState,
-      isDraftThread: isLocalDraftThread,
-      persistInActiveThreads: settings.persistComposerContextStrip,
-      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
-      isGitRepo,
-      showEnvironmentIndicator: showComposerEnvironmentIndicator,
-    });
   const terminalShortcutLabelOptions = {
     context: {
       terminalFocus: true,
@@ -2419,6 +2409,18 @@ export default function ChatView(props: ChatViewProps) {
     activeThread.worktreePath === null &&
     !envLocked,
   );
+  const showComposerContextStrip =
+    parentPanel === undefined &&
+    shouldShowComposerContextStrip({
+      isDraftHeroState,
+      isDraftThread: isLocalDraftThread,
+      canChooseRunContext: canOverrideServerThreadEnvMode,
+      // A phone has no tab bar to name the branch, so its toolbar keeps the chip.
+      persistInActiveThreads: settings.persistComposerContextStrip || phoneShell,
+      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
+      isGitRepo,
+      showEnvironmentIndicator: showComposerEnvironmentIndicator,
+    });
   if (
     !canOverrideServerThreadEnvMode &&
     (pendingServerThreadEnvModeEntry !== null || pendingServerThreadBranchEntry !== null)

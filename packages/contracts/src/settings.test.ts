@@ -816,11 +816,11 @@ describe("ServerSettings speech", () => {
 });
 
 describe("ClientSettings composer context strip", () => {
-  it("shows the strip in active threads unless the user turned it off", () => {
-    expect(decodeClientSettings({}).persistComposerContextStrip).toBe(true);
+  it("keeps the strip out of active threads unless the user turned it on", () => {
+    expect(decodeClientSettings({}).persistComposerContextStrip).toBe(false);
     expect(
-      decodeClientSettings({ persistComposerContextStrip: false }).persistComposerContextStrip,
-    ).toBe(false);
+      decodeClientSettings({ persistComposerContextStrip: true }).persistComposerContextStrip,
+    ).toBe(true);
   });
 });
 
