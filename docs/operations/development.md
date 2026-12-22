@@ -123,6 +123,28 @@ start once. `HOUSTON_PERF_EVENTS` is kept by the test-environment sanitizer in
 `packages/shared/src/testing/providerEnv.ts`, so the stream-event command reaches the
 benchmark instead of being stripped with provider credentials.
 
+### App-level gates
+
+`scripts/measure-app.ts` measures the built app (`pnpm build:desktop`) while a scripted local
+ACP agent stands in for the provider: no account, network or real agent CLI. Each gate is one
+command and prints a JSON report with the commit, load, sample count, median and p95. Linux only.
+
+| Gate | Command                                                       | Reports                                                                                  | About   |
+| ---- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| P2   | `scripts/with-test-keyring.sh node scripts/measure-app.ts p2` | Renderer CPU while a 30 KB reply arrives at 20 deltas/s, window 1440x900.                | 1 min   |
+| P3   | `scripts/with-test-keyring.sh node scripts/measure-app.ts p3` | Event Timing of 20 keys/s typed into the composer during that stream.                    | 1.5 min |
+| P4   | `node scripts/measure-app.ts p4`                              | Server process CPU with four such streams, no window. `--replies 20` runs ten minutes.   | 1.5 min |
+| P5   | `scripts/with-test-keyring.sh node scripts/measure-app.ts p5` | Click to first painted message of a 60-turn thread among 151, after a reload, then warm. | 2.5 min |
+
+CPU is percent of one core over one-second samples of one process, so P2 excludes the GPU and
+main processes (reported beside it) and P4 excludes the agents and any git child. The server
+forwards assistant text in the default `paragraph` mode, so the renderer updates less often
+than the agent sends. P5 reuses the [SQLite load test](#sqlite-load-test)'s 1x database, which
+takes about two minutes to build the first time. The desktop gates open a window on the live
+display; a window that is hidden or not 1440x900 fails the run. Every run uses a new temporary
+root and an environment built from nothing. A run at a load of 6 or more says
+`directionalOnly` and is not a baseline.
+
 ## SQLite load test
 
 `apps/server/scripts/db-load/` times the server's hot-path queries on databases scaled from one
