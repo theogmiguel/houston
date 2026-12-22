@@ -781,10 +781,18 @@ export function mergeFileChangeIntoRead(
   };
 }
 
-/** A named command or a failed call reads as its own step, never as part of a count. */
+/** What you answered to an approval request, once it is resolved. */
+export function approvalDecision(entry: WorkLogEntry): "allowed" | "declined" | null {
+  const item = entry.projectedItem?.item;
+  if (item?.type !== "approval_request") return null;
+  return item.status === "completed" ? "allowed" : item.status === "cancelled" ? "declined" : null;
+}
+
+/** A named command, a failed call or your decision reads as its own step, never as part of a count. */
 function workEntryTakesOwnLine(entry: WorkLogEntry): boolean {
   return (
     commandName(entry) !== null ||
+    approvalDecision(entry) !== null ||
     (workLogEntryIsToolLike(entry) && workEntryDisplayIndicatesToolFailure(entry))
   );
 }

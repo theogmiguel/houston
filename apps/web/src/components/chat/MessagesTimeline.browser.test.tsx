@@ -2579,13 +2579,10 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
     .element(screen.getByRole("group", { name: "Command approval" }))
     .not.toBeInTheDocument();
   await vi.waitFor(() => expect(screen.text()).not.toContain("Waiting for approval"));
-  await screen.getByRole("button", { expanded: false }).click();
-  await expect
-    .element(screen.getByRole("button", { name: approvals[0]!.detail!, exact: true }))
-    .toBeVisible();
-  await expect
-    .element(screen.getByRole("button", { name: "Open the current tab", exact: true }))
-    .toBeVisible();
+  // Each resolved request reads as its own line, naming what you allowed.
+  await vi.waitFor(() => expect(screen.text().match(/You allowed/g)).toHaveLength(2));
+  expect(screen.text()).toContain(approvals[0]!.detail!);
+  expect(screen.text()).toContain("Open the current tab");
 });
 
 function paneBackground(): string {

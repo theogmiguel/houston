@@ -351,24 +351,28 @@ describe("deriveMessagesTimelineRows", () => {
         supportsConversationRollback: false,
       });
       const itemTypes = ["command_execution", "approval_request", "user_input_request"];
-      const workRows = rows.filter((row) => row.kind === "work-toggle");
-      const groupId = status === "waiting" ? liveLine(rows)?.groupId : workRows[0]?.groupId;
-      expect(workRows).toHaveLength(status === "waiting" ? 0 : 1);
-      if (status === "waiting") expect(liveLine(rows)).toMatchObject({ expanded: false });
-      else expect(workRows[0]).toMatchObject({ expanded: false });
-      const expandedRows = deriveMessagesTimelineRows({
-        timelineEntries: entries,
-        isWorking: status === "waiting",
-        runningRunId: fixture.runId,
-        activeTurnStartedAt: fixture.time(0),
-        turnDiffSummaries: [],
-        supportsConversationRollback: false,
-        expandedWorkGroupIds: new Set([groupId!]),
-      });
-      const expanded = expandedRows.find((row) => row.kind === "work" && row.isExpandedToolGroup);
-      expect(
-        expanded?.kind === "work" && expanded.groupedEntries.map((entry) => entry.itemType),
-      ).toEqual(itemTypes);
+      if (status === "waiting") {
+        expect(liveLine(rows)).toMatchObject({ expanded: false });
+        const expandedRows = deriveMessagesTimelineRows({
+          timelineEntries: entries,
+          isWorking: true,
+          runningRunId: fixture.runId,
+          activeTurnStartedAt: fixture.time(0),
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+          expandedWorkGroupIds: new Set([liveLine(rows)!.groupId]),
+        });
+        const expanded = expandedRows.find((row) => row.kind === "work" && row.isExpandedToolGroup);
+        expect(
+          expanded?.kind === "work" && expanded.groupedEntries.map((entry) => entry.itemType),
+        ).toEqual(itemTypes);
+      } else {
+        expect(
+          rows.flatMap((row) =>
+            row.kind === "work" ? [row.groupedEntries.map((entry) => entry.itemType)] : [],
+          ),
+        ).toEqual(itemTypes.map((itemType) => [itemType]));
+      }
       expect(rows.some((row) => row.kind === "event")).toBe(false);
       const pendingRows = deriveMessagesTimelineRows({
         timelineEntries: entries,

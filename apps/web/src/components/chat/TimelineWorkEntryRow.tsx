@@ -40,7 +40,14 @@ import {
 } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
-import { ChevronRightIcon, ExternalLinkIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  TriangleAlertIcon,
+  XIcon,
+  ShieldCheckIcon,
+  CheckIcon,
+} from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
 import { REVEAL_ON_TIMELINE_ROW_HOVER_CLASS } from "../ui/timeline-row-reveal";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -50,6 +57,7 @@ import {
   threadReadLabelPrefix,
   threadReadTargetId,
   threadReadTargetTitle,
+  approvalDecision,
   commandName,
   workEntryDisplayLabel,
   workEntryReadOutput,
@@ -222,7 +230,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const cardShowsFailure = useThreadErrorCardShows(
     failureItem?.type === "error" ? failureItem.failure.message : "",
   );
-  const activity = use(TimelineRowActivityCtx);
   const pendingApproval =
     failureItem?.type === "approval_request"
       ? ctx.pendingApprovals.get(failureItem.requestId)
@@ -310,16 +317,25 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const questionHeading = workEntry.questionAnswer
     ? getQuestionTextPreview(workEntry.questionAnswer)
     : "";
+  const answerPreview =
+    workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
+      ? getQuestionAnswerPreview(workEntry.questionAnswer)
+      : null;
+  const decision = approvalDecision(workEntry);
+  const decisionText =
+    decision === "allowed" ? t("You allowed") : decision === "declined" ? t("You declined") : null;
+  const approvalItem = failureItem?.type === "approval_request" ? failureItem : null;
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
         ? t("Thinking")
         : t("Thought")
-      : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot));
-  const answerPreview =
-    workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
-      ? getQuestionAnswerPreview(workEntry.questionAnswer)
-      : null;
+      : (decisionText ??
+        (answerPreview !== null
+          ? t("You chose")
+          : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot))));
+  const decidedOn =
+    decision === null ? null : (approvalItem?.prompt ?? approvalItem?.appName ?? null);
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
   const skill =
@@ -420,7 +436,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
   const name = workEntry.questionAnswer ? null : commandName(workEntry);
-  const accessiblePreview = [threadLabel?.text ?? previewText, answerPreview]
+  const accessiblePreview = [
+    answerPreview === null ? (threadLabel?.text ?? previewText) : questionHeading,
+    decidedOn,
+    answerPreview,
+  ]
     .filter(Boolean)
     .join(": ");
   const accessibleDisplayText = showFailedIndicator
@@ -453,12 +473,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           role={showFailedIndicator ? "img" : undefined}
           aria-label={showFailedIndicator ? t("Tool call failed") : undefined}
         >
-          <ToolActivityIconView
-            icon={entryToolIcon}
-            fallbackName={entryIconName}
-            className="block size-3.5 shrink-0 stroke-2"
-            muted
-          />
+          {decision !== null ? (
+            <ShieldCheckIcon className="size-3.5" />
+          ) : answerPreview !== null ? (
+            <CheckIcon className="size-3.5" />
+          ) : (
+            <ToolActivityIconView
+              icon={entryToolIcon}
+              fallbackName={entryIconName}
+              className="block size-3.5 shrink-0 stroke-2"
+              muted
+            />
+          )}
         </span>
       }
       label={
@@ -483,6 +509,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   environmentId={ctx.activeThreadEnvironmentId}
                   linked
                 />
+              ) : decisionText !== null ? (
+                <span className="flex min-w-0 items-baseline gap-2">
+                  <span className="shrink-0 text-body text-(--t2)">{decisionText}</span>
+                  <span className="min-w-0 truncate font-mono text-mono text-(--houston)">
+                    {decidedOn}
+                  </span>
+                </span>
               ) : name !== null ? (
                 <span className="flex min-w-0 items-baseline gap-2">
                   <span className="min-w-0 truncate text-body text-(--t2)">{name}</span>
@@ -502,18 +535,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               )}
             </span>
             {answerPreview ? (
-              <span
-                className={cn(
-                  "min-w-0 truncate",
-                  !expanded &&
-                    workEntry.questionAnswer &&
-                    hasQuestionAnswer(workEntry.questionAnswer)
-                    ? "text-foreground"
-                    : "text-muted-foreground",
-                )}
-              >
-                {answerPreview}
-              </span>
+              <span className="min-w-0 truncate text-(--houston)">{answerPreview}</span>
             ) : null}
           </p>
         </div>

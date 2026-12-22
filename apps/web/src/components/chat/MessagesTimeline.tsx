@@ -64,12 +64,10 @@ import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@houston-app/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import {
-  ArrowRightIcon,
   CircleAlertIcon,
   CornerUpRightIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
-  Minimize2Icon,
 } from "lucide-react";
 import { ChevronDown, ChevronRight } from "lucide";
 import { MorphIcon } from "~/components/MorphIcon";
@@ -1653,20 +1651,10 @@ function ContextCompactionTimelineRow({
       : (row.title ?? row.label);
   const content = (
     <span className="flex min-w-0 items-center gap-1.5">
-      {row.failed ? (
-        <CircleAlertIcon aria-hidden="true" className="size-3 shrink-0" />
-      ) : (
-        <Minimize2Icon aria-hidden="true" className="size-3" />
-      )}
-      {row.tokenCounts ? (
-        <>
-          {row.title ?? "Context compacted"} {row.tokenCounts.before}
-          <ArrowRightIcon aria-hidden="true" className="size-3" />
-          {row.tokenCounts.after} tokens
-        </>
-      ) : (
-        label
-      )}
+      {row.failed ? <CircleAlertIcon aria-hidden="true" className="size-3 shrink-0" /> : null}
+      {row.tokenCounts
+        ? `${row.title ?? "Context compacted"}, ${row.tokenCounts.before} to ${row.tokenCounts.after}`
+        : label}
       {row.failure ? (
         <span className="min-w-0 truncate opacity-80">&middot; {row.failure}</span>
       ) : null}
