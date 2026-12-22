@@ -3490,7 +3490,7 @@ function claudeCommandTitle(input: unknown): string | undefined {
   if (input === null || typeof input !== "object" || !("description" in input)) return undefined;
   const { description } = input;
   if (typeof description !== "string") return undefined;
-  const line = Array.from(description.trim().split(/\r?\n/, 1)[0]?.trim() ?? "");
+  const line = Array.from(description.trim().split(LINE_BREAK_CHAR, 1)[0]?.trim() ?? "");
   if (line.length === 0) return undefined;
   return line.length <= CLAUDE_COMMAND_TITLE_MAX
     ? line.join("")
