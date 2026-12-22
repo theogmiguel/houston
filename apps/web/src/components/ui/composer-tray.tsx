@@ -10,8 +10,8 @@ const TRAY_RANK = {
   compact: 1,
   editing: 1,
   banner: 2,
-  queue: 3,
-  task: 4,
+  task: 3,
+  queue: 4,
   changes: 5,
 } as const;
 
@@ -42,6 +42,9 @@ const ICON_TONE_CLS: Record<TrayTone, string> = {
   warning: "text-(--warn-ink)",
   danger: "text-(--danger-fill)",
 };
+
+/** A line whose own details open under its row; the rule above it covers both. */
+export const COMPOSER_TRAY_BLOCK_CLS = "flex min-w-0 flex-col border-t border-(--card-edge)";
 
 /** One line's layout: icon, text, muted detail, then actions at the end. */
 export function ComposerTrayRow({

@@ -1,5 +1,4 @@
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@houston-app/contracts";
-import { TriangleAlertIcon } from "lucide-react";
 import { memo } from "react";
 
 import type { PaneDensity } from "../../threads/density";
@@ -9,6 +8,7 @@ import {
   ComposerRequestCard,
   ComposerRequestDetail,
   ComposerRequestTitle,
+  ComposerRequestWarningIcon,
 } from "../ui/composer-request-card";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
@@ -75,7 +75,7 @@ function approvalPosition(t: ReturnType<typeof useT>, index: number, count: numb
   return count > 1 ? t("{index} of {count}", { index: index + 1, count }) : null;
 }
 
-const WARNING_ICON = <TriangleAlertIcon aria-hidden className="text-warning" />;
+const WARNING_ICON = <ComposerRequestWarningIcon />;
 
 /** The request at the top of the composer card, above the text that can answer it instead. */
 export const ComposerApprovalContent = memo(function ComposerApprovalContent({

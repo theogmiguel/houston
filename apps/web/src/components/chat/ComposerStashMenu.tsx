@@ -139,7 +139,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       className={cn(
         overlayMotionFromEdge,
         // Sits in the tray's place and edge, so the list reads as the composer growing.
-        "grid gap-px rounded-t-xl border border-b-0 border-(--card-edge) bg-(--surface-raised) p-1.5 pb-5 text-body text-popover-foreground shadow-(--shadow-1)",
+        "grid gap-px rounded-t-xl border border-b-0 border-(--card-edge) bg-(--surface-raised) p-1.5 text-body text-popover-foreground shadow-(--shadow-1)",
       )}
     >
       <ScrollArea radius="none" scrollFade className="h-auto max-h-[min(24rem,40dvh)]">

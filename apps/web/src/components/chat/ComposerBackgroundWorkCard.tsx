@@ -1,6 +1,5 @@
 import type { HoustonBlockingBackgroundWork } from "@houston-app/contracts/houston/backgroundWork";
 import * as DateTime from "effect/DateTime";
-import { TriangleAlertIcon } from "lucide-react";
 
 import { formatElapsedDurationLabel } from "../../timestampFormat";
 import { useNowSecond } from "~/hooks/useNowSecond";
@@ -10,7 +9,7 @@ import {
   COMPOSER_BACKGROUND_WORK_KIND_CLS,
   COMPOSER_BACKGROUND_WORK_ROW_CLS,
 } from "../ui/composer-anatomy-recipes";
-import { ComposerRequestCard } from "../ui/composer-request-card";
+import { ComposerRequestCard, ComposerRequestWarningIcon } from "../ui/composer-request-card";
 
 export interface ComposerBackgroundWorkCardProps {
   readonly items: ReadonlyArray<HoustonBlockingBackgroundWork>;
@@ -59,7 +58,7 @@ export function ComposerBackgroundWorkCard({
       data-composer-background-work-card="true"
       lifted
       wrapTitle
-      icon={<TriangleAlertIcon aria-hidden className="text-warning" />}
+      icon={<ComposerRequestWarningIcon />}
       title={`Switching to ${target} ends ${count} running item${count === 1 ? "" : "s"}`}
       actions={
         <>

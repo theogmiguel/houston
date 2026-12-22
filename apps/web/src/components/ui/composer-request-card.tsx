@@ -1,3 +1,4 @@
+import { TriangleAlertIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -6,6 +7,11 @@ import { SURFACE_LIFT_CLASS } from "./surface-recipes";
 const CARD_CLS = "flex min-w-0 flex-col rounded-2xl border border-(--card-edge) bg-(--composer)";
 const TITLE_CLS = "min-w-0 text-sm font-medium text-foreground";
 const META_CLS = "shrink-0 text-2xs tabular-nums text-muted-foreground";
+
+/** Marks a request that decides something the agent cannot take back. */
+export function ComposerRequestWarningIcon() {
+  return <TriangleAlertIcon aria-hidden className="text-warning" />;
+}
 
 /** The command, path or payload a request is about, in full. */
 export function ComposerRequestDetail({ className, ...props }: ComponentProps<"pre">) {

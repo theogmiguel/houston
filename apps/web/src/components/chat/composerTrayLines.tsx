@@ -10,7 +10,12 @@ import type { Translate } from "~/i18n/useT";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { Button } from "../ui/button";
-import { ComposerTrayRow, type TrayLine, type TrayTone } from "../ui/composer-tray";
+import {
+  COMPOSER_TRAY_BLOCK_CLS,
+  ComposerTrayRow,
+  type TrayLine,
+  type TrayTone,
+} from "../ui/composer-tray";
 import { toastManager } from "../ui/toast";
 import { ComposerBanner } from "./ComposerBanner";
 import { NoticeText, type ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -32,7 +37,7 @@ export function bannerTrayLines(items: ReadonlyArray<ComposerBannerStackItem>): 
   ];
   return ordered.map((item) => ({
     key: item.id,
-    kind: item.id.startsWith("usage-limit")
+    kind: item.id.startsWith("usage-limit-recovery:")
       ? "limit"
       : item.variant === "error"
         ? "error"
@@ -49,7 +54,7 @@ function BannerTrayRow({ item }: { readonly item: ComposerBannerStackItem }) {
       data-variant={item.variant}
       role={item.variant === "error" || item.variant === "warning" ? "alert" : undefined}
       data-chat-composer-collapsed-controls="true"
-      className="flex min-w-0 flex-col border-t border-(--card-edge)"
+      className={COMPOSER_TRAY_BLOCK_CLS}
     >
       <ComposerTrayRow
         icon={item.icon}
@@ -130,7 +135,7 @@ function ThreadErrorRow({
       role="alert"
       data-composer-failure-card=""
       data-variant={tone}
-      className="min-w-0 border-t border-(--card-edge)"
+      className={COMPOSER_TRAY_BLOCK_CLS}
     >
       <ComposerTrayRow
         tone={tone}

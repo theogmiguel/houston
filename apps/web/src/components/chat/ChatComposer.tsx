@@ -333,6 +333,11 @@ import { ComposerAddMenu } from "./ComposerAddMenu";
 import { Spinner } from "../ui/spinner";
 import { ComposerApprovalContent } from "./ComposerApprovalCard";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
+import {
+  COMPOSER_DROP_TARGET_CLS,
+  COMPOSER_RECORDING_CLS,
+  COMPOSER_RECORDING_NOTE_CLS,
+} from "../ui/composer-anatomy-recipes";
 import { ComposerTray, ComposerTrayRow, type TrayLine } from "../ui/composer-tray";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
 import { DictationBars, RecordingClock } from "../ui/voice-waveform";
@@ -4113,7 +4118,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             className={cn(
               "rounded-2xl transition-[background-color] duration-200",
               "in-data-[thread-context-over]:bg-hover/45 in-data-[thread-context-over]:ring-1 in-data-[thread-context-over]:ring-inset in-data-[thread-context-over]:ring-primary/70",
-              isDragOverComposer ? "border border-dashed border-(--accent) bg-(--accent)/8" : null,
+              isDragOverComposer ? COMPOSER_DROP_TARGET_CLS : null,
               projectSelectionRequired ? "opacity-75" : null,
               composerProviderState.composerSurfaceClassName,
             )}
@@ -4481,7 +4486,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   <div
                     role="status"
                     aria-label={dictating ? t("Recording") : t("Transcribing")}
-                    className="flex shrink-0 items-center gap-2 ps-2 text-(--accent)"
+                    className={COMPOSER_RECORDING_CLS}
                   >
                     {dictating ? (
                       <>
@@ -4491,7 +4496,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     ) : (
                       <>
                         <Spinner size="sm" />
-                        <span className="text-muted-foreground text-xs">
+                        <span className={COMPOSER_RECORDING_NOTE_CLS}>
                           {speechInput.state.phase === "post-processing"
                             ? t("Post-processing")
                             : t("Transcribing")}

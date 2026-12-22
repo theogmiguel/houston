@@ -1,5 +1,5 @@
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
-import { ComposerContextLabel } from "./ComposerContextLabel";
+import { ComposerContextLabel, ContextChevron } from "./ComposerContextLabel";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { threadRuntimeIsActive } from "@houston-app/client-runtime/state/shell";
 import { useT } from "~/i18n/useT";
@@ -727,6 +727,7 @@ export function BranchToolbarBranchSelector({
           />
         </span>
       </ComposerContextLabel>
+      {displayMode === "panel" ? null : <ContextChevron />}
     </ComboboxTrigger>
   );
 

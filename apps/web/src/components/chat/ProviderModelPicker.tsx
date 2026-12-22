@@ -40,6 +40,7 @@ import {
   DOCKED_EFFORT_PANEL_CLASS,
   DOCKED_PICKER_FRAME_CLASS,
   MODEL_TRIGGER_GROUP_CLASS,
+  MODEL_TRIGGER_NAME_CLASS,
 } from "../ui/composer-picker-recipes";
 
 /** Holds the page still behind the open picker; its lifetime is the popup element's. */
@@ -516,7 +517,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             <TooltipTrigger
               render={
                 <span
-                  className={cn("min-w-0 flex-1 overflow-hidden truncate", iconOnly && "sr-only")}
+                  className={cn(
+                    "min-w-0 flex-1 overflow-hidden truncate",
+                    props.isComposerOwned && MODEL_TRIGGER_NAME_CLASS,
+                    iconOnly && "sr-only",
+                  )}
                   data-chat-provider-model-picker-label="true"
                 />
               }
@@ -543,7 +548,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               Unavailable
             </Badge>
           ) : null}
-          <ChevronDownIcon aria-hidden className="size-3.25 shrink-0 text-(--houston)" />
+          {props.isComposerOwned ? null : (
+            <ChevronDownIcon aria-hidden className="size-3.25 shrink-0 text-(--houston)" />
+          )}
         </span>
       </PopoverTrigger>
       <PopoverPopup

@@ -9,6 +9,7 @@ import {
   CHANGED_FILES_BAR_CLS,
   CHANGED_FILES_CHEVRON_CLS,
   CHANGED_FILES_LIST_CLS,
+  CHANGED_FILES_REVIEW_CLS,
   CHANGED_FILES_ROW_CLS,
   CHANGED_FILES_ROW_DIR_CLS,
   CHANGED_FILES_ROW_ICON_CLS,
@@ -96,7 +97,7 @@ export const ChangedFilesBar = memo(function ChangedFilesBar({
         </MenuPopup>
       </Menu>
       <Button type="button" size="xs" variant="ghost" onClick={onReview}>
-        Review
+        <span className={CHANGED_FILES_REVIEW_CLS}>Review</span>
       </Button>
     </div>
   );

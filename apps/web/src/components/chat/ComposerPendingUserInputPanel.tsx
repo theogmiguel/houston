@@ -10,6 +10,19 @@ import { CheckboxMark } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
+import {
+  QUESTION_CARD_CLS,
+  QUESTION_FOLDED_HEADING_CLS,
+  QUESTION_FOLDED_LINE_CLS,
+  QUESTION_FOLDED_TEXT_CLS,
+  QUESTION_FOLD_ON_DEMAND_CLS,
+  QUESTION_OPTION_CLS,
+  QUESTION_OPTION_DETAIL_CLS,
+  QUESTION_OPTION_LABEL_CLS,
+  QUESTION_POSITION_CLS,
+  QUESTION_TEXT_CLS,
+  QUESTION_TEXT_FRAME_CLS,
+} from "../ui/composer-question-recipes";
 import { Kbd } from "../ui/kbd";
 import { cn } from "~/lib/utils";
 import { isInSideChatPane } from "~/lib/sideChatPane";
@@ -229,45 +242,37 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         setCollapsedQuestionId(open ? null : activeQuestion.id);
       }}
     >
-      <section aria-label={heading} className="group/question flex min-w-0 flex-col">
+      <section aria-label={heading} className={QUESTION_CARD_CLS}>
         <div className="flex min-w-0 items-start gap-1 ps-4 pe-2.5 pt-2.5">
           {isCollapsed ? (
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 self-center text-sm">
-              <span className="max-w-1/2 shrink-0 truncate text-muted-foreground" dir="auto">
+            <span className={QUESTION_FOLDED_LINE_CLS}>
+              <span className={QUESTION_FOLDED_HEADING_CLS} dir="auto">
                 {heading}
               </span>
-              <span aria-hidden className="text-muted-foreground">
-                ·
-              </span>
+              <span aria-hidden>·</span>
               <span
-                className={cn("min-w-0 flex-1 truncate text-foreground", questionTextAlign)}
+                className={cn(QUESTION_FOLDED_TEXT_CLS, questionTextAlign)}
                 dir={markdownProseDirection(activeQuestion.question)}
               >
                 {activeQuestion.question}
               </span>
             </span>
           ) : (
-            <div className="max-h-40 min-w-0 flex-1 overflow-y-auto py-1 wrap-anywhere">
+            <div className={QUESTION_TEXT_FRAME_CLS}>
               <ChatMarkdown
                 text={activeQuestion.question}
                 cwd={cwd}
                 threadRef={threadRef}
-                className={cn("text-sm font-medium text-foreground", questionTextAlign)}
+                className={cn(QUESTION_TEXT_CLS, questionTextAlign)}
               />
             </div>
           )}
           {prompt.questions.length > 1 ? (
-            <span className="shrink-0 self-center px-1 text-muted-foreground text-xs tabular-nums">
+            <span className={QUESTION_POSITION_CLS}>
               {questionIndex + 1}/{prompt.questions.length}
             </span>
           ) : null}
-          <span
-            className={cn(
-              "flex shrink-0",
-              !isCollapsed &&
-                "opacity-0 focus-within:opacity-100 group-hover/question:opacity-100 pointer-coarse:opacity-100",
-            )}
-          >
+          <span className={cn("flex shrink-0", !isCollapsed && QUESTION_FOLD_ON_DEMAND_CLS)}>
             <CollapsibleTrigger
               render={<Button size="icon-sm" variant="ghost-muted" />}
               aria-label={
@@ -297,13 +302,6 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                   optimisticSingleSelect.optionValue === optionValue;
                 const isSelected =
                   isOptimisticallySelected || draftSelectedOptions?.[index] === true;
-                const className = cn(
-                  questionTextAlign,
-                  "group flex w-full items-start gap-3 rounded-lg bg-transparent px-2.5 py-2 max-phone:min-h-11 max-phone:items-center max-phone:px-2.5 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  isSelected ? "bg-(--sel)" : "hover:bg-(--hover)",
-                  (disabled || isResponding) && "opacity-50 cursor-not-allowed",
-                  !disabled && !isResponding && "cursor-pointer",
-                );
                 // The h-5 slots match the label's line box, so the key and the mark stay on its first line.
                 const content = (
                   <>
@@ -313,12 +311,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                       </span>
                     ) : null}
                     <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                      <span className="text-sm text-foreground" dir={textDirection(option.label)}>
+                      <span className={QUESTION_OPTION_LABEL_CLS} dir={textDirection(option.label)}>
                         {option.label}
                       </span>
                       {option.description && option.description !== option.label ? (
                         <span
-                          className="text-muted-foreground text-xs"
+                          className={QUESTION_OPTION_DETAIL_CLS}
                           dir={textDirection(option.description)}
                         >
                           {option.description}
@@ -343,7 +341,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                     onClick={() => {
                       handleOptionSelection(activeQuestion.id, optionValue);
                     }}
-                    className={className}
+                    className={cn(QUESTION_OPTION_CLS, questionTextAlign)}
                   >
                     {content}
                   </button>

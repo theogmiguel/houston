@@ -11,6 +11,7 @@ import { useRef } from "react";
 
 import { useT } from "~/i18n/useT";
 import { Button } from "../ui/button";
+import { ADD_MENU_REASON_CLS } from "../ui/composer-anatomy-recipes";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -139,7 +140,7 @@ export function ComposerAddMenu({
               <span className="flex min-w-0 flex-1 flex-col">
                 <span>{t("Dictate")}</span>
                 {dictate.unavailableReason ? (
-                  <span className="text-muted-foreground text-xs">{dictate.unavailableReason}</span>
+                  <span className={ADD_MENU_REASON_CLS}>{dictate.unavailableReason}</span>
                 ) : null}
               </span>
               {dictate.shortcutLabel ? <Kbd>{dictate.shortcutLabel}</Kbd> : null}

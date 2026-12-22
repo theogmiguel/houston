@@ -19,12 +19,23 @@ export const CONTEXT_CHIP_BRANCH_MONO_CLS = `${CONTEXT_CHIP_BRANCH_CLS} font-mon
 /** A server thread's checkout control moves to the strip's environment block on wide strips. */
 export const CONTEXT_RUN_HIDDEN_WIDE_CLS = "@xl/composer-surface:hidden";
 
+/** Files held over the composer: the drop outline, drawn outside the box model. */
+export const COMPOSER_DROP_TARGET_CLS =
+  "bg-(--accent)/8 outline-1 outline-dashed -outline-offset-1 outline-(--accent)";
+/** The bars and clock while the microphone listens. */
+export const COMPOSER_RECORDING_CLS = "flex shrink-0 items-center gap-2 ps-2 text-(--accent-ink)";
+/** What the recording is waiting on after it stopped. */
+export const COMPOSER_RECORDING_NOTE_CLS = "text-muted-foreground text-xs";
+/** Why an entry of the add menu is off, under its label. */
+export const ADD_MENU_REASON_CLS = "text-muted-foreground text-xs";
+
 /** The changes line of the composer's tray. */
 export const CHANGED_FILES_BAR_CLS =
   "flex h-8.5 min-w-0 items-center gap-1 border-t border-(--card-edge) ps-1.5 pe-1.5 text-xs";
 /** The expander: chevron, file count and totals. */
 export const CHANGED_FILES_TOGGLE_CLS =
   "flex h-6.5 min-w-0 cursor-pointer items-center gap-2 rounded-(--r-ctl) px-1.5 whitespace-nowrap text-secondary-foreground outline-none hover:bg-(--hover) aria-expanded:bg-(--hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+export const CHANGED_FILES_REVIEW_CLS = "font-medium text-foreground";
 export const CHANGED_FILES_CHEVRON_CLS = "size-3 shrink-0 text-muted-foreground";
 /** The expanded file list above the row; past six files it scrolls. */
 export const CHANGED_FILES_LIST_CLS =

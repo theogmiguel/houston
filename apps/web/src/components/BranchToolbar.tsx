@@ -5,7 +5,7 @@ import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { formatFilePathForClipboard } from "@houston-app/client-runtime/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
-import { ComposerContextLabel } from "./ComposerContextLabel";
+import { ComposerContextLabel, ContextChevron } from "./ComposerContextLabel";
 import { scopeProjectRef, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import type { EnvironmentId, ProjectId, ThreadId } from "@houston-app/contracts";
 import {
@@ -367,6 +367,7 @@ const RunContextSelector = memo(function RunContextSelector({
         ].join(" ")}
       >
         {triggerContent}
+        {isPanel ? null : <ContextChevron />}
       </MenuTrigger>
       <MenuPopup
         align="start"

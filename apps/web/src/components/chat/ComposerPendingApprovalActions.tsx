@@ -78,10 +78,10 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
               className={
                 presentation === "inline"
                   ? "whitespace-normal"
-                  : option.decision === "acceptForSession" && !phone
-                    ? "whitespace-nowrap"
-                    : phone
-                      ? "truncate"
+                  : phone
+                    ? "truncate"
+                    : option.decision === "acceptForSession"
+                      ? undefined
                       : "max-w-40 truncate"
               }
             >

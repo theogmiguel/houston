@@ -1,3 +1,4 @@
+import { ChevronDownIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "../lib/utils";
@@ -32,5 +33,16 @@ export function ComposerContextLabel({
         {children}
       </span>
     </span>
+  );
+}
+
+/** Marks a control of the row under the composer that opens a menu. */
+export function ContextChevron() {
+  return (
+    <ChevronDownIcon
+      aria-hidden="true"
+      data-composer-control-chevron
+      className="size-3 shrink-0 group-data-[narrow]/composer-context:hidden"
+    />
   );
 }

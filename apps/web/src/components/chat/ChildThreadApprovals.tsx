@@ -6,12 +6,15 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@houston-app/client-runtime/state/runtime";
-import { TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { ComposerRequestCard, ComposerRequestDetail } from "../ui/composer-request-card";
+import {
+  ComposerRequestCard,
+  ComposerRequestDetail,
+  ComposerRequestWarningIcon,
+} from "../ui/composer-request-card";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { useT } from "~/i18n/useT";
 
@@ -25,7 +28,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   return (
     <ComposerRequestCard
       aria-label={t("Approval from {title}", { title: entry.title })}
-      icon={<TriangleAlertIcon aria-hidden className="text-warning" />}
+      icon={<ComposerRequestWarningIcon />}
       title={t("Approval needed from {title}", { title: entry.title })}
       wrapTitle
       className="shrink-0"

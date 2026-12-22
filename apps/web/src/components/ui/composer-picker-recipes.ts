@@ -1,5 +1,7 @@
 /** The model trigger's group marker, so its effort suffix can react to hover and open state. */
 export const MODEL_TRIGGER_GROUP_CLASS = "group/model-trigger";
+/** The composer's model name reads in full ink; its effort follows muted. */
+export const MODEL_TRIGGER_NAME_CLASS = "text-foreground";
 
 /**
  * The frame shared by the model list and the controls under it: 352px with the popup's border. A phone-width viewport keeps
@@ -82,7 +84,7 @@ export const REPOSITORY_PICKER_ICON_CLASS = "size-3 shrink-0 text-icon-muted";
  * layer overlaps the card by 1rem and a pixel) and sits 14px inside its edges.
  */
 export const COMPOSER_MENU_CLS =
-  "-mx-2 mb-[calc(1rem+1px)] flex min-h-0 flex-col overflow-hidden rounded-t-xl border border-b-0 border-(--card-edge) bg-(--surface-raised) shadow-(--shadow-1)";
+  "flex min-h-0 flex-col overflow-hidden rounded-t-xl border border-b-0 border-(--card-edge) bg-(--surface-raised) shadow-(--shadow-1)";
 export const COMPOSER_MENU_ROW_CLS =
   "flex h-8 min-h-8 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-(--r-ctl) px-2 py-0 text-body sm:text-body hover:bg-(--hover)! data-[active=true]:bg-(--sel)! data-[active=true]:text-(--t1)!";
 export const COMPOSER_MENU_ICON_SLOT_CLS =
