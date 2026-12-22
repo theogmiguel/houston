@@ -52,11 +52,11 @@ over the current view from **Needs you**.
 
 ## Turn workflows on
 
-Open **Settings → Automations**, or set `workflowsEnabled` to `true` in the settings. While it is off, no run advances, no file in the
+Open **Settings ▸ Threads ▸ Automations**, or set `workflowsEnabled` to `true` in the settings. While it is off, no run advances, no file in the
 workflows folder is read, no webhook is served and nothing is polled. Turning it back on resumes
 the unfinished runs.
 
-The **Workflows** section of **Settings → Automations** (next to **Scheduled tasks**) holds the
+The **Workflows** section of **Settings ▸ Threads ▸ Automations** (next to **Scheduled tasks**) holds the
 settings below and lists every workflow file with where it stands, what starts it, its three
 latest runs, a switch to turn the file off without losing its approval, and **Revoke**. A run
 listed there opens even when the thread that started it was archived or deleted. A file that needs
@@ -97,7 +97,7 @@ houston workflow approve release.ts --hash <h>  # asks for the approval and prin
 houston workflow revoke release.ts
 ```
 
-In the app, **Approve** on a thread's card or in **Settings → Automations** approves in one click.
+In the app, **Approve** on a thread's card or in **Settings ▸ Threads ▸ Automations** approves in one click.
 From the command line, approval takes two steps, and the second is yours alone:
 
 1. `houston workflow approve` (or the `request_approval` action of the MCP tool) asks the server

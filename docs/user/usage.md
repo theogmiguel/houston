@@ -20,7 +20,7 @@ filter, **Usage details**, **Limits by account**, **Model prices** and **History
 A machine that did not answer is named above the numbers.
 
 `L` scrolls to the limits; the other shortcuts for cost, tokens and period are listed under
-**Settings ▸ Keybindings**.
+**Settings ▸ App ▸ Shortcuts ▸ Keybindings**.
 
 ## History retention
 
@@ -91,7 +91,7 @@ interface font, and ends with **and N more** when rows were left out. An email i
 name is redacted. With no limit source or no readable limits, the tooltip reads **Usage**.
 
 Limits come from the provider account. Houston does not throttle, stop or extend a provider
-limit; a limited thread is reported and can be held or resumed from **Settings ▸ Threads**
+limit; a limited thread is reported and can be held or resumed from **Settings ▸ Threads ▸ While running**
 and the thread's own banner.
 
 With **Hold until limits reset** on, an automatic turn on a thread whose latest run on that
@@ -128,7 +128,7 @@ backend, is tracked separately by each server, so a limit seen in one is not kno
 
 ## Load
 
-Set **New sub-agents under load** to **Wait**, in **Settings ▸ Threads**, to make new sub-agent
+Set **New sub-agents under load** to **Wait**, in **Settings ▸ Threads ▸ While running**, to make new sub-agent
 work wait instead of starting when too many runs are active or the machine is short of memory. It is off
 by default. Held work is a delegated child, a thread an agent launches, a new round sent to a
 sub-agent and a sub-agent's continuation. A message you type, a task run you start and a result
@@ -203,7 +203,7 @@ when that distro runs systemd with the memory controller delegated to the user m
 otherwise the row names the refusal. A Linux host on cgroup v1, or whose systemd user manager
 lacks the memory controller, is likewise named instead of pretending to bound.
 
-**Stop agents under memory pressure**, in the same Load settings, is a second bound for the
+**Stop agents under memory pressure**, in the same While running group, is a second bound for the
 whole machine. Every five seconds Houston reads the host's memory pressure and the agents
 slice's. When both stay at 10% or more for a minute while less than a tenth of RAM is
 available, it stops one eligible single-thread agent scope holding at least 512 MiB of

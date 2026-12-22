@@ -23,7 +23,7 @@ turned into a project from its thread actions later.
 The first screen also defines project, thread and workspace in one line each.
 
 To clone into `<host>/<owner>/<repo>` folders, turn on **Clone into host folders** under
-**Settings ▸ Threads**. Clones then default to that path under the add-project base directory,
+**Settings ▸ Threads ▸ New threads ▸ Clone into host folders**. Clones then default to that path under the add-project base directory,
 and you can still change the destination before cloning.
 
 **Add project**, in the new-thread project picker or the command palette, offers **Open folder**,
@@ -53,7 +53,7 @@ or the command palette renames a project, pins it, archives it and changes its c
 Pinned projects lead the list.
 
 Project actions are commands a project can run from a thread, such as a dev server, tests
-or lint. Add them under **Settings ▸ Projects ▸ Actions** or from the thread's action menu.
+or lint. Add them under **Settings ▸ Threads ▸ Project details ▸ Actions** or from the thread's action menu.
 An action with **Stop this action when the thread settles** turned on stops its terminal and child
 processes when the thread settles; an agent's own shell command is never attached to it.
 
@@ -95,8 +95,8 @@ A bound that trips keeps what was found so far and is reported with the bound, t
 and the repository requested.
 
 **Tracked folders** add a repository that lives elsewhere on disk. Houston stores the absolute
-folder with the project. Add, review and remove them in **Settings ▸ Projects ▸ <project> ▸
-Repositories**, which also lists the repositories found in the project folder and the ignore
+folder with the project. Add, review and remove them in **Settings ▸ Threads ▸ Project details ▸
+Repositories** with the project picked at the top, which also lists the repositories found in the project folder and the ignore
 patterns saved with the project. A tracked folder must exist, be a git repository, lie outside
 the project folder, and not already be tracked. A project tracks at most 128 folders; past that, adding one is refused with
 the limit, the current count and the folder.
@@ -165,10 +165,10 @@ message. A new thread starts in a local checkout or in a new worktree, according
 thread.
 
 The default model, fallback model and default permissions for new threads are set in
-**Settings ▸ Threads**. The model picker is also bound to `Ctrl+Shift+M`.
+**Settings ▸ Threads ▸ New threads**. The model picker is also bound to `Ctrl+Shift+M`.
 Opening the model picker checks for newly released models and for the CLI update that supports
 them, at most every five minutes. The check is skipped when **Provider update checks** is turned
-off in **Settings ▸ Maintenance**.
+off in **Settings ▸ Threads ▸ While running ▸ Continue threads after restarts**.
 
 ## Workspaces
 
@@ -393,7 +393,7 @@ asks for confirmation.
 The foot of the rail carries two shelves:
 
 - **On hold** lists threads with a hold that has not expired. **Wake thread now** returns
-  one early. Hold presets are set in **Settings ▸ Threads ▸ Hold options**.
+  one early. Hold presets are set in **Settings ▸ Threads ▸ While running ▸ Hold options**.
 - **Closed** lists closed threads. **Reopen thread** returns one to its workspace. A thread can
   also be dragged onto **Closed**. Houston loads older closed threads from the server as
   you choose **Show more**; the button reads **Loading** while it works and offers **Retry**
@@ -424,11 +424,11 @@ whether you closed it or its pull request merged. A thread opened from **Closed*
 until it is closed again. A stopped thread with queued messages stays open: a notice offers
 **Send now**, which starts the queue and leaves the thread open, or **Remove and close**, which
 discards every message it counts and then closes the thread. **Archive** removes
-it from the rail into **Settings ▸ Archive**, and is refused while a run is active.
+it from the rail into **Settings ▸ Threads ▸ Cleanup ▸ Archived threads**, and is refused while a run is active.
 **Delete** removes the thread and its conversation from Houston's database after confirmation.
 The agent CLI keeps its own session files (for example Claude Code's or Codex's transcripts in
 their own folders), and deleting a thread does not remove them. Confirmation prompts are
-configurable in **Settings ▸ General ▸ Confirmations**.
+configurable in **Settings ▸ App ▸ Window ▸ Ask before**.
 
 Closing on merge, in **Settings ▸ Threads ▸ Cleanup**, is off by default, so a merged pull request leaves its
 thread open. Set **When the pull request merges** to **Close the thread** to close a thread when its pull request
@@ -440,7 +440,7 @@ thread back.
 
 ## The composer
 
-`/mcp` in the composer opens **Settings ▸ Agents ▸ Tools**, where MCP servers are managed once
+`/mcp` in the composer opens **Settings ▸ Connections ▸ MCP servers, skills, rules and plugins**, where MCP servers are managed once
 for every agent (see [Tools](tools.md)).
 
 The composer sends a message to the thread's provider. It accepts pasted images and files,
@@ -516,14 +516,14 @@ Houston opens its action for those four.
 | `/keybindings`                            | Keyboard shortcut settings                 |
 | `/config`                                 | Settings                                   |
 | `/status`, `/login`, `/logout`, `/doctor` | Provider status, health and sign-in        |
-| `/mcp`                                    | Provider settings for MCP servers          |
+| `/mcp`                                    | MCP server settings                        |
 | `/voice`                                  | Voice settings                             |
 
 `/terminal-setup`, `/statusline`, `/exit`, `/quit`, `/ide`, `/tui`, `/vim`, `/hooks` and
 `/memory` work only in a terminal. Houston says so in place and sends nothing. `/plan <text>` enters plan mode and
 sends `<text>` as the message.
 
-**Plan mode** is optional and off by default (**Settings ▸ Labs**). Enter it with `/plan` or
+**Plan mode** is optional and off by default (**Settings ▸ App ▸ Labs**). Enter it with `/plan` or
 `Shift+Tab`; a **Plan** chip then shows in the composer and returns to the default mode when
 clicked. It asks the agent to propose a plan before acting; the proposed plan card can implement it in a new thread.
 **Side chat** opens a read-only aside beside the thread: it can read the conversation and
@@ -559,7 +559,8 @@ chat** to attach it to the next message.
 
 A thread that starts in a new worktree gets its own checkout and branch, so several threads
 in one project can work at once. Worktree location, branch naming, submodule handling and
-cleanup are in **Settings ▸ Worktrees**. Worktrees Houston created can be removed after
+submodules are under
+**Settings ▸ Threads ▸ New threads**, and cleanup under **Settings ▸ Threads ▸ Cleanup**. Worktrees Houston created can be removed after
 their work is merged or closed, depending on those settings.
 
 ## Agent-to-agent work
@@ -576,7 +577,7 @@ A delegated child works in the parent's project unless the agent names another p
 in another project works in that project's folder, or in a new worktree of it started from its
 current commit, and still reports to its parent.
 
-**Settings ▸ Providers ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
+**Settings ▸ Connections ▸ Agents ▸ Claude ▸ Leaner delegated children** is off by default. When it is on,
 a Claude child starts without the Artifact, Workflow and ScheduleWakeup tools, without the
 Artifact environment switch and without your claude.ai connectors (chat, docs and tracker
 connectors, whose tool names and instructions otherwise open every child's first request).
@@ -647,9 +648,9 @@ handles itself, such as `/compact`, `/logout` and `/goal`, cannot be sent with a
 
 ## Closing
 
-Closing the window hides Houston in the tray when **Settings ▸ General ▸ Background ▸ Keep
-in tray** is on, and the server and its runs continue; otherwise it quits the app.
-`Ctrl+Q` follows **Settings ▸ General ▸ Confirmations ▸ Quit shortcut**: **Direct**, **Hold** or
+Closing the window hides Houston in the tray when **Settings ▸ App ▸ Window ▸ Closing the
+window** is set to keep Houston in the tray, and the server and its runs continue; otherwise it quits the app.
+`Ctrl+Q` follows **Settings ▸ App ▸ Window ▸ Quit shortcut**: **Direct**, **Hold** or
 **Press twice**. Quitting, from the tray's **Quit Houston** or the shortcut, stops the server Houston
 started, which ends its running agents; threads and their history are kept. A server that was
 already running when Houston started keeps running.
