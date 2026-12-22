@@ -101,7 +101,7 @@ import type { UsageChartMetric } from "./UsageProviderChart";
 import { ProviderMark } from "./UsageProviderMark";
 import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "./usageProviders";
 import { RANKING_PERIODS, UsageRanking, type RankingPeriod } from "./UsageRanking";
-import type { RankingGrouping, RankingSource } from "./usageRanking";
+import type { RankingGrouping, RankingSource } from "./usageRankingRows";
 import { UsageRetentionSettings } from "./UsageRetentionSettings";
 import { resolveUsageShortcut } from "./usageShortcuts";
 import { formatCount } from "./usageText";

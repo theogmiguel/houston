@@ -2,7 +2,7 @@ import type { EnvironmentId, ProjectId, ThreadId, UsageProviderKind } from "@hou
 import type { MergedUsage, ThreadTotals } from "@houston-app/shared/usageMerge";
 import { describe, expect, it } from "vite-plus/test";
 
-import { rankUsage, wholePercents } from "./usageRanking";
+import { rankUsage, wholePercents } from "./usageRankingRows";
 
 const thread = (
   threadId: string | null,

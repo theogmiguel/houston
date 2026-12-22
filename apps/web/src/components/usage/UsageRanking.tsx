@@ -32,7 +32,7 @@ import {
   type RankingRow,
   type RankingSource,
   type RankingThread,
-} from "./usageRanking";
+} from "./usageRankingRows";
 
 /** The list answers "what is the big spender"; the tail folds into one row. */
 const ROWS_SHOWN = 7;
