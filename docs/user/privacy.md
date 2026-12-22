@@ -19,6 +19,9 @@ state directory on the machine that runs it.
   server for a new token shortly before the saved one expires, without waiting for an agent.
   Signing out asks the authorization server to revoke
   the tokens, then deletes them. Turn the server off or remove it and Houston sends nothing to it.
+- **Community themes.** Typing in **Search themes** in the theme gallery sends the search text to
+  [Open VSX](https://open-vsx.org), and adding or updating a theme downloads it from there.
+  Houston sends nothing while the field is empty.
 - **Features you turn on.** Integrations such as GitHub, Slack, Notion, Linear, usage hubs and
   transcript cleanup contact the services you configure for them, and nothing while they are off.
   A connected Linear tracker sends the API key with each request and reads the teams, issues,
