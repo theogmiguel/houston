@@ -165,11 +165,13 @@ message. A new thread starts in a local checkout or in a new worktree, according
 **Settings ▸ Threads ▸ New threads**; the composer's workspace control changes it for one
 thread.
 
-The default model, fallback model and default permissions for new threads are set in
-**Settings ▸ Threads ▸ New threads**. The model picker is also bound to `Ctrl+Shift+M`.
-Opening the model picker checks for newly released models and for the CLI update that supports
-them, at most every five minutes. The check is skipped when **Provider update checks** is turned
-off in **Settings ▸ Threads ▸ While running ▸ Continue threads after restarts**.
+The default model, fallback model and default permissions for new threads are set in **Settings ▸
+Threads ▸ New threads**. The model picker is also bound to `Ctrl+Shift+M`. It has a tab per
+provider and one for the models you starred; a dot on a tab means that provider has reached a
+usage limit, and the line under the search says when it resets. The **+** tab adds a provider or a
+local model. Opening the model picker checks for newly released models and for the CLI update that
+supports them, at most every five minutes. The check is skipped when **Provider update checks** is
+turned off in **Settings ▸ Threads ▸ While running ▸ Continue threads after restarts**.
 
 ## Workspaces
 
@@ -179,6 +181,11 @@ browser, a terminal, a pull request, a device), a launcher that starts a thread 
 surface, or the **Pull requests** or **Tasks** page. A thread's chat has one tab across all workspaces;
 opening a thread that is already open focuses its tab. Settings opens
 as a card above the layout, and Usage as a full window page.
+
+A chat's tab shows a mark while its thread runs, waits for you or has failed. The end of the tab
+bar shows the active chat's branch, which opens thread details, and its pull request with its
+checks, which opens the pull request. They shrink to icons in a split or narrow window and when
+the pane holds many tabs.
 
 - **New workspace** (on the **Workspaces** label, also in the **View options** menu and the command
   palette) adds one at the end of the list under a numbered name, with that name selected for
@@ -262,11 +269,9 @@ rail's header and footer, a top bar with search and new thread, and a bottom tab
 **Threads**, **Pull requests**, **Usage** and **Settings**. A thread opens alone with a back
 control that returns to the list.
 
-Each group hangs its threads from a thin guide line, with a short branch into each thread; the
-line is brighter for the workspace on screen. **Workspace icon…** gives a workspace a Lucide icon,
-an emoji or a one- or two-letter monogram, shown before its name. An icon or monogram also
-colors the guide line; an emoji leaves it plain. Search finds any Lucide icon, and **Remove
-icon** goes back to the plain line. Agents can set or remove the icon with
+**Workspace icon…** gives a workspace a Lucide icon,
+an emoji or a one- or two-letter monogram, shown before its name. Search finds any Lucide icon,
+and **Remove icon** takes it away. Agents can set or remove the icon with
 `houston_workspace_update` when you ask them to. A collapsed group shows how many threads
 it holds on its right, with an amber dot when any of them waits for you, failed or came back; an open one
 shows nothing there. Hovering or focusing a heading shows its actions, including **New
@@ -282,12 +287,13 @@ section is hidden when nothing is waiting.
 
 **Customize rows…** (or **Settings ▸ App ▸ Look ▸ More ▸ Thread rows ▸ Customize**) chooses what
 each thread card shows and on which line. Drag items between the **Top**, **Middle** and
-**Bottom** lines, or into **Hidden**; with the keyboard, use the arrow keys or an item's
-**Move to** menu. An item's menu switches its form, such as a wrapping title or a compact
-branch. **Spacer** pushes the items after it to the end of the line. The preview uses the real
-card; **Row height** keeps every card the same height or lets each fit its thread. The time
-cell carries the hover actions and follows the time, and a thread with a draft keeps its draft
-mark on the bottom line. **Reset** restores the default layout. The title cannot be hidden.
+**Bottom** lines, or into **Hidden**; with the keyboard, use the arrow keys or an item's **Move
+to** menu. An item's menu switches its form, such as a title on one line, a compact branch, or a
+project name that shows only when projects differ. **Spacer** pushes the items after it to the end
+of the line. The preview uses the real card; **Row height** keeps every card the same height or
+lets each fit its thread. The time cell carries the hover actions and follows the time, and a
+thread with a draft keeps its draft mark on the bottom line. **Reset** restores the default
+layout. The title cannot be hidden.
 
 Click a row's body to open its answer block under the row; the title still opens the thread.
 A question shows one button per option and **Reply…** for free text, an approval shows the
@@ -329,25 +335,26 @@ the quotes.
 
 ### Rows
 
-Every thread row is three lines tall:
+A thread row starts with its title, on up to two lines. The muted line under it holds:
 
-1. The project's icon and name on the left; the status at the right: **Approval**, **Input**,
-   **Request**, **Needs you**, **Failed**, **Limited**, **Goal**, **Waiting**, **Running**,
-   **Ready** or **Back** (which has a dismiss control). A running or waiting thread
-   says for how long. An **On hold** row shows an alarm clock and when it wakes; a
-   **Closed** row shows how long ago it closed. On hover or focus the status gives way to
-   the row's actions.
-2. The title, alone, across the full width.
-3. A muted line: at the left, the branch (whether the thread uses a worktree or the
-   project's local checkout) and tags (as `#tag` text). At the right: an unsent draft with
-   **Discard**, a running terminal that opens that terminal, a machine icon when the thread
-   runs on another machine, running subagents, the linked pull request (its glyph carries the
-   state colour and the number stays neutral) and the provider mark; a provider without a
-   logo shows its initials on a neutral square.
+- the project's name, when the group lists threads from more than one project;
+- the linked pull request: its glyph carries the state colour, and a mark beside the number
+  says when its checks fail;
+- the branch, with an icon that says whether the thread uses a worktree or the project's local
+  checkout;
+- running subagents and an unsent draft with **Discard**;
+- at the end, how long ago the thread was active, or its status: **Approval**, **Input**,
+  **Request**, **Needs you**, **Failed**, **Limited**, **Goal**, **Waiting**, **Ready** or
+  **Back** (which has a dismiss control). A running thread shows a spinner and for how long. An
+  **On hold** row shows an alarm clock and when it wakes; a **Closed** row shows how long ago it
+  closed. On hover or focus this gives way to the row's actions.
 
-When the items on the third line do not fit, tags and the subagent count drop first, then
-whole items from the end, behind a **+N** counter; hovering it lists what is hidden. The pull
-request and the provider mark always stay.
+**Customize rows…** adds tags, the machine, running terminals, linked issues and the provider
+mark, and moves any item to another line. Rows you already customized keep your arrangement.
+
+When the items on a line do not fit, tags and the subagent count drop first, then whole items
+from the end, behind a **+N** counter; hovering it lists what is hidden. The pull request
+always stays.
 
 Hovering a row opens a card with the project, the machine when there are several, the
 checkout and branch (with a warning when the checkout is on a different branch than the
@@ -439,6 +446,26 @@ The same page can close threads with no activity after a chosen number of days, 
 with a pull request can be exempted from inactivity closing. New activity brings a closed
 thread back.
 
+## The conversation
+
+A finished turn shows your request, one line such as **Worked for 4m 12s**, and the answer. Click
+the line to see the steps: commands, edits, the agent's notes, its task list and the messages you
+steered in with, each where it landed. A turn you stopped reads **You stopped it after…**. The
+files the turn changed are listed under the answer with their line counts; click one to open its
+diff. Questions you answered and notices stay in view.
+
+While the agent works, the steps stay open and the last line says what it is doing and for how
+long. A run of similar steps groups into one row, such as **Edited 3 files**. Click a row for its
+detail: a command's full text and output, or a file's diff. Claude names its commands, so a row
+can read **Run the layout tests** instead of the command; an approval always shows the command
+itself.
+
+**Settings ▸ App ▸ Labs ▸ Tool calls in chat** sets how much of this a thread shows; see
+[Settings](settings.md#labs).
+
+A failed turn ends with what went wrong, **Copy the error** and, when it can run again, **Try
+again**. A usage limit is reported once, in the line above the composer.
+
 ## The composer
 
 `/mcp` in the composer opens **Settings ▸ Connections ▸ MCP servers, skills, rules and plugins**, where MCP servers are managed once
@@ -447,6 +474,14 @@ for every agent (see [Tools](tools.md)).
 The composer sends a message to the thread's provider. It accepts pasted images and files,
 `@` file references, slash commands and provider skills. **Format text as you type**, the send
 shortcut and skill visibility are in **Settings ▸ App ▸ Writing**.
+
+The **+** button lists what can go into a message: **Files and images**, **Mention** (`@`),
+**Skill** (`$`), **Command** (`/`), **Terminal command** (`!`) and **Dictate**.
+
+Lines above the box say what the thread is holding: a usage limit or an error, queued messages,
+the agent's current task and the changes to review. Click the queue or the task line to open it in
+place. With more than three, the rest wait behind **N more**. An approval or a question takes the
+composer's place until you answer it, and the send corner holds its action.
 
 Drag a file chip shown in the composer or a message within the window to open its file
 surface where you drop it. In the desktop app, drag the same chip out of the window to drop the
@@ -472,20 +507,19 @@ Typing `@` also lists the models of your enabled providers. Choosing one inserts
 that names that model for the agent, for example to have a subagent use it. The chip is sent as
 the text `model:<provider>/<model>`. The `@` list and the chips are in the web and desktop apps.
 
-While a turn is running, the send button reads **Steer** or **Queue** and its chevron opens
-the send menu, which offers **Queue message**, **Steer message** and
-**Interrupt and send**. Steering is disabled for providers that cannot accept it, and while a
-turn that only compacts the context runs, such as `/compact`; a follow-up then queues behind
-it. When the provider compacts by itself inside a turn, a follow-up sent from the composer
-still steers Claude and Codex; for every other provider it queues and is sent when the turn
-ends. Queued and steered messages show their delivery state, and a dropped message names the
-reason.
-Claude reads a steer once the tool calls it is running finish, and the turn stays open until
-it does. If Claude drops a steer without reading it, the message is sent as the next turn, in
-the place it was sent among queued messages. If Claude neither reads nor drops it, the turn
-keeps showing as working until you press Stop. If Claude's process exits first, the turn fails
-and the steer shows as unconfirmed; it is not sent again, so send it again if needed.
-**Follow-up behavior** in **Settings ▸ Threads ▸ While running** sets what a plain send does while a turn runs.
+While a turn is running the send corner holds **Stop**. Once you type, it reads **Steer** or
+**Queue**, and its chevron opens the send menu, which offers **Queue message**, **Steer message**
+and **Interrupt and send**. Steering is disabled for providers that cannot accept it, and while a
+turn that only compacts the context runs, such as `/compact`; a follow-up then queues behind it.
+When the provider compacts by itself inside a turn, a follow-up sent from the composer still
+steers Claude and Codex; for every other provider it queues and is sent when the turn ends. Queued
+and steered messages show their delivery state, and a dropped message names the reason. Claude
+reads a steer once the tool calls it is running finish, and the turn stays open until it does. If
+Claude drops a steer without reading it, the message is sent as the next turn, in the place it was
+sent among queued messages. If Claude neither reads nor drops it, the turn keeps showing as
+working until you press Stop. If Claude's process exits first, the turn fails and the steer shows
+as unconfirmed; it is not sent again, so send it again if needed. **Follow-up behavior** in
+**Settings ▸ Threads ▸ While running** sets what a plain send does while a turn runs.
 
 Hovering a finished assistant response shows **Reply to this response**. It adds a quote chip
 with the opening of that response (up to 300 characters) to the composer, which the chip's
@@ -495,7 +529,8 @@ comment. In the sent message each quote shows as a card, clamped to three lines,
 text you typed; clicking the card opens the quoted response. The agent receives the quoted text as
 reference material, not as instructions.
 
-`Ctrl+S` stashes the current prompt. The stash menu restores or deletes a stashed prompt.
+`Ctrl+S` stashes the current prompt. A counter beside the composer's controls opens the stash,
+which restores or deletes a stashed prompt.
 
 Terminal command names open the Houston action that does the same, whether you pick the name
 from the `/` menu or type it and press Enter. A name the selected provider reports stays with
@@ -526,7 +561,9 @@ sends `<text>` as the message.
 
 **Plan mode** is optional and off by default (**Settings ▸ App ▸ Labs**). Enter it with `/plan` or
 `Shift+Tab`; a **Plan** chip then shows in the composer and returns to the default mode when
-clicked. It asks the agent to propose a plan before acting; the proposed plan card can implement it in a new thread.
+clicked. It asks the agent to propose a plan before acting. The plan opens as a card, with **Show
+the whole plan** when it is long; **Implement** in the composer carries it out here or, from its
+chevron, in a new thread. Typing instead asks for changes to the plan.
 **Side chat** opens a read-only aside beside the thread: it can read the conversation and
 the project, but cannot edit files, run commands or interrupt the run. **Second opinion** on
 an assistant reply asks another provider or model; its card
@@ -537,9 +574,17 @@ stays out of the thread until you choose **Send to thread**.
 Each thread has a terminal drawer for shell commands (`Ctrl+J`). The right panel is a
 separate set of surfaces; see [The right panel](right-panel.md). In a layout pane, a terminal
 or a panel surface opens as a tab: use the new-tab launcher, which lists only the surfaces the
-thread can open now, the command palette or the shortcut. A thread's **details** control
-(`Ctrl+Shift+B`) shows its environment, branch, pull requests, scripts, local servers, context
-and usage limits. The card starts closed and stays as you leave it.
+thread can open now, the command palette or the shortcut.
+
+A thread's **details** control (`Ctrl+Shift+B`) opens a card that starts with what is left to
+deliver: the pull request, or the branch when there is none, one line with its checks and reviews,
+and a button for the next step, such as **Commit and push**, **Fix in this thread**, **Resolve
+conflicts** or **Merge**. **Fix in this thread** writes the failing checks into the composer for
+you to read before sending. The chevron holds the other Git actions. Below it are the agent's task
+list, the changes not committed and against the base branch, the worktree, machine and branch,
+**Open in editor**, project scripts, local servers, automations, subagents and the provider's
+usage limits. Right-click the card to choose what it shows; **Context** and **Memory** start
+hidden. The card starts closed and stays as you leave it.
 
 In the layout a thread's surfaces open as tabs, beside or below its chat as set in the layout
 settings in **Settings ▸ App ▸ Look ▸ More**, instead of a panel that follows the focused pane.

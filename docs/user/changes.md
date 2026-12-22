@@ -29,11 +29,11 @@ the mark and shows **Changed since viewed** until you mark the new content.
 ## Staging and committing
 
 Stage and unstage individual files or all of them, then commit the staged set. The commit
-dialog accepts a message; leave it empty to generate one. The Git menu's **Commit & push**
+dialog accepts a message; leave it empty to generate one. The Git menu's **Commit and push**
 does both in one step. **Amend last commit…** rewrites the most recent commit and needs a
 message; it is refused once that commit is on the branch's upstream.
 
-Git actions in the Git menu cover **Commit & push**, **Push**, **Fetch** and creating a
+Git actions in the Git menu cover **Commit and push**, **Push**, **Fetch** and creating a
 pull request. Push refuses while the working tree is dirty, while the branch is behind its
 upstream, or when the branch has no upstream and no remote. A new branch is published by
 its first push.
