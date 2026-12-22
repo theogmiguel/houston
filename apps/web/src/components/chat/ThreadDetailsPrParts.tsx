@@ -24,6 +24,19 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { READINESS_MUTED, READINESS_UNREADABLE_LINK } from "../ui/pull-request-readiness-recipes";
+import {
+  DELIVERY_FACTS_CLS,
+  PR_TOOLTIP_CONFLICT_CLS,
+  PR_TOOLTIP_FACT_CLS,
+  PR_TOOLTIP_FACTS_CLS,
+  PR_TOOLTIP_HEAD_CLS,
+  PR_TOOLTIP_ICON_CLS,
+  PR_TOOLTIP_NUMBER_CLS,
+  PR_TOOLTIP_CARD_CLS,
+  PR_TOOLTIP_TITLE_CLS,
+  PR_WATCH_HOVER_ICON_CLS,
+  PR_WATCH_REST_ICON_CLS,
+} from "../ui/thread-details-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import type { useThreadDetailsPr } from "./useThreadDetailsPr";
@@ -51,29 +64,23 @@ export function ThreadDetailsPrTooltip({
       {status?.tooltip ?? `${capitalizeTerm(terminology.singular)} #${number}`}
     </TooltipPopup>
   ) : (
-    <TooltipPopup
-      side="top"
-      align="start"
-      sideOffset={4}
-      variant="glass"
-      className="max-w-80 text-left whitespace-normal"
-    >
-      <div className="flex min-w-0 max-w-80 flex-col gap-2 px-1 py-2">
-        <div className="flex min-w-0 items-baseline gap-1.5 text-xs leading-none">
-          <span className="min-w-0 truncate font-medium text-foreground">{detail.title}</span>
-          <span className="shrink-0 text-muted-foreground">#{detail.number}</span>
+    <TooltipPopup side="top" align="start" sideOffset={4} variant="glass" className="max-w-80">
+      <div className={PR_TOOLTIP_CARD_CLS}>
+        <div className={PR_TOOLTIP_HEAD_CLS}>
+          <span className={PR_TOOLTIP_TITLE_CLS}>{detail.title}</span>
+          <span className={PR_TOOLTIP_NUMBER_CLS}>#{detail.number}</span>
         </div>
-        <div className="grid gap-1.5 pl-0.5 text-xs text-muted-foreground">
+        <div className={PR_TOOLTIP_FACTS_CLS}>
           <div className="flex min-w-0 items-center gap-2">
             <statePresentation.Icon
               aria-hidden
               className={cn("size-3 shrink-0", statePresentation.toneClassName)}
             />
-            <div className="min-w-0 truncate text-foreground/75">{statePresentation.label}</div>
+            <div className={PR_TOOLTIP_FACT_CLS}>{statePresentation.label}</div>
           </div>
           <div className="flex min-w-0 items-center gap-2">
-            <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <div className="min-w-0 truncate text-foreground/75">
+            <GitBranchIcon className={PR_TOOLTIP_ICON_CLS} />
+            <div className={PR_TOOLTIP_FACT_CLS}>
               {detail.baseBranch} ← {detail.headBranch}
             </div>
           </div>
@@ -88,22 +95,20 @@ export function ThreadDetailsPrTooltip({
                       : "success"
                 }
               />
-              <div className="min-w-0 truncate text-foreground/75">
-                {describePullRequestChecks(detail.checks)}
-              </div>
+              <div className={PR_TOOLTIP_FACT_CLS}>{describePullRequestChecks(detail.checks)}</div>
             </div>
           ) : null}
           {detail.isDraft && conflicting ? (
-            <div className="flex min-w-0 items-start gap-2 text-destructive">
-              <TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
-              <div className="min-w-0 flex-1 wrap-break-word">
+            <div className={PR_TOOLTIP_CONFLICT_CLS}>
+              <TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+              <div className={cn("flex-1", DELIVERY_FACTS_CLS)}>
                 Merge conflicts with {detail.baseBranch}
               </div>
             </div>
           ) : null}
           <div className="flex min-w-0 items-center gap-2">
-            <FileDiffIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <div className="min-w-0 flex items-baseline gap-1 truncate text-foreground/75">
+            <FileDiffIcon className={PR_TOOLTIP_ICON_CLS} />
+            <div className={cn("flex items-baseline gap-1", PR_TOOLTIP_FACT_CLS)}>
               {detail.changedFiles.toLocaleString()} {detail.changedFiles === 1 ? "file" : "files"}
               <PullRequestDiffStat additions={detail.additions} deletions={detail.deletions} />
             </div>
@@ -112,7 +117,7 @@ export function ThreadDetailsPrTooltip({
             <PullRequestChangeBreakdownRows
               environmentId={environmentId}
               reference={reference}
-              className="pl-5 text-foreground/75"
+              className={cn("pl-5", PR_TOOLTIP_FACT_CLS)}
             />
           ) : null}
         </div>
@@ -140,14 +145,13 @@ export function ThreadDetailsPrWatchControl({
             variant="ghost"
             size="sm"
             part={part}
-            className="group/watch"
             aria-label={`Stop watching #${number}`}
             onClick={onStopWatching}
           />
         }
       >
-        <EyeIcon aria-hidden className={cn(size, "group-hover/watch:hidden")} />
-        <EyeOffIcon aria-hidden className={cn(size, "hidden group-hover/watch:block")} />
+        <EyeIcon aria-hidden className={cn(size, PR_WATCH_REST_ICON_CLS)} />
+        <EyeOffIcon aria-hidden className={cn(size, PR_WATCH_HOVER_ICON_CLS)} />
       </TooltipTrigger>
       <TooltipPopup side="top">
         Watching: the agent wakes when checks finish, someone comments, or the branch conflicts.

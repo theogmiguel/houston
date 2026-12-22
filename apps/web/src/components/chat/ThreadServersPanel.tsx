@@ -26,6 +26,7 @@ import { PortForwardingPanel } from "../preview/PortForwardingPanel";
 import { usePortForwards } from "../../state/portForwards";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
+import { DETAILS_PORT_CLS } from "../ui/thread-details-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -142,9 +143,9 @@ export function ThreadServersPanel(props: {
                     Open in the browser panel. {externalClickLabel} for your browser.
                   </TooltipPopup>
                 </Tooltip>
-                <span className="col-start-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className={DETAILS_PORT_CLS}>
                   <span className="size-1.5 rounded-full bg-success" aria-hidden />
-                  <span className="tabular-nums">{`localhost:${server.port}`}</span>
+                  <span>{`localhost:${server.port}`}</span>
                   {stoppable ? (
                     <span className="hidden transition-opacity group-hover:flex group-focus-within:flex pointer-coarse:flex">
                       <Tooltip>

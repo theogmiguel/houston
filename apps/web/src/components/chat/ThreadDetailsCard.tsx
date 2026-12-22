@@ -10,6 +10,11 @@ import {
 import type { ScopedThreadRef } from "@houston-app/contracts";
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import { ScrollArea } from "../ui/scroll-area";
+import {
+  DETAILS_CARD_CLS,
+  DETAILS_CARD_INLINE_CLS,
+  DETAILS_CARD_POPOVER_CLS,
+} from "../ui/thread-details-recipes";
 import { cn } from "../../lib/utils";
 import { Popover, PopoverPopup, PopoverCreateHandle } from "../ui/popover";
 import { DetailsSheet } from "../../mobile/DetailsSheet";
@@ -206,16 +211,9 @@ export function ThreadDetailsCard({
   const card = (
     <div
       className={cn(
-        "isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden",
+        DETAILS_CARD_CLS,
         // The sheet is the container; the card inside it adds no surface of its own.
-        !sheet && "rounded-xl",
-        !sheet &&
-          (mode === "inline"
-            ? "border border-(--card-edge) bg-(--composer)"
-            : "bg-[var(--surface-raised)] shadow-[var(--shadow-1)]"),
-        !sheet &&
-          mode === "popover" &&
-          "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
+        !sheet && (mode === "inline" ? DETAILS_CARD_INLINE_CLS : DETAILS_CARD_POPOVER_CLS),
       )}
       style={placement ? { maxHeight: height } : undefined}
       onContextMenu={onContextMenu}

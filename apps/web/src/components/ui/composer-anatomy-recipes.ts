@@ -7,6 +7,9 @@
  * icon and chevron) instead of cutting it down to a stub.
  */
 export const CONTEXT_CHIP_TRIGGER_CLS = "shrink-0 justify-start gap-1!";
+/** A choice the thread has already made: the chip's shape without its hover or chevron. */
+export const CONTEXT_CHIP_LOCKED_CLS =
+  "h-7 max-w-[48%] gap-1 rounded-md border border-transparent px-1.75 text-xs font-normal text-foreground/70 sm:h-6 dark:text-muted-foreground";
 export const CONTEXT_CHIP_BRANCH_CLS = "min-w-0 max-w-[28ch] truncate text-xs";
 /** A chip label that dropped to its icon: out of sight, still the chip's accessible name. */
 export const CHIP_LABEL_ICON_ONLY_CLS = "sr-only";

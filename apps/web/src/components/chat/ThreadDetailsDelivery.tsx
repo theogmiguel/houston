@@ -29,6 +29,15 @@ import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/men
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipTrigger } from "../ui/tooltip";
+import {
+  DELIVERY_BAD_CLS,
+  DELIVERY_BAD_FACTS_CLS,
+  DELIVERY_FACTS_CLS,
+  DELIVERY_GLYPH_CLS,
+  DELIVERY_LINE_CLS,
+  DELIVERY_SKELETON_LINE_CLS,
+  DELIVERY_TITLE_CLS,
+} from "../ui/thread-details-recipes";
 import { ThreadDetailsTitleButton } from "../ui/thread-details-row";
 import {
   ThreadDetailsMergeDialog,
@@ -139,9 +148,7 @@ export function ThreadDetailsDeliveryFrame({
           <span className="mt-0.5 flex shrink-0 [&_svg]:size-4">{glyph}</span>
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             {title}
-            <div className="flex min-h-4 min-w-0 items-start gap-1.5 text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0">
-              {line}
-            </div>
+            <div className={DELIVERY_LINE_CLS}>{line}</div>
           </div>
           {titleEnd}
         </div>
@@ -187,11 +194,9 @@ export function ThreadDetailsNoPrDelivery({
 }) {
   return (
     <ThreadDetailsDeliveryFrame
-      glyph={<UploadIcon aria-hidden className="text-muted-foreground" />}
-      title={
-        showFacts ? <span className="text-body font-medium text-foreground">{title}</span> : null
-      }
-      line={<span className="min-w-0 wrap-break-word">{line}</span>}
+      glyph={<UploadIcon aria-hidden className={DELIVERY_GLYPH_CLS} />}
+      title={showFacts ? <span className={DELIVERY_TITLE_CLS}>{title}</span> : null}
+      line={<span className={DELIVERY_FACTS_CLS}>{line}</span>}
       git={git}
       primary={gitPrimary(git)}
     />
@@ -335,7 +340,7 @@ export function ThreadDetailsPrDelivery({
   if (!showActions) primary = null;
   else if (open && conflicting) {
     primary = {
-      label: handoff === "conflicts" ? t("Preparing...") : t("Resolve conflicts"),
+      label: handoff === "conflicts" ? t("Preparing…") : t("Resolve conflicts"),
       disabled: busy,
       onClick: model.startResolveConflicts,
     };
@@ -343,13 +348,13 @@ export function ThreadDetailsPrDelivery({
   else if (local !== null) primary = local;
   else if (rowAction === "ready") {
     primary = {
-      label: actionPending ? t("Marking...") : t("Ready for review"),
+      label: actionPending ? t("Marking…") : t("Ready for review"),
       disabled: busy,
       onClick: () => void perform("ready"),
     };
   } else if (rowAction === "merge") {
     primary = {
-      label: actionPending ? t("Merging...") : t("Merge"),
+      label: actionPending ? t("Merging…") : t("Merge"),
       disabled: busy,
       onClick: () => setConfirmingMerge(true),
     };
@@ -396,7 +401,7 @@ export function ThreadDetailsPrDelivery({
   if (detail === null) {
     line =
       unreadableRequirement === null ? (
-        <span aria-label={t("Loading")} className="mt-1 h-2 w-32 rounded-full bg-muted" />
+        <span aria-label={t("Loading")} className={cn("mt-1", DELIVERY_SKELETON_LINE_CLS)} />
       ) : (
         <ThreadDetailsPrUnreadable requirement={unreadableRequirement} className="flex-1" />
       );
@@ -404,7 +409,7 @@ export function ThreadDetailsPrDelivery({
     const at = detail.state === "merged" ? detail.mergedAt : detail.closedAt;
     const when = at === null ? "" : ` ${formatRelativeTimeLabel(at)}`;
     line = (
-      <span className="min-w-0 wrap-break-word">
+      <span className={DELIVERY_FACTS_CLS}>
         {detail.state === "merged"
           ? t("Merged into {branch}", { branch: detail.baseBranch })
           : t("Closed without merging")}
@@ -427,11 +432,12 @@ export function ThreadDetailsPrDelivery({
     const facts = conflicting
       ? t("Conflicts with {branch}", { branch: detail.baseBranch })
       : [detail.isDraft ? t("Draft") : null, checks.text, review].filter(Boolean).join(", ");
-    const bad = conflicting || checks.state === "failing";
+    const factsClass =
+      conflicting || checks.state === "failing" ? DELIVERY_BAD_FACTS_CLS : DELIVERY_FACTS_CLS;
     line = (
       <>
         {conflicting ? (
-          <CircleXIcon aria-hidden className="text-destructive-foreground" />
+          <CircleXIcon aria-hidden className={DELIVERY_BAD_CLS} />
         ) : checks.state === null ? null : (
           <PullRequestChecksPopover
             checksState={checks.state}
@@ -440,9 +446,7 @@ export function ThreadDetailsPrDelivery({
             className="mt-px"
           />
         )}
-        <span className={cn("min-w-0 wrap-break-word", bad && "text-destructive-foreground")}>
-          {facts}
-        </span>
+        <span className={factsClass}>{facts}</span>
       </>
     );
   }

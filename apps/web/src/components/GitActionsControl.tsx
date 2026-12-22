@@ -13,6 +13,16 @@ import {
   ThreadDetailsRowContent,
   ThreadDetailsRowDiffCount,
 } from "./ui/thread-details-row";
+import {
+  DELIVERY_ACTIVITY_CLS,
+  DELIVERY_ELAPSED_CLS,
+  DELIVERY_ERROR_CLS,
+  DELIVERY_GLYPH_CLS,
+  DELIVERY_SKELETON_BUTTON_CLS,
+  DELIVERY_SKELETON_LINE_CLS,
+  DELIVERY_SKELETON_TITLE_CLS,
+  DELIVERY_TITLE_CLS,
+} from "./ui/thread-details-recipes";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
@@ -1748,15 +1758,15 @@ export default function GitActionsControl({
   const idle = quickAction.kind === "show_hint" && !hasLocalChanges && !isGitActionRunning;
   const git: DeliveryGit = {
     activity: !showActions ? null : gitActionProgress ? (
-      <div className="flex min-h-7 items-center gap-2 rounded-md bg-hover px-2">
+      <div className={DELIVERY_ACTIVITY_CLS}>
         <GitActionProgressButtonContent progress={gitActionProgress} />
         <GitActionElapsedTime
           startedAtMs={gitActionProgress.startedAtMs}
-          className="shrink-0 text-2xs tabular-nums text-muted-foreground"
+          className={DELIVERY_ELAPSED_CLS}
         />
       </div>
     ) : visibleInlineSuccess ? (
-      <div className="flex min-h-7 items-center rounded-md bg-hover px-2">
+      <div className={DELIVERY_ACTIVITY_CLS}>
         <GitActionSuccessButtonContent success={visibleInlineSuccess} />
       </div>
     ) : null,
@@ -1764,10 +1774,7 @@ export default function GitActionsControl({
       !showActions || idle
         ? null
         : {
-            label: repositoryActionLabel
-              .replace("Commit, push & ", "Commit, push and open ")
-              .replace("Push & create ", "Push and open ")
-              .replace("Commit & push", "Commit and push"),
+            label: repositoryActionLabel,
             actionable:
               quickActionDisabledReason === null &&
               quickAction.kind !== "show_hint" &&
@@ -1788,10 +1795,10 @@ export default function GitActionsControl({
     t(count === 1 ? one : many, { count, branch: branch ?? "" });
   const delivery = !isRepo ? (
     <ThreadDetailsDeliveryFrame
-      glyph={<GitBranchIcon aria-hidden className="text-muted-foreground" />}
+      glyph={<GitBranchIcon aria-hidden className={DELIVERY_GLYPH_CLS} />}
       title={
         showDelivery ? (
-          <span className="text-body font-medium text-foreground">{t("Not a git repository")}</span>
+          <span className={DELIVERY_TITLE_CLS}>{t("Not a git repository")}</span>
         ) : null
       }
       line={t("Initialize Git to track changes here.")}
@@ -1799,7 +1806,7 @@ export default function GitActionsControl({
       primary={
         showActions
           ? {
-              label: initAction.isPending ? t("Initializing...") : t("Initialize Git"),
+              label: initAction.isPending ? t("Initializing…") : t("Initialize Git"),
               disabled: !canWriteSourceControl || initAction.isPending,
               onClick: initializeGit,
             }
@@ -1810,14 +1817,14 @@ export default function GitActionsControl({
     showDelivery ? (
       <div className="flex flex-col gap-2.5 px-2 py-0.5" aria-busy={!gitStatusError}>
         {gitStatusError ? (
-          <p className="text-xs text-destructive-foreground">{gitStatusError}</p>
+          <p className={DELIVERY_ERROR_CLS}>{gitStatusError}</p>
         ) : (
           <div className="flex min-h-10 flex-col justify-center gap-2" aria-label={t("Loading")}>
-            <span className="h-2.5 w-40 rounded-full bg-muted" />
-            <span className="h-2 w-28 rounded-full bg-muted" />
+            <span className={DELIVERY_SKELETON_TITLE_CLS} />
+            <span className={DELIVERY_SKELETON_LINE_CLS} />
           </div>
         )}
-        <span className="h-7 rounded-md bg-muted" />
+        <span className={DELIVERY_SKELETON_BUTTON_CLS} />
       </div>
     ) : null
   ) : showDelivery &&

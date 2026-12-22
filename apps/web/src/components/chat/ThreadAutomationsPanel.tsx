@@ -24,6 +24,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { readEnvironmentScope } from "../../state/session";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import {
+  AUTOMATION_ACTIONS_CLS,
+  AUTOMATION_NEXT_RUN_CLS,
+  DETAILS_SCROLL_LIST_CLS,
+} from "../ui/thread-details-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const STATUS_ICON_CLASS: Record<ScheduledTask["lastRunStatus"], string> = {
@@ -131,11 +136,11 @@ export function ThreadAutomationsPanel(props: {
 
   return (
     <ThreadDetailsSection title="Automations" data-thread-automations-panel>
-      <ul className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
+      <ul className={DETAILS_SCROLL_LIST_CLS}>
         {boundTasks.map((task) => (
           <li
             key={task.id}
-            className="group flex min-h-7 items-center gap-2 rounded-md px-2 py-0.5 hover:bg-[var(--hover)] max-phone:min-h-11 max-phone:px-4"
+            className="group flex min-h-7 items-center gap-2 rounded-md px-2 py-0.5 hover:bg-(--hover) max-phone:min-h-11 max-phone:px-4"
           >
             <ClockIcon
               aria-hidden
@@ -150,10 +155,8 @@ export function ThreadAutomationsPanel(props: {
                 <p className="text-muted-foreground">{taskScheduleLine(task)}</p>
               </TooltipPopup>
             </Tooltip>
-            <span className="shrink-0 text-xs text-muted-foreground group-focus-within:hidden group-hover:hidden pointer-coarse:hidden">
-              {taskNextRun(task)}
-            </span>
-            <span className="flex w-0 shrink-0 items-center gap-0.5 overflow-hidden opacity-0 group-focus-within:w-auto group-focus-within:overflow-visible group-focus-within:opacity-100 group-hover:w-auto group-hover:overflow-visible group-hover:opacity-100 pointer-coarse:w-auto pointer-coarse:overflow-visible pointer-coarse:opacity-100">
+            <span className={AUTOMATION_NEXT_RUN_CLS}>{taskNextRun(task)}</span>
+            <span className={AUTOMATION_ACTIONS_CLS}>
               <Tooltip>
                 <TooltipTrigger
                   render={

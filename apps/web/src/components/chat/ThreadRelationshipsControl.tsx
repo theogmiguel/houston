@@ -90,6 +90,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
+import { DETAILS_GLYPH_NAMED_CLS } from "../ui/thread-details-recipes";
 import { cn } from "~/lib/utils";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
@@ -859,7 +860,7 @@ export function ThreadRelationshipsPanel(props: {
                 : { driver: providerDriver, provider, entries: providerEntries }
             }
           />
-          <span className={cn("shrink-0 truncate", isSubagent && "sr-only")}>
+          <span className={cn("shrink-0 truncate", isSubagent && DETAILS_GLYPH_NAMED_CLS)}>
             {t(relationship)}
           </span>
           <span className="min-w-0 truncate text-muted-foreground">{threadTitle}</span>

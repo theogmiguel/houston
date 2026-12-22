@@ -78,6 +78,7 @@ import {
   MenuTrigger,
 } from "./ui/menu";
 import { CornerIconBadge } from "./ui/corner-icon-badge";
+import { DETAILS_ROW_END_CLS } from "./ui/thread-details-recipes";
 import { Separator } from "./ui/separator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { MiddleTruncate } from "./ui/middle-truncate";
@@ -88,6 +89,7 @@ import {
   CONTEXT_CHIP_BRANCH_CLS,
   CONTEXT_CHIP_CHEVRON_CLS,
   CONTEXT_CHIP_BRANCH_MONO_CLS,
+  CONTEXT_CHIP_LOCKED_CLS,
   CONTEXT_RUN_HIDDEN_WIDE_CLS,
   CONTEXT_CHIP_PANEL_CLS,
   CONTEXT_CHIP_TRIGGER_CLS,
@@ -334,11 +336,7 @@ const RunContextSelector = memo(function RunContextSelector({
       <ComposerContextLabel displayMode={isPanel ? "panel" : "toolbar"}>
         {rowLabel}
       </ComposerContextLabel>
-      {runMachineLabel ? (
-        <span className="ms-auto min-w-0 truncate ps-2 text-xs text-muted-foreground">
-          {runMachineLabel}
-        </span>
-      ) : null}
+      {runMachineLabel ? <span className={DETAILS_ROW_END_CLS}>{runMachineLabel}</span> : null}
     </>
   );
 
@@ -346,9 +344,8 @@ const RunContextSelector = memo(function RunContextSelector({
     return (
       <span
         className={cn(
-          "inline-flex h-7 min-w-0 max-w-[48%] flex-initial items-center justify-start gap-1 rounded-md border border-transparent px-1.75 font-normal text-foreground/70 text-xs sm:h-6 dark:text-muted-foreground",
-          isPanel && "max-w-full",
-          isPanel && THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
+          "inline-flex min-w-0 flex-initial items-center justify-start",
+          isPanel ? THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS : CONTEXT_CHIP_LOCKED_CLS,
         )}
         onContextMenu={handleContextMenu}
         aria-label={rowAriaLabel}

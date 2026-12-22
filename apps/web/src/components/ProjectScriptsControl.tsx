@@ -44,6 +44,7 @@ import {
   MenuSubTrigger,
   MenuSubPopup,
 } from "./ui/menu";
+import { SCRIPT_ROWS_CLS, SCRIPT_ROWS_MENU_CLS } from "./ui/thread-details-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { cn } from "~/lib/utils";
 import {
@@ -279,7 +280,7 @@ export default function ProjectScriptsControl({
         <div
           role="group"
           aria-label="Project scripts"
-          className="group/scripts relative flex flex-col"
+          className={SCRIPT_ROWS_CLS}
           ref={panelAnchorRef}
         >
           {scripts.map((script) => (
@@ -308,7 +309,7 @@ export default function ProjectScriptsControl({
               </TooltipPopup>
             </Tooltip>
           ))}
-          <div className="absolute end-1 top-0.5 opacity-0 group-focus-within/scripts:opacity-100 group-hover/scripts:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:top-2.5 pointer-coarse:opacity-100">
+          <div className={SCRIPT_ROWS_MENU_CLS}>
             <Menu
               open={actionsMenuOpen.scripts}
               onOpenChange={(open) =>
