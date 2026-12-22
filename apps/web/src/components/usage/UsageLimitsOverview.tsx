@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { useT } from "~/i18n/useT";
+import { useT, type Translate } from "~/i18n/useT";
 import { cn } from "../../lib/utils";
 import { searchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
@@ -13,6 +13,7 @@ import {
   isWarning,
   longerOutage,
   mostUrgentRow,
+  rowName,
   rowVerdict,
   windowLength,
   type LimitRow,
@@ -23,8 +24,8 @@ import { ProviderMark } from "./UsageProviderMark";
 /** The spaces inside "2h 28m" and "3:15 PM", which a headline must not break at. */
 const UNBREAKABLE_GAP = /(\d+[dh]) (?=\d+[hm])|(\d) (?=[AP]M)/g;
 
-function accountName(entry: LimitRowAccount, index: number): string {
-  return entry.account.displayName ?? `Account ${index + 1}`;
+function accountName(entry: LimitRowAccount, index: number, t: Translate): string {
+  return entry.account.displayName ?? t("Account {number}", { number: index + 1 });
 }
 
 export function UsageLimitsOverview({
@@ -51,7 +52,7 @@ export function UsageLimitsOverview({
   const shown = rows.find((row) => row.key === chosen) ?? focus;
   const entry =
     shown?.accounts.find(({ account }) => account.key === chosenAccount) ?? shown?.best ?? null;
-  const later = longerOutage(rows, now, hour12);
+  const later = longerOutage(rows, now, hour12, t);
   const resetCredits = new Map(
     rows.flatMap((row) =>
       row.accounts.map(({ account }) => [
@@ -61,7 +62,7 @@ export function UsageLimitsOverview({
     ),
   );
   const credits = [...resetCredits.values()].reduce((sum, count) => sum + count, 0);
-  const title = headline(rows, now, hour12).replace(UNBREAKABLE_GAP, "$1$2\u00a0");
+  const title = headline(rows, now, hour12, t).replace(UNBREAKABLE_GAP, "$1$2\u00a0");
 
   return (
     <section aria-label={t("Limits")} data-usage-limits="">
@@ -96,8 +97,8 @@ export function UsageLimitsOverview({
               {shown.provider ? (
                 <ProviderMark provider={shown.provider} className="size-3.5" />
               ) : null}
-              <span className="text-foreground">{shown.name}</span>
-              <span>{windowLength(shown.durationMins)}</span>
+              <span className="text-foreground">{rowName(shown, t)}</span>
+              <span>{windowLength(shown.durationMins, t)}</span>
               {entry.account.environments.length > 0 ? (
                 <span className="truncate">
                   {entry.account.environments.map((environment) => environment.label).join(", ")}
@@ -112,7 +113,7 @@ export function UsageLimitsOverview({
                 >
                   {shown.accounts.map((member, index) => (
                     <Toggle key={member.account.key} value={member.account.key}>
-                      {accountName(member, index)}
+                      {accountName(member, index, t)}
                     </Toggle>
                   ))}
                 </ToggleGroup>
@@ -195,7 +196,7 @@ function WindowRow({
     >
       {row.provider ? <ProviderMark provider={row.provider} className="size-3.5" /> : <span />}
       <span className="truncate text-sm">
-        {row.name}
+        {rowName(row, t)}
         {row.accounts.length > 1 ? (
           <span className="text-muted-foreground">
             {" "}
@@ -218,10 +219,12 @@ function WindowRow({
           isWarning(row) ? "font-emphasis text-status-input-ink" : "text-muted-foreground",
         )}
       >
-        {rowVerdict(row, now, hour12)}
+        {rowVerdict(row, now, hour12, t)}
       </span>
       <span className="text-right text-xs text-muted-foreground">
-        {resetsAt === null ? "" : `${t("Resets")} ${formatMoment(resetsAt, now, hour12)}`}
+        {resetsAt === null
+          ? ""
+          : t("Resets {moment}", { moment: formatMoment(resetsAt, now, hour12) })}
       </span>
     </button>
   );

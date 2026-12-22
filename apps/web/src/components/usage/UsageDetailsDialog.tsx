@@ -1,10 +1,4 @@
 import type { EnvironmentId, UsageProviderKind } from "@houston-app/contracts";
-import {
-  formatDayShort,
-  formatSessions,
-  formatTokens,
-  formatUsd,
-} from "@houston-app/shared/usageFormat";
 import type { MergedUsage } from "@houston-app/shared/usageMerge";
 
 import { useT } from "~/i18n/useT";
@@ -15,6 +9,7 @@ import { UsageLocalCompute } from "./UsageLocalCompute";
 import { UsageShareBar } from "./UsageShareBar";
 import { costTypeSegments, speedCostSegments, tokenTypeSegments } from "./usageBreakdown";
 import { PROVIDER_PRESENTATION, providersWithUsage, rankProvidersByMetric } from "./usageProviders";
+import { formatDayShort, formatTokens, formatUsd, sessionsText } from "./usageText";
 
 export interface UsageSourceLine {
   readonly path: string;
@@ -56,7 +51,7 @@ export function UsageDetailsDialog({
       : costTypeSegments(merged.categoryCost).filter((segment) => segment.value > 0);
   const speed = speedCostSegments(merged.speedCost).filter((segment) => segment.value > 0);
   const totals = [
-    { label: t("Sessions"), value: formatSessions(merged.sessions) },
+    { label: t("Sessions"), value: sessionsText(merged.sessions, t) },
     {
       label: t("Average a day"),
       value: formatUsd(merged.costUsd / Math.max(days.length, 1)),
@@ -145,7 +140,7 @@ export function UsageDetailsDialog({
                 <p>
                   {t("Read from {sources}.", {
                     sources: sources
-                      .map((source) => `${source.path} (${formatSessions(source.sessions)})`)
+                      .map((source) => `${source.path} (${sessionsText(source.sessions, t)})`)
                       .join(", "),
                   })}
                 </p>

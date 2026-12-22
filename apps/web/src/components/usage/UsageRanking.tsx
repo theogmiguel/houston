@@ -6,7 +6,6 @@ import {
 } from "@houston-app/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
 import type { EnvironmentId, ScopedThreadRef } from "@houston-app/contracts";
-import { formatTokens, formatUsd } from "@houston-app/shared/usageFormat";
 import { useNavigate } from "@tanstack/react-router";
 import { FolderIcon, SquareTerminalIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -25,6 +24,7 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ProviderMark } from "./UsageProviderMark";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
+import { formatTokens, formatUsd } from "./usageText";
 import {
   rankUsage,
   wholePercents,

@@ -5,7 +5,6 @@ import {
   refreshUsageLimits,
 } from "@houston-app/client-runtime/state/usage";
 import {
-  updatingProvidersLabel,
   usageEnvironmentProgress,
   usageLoadingState,
 } from "@houston-app/client-runtime/state/usage-progress";
@@ -23,7 +22,6 @@ import {
 import {
   enumerateDays,
   enumerateHourStarts,
-  formatUsageContractMismatch,
   makeWindow,
   usageSourceMessages,
 } from "@houston-app/shared/usageFormat";
@@ -46,7 +44,7 @@ import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { useT } from "~/i18n/useT";
+import { useT, type Translate } from "~/i18n/useT";
 import { isDesktopHost } from "../../env";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { useMacWindowHeaderStyle } from "../../hooks/useMacWindowControlsInset";
@@ -105,6 +103,7 @@ import { RANKING_PERIODS, UsageRanking, type RankingPeriod } from "./UsageRankin
 import type { RankingGrouping, RankingSource } from "./usageRanking";
 import { UsageRetentionSettings } from "./UsageRetentionSettings";
 import { resolveUsageShortcut } from "./usageShortcuts";
+import { formatCount } from "./usageText";
 
 const MINUTE = 60_000;
 const RETENTION_ANCHOR = "usage-history-retention";
@@ -141,6 +140,12 @@ function sessionStarts(rows: readonly LimitRow[]): ReadonlyMap<UsageProviderKind
 }
 
 const currentTime = () => Date.now();
+
+function updatingText(providers: readonly UsageProviderKind[], t: Translate): string {
+  return providers.length === 1
+    ? t("Updating {name}…", { name: PROVIDER_PRESENTATION[providers[0]!].label })
+    : t("Updating {count} providers…", { count: providers.length });
+}
 
 function hourInput(sinceMs: number, asOf: number): UsageSummaryInput {
   const template = makeWindow(1, new Date(asOf), "hour");
@@ -439,6 +444,15 @@ export function UsagePage() {
           (source) => !hiddenProviders.has(source.fingerprint.provider),
         ) ?? [],
     ),
+    (count) =>
+      count === 1
+        ? t("1 malformed or inconsistent usage record was skipped; usage may be incomplete.")
+        : t(
+            "{count} malformed or inconsistent usage records were skipped; usage may be incomplete.",
+            {
+              count: formatCount(count),
+            },
+          ),
   );
   const loading = usageLoadingState(selectedEnvironments, isRefreshing);
   const updating = [...loading.providers].filter((provider) => !hiddenProviders.has(provider));
@@ -446,7 +460,16 @@ export function UsagePage() {
     const environment = selectedEnvironments.find(
       (entry) => entry.environmentId === mismatch.environmentId,
     );
-    return environment ? [formatUsageContractMismatch(environment.label, mismatch)] : [];
+    if (!environment) return [];
+    const machine = { machine: environment.label };
+    return [
+      mismatch.direction === "serverBehind"
+        ? t("{machine} runs an older server version and is excluded from totals.", machine)
+        : t(
+            "This client is older than the server on {machine}; its usage is excluded from totals.",
+            machine,
+          ),
+    ];
   });
 
   const hasAgent = [...presentationsWithProviders.values()].some((presentation) =>
@@ -578,12 +601,7 @@ export function UsagePage() {
               })}
             </p>
           ) : updating.length > 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {updatingProvidersLabel(
-                updating,
-                (provider) => PROVIDER_PRESENTATION[provider].label,
-              )}
-            </p>
+            <p className="text-sm text-muted-foreground">{updatingText(updating, t)}</p>
           ) : null}
         </div>
         <div ref={limitsRef} className="flex flex-col gap-4 empty:hidden">
@@ -890,10 +908,7 @@ function MachinesMenu({
     if (progress.phase === "loading") return t("Scanning…");
     if (progress.phase === "stale") return t("Refreshing…");
     if (progress.phase === "partway") {
-      return updatingProvidersLabel(
-        progress.providers,
-        (provider) => PROVIDER_PRESENTATION[provider].label,
-      );
+      return updatingText(progress.providers, t);
     }
     return t("Ready");
   };

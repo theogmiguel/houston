@@ -1,8 +1,9 @@
 import { formatDuration } from "@houston-app/shared/usageLimits";
 import { useState } from "react";
 
+import { useT, type Translate } from "../../i18n/useT";
 import { observeResize } from "../../lib/observeResize";
-import { formatMoment, type LimitRow, type LimitRowAccount } from "./usageLimitRows";
+import { formatMoment, rowName, type LimitRow, type LimitRowAccount } from "./usageLimitRows";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 
 const HEIGHT = 268;
@@ -16,14 +17,14 @@ const LABEL_GAP = 92;
 const LABELLED_BAND = 130;
 
 /** Why a window has no projected line, or null when it has one. */
-function noProjectionSentence(entry: LimitRowAccount): string | null {
+function noProjectionSentence(entry: LimitRowAccount, t: Translate): string | null {
   switch (entry.projection.status) {
     case "unknown":
-      return "This provider reports no reset time or window length, so no pace can be drawn.";
+      return t("This provider reports no reset time or window length, so no pace can be drawn.");
     case "fresh":
-      return "This window has only just started. There is too little use to project.";
+      return t("This window has only just started. There is too little use to project.");
     case "stale":
-      return "This limit was not read recently. Refresh to see where it stands.";
+      return t("This limit was not read recently. Refresh to see where it stands.");
     default:
       return null;
   }
@@ -40,17 +41,18 @@ export function PaceChart({
   readonly now: number;
   readonly hour12: boolean;
 }) {
+  const t = useT();
   const [width, setWidth] = useState(720);
   const [hover, setHover] = useState<number | null>(null);
   const { projection } = entry;
   const { startsAt, resetsAt, runsOutAt, usedPercent, usedAtReset, status } = projection;
-  const sentence = noProjectionSentence(entry);
+  const sentence = noProjectionSentence(entry, t);
 
   if (startsAt === null || resetsAt === null) {
     return (
       <p className="py-6 text-sm text-muted-foreground">
-        {Math.round(100 - usedPercent)}% left.{" "}
-        {status === "limit" ? "No reset time was reported." : sentence}
+        {t("{percent}% left.", { percent: Math.round(100 - usedPercent) })}{" "}
+        {status === "limit" ? t("No reset time was reported.") : sentence}
       </p>
     );
   }
@@ -81,12 +83,12 @@ export function PaceChart({
   const hovered = hover === null ? null : usedAt(hover);
   const summary =
     status === "limit"
-      ? `at the limit until ${formatMoment(resetsAt, now, hour12)}`
+      ? t("at the limit until {moment}", { moment: formatMoment(resetsAt, now, hour12) })
       : out !== null
-        ? `runs out ${formatMoment(out, now, hour12)}`
+        ? t("runs out {moment}", { moment: formatMoment(out, now, hour12) })
         : projected !== null
-          ? `${Math.round(100 - projected)}% left at reset`
-          : "no projection";
+          ? t("{percent}% left at reset", { percent: Math.round(100 - projected) })
+          : t("no projection");
 
   return (
     <div
@@ -102,7 +104,12 @@ export function PaceChart({
         width={width}
         height={HEIGHT}
         role="img"
-        aria-label={`${row.name}: ${Math.round(100 - usedPercent)}% left now, ${summary}. Resets ${formatMoment(resetsAt, now, hour12)}.`}
+        aria-label={t("{name}: {percent}% left now, {summary}. Resets {moment}.", {
+          name: rowName(row, t),
+          percent: Math.round(100 - usedPercent),
+          summary,
+          moment: formatMoment(resetsAt, now, hour12),
+        })}
         className="block overflow-visible text-3xs tabular-nums"
         onPointerMove={(event) => {
           const offset = event.clientX - event.currentTarget.getBoundingClientRect().left;
@@ -137,7 +144,7 @@ export function PaceChart({
           </g>
         ))}
         <text x={LEFT} y={y(0) - 8} fill="var(--muted-foreground)">
-          Left
+          {t("Left")}
         </text>
         <line x1={nowX} x2={nowX} y1={y(100)} y2={y(0)} stroke="var(--border)" />
         <line x1={resetX} x2={resetX} y1={y(100)} y2={y(0)} stroke="var(--border)" />
@@ -178,7 +185,7 @@ export function PaceChart({
               textAnchor={outageWidth > LABELLED_BAND ? "start" : "end"}
               className="fill-status-input-ink text-xs font-emphasis"
             >
-              Runs out {formatMoment(out, now, hour12)}
+              {t("Runs out {moment}", { moment: formatMoment(out, now, hour12) })}
             </text>
           </>
         ) : null}
@@ -190,7 +197,10 @@ export function PaceChart({
             className="text-xs"
             fill="var(--muted-foreground)"
           >
-            {formatDuration(resetsAt - out)} without {row.agent}
+            {t("{duration} without {agent}", {
+              duration: formatDuration(resetsAt - out),
+              agent: row.agent,
+            })}
           </text>
         ) : null}
         <g fill="var(--muted-foreground)">
@@ -205,11 +215,11 @@ export function PaceChart({
             textAnchor={nowX - LEFT < 30 ? "start" : "middle"}
             fill="var(--foreground)"
           >
-            Now
+            {t("Now")}
           </text>
           {resetX - nowX > LABEL_GAP ? (
             <text x={width} y={HEIGHT - 8} textAnchor="end" fill="var(--foreground)">
-              Resets {formatMoment(resetsAt, now, hour12)}
+              {t("Resets {moment}", { moment: formatMoment(resetsAt, now, hour12) })}
             </text>
           ) : null}
         </g>
@@ -229,7 +239,9 @@ export function PaceChart({
           style={{ left: Math.max(0, Math.min(x(hover) + 8, width - 190)) }}
         >
           <span className="text-muted-foreground">{formatMoment(hover, now, hour12)}</span>{" "}
-          {Math.round(100 - hovered)}% left{hover > now ? " at this pace" : " on average"}
+          {hover > now
+            ? t("{percent}% left at this pace", { percent: Math.round(100 - hovered) })
+            : t("{percent}% left on average", { percent: Math.round(100 - hovered) })}
         </div>
       ) : null}
       {sentence ? <p className="mt-1 text-xs text-muted-foreground">{sentence}</p> : null}
