@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   mode: "notifications",
   inApp: false,
   wait: false,
+  waitingMode: undefined as "off" | "notifications" | "sound" | undefined,
   toast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
   navigate: vi.fn(),
@@ -70,6 +71,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => ({
     notificationMode: state.mode,
     inAppNotificationsEnabled: state.inApp,
     notifyWhenThreadWaits: state.wait,
+    ...(state.waitingMode === undefined ? {} : { waitingNotificationMode: state.waitingMode }),
   })) as never,
 }));
 vi.mock(import("../threadNotifications"), async (original) => ({
@@ -200,6 +202,7 @@ function setup(options: { hostBridge?: Record<string, unknown> } = {}) {
   state.mode = "notifications";
   state.inApp = false;
   state.wait = false;
+  state.waitingMode = undefined;
   state.settingsListeners.clear();
   registry.set(environmentIdsAtom, ["one", "two"]);
   state.shells.set("one", shell());
@@ -542,3 +545,55 @@ it("plays a sound for the waiting notice only when the mode has sound", async ()
   await vi.advanceTimersByTimeAsync(WAITING_NOTICE_REMINDER_MS);
   expect(state.sound).toHaveBeenCalledTimes(2);
 });
+
+// Every combination the older keys could hold: whether a pending approval raises a system
+// notice and whether it plays a sound. Each is what these keys did before the waiting mode.
+it.each([
+  { mode: "off", inApp: false, wait: false, notices: 0, sounds: 0 },
+  { mode: "off", inApp: false, wait: true, notices: 2, sounds: 0 },
+  { mode: "off", inApp: true, wait: false, notices: 2, sounds: 0 },
+  { mode: "notifications", inApp: false, wait: false, notices: 2, sounds: 0 },
+  { mode: "notifications", inApp: false, wait: true, notices: 2, sounds: 0 },
+  { mode: "sound", inApp: false, wait: false, notices: 2, sounds: 2 },
+  { mode: "notifications-and-sound", inApp: false, wait: false, notices: 2, sounds: 2 },
+] as const)(
+  "keeps the alerts of an unset waiting mode with mode $mode, in-app $inApp, wait $wait",
+  async ({ mode, inApp, wait, notices, sounds }) => {
+    const notifyThread = vi.fn(async () => {});
+    await using app = setup({ hostBridge: waitingHostBridge(notifyThread) });
+    state.mode = mode;
+    state.inApp = inApp;
+    state.wait = wait;
+    app.start();
+    using _timers = fakeTimers();
+
+    state.shells.set("one", shell({ hasPendingApprovals: true }));
+    await vi.advanceTimersByTimeAsync(WAITING_NOTICE_REMINDER_MS);
+
+    expect(notifyThread).toHaveBeenCalledTimes(notices);
+    expect(state.sound).toHaveBeenCalledTimes(sounds);
+  },
+);
+
+it.each([
+  { waitingMode: "off", notices: 0, sounds: 0 },
+  { waitingMode: "notifications", notices: 2, sounds: 0 },
+  { waitingMode: "sound", notices: 0, sounds: 1 },
+] as const)(
+  "follows a waiting mode of $waitingMode whatever finished runs do",
+  async ({ waitingMode, notices, sounds }) => {
+    const notifyThread = vi.fn(async () => {});
+    await using app = setup({ hostBridge: waitingHostBridge(notifyThread) });
+    state.mode = "off";
+    state.wait = true;
+    state.waitingMode = waitingMode;
+    app.start();
+    using _timers = fakeTimers();
+
+    state.shells.set("one", shell({ hasPendingApprovals: true }));
+    await vi.advanceTimersByTimeAsync(WAITING_NOTICE_REMINDER_MS);
+
+    expect(notifyThread).toHaveBeenCalledTimes(notices);
+    expect(state.sound).toHaveBeenCalledTimes(sounds);
+  },
+);

@@ -6,11 +6,26 @@ import inputUrl from "./assets/notification-input.mp3";
 
 type NotificationMode = ClientSettings["notificationMode"];
 export const NOTIFICATION_MODE_LABELS = {
-  off: "Off",
-  notifications: "Notifications only",
-  sound: "Sound only",
-  "notifications-and-sound": "Notifications with sound",
+  off: "Stay quiet",
+  notifications: "Notification",
+  sound: "Sound",
+  "notifications-and-sound": "Notification and sound",
 } satisfies Record<NotificationMode, string>;
+
+type AlertSettings = Pick<
+  ClientSettings,
+  "notificationMode" | "waitingNotificationMode" | "notifyWhenThreadWaits"
+>;
+
+/**
+ * What a pending question or approval does. Unset keeps what the older keys meant: the
+ * mode that covered every alert, or else the separate waiting notice.
+ */
+export function waitingNotificationMode(settings: AlertSettings): NotificationMode {
+  if (settings.waitingNotificationMode !== undefined) return settings.waitingNotificationMode;
+  if (settings.notificationMode !== "off") return settings.notificationMode;
+  return settings.notifyWhenThreadWaits ? "notifications" : "off";
+}
 
 export function hasNotificationSound(mode: NotificationMode) {
   return mode === "sound" || mode === "notifications-and-sound";

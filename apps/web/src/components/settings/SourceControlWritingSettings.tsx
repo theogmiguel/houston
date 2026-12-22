@@ -25,26 +25,27 @@ import {
   resolveAppModelSelectionState,
   selectsPlanAgent,
 } from "../../modelSelection";
+import { cn } from "../../lib/utils";
 import { useEnvironmentProviders } from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Button } from "../ui/button";
-import {
-  SETTINGS_PICKER_TRIGGER_CLASSNAME,
-  SettingResetButton,
-  SettingsRow,
-} from "./settingsLayout";
+import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
+import { DisclosureValue } from "./tabs/threads/DisclosureValue";
+import {
+  QUIET_PICKER_TRIGGER_CLASSNAME,
+  ToggleValue,
+  ValueSelect,
+} from "./tabs/threads/ValueSelect";
 
 const MODE_OPTIONS: Record<SourceControlWritingStyleMode, { label: string; description: string }> =
   {
     repo_conventions: {
-      label: "Repository conventions",
+      label: "Repository's conventions",
       description: "In each project, matches recent change descriptions and change request titles.",
     },
     conventional_commits: {
@@ -52,7 +53,7 @@ const MODE_OPTIONS: Record<SourceControlWritingStyleMode, { label: string; descr
       description: "Use Conventional Commit prefixes and keep change request text concise.",
     },
     custom: {
-      label: "Custom instructions",
+      label: "My instructions",
       description:
         "Use your instructions for change descriptions and change requests in every project.",
     },
@@ -94,6 +95,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
   const mixedReviewGuideModel = useScopedSettingsMixed(["reviewGuideModelSelection"]);
   const mixedReviewGuideInstructions = useScopedSettingsMixed(["reviewGuideInstructions"]);
   const reviewGuideInstructionsEdited = useRef(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
   const scopeKey = targets.map((target) => `${target.environmentId}:${target.projectId}`).join(",");
   const customInstructionsRef = useRef<HTMLTextAreaElement>(null);
   const [editingAllInstructions, setEditingAllInstructions] = useState(false);
@@ -198,37 +200,22 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
             ) : null
           }
           control={
-            <Select
+            <ValueSelect
+              label="Commit message style"
               value={modeMixed ? null : style.mode}
-              onValueChange={(value) => {
+              options={(Object.keys(MODE_OPTIONS) as SourceControlWritingStyleMode[]).map(
+                (mode) => ({ value: mode, label: MODE_OPTIONS[mode].label }),
+              )}
+              onChange={(mode) => {
                 const customInstructions = customInstructionsRef.current?.value.trim();
                 updateSettings({
                   sourceControlWritingStyle: {
-                    mode: value as SourceControlWritingStyleMode,
+                    mode,
                     ...(customInstructions !== undefined ? { customInstructions } : {}),
                   },
                 });
               }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-full sm:w-56"
-                aria-label="Source control writing style"
-              >
-                <SelectValue>
-                  {(value: SourceControlWritingStyleMode | null) =>
-                    value === null ? "Mixed" : MODE_OPTIONS[value].label
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {(Object.keys(MODE_OPTIONS) as SourceControlWritingStyleMode[]).map((mode) => (
-                  <SelectItem key={mode} hideIndicator value={mode}>
-                    {MODE_OPTIONS[mode].label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+            />
           }
         >
           {writingStyleMixed ? (
@@ -305,6 +292,30 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
               </span>
             ) : (
               <div className="flex flex-wrap items-center justify-end gap-2">
+                <ValueSelect
+                  label="Commit messages written by"
+                  value={mixedWriterModel ? null : usesDedicatedModel ? "own" : "shared"}
+                  options={[
+                    { value: "shared", label: "Text generation model" },
+                    {
+                      value: "own",
+                      label: "Its own model",
+                      disabled: !usesDedicatedModel && !canEnableDedicatedModel,
+                    },
+                  ]}
+                  onChange={(choice) =>
+                    updateSettings({
+                      sourceControlWriterModelSelection:
+                        choice === "own"
+                          ? createModelSelection(
+                              defaultModelSelection.instanceId,
+                              defaultModelSelection.model,
+                              defaultModelSelection.options,
+                            )
+                          : null,
+                    })
+                  }
+                />
                 {usesDedicatedModel && !canEnableDedicatedModel ? (
                   <span className="text-sm text-muted-foreground">
                     No text generation providers available.
@@ -318,7 +329,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                     lockedProvider={null}
                     instanceEntries={instanceEntries}
                     modelOptionsByInstance={modelOptionsByInstance}
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
                     triggerAriaLabel="Source control writer model"
                     {...(mixedWriterModel ? { triggerLabel: "Mixed" } : {})}
                     {...(environmentId
@@ -361,7 +372,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                     planModeEnabled={
                       settings.planModeEnabled || selectsPlanAgent(activeSelection.options)
                     }
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
                     onModelOptionsChange={(options) =>
                       updateSettings({
                         sourceControlWriterModelSelection: createModelSelection(
@@ -373,22 +384,6 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                     }
                   />
                 ) : null}
-                <Switch
-                  checked={usesDedicatedModel}
-                  disabled={!usesDedicatedModel && !canEnableDedicatedModel}
-                  onCheckedChange={(checked) =>
-                    updateSettings({
-                      sourceControlWriterModelSelection: checked
-                        ? createModelSelection(
-                            defaultModelSelection.instanceId,
-                            defaultModelSelection.model,
-                            defaultModelSelection.options,
-                          )
-                        : null,
-                    })
-                  }
-                  aria-label="Use a separate source control writer model"
-                />
               </div>
             )
           }
@@ -420,17 +415,15 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
           ) : null
         }
         control={
-          <Switch
+          <ToggleValue
+            label="Follow change request templates"
             mixed={templatesMixed}
-            checked={templatesMixed ? false : style.followChangeRequestTemplates}
-            onCheckedChange={(checked) =>
+            checked={style.followChangeRequestTemplates}
+            onChange={(checked) =>
               updateSettings({
-                sourceControlWritingStyle: {
-                  followChangeRequestTemplates: Boolean(checked),
-                },
+                sourceControlWritingStyle: { followChangeRequestTemplates: checked },
               })
             }
-            aria-label="Follow change request templates"
           />
         }
       />
@@ -442,11 +435,11 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
         {...searchableSetting("review-guides")}
         description="Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review."
         control={
-          <Switch
+          <ToggleValue
+            label="Review guides"
             mixed={mixedReviewGuidesEnabled}
-            checked={mixedReviewGuidesEnabled ? false : settings.reviewGuidesEnabled}
-            onCheckedChange={(checked) => updateSettings({ reviewGuidesEnabled: Boolean(checked) })}
-            aria-label="Review guides"
+            checked={settings.reviewGuidesEnabled}
+            onChange={(checked) => updateSettings({ reviewGuidesEnabled: checked })}
           />
         }
       />
@@ -465,6 +458,43 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                 </span>
               ) : (
                 <div className="flex flex-wrap items-center justify-end gap-2">
+                  <ValueSelect
+                    label="Review guide model"
+                    value={mixedReviewGuideModel ? null : usesReviewGuideModel ? "own" : "shared"}
+                    options={[
+                      { value: "shared", label: "Commit message model" },
+                      {
+                        value: "own",
+                        label: "Its own model",
+                        disabled: !usesReviewGuideModel && !canEnableDedicatedModel,
+                      },
+                    ]}
+                    onChange={(choice) => {
+                      if (choice === "shared") {
+                        updateSettings({ reviewGuideModelSelection: null });
+                        return;
+                      }
+                      const reason = writerModelDisabledReason(
+                        activeSelection.instanceId,
+                        activeSelection.model,
+                      );
+                      if (reason) {
+                        toastManager.add({
+                          type: "error",
+                          title: "Review guide model not saved",
+                          description: reason,
+                        });
+                        return;
+                      }
+                      updateSettings({
+                        reviewGuideModelSelection: createModelSelection(
+                          activeSelection.instanceId,
+                          activeSelection.model,
+                          activeSelection.options,
+                        ),
+                      });
+                    }}
+                  />
                   {(usesReviewGuideModel || mixedReviewGuideModel) && canEnableDedicatedModel ? (
                     <ProviderModelPicker
                       environmentId={environmentId}
@@ -473,7 +503,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                       lockedProvider={null}
                       instanceEntries={instanceEntries}
                       modelOptionsByInstance={reviewGuideModelOptionsByInstance}
-                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                      triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
                       triggerAriaLabel="Review guide model"
                       {...(mixedReviewGuideModel ? { triggerLabel: "Mixed" } : {})}
                       getModelDisabledReason={writerModelDisabledReason}
@@ -506,7 +536,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                       planModeEnabled={
                         settings.planModeEnabled || selectsPlanAgent(reviewGuideSelection.options)
                       }
-                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                      triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
                       onModelOptionsChange={(options) =>
                         updateSettings({
                           reviewGuideModelSelection: createModelSelection(
@@ -518,37 +548,6 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                       }
                     />
                   ) : null}
-                  <Switch
-                    mixed={mixedReviewGuideModel}
-                    checked={mixedReviewGuideModel ? false : usesReviewGuideModel}
-                    disabled={!usesReviewGuideModel && !canEnableDedicatedModel}
-                    onCheckedChange={(checked) => {
-                      if (!checked) {
-                        updateSettings({ reviewGuideModelSelection: null });
-                        return;
-                      }
-                      const reason = writerModelDisabledReason(
-                        activeSelection.instanceId,
-                        activeSelection.model,
-                      );
-                      if (reason) {
-                        toastManager.add({
-                          type: "error",
-                          title: "Review guide model not saved",
-                          description: reason,
-                        });
-                        return;
-                      }
-                      updateSettings({
-                        reviewGuideModelSelection: createModelSelection(
-                          activeSelection.instanceId,
-                          activeSelection.model,
-                          activeSelection.options,
-                        ),
-                      });
-                    }}
-                    aria-label="Use a separate review guide model"
-                  />
                 </div>
               )
             }
@@ -567,8 +566,22 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                 />
               ) : null
             }
+            control={
+              <DisclosureValue
+                label="Review guide instructions"
+                value={
+                  mixedReviewGuideInstructions
+                    ? "Mixed"
+                    : settings.reviewGuideInstructions === ""
+                      ? "None"
+                      : "Custom"
+                }
+                open={instructionsOpen}
+                onOpenChange={setInstructionsOpen}
+              />
+            }
           >
-            <div className="mt-3 max-w-2xl pb-3.5">
+            <div className={cn("mt-2 max-w-2xl pb-2", !instructionsOpen && "hidden")}>
               <Textarea
                 key={`${scopeKey}:${mixedReviewGuideInstructions}:${settings.reviewGuideInstructions}`}
                 aria-label="Review guide instructions"

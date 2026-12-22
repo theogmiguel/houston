@@ -12,7 +12,6 @@ import type {
   ProjectId,
   ThreadId,
 } from "@houston-app/contracts";
-import type { ClientSettings } from "@houston-app/contracts/settings";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import {
@@ -36,6 +35,7 @@ import {
   threadNotificationKey,
   threadNotificationTag,
   unlockNotificationAudio,
+  waitingNotificationMode,
 } from "../threadNotifications";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import { useLayoutStore } from "../layout/layoutStore";
@@ -172,7 +172,15 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ): WaitingNoticeExistingOutcome => {
     const { thread, status } = state;
-    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    // A chosen waiting mode takes questions and approvals; unset, one mode covers every alert.
+    const currentMode = () => {
+      const { notificationMode, waitingNotificationMode: waiting } = getClientSettings();
+      return kind === "input" && (status === "input" || status === "approval")
+        ? (waiting ?? notificationMode)
+        : notificationMode;
+    };
+    const mode = currentMode();
+    const { inAppNotificationsEnabled } = getClientSettings();
     const active = (router.state.matches.at(-1)?.params ?? {}) as {
       environmentId?: string;
       threadId?: string;
@@ -197,9 +205,7 @@ export function startThreadNotifications(
     let playedSound = false;
     if (hasNotificationSound(mode)) {
       playedSound = true;
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
-      );
+      void playNotificationSound(kind, () => hasNotificationSound(currentMode()));
     }
     if (
       inAppNotificationsEnabled &&
@@ -280,20 +286,26 @@ export function startThreadNotifications(
   const waitingRequestKey = (environmentId: EnvironmentId, threadId: ThreadId, requestId: string) =>
     `${environmentId}:${threadId}:${requestId}`;
 
-  // The waiting setting notices whatever the mode is, so it does not read the mode's gate.
+  // Reads the waiting mode, not the gate. An unset mode notices whenever environments are watched.
   const presentWaiting = (
     environmentId: EnvironmentId,
     target: WaitedThread,
     notice: WaitingNotice,
   ) => {
-    const { notificationMode: mode } = getClientSettings();
+    const settings = getClientSettings();
+    const mode = waitingNotificationMode(settings);
+    const showsNotification =
+      settings.waitingNotificationMode === undefined || hasDesktopNotifications(mode);
+    // The reminder belongs to the notification; a mode without one has nothing to repeat.
+    if (notice.reminder && !showsNotification) return;
     const t = (source: string) => translate(resolveLocale(getClientSettings().language), source);
     const title = notice.kind === "approval" ? t("Approval needed") : t("Input needed");
     if (notice.playSound && hasNotificationSound(mode)) {
       void playNotificationSound("input", () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+        hasNotificationSound(waitingNotificationMode(getClientSettings())),
       );
     }
+    if (!showsNotification) return;
     const key = notice.key;
     const bridge = window.hostBridge;
     if (bridge?.notifyThread && nativeSupported !== false) {
@@ -512,10 +524,11 @@ export function startThreadNotifications(
   };
 
   const syncEnvironments = () => {
-    const { notificationMode, inAppNotificationsEnabled, notifyWhenThreadWaits } =
-      getClientSettings();
+    const settings = getClientSettings();
     const enabled =
-      notificationMode !== "off" || inAppNotificationsEnabled || notifyWhenThreadWaits;
+      settings.notificationMode !== "off" ||
+      settings.inAppNotificationsEnabled ||
+      waitingNotificationMode(settings) !== "off";
     const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
     const activeIds = new Set(environmentIds);
     for (const [environmentId, entry] of watched) {
@@ -541,16 +554,20 @@ export function startThreadNotifications(
   };
 
   // Listeners that only exist for some notification modes, rebuilt when the mode changes.
-  let appliedMode: ClientSettings["notificationMode"] | null = null;
+  let appliedModes: string | null = null;
   let stopModeListeners = () => {};
   const applyMode = () => {
-    const nextMode = getClientSettings().notificationMode;
-    if (nextMode === appliedMode) return;
-    appliedMode = nextMode;
+    const settings = getClientSettings();
+    const modes = [
+      settings.notificationMode,
+      settings.waitingNotificationMode ?? settings.notificationMode,
+    ] as const;
+    if (modes.join() === appliedModes) return;
+    appliedModes = modes.join();
     stopModeListeners();
     clearPending();
     const stops: Array<() => void> = [];
-    if (hasDesktopNotifications(nextMode)) {
+    if (modes.some(hasDesktopNotifications)) {
       const unsubscribeBadgeClear = window.hostBridge?.onNotificationBadgeClear(clearPending);
       window.addEventListener("focus", clearPending);
       stops.push(() => {
@@ -559,7 +576,7 @@ export function startThreadNotifications(
         clearPending();
       });
     }
-    if (hasNotificationSound(nextMode)) {
+    if (modes.some(hasNotificationSound)) {
       document.addEventListener("pointerdown", unlockNotificationAudio);
       document.addEventListener("keydown", unlockNotificationAudio);
       stops.push(() => {

@@ -1,89 +1,28 @@
 import { searchableSetting } from "../../settingsSearch";
-import { useState } from "react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
 } from "@houston-app/contracts/settings";
-import { useScopedSettings, useUpdateScopedSettings } from "../../useScopedSettings";
-import { useSettingsScope } from "../../SettingsScopeContext";
 import {
-  NumberField,
-  NumberFieldDecrement,
-  NumberFieldGroup,
-  NumberFieldIncrement,
-  NumberFieldInput,
-} from "../../../ui/number-field";
-import { ScopedSwitch } from "../../ScopedSwitch";
+  useScopedSettings,
+  useScopedSettingsMixed,
+  useUpdateScopedSettings,
+} from "../../useScopedSettings";
+import { useSettingsScope } from "../../SettingsScopeContext";
 import { SettingResetButton } from "../../settingsLayout";
 import { WorktreeCleanupRows } from "../../StorageSettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { LinkRow } from "../../shell/LinkRow";
 import { MoreRows } from "../../shell/MoreRows";
-
-const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ?? 3;
-
-function AutoSettleDaysStepper({
-  value,
-  disabled = false,
-  onCommit,
-}: {
-  value: number;
-  disabled?: boolean;
-  onCommit: (days: number) => void;
-}) {
-  const [draft, setDraft] = useState(value);
-  const [savedValue, setSavedValue] = useState(value);
-  if (savedValue !== value) {
-    setSavedValue(value);
-    setDraft(value);
-  }
-
-  return (
-    <NumberField
-      value={draft}
-      min={MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
-      max={MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
-      step={1}
-      size="sm"
-      className="w-auto"
-      disabled={disabled}
-      onValueChange={(next) => {
-        if (next !== null) setDraft(next);
-      }}
-      onValueCommitted={(next) => {
-        if (next === null) {
-          setDraft(value);
-          return;
-        }
-        const days = Math.min(
-          MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
-          Math.max(MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS, Math.round(next)),
-        );
-        setDraft(days);
-        onCommit(days);
-      }}
-    >
-      <NumberFieldGroup>
-        <NumberFieldDecrement aria-label="Fewer days" />
-        <NumberFieldInput
-          aria-label="Days of inactivity before auto-close"
-          size={new Intl.NumberFormat().format(draft).length}
-          className="field-sizing-content w-auto min-w-[1ch] grow-0 text-center"
-        />
-        <span aria-hidden="true" className="self-center pr-2 text-xs">
-          days
-        </span>
-        <NumberFieldIncrement aria-label="More days" />
-      </NumberFieldGroup>
-    </NumberField>
-  );
-}
+import { DaysSelect } from "./DaysSelect";
+import { ToggleValue } from "./ValueSelect";
 
 function AutoSettleMergedRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["sidebarAutoSettleOnMerge"]);
   return (
     <OptionRow
       serverScoped
@@ -102,13 +41,12 @@ function AutoSettleMergedRow() {
         ) : null
       }
       control={
-        <ScopedSwitch
-          settingKeys={["sidebarAutoSettleOnMerge"]}
+        <ToggleValue
+          label="When the pull request merges"
+          labels={["Close the thread", "Leave the thread open"]}
+          mixed={mixed}
           checked={settings.sidebarAutoSettleOnMerge}
-          onCheckedChange={(checked) =>
-            updateSettings({ sidebarAutoSettleOnMerge: Boolean(checked) })
-          }
-          aria-label="Auto-close merged threads"
+          onChange={(checked) => updateSettings({ sidebarAutoSettleOnMerge: checked })}
         />
       }
     />
@@ -118,6 +56,7 @@ function AutoSettleMergedRow() {
 function AutoSettleInactiveRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["sidebarAutoSettleAfterDays"]);
   return (
     <OptionRow
       serverScoped
@@ -137,23 +76,14 @@ function AutoSettleInactiveRow() {
         ) : null
       }
       control={
-        <div className="flex items-center gap-2">
-          <AutoSettleDaysStepper
-            value={settings.sidebarAutoSettleAfterDays ?? AUTO_SETTLE_DEFAULT_DAYS}
-            disabled={settings.sidebarAutoSettleAfterDays === null}
-            onCommit={(days) => updateSettings({ sidebarAutoSettleAfterDays: days })}
-          />
-          <ScopedSwitch
-            settingKeys={["sidebarAutoSettleAfterDays"]}
-            checked={settings.sidebarAutoSettleAfterDays !== null}
-            onCheckedChange={(checked) =>
-              updateSettings({
-                sidebarAutoSettleAfterDays: checked ? AUTO_SETTLE_DEFAULT_DAYS : null,
-              })
-            }
-            aria-label="Auto-close inactive threads"
-          />
-        </div>
+        <DaysSelect
+          label="Close inactive threads after"
+          mixed={mixed}
+          value={settings.sidebarAutoSettleAfterDays}
+          min={MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+          max={MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+          onChange={(days) => updateSettings({ sidebarAutoSettleAfterDays: days })}
+        />
       }
     />
   );
@@ -162,19 +92,33 @@ function AutoSettleInactiveRow() {
 function KeepPullRequestThreadsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["sidebarAutoSettleKeepPullRequests"]);
   return (
     <OptionRow
       serverScoped
       settingKeys={["sidebarAutoSettleKeepPullRequests"]}
-      title="Keep threads with a PR"
+      title="Inactive threads with a pull request"
+      resetAction={
+        settings.sidebarAutoSettleKeepPullRequests !==
+        DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests ? (
+          <SettingResetButton
+            label="inactive threads with a pull request"
+            onClick={() =>
+              updateSettings({
+                sidebarAutoSettleKeepPullRequests:
+                  DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
+              })
+            }
+          />
+        ) : null
+      }
       control={
-        <ScopedSwitch
-          settingKeys={["sidebarAutoSettleKeepPullRequests"]}
+        <ToggleValue
+          label="Inactive threads with a pull request"
+          labels={["Stay open", "Close too"]}
+          mixed={mixed}
           checked={settings.sidebarAutoSettleKeepPullRequests}
-          onCheckedChange={(checked) =>
-            updateSettings({ sidebarAutoSettleKeepPullRequests: checked })
-          }
-          aria-label="Keep threads with a PR"
+          onChange={(checked) => updateSettings({ sidebarAutoSettleKeepPullRequests: checked })}
         />
       }
     />

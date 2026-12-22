@@ -3,7 +3,7 @@ import { AuthSettingsWriteScope } from "@houston-app/contracts";
 import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/environments";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useServerConfigs } from "../../state/entities";
-import { InfoIcon, RotateCcwIcon } from "lucide-react";
+import { CircleAlertIcon, InfoIcon, RotateCcwIcon } from "lucide-react";
 import {
   DEFAULT_SERVER_SETTINGS,
   isManagedSettingPath,
@@ -20,7 +20,9 @@ import {
 } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
+import { Skeleton } from "../ui/skeleton";
 import { PHONE_SETTINGS_TAP_TARGETS_CLS } from "../ui/phone-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useT } from "../../i18n/useT";
@@ -34,6 +36,7 @@ import {
   scopedSettingsAreMixed,
   scopedSettingsSource,
 } from "./scopedSettings";
+import { useSaveFailure } from "./saveFailures";
 import { useClearProjectOverrides, useClearScopedSettings } from "./useScopedSettings";
 import {
   SettingInheritance,
@@ -386,6 +389,18 @@ export function SettingsRow({
               policy !== undefined &&
               lockablePaths.some((path) => isManagedSettingPath(policy, path)),
           )?.organization;
+  const saveFailure = useSaveFailure(lockablePaths);
+  // Values are on their way while a selected machine is still answering.
+  const loading =
+    line &&
+    serverScoped &&
+    context !== null &&
+    context.connectedEnvironments.length === 0 &&
+    context.environments.some(
+      (environment) =>
+        environment.connection.phase === "connecting" ||
+        (environment.connection.phase === "connected" && environment.serverConfig === null),
+    );
   const clearOverrides = useClearScopedSettings();
   const clearProjectOverrides = useClearProjectOverrides();
   const isProjectScope =
@@ -540,7 +555,9 @@ export function SettingsRow({
               <div className="text-xs text-muted-foreground">{renderedStatus}</div>
             ) : null}
           </div>
-          {renderedReset || renderedControl ? (
+          {loading ? (
+            <Skeleton className="h-3.5 w-28 shrink-0" />
+          ) : renderedReset || renderedControl ? (
             <div
               data-slot="settings-row-control"
               className="flex min-w-0 items-center justify-end gap-1.5 max-phone:ms-auto [&_[data-slot=select-trigger]]:border-transparent [&_[data-slot=select-trigger]]:bg-transparent! [&_[data-slot=select-trigger]]:shadow-none [&_[data-slot=select-trigger]]:w-auto! [&_[data-slot=select-trigger]]:min-w-11! [&>div:has([data-slot=select-trigger])]:w-auto"
@@ -550,8 +567,9 @@ export function SettingsRow({
                 <div
                   className={cn(
                     "flex min-w-0 flex-wrap items-center justify-end gap-2",
-                    overridden &&
-                      "[&_[data-slot=select-trigger]]:text-(--accent-ink) [&_button]:text-(--accent-ink) [&_input]:text-(--accent-ink)",
+                    overridden
+                      ? "[&_[data-slot=select-trigger]]:text-(--accent-ink) [&_button]:text-(--accent-ink) [&_input]:text-(--accent-ink)"
+                      : "[&_[data-slot=select-trigger]]:text-foreground",
                   )}
                 >
                   {renderedControl}
@@ -560,6 +578,24 @@ export function SettingsRow({
             </div>
           ) : null}
         </div>
+        {saveFailure ? (
+          <Alert variant="stateError" className="mt-2 mb-1">
+            <CircleAlertIcon />
+            <AlertTitle>
+              {typeof title === "string" ? t(title) : title}
+              {": "}
+              {t("not saved. The value shown still applies.")}
+            </AlertTitle>
+            <AlertDescription className="whitespace-pre-line">
+              {saveFailure.message}
+            </AlertDescription>
+            <AlertAction>
+              <Button variant="outline" size="sm" onClick={saveFailure.retry}>
+                {t("Try again")}
+              </Button>
+            </AlertAction>
+          </Alert>
+        ) : null}
         {unavailable && children ? (
           <div inert className="opacity-50">
             {children}

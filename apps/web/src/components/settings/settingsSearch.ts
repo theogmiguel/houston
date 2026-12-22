@@ -59,6 +59,8 @@ export interface SettingsSearchItem {
   /** The command a keybinding row sets, for the shortcut its palette row shows. */
   readonly keybindingCommand?: KeybindingCommand;
   readonly searchTerms?: ReadonlyArray<string>;
+  /** A name the row had before; it ranks like the title. */
+  readonly formerTitle?: string;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
   /** Needs a desktop host new enough to open the custom frontend picker. */
@@ -268,11 +270,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "storage-worktree-keep-when",
     scope: "project-defaults",
     targetId: "storage-worktrees",
-    title: "Keep worktrees with local changes",
+    title: "Keep worktrees with",
     to: "/settings/threads",
     section: "cleanup",
     searchTerms: [
-      "any local files uncommitted changes edited tracked files ignored env build output cleanup",
+      "keep worktrees with local changes any local files uncommitted changes edited tracked files ignored env build output cleanup",
     ],
   },
   {
@@ -330,29 +332,30 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "default-model",
-    title: "Default model",
+    title: "Model",
     to: "/settings/threads",
     section: "new-threads",
     scope: "project-defaults",
-    searchTerms: ["new thread project provider reasoning effort"],
+    searchTerms: ["default model new thread project provider reasoning effort"],
   },
   {
     id: "fallback-model",
-    title: "Fallback model",
+    title: "If the model cannot run",
     to: "/settings/threads",
     section: "new-threads",
     scope: "environment-defaults",
+    formerTitle: "Fallback model",
     searchTerms: ["fallback agent provider out of usage new threads"],
     environmentOnly: true,
   },
   {
     id: "default-permissions",
-    title: "Permissions",
+    title: "Access",
     to: "/settings/threads",
     section: "new-threads",
     scope: "project-defaults",
     searchTerms: [
-      "new thread default runtime mode supervised approvals auto accept edits full access",
+      "permissions new thread default runtime mode supervised approvals auto accept edits full access",
     ],
   },
   {
@@ -557,17 +560,21 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "hold-new-subagents-under-load",
-    title: "Hold new sub-agents under load",
+    title: "New sub-agents under load",
     to: "/settings/threads",
     section: "while-running",
-    searchTerms: ["memory pressure concurrent runs ceiling subagent delegate queue wait"],
+    searchTerms: [
+      "hold new sub-agents under load memory pressure concurrent runs ceiling subagent delegate queue wait",
+    ],
   },
   {
     id: "release-idle-agent-sessions",
-    title: "Release idle agent sessions after",
+    title: "Free an idle agent's memory after",
     to: "/settings/threads",
     section: "while-running",
-    searchTerms: ["idle timeout memory free release session resume provider process agent minutes"],
+    searchTerms: [
+      "release idle agent sessions after idle timeout memory free release session resume provider process agent minutes",
+    ],
   },
   {
     id: "agent-memory-limit",
@@ -624,10 +631,12 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "auto-settle-inactive-threads",
-    title: "Auto-close inactive threads",
+    title: "Close inactive threads after",
     to: "/settings/threads",
     section: "cleanup",
-    searchTerms: ["auto-settle sidebar inactivity days no activity automatically"],
+    searchTerms: [
+      "auto-close inactive threads auto-settle sidebar inactivity days no activity automatically",
+    ],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
   },
@@ -641,20 +650,24 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "auto-settle-merged-threads",
-    title: "Auto-close merged threads",
+    title: "When the pull request merges",
     to: "/settings/threads",
     section: "cleanup",
-    searchTerms: ["auto-settle pull request merge closed automatically sidebar"],
+    searchTerms: [
+      "auto-close merged threads auto-settle pull request merge closed automatically sidebar",
+    ],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
   },
   {
     id: "keep-threads-with-pull-requests",
-    title: "Keep threads with a PR",
+    title: "Inactive threads with a pull request",
     to: "/settings/threads",
     section: "cleanup",
     targetId: "auto-settle-inactive-threads",
-    searchTerms: ["pull request inactivity auto-settle auto-close merge close sidebar"],
+    searchTerms: [
+      "keep threads with a pr pull request inactivity auto-settle auto-close merge close sidebar",
+    ],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
   },
@@ -670,24 +683,30 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "thread-notifications",
-    title: "Thread notifications",
+    title: "Finished or failed",
     to: "/settings/threads",
     section: "notifications",
-    searchTerms: ["notification sound alert completion input approval desktop"],
+    searchTerms: [
+      "thread notifications notification sound alert completion input approval desktop",
+    ],
   },
   {
     id: "in-app-notifications",
-    title: "In-app notifications",
+    title: "While Houston has focus",
     to: "/settings/threads",
     section: "notifications",
-    searchTerms: ["notification toast popup completion input approval failure"],
+    searchTerms: [
+      "in-app notifications notification toast popup completion input approval failure",
+    ],
   },
   {
     id: "waiting-notifications",
-    title: "Notify me when a thread waits for me",
+    title: "Question or approval",
     to: "/settings/threads",
     section: "notifications",
-    searchTerms: ["waiting question approval blocked reminder system notice 30 minutes"],
+    searchTerms: [
+      "notify me when a thread waits for me waiting question approval blocked reminder system notice 30 minutes",
+    ],
   },
   {
     id: "language",
@@ -779,10 +798,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "follow-up-behavior",
-    title: "Follow-up behavior",
+    title: "Messages sent mid-turn",
     to: "/settings/threads",
     section: "while-running",
-    searchTerms: ["queue steer running turn send default behavior composer"],
+    searchTerms: ["follow-up behavior queue steer running turn send default behavior composer"],
   },
   {
     id: "provider-update-checks",
@@ -814,11 +833,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "keep-awake-while-agents-work",
-    title: "Keep awake while agents work",
+    title: "Computer while agents work",
     to: "/settings/threads",
     section: "while-running",
     scope: "environment-defaults",
-    searchTerms: ["sleep prevent stay awake power laptop lid inhibit suspend idle"],
+    searchTerms: [
+      "keep awake while agents work sleep prevent stay awake power laptop lid inhibit suspend idle",
+    ],
   },
   {
     id: "background-activity",
@@ -832,11 +853,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "new-threads",
-    title: "New threads",
+    title: "Work in",
     to: "/settings/threads",
     section: "new-threads",
     scope: "project-defaults",
-    searchTerms: ["default workspace mode draft local worktree"],
+    searchTerms: ["new threads default workspace mode draft local worktree"],
   },
   {
     id: "worktree-submodules",
@@ -849,10 +870,12 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "start-from-origin",
     scope: "project-defaults",
-    title: "Start from remote",
+    title: "Start worktrees from",
     to: "/settings/threads",
     section: "new-threads",
-    searchTerms: ["new worktrees start remote origin latest fetched branch local"],
+    searchTerms: [
+      "start from remote new worktrees start remote origin latest fetched branch local",
+    ],
   },
   {
     id: "add-project-starts-in",
@@ -1341,19 +1364,21 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "remove-agent-credits-on-merge",
-    title: "Remove agent credits when merging",
+    title: "Agent credits in commits",
     to: "/settings/threads",
     section: "commits-and-merging",
     scope: "project-defaults",
-    searchTerms: ["pull request github squash co-authored-by attribution claude codex generated"],
+    searchTerms: [
+      "remove agent credits when merging pull request github squash co-authored-by attribution claude codex generated",
+    ],
   },
   {
     id: "pull-request-merge-method",
-    title: "Default merge method",
+    title: "Merge method",
     to: "/settings/threads",
     section: "commits-and-merging",
     scope: "project-defaults",
-    searchTerms: ["pull request merge squash rebase last selected"],
+    searchTerms: ["default merge method pull request merge squash rebase last selected"],
   },
   {
     id: "issue-trackers",
@@ -1397,11 +1422,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "source-control-writing-style",
     scope: "project-defaults",
-    title: "Source control writing style",
+    title: "Commit message style",
     to: "/settings/threads",
     section: "commits-and-merging",
     searchTerms: [
-      "repository conventions conventional commits custom instructions change descriptions request titles",
+      "source control writing style repository conventions conventional commits custom instructions change descriptions request titles",
     ],
     environmentOnly: true,
   },
@@ -1416,11 +1441,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "source-control-writer-model",
-    title: "Source control writer model",
+    title: "Commit messages written by",
     to: "/settings/threads",
     section: "commits-and-merging",
     searchTerms: [
-      "override generated commit change request pr titles descriptions branch bookmark",
+      "source control writer model override generated commit change request pr titles descriptions branch bookmark",
     ],
     environmentOnly: true,
     scope: "project-defaults",
@@ -1811,23 +1836,25 @@ export function searchSettings(
         normalizeSearchText(settingsSearchItemLocation(item, translate)),
         normalizeSearchText(settingsSearchItemLocation(item)),
         normalizeSearchText(item.to === "/usage" ? "" : SETTINGS_SECTION_LABELS[item.to]),
+        normalizeSearchText(item.formerTitle ?? ""),
         ...(item.searchTerms ?? []).map(normalizeSearchText),
       ];
       if (!queryTokens.every((token) => fields.some((field) => field.includes(token)))) return [];
 
       const exactPhraseField = fields.findIndex((field) => field.includes(normalizedQuery));
-      const rank =
-        title === normalizedQuery
+      const titleRank = (name: string) =>
+        name === normalizedQuery
           ? 5
-          : title.startsWith(normalizedQuery)
+          : name.startsWith(normalizedQuery)
             ? 4
-            : title.includes(normalizedQuery)
+            : name.includes(normalizedQuery)
               ? 3
-              : queryTokens.every((token) => title.includes(token))
+              : queryTokens.every((token) => name.includes(token))
                 ? 2
-                : exactPhraseField >= 0
-                  ? 1
-                  : 0;
+                : 0;
+      const rank =
+        Math.max(titleRank(title), titleRank(normalizeSearchText(item.formerTitle ?? ""))) ||
+        (exactPhraseField >= 0 ? 1 : 0);
       return [{ item, index, rank }];
     })
     .toSorted(

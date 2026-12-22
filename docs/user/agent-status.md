@@ -73,9 +73,8 @@ Messages queued behind it wait, as after any failed turn. When you replace a run
 the provider never stops it, Houston also closes the thread's provider session, unless that
 session also serves other threads.
 
-**Settings ▸ Threads** sets whether a hold and a resume follow usage limits: **Hold until
-limits reset** parks a limited thread, and **Resume after usage limits** continues it when
-the limit clears.
+**Settings ▸ Threads ▸ At a usage limit** sets what a limited thread does: **Stop**, **Hold
+until it resets**, or **Hold, then resume**, which continues it when the limit clears.
 
 ## Provider readiness
 
@@ -104,5 +103,5 @@ the reset when the settings above allow it.
 
 ## Notifications
 
-**Settings ▸ General ▸ Notifications** controls system and in-app notices when a thread
+**Settings ▸ Threads ▸ Notifications** controls system and in-app notices when a thread
 finishes, fails or needs you. See [Notifications](notifications.md).

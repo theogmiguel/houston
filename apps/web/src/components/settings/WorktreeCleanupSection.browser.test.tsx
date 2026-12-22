@@ -77,10 +77,8 @@ describe("WorktreeCleanupSection", () => {
     );
 
     await expect
-      .element(screen.getByRole("combobox", { name: "Keep worktrees with local changes" }))
+      .element(screen.getByRole("combobox", { name: "Keep worktrees with" }))
       .toBeVisible();
-    expect(
-      screen.getByRole("switch", { name: "Keep worktrees with local changes" }).elements(),
-    ).toHaveLength(0);
+    expect(screen.getByRole("switch", { name: "Keep worktrees with" }).elements()).toHaveLength(0);
   });
 });

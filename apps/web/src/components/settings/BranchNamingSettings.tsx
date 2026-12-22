@@ -2,11 +2,11 @@ import { useRef } from "react";
 import { BranchNamingMode, DEFAULT_SERVER_SETTINGS } from "@houston-app/contracts";
 
 import { Input } from "../ui/input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { SettingsRow, SettingResetButton } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { searchableSetting } from "./settingsSearch";
+import { ValueSelect } from "./tabs/threads/ValueSelect";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -121,27 +121,12 @@ export function BranchNamingAdvancedSettings() {
           ) : null
         }
         control={
-          <Select
+          <ValueSelect
+            label="Branch naming mode"
             value={modeMixed ? null : settings.branchNamingMode}
-            onValueChange={(value) => {
-              if (BranchNamingMode.literals.includes(value as BranchNamingMode)) {
-                updateSettings({ branchNamingMode: value as BranchNamingMode });
-              }
-            }}
-          >
-            <SelectTrigger size="sm" aria-label="Branch naming mode">
-              <SelectValue>
-                {(value: BranchNamingMode | null) => (value === null ? "Mixed" : MODES[value])}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {BranchNamingMode.literals.map((mode) => (
-                <SelectItem key={mode} value={mode}>
-                  {MODES[mode]}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+            options={BranchNamingMode.literals.map((mode) => ({ value: mode, label: MODES[mode] }))}
+            onChange={(branchNamingMode) => updateSettings({ branchNamingMode })}
+          />
         }
       />
       {!modeMixed && settings.branchNamingMode === "custom" ? (

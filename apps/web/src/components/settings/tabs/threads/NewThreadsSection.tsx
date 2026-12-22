@@ -16,8 +16,10 @@ import {
   DefaultWorkspaceRow,
   FallbackModelRow,
 } from "../../ProjectDefaultsSettings";
+import { CheckIcon, MinusIcon } from "lucide-react";
 import { DraftInput } from "../../../ui/draft-input";
-import { ScopedSwitch } from "../../ScopedSwitch";
+import { Toggle } from "../../../ui/toggle";
+import { ToggleValue } from "./ValueSelect";
 import { SettingResetButton } from "../../settingsLayout";
 import { AgentDeviceAccess } from "../../IntegrationsSettings";
 import { WorktreesDirectoryRow } from "../../StorageSettings";
@@ -67,6 +69,7 @@ function AddProjectDirectoryRow() {
 function HostFolderCloneRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["hostFolderCloneLayout"]);
   return (
     <OptionRow
       serverScoped
@@ -85,11 +88,11 @@ function HostFolderCloneRow() {
         ) : null
       }
       control={
-        <ScopedSwitch
-          settingKeys={["hostFolderCloneLayout"]}
+        <ToggleValue
+          label="Clone into host folders"
+          mixed={mixed}
           checked={settings.hostFolderCloneLayout}
-          onCheckedChange={(checked) => updateSettings({ hostFolderCloneLayout: Boolean(checked) })}
-          aria-label="Clone into host folders"
+          onChange={(checked) => updateSettings({ hostFolderCloneLayout: checked })}
         />
       }
     />
@@ -99,12 +102,15 @@ function HostFolderCloneRow() {
 function StartFromRemoteRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["newWorktreesStartFromOrigin"]);
+  const { target } = useSettingsScope();
+  // Only a new worktree has a branch to start from.
+  if (target !== null && settings.defaultThreadEnvMode === "local") return null;
   return (
     <OptionRow
       serverScoped
       settingKeys={["newWorktreesStartFromOrigin"]}
       {...searchableSetting("start-from-origin")}
-      title="Start from remote"
       resetAction={
         settings.newWorktreesStartFromOrigin !==
         DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin ? (
@@ -119,16 +125,47 @@ function StartFromRemoteRow() {
         ) : null
       }
       control={
-        <ScopedSwitch
-          settingKeys={["newWorktreesStartFromOrigin"]}
+        <ToggleValue
+          label="Start worktrees from"
+          labels={["Remote branch", "Local branch"]}
+          mixed={mixed}
           checked={settings.newWorktreesStartFromOrigin}
-          onCheckedChange={(checked) =>
-            updateSettings({ newWorktreesStartFromOrigin: Boolean(checked) })
-          }
-          aria-label="Start from remote"
+          onChange={(checked) => updateSettings({ newWorktreesStartFromOrigin: checked })}
         />
       }
     />
+  );
+}
+
+/** One agent tool: pressed while new sessions get it. */
+function ToolToggle({
+  label,
+  name,
+  pressed,
+  mixed,
+  disabled = false,
+  onPressedChange,
+}: {
+  readonly label: string;
+  readonly name: string;
+  readonly pressed: boolean;
+  readonly mixed: boolean;
+  readonly disabled?: boolean;
+  readonly onPressedChange: (pressed: boolean) => void;
+}) {
+  return (
+    <Toggle
+      variant="outline"
+      size="compact"
+      aria-label={name}
+      {...(mixed ? { "aria-description": "Mixed across selected machines" } : {})}
+      pressed={!mixed && pressed}
+      disabled={disabled}
+      onPressedChange={onPressedChange}
+    >
+      {mixed ? <MinusIcon /> : pressed ? <CheckIcon /> : null}
+      {label}
+    </Toggle>
   );
 }
 
@@ -136,44 +173,49 @@ function StartFromRemoteRow() {
 function AgentToolsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const browserChanged =
-    settings.enableAgentBrowserAccess !== DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess;
+  const browserMixed = useScopedSettingsMixed(["enableAgentBrowserAccess"]);
+  const deviceMixed = useScopedSettingsMixed(["enableAgentDeviceAccess"]);
+  const changed =
+    settings.enableAgentBrowserAccess !== DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess ||
+    settings.enableAgentDeviceAccess !== DEFAULT_SERVER_SETTINGS.enableAgentDeviceAccess;
   return (
     <AgentDeviceAccess
-      render={(deviceAccess) => (
+      render={(devices) => (
         <OptionRow
           {...searchableSetting("agent-browser-access")}
           serverScoped
           settingKeys={["enableAgentBrowserAccess", "enableAgentDeviceAccess"]}
           resetAction={
-            browserChanged ? (
+            changed ? (
               <SettingResetButton
-                label="default browser access"
+                label="agent tools"
                 onClick={() =>
                   updateSettings({
                     enableAgentBrowserAccess: DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess,
+                    enableAgentDeviceAccess: DEFAULT_SERVER_SETTINGS.enableAgentDeviceAccess,
                   })
                 }
               />
             ) : null
           }
           control={
-            <div className="flex items-center gap-4">
-              <span className="flex items-center gap-2 text-muted-foreground">
-                Browser
-                <ScopedSwitch
-                  settingKeys={["enableAgentBrowserAccess"]}
-                  aria-label="Agent browser access"
-                  checked={settings.enableAgentBrowserAccess}
-                  onCheckedChange={(enabled) =>
-                    updateSettings({ enableAgentBrowserAccess: enabled })
-                  }
-                />
-              </span>
-              <span className="flex items-center gap-2 text-muted-foreground">
-                Devices
-                {deviceAccess}
-              </span>
+            <div className="flex items-center gap-1">
+              {devices.status}
+              <ToolToggle
+                label="Browser"
+                name="Agent browser access"
+                mixed={browserMixed}
+                pressed={settings.enableAgentBrowserAccess}
+                onPressedChange={(enabled) => updateSettings({ enableAgentBrowserAccess: enabled })}
+              />
+              <ToolToggle
+                label="Devices"
+                name="Agent device access"
+                mixed={deviceMixed}
+                pressed={devices.checked}
+                disabled={devices.disabled}
+                onPressedChange={devices.onChange}
+              />
             </div>
           }
         />

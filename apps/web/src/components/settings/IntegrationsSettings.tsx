@@ -795,7 +795,19 @@ export function PullRequestLinksOpenInAppSetting() {
  * The switch that lets agents drive devices, with the install state the first switch-on needs.
  * `render` places it in a row.
  */
-export function AgentDeviceAccess({ render }: { render: (control: ReactNode) => ReactNode }) {
+export interface AgentDeviceAccessControl {
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  /** Set while the device tools are being set up. */
+  readonly status: ReactNode;
+  readonly onChange: (checked: boolean) => void;
+}
+
+export function AgentDeviceAccess({
+  render,
+}: {
+  render: (control: AgentDeviceAccessControl) => ReactNode;
+}) {
   const { search, environment: selected } = useSettingsScope();
   const settings = useScopedSettings();
   const connected = selected?.connection.phase === "connected" && selected.serverConfig !== null;
@@ -843,8 +855,8 @@ function DeviceIntegrationControls({
   agentAccessEnabled,
   renderAgentAccess,
 }: {
-  /** Given the agent access switch, renders it instead of the device hub row. */
-  renderAgentAccess?: ((control: ReactNode) => ReactNode) | undefined;
+  /** Given the agent access state, renders it instead of the device hub row. */
+  renderAgentAccess?: ((control: AgentDeviceAccessControl) => ReactNode) | undefined;
   environmentId: EnvironmentId | null;
   enabled: boolean;
   agentAccessEnabled: boolean;
@@ -953,28 +965,22 @@ function DeviceIntegrationControls({
     );
   };
 
-  const agentControl = (
-    <>
-      {pending === "agent" ? <AgentDeviceSetupStatus state={state} pending compact /> : null}
-      <ScopedSwitch
-        settingKeys={["enableAgentDeviceAccess"]}
-        checked={agentAccessEnabled}
-        disabled={
-          !canConfigure ||
-          connectedEnvironments.length === 0 ||
-          (!projectScope && (!loaded || !anyHubEnabled || busy)) ||
-          pending !== null
-        }
-        aria-label="Agent device access"
-        onCheckedChange={(checked) =>
-          projectScope
-            ? updateSettings({ enableAgentDeviceAccess: Boolean(checked) })
-            : void update("agent", { agentAccessEnabled: Boolean(checked) })
-        }
-      />
-    </>
-  );
-  if (renderAgentAccess) return renderAgentAccess(agentControl);
+  const agentDisabled =
+    !canConfigure ||
+    connectedEnvironments.length === 0 ||
+    (!projectScope && (!loaded || !anyHubEnabled || busy)) ||
+    pending !== null;
+  const setAgentAccess = (checked: boolean) =>
+    projectScope
+      ? updateSettings({ enableAgentDeviceAccess: checked })
+      : void update("agent", { agentAccessEnabled: checked });
+  if (renderAgentAccess)
+    return renderAgentAccess({
+      checked: agentAccessEnabled,
+      disabled: agentDisabled,
+      status: pending === "agent" ? <AgentDeviceSetupStatus state={state} pending compact /> : null,
+      onChange: setAgentAccess,
+    });
 
   return (
     <>

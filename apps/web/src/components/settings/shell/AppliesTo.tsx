@@ -104,6 +104,7 @@ interface ScopeOption {
   secondary?: string | undefined;
   secondaryMono?: boolean | undefined;
   offline?: boolean | undefined;
+  detail?: string | undefined;
 }
 
 function ScopeTrigger({
@@ -213,6 +214,9 @@ function ScopeMenu({
               <MenuRadioItem key={option.value} value={option.value} closeOnClick>
                 <span className="flex min-w-0 items-center gap-2">
                   <ScopeOptionLabel option={option} />
+                  {option.detail ? (
+                    <span className={SCOPE_SECONDARY_CLS}>{option.detail}</span>
+                  ) : null}
                   {option.offline ? <span className={SCOPE_OFFLINE_CLS}>Offline</span> : null}
                   <MenuRadioItemIndicator />
                 </span>
@@ -311,15 +315,20 @@ function changedSettingCount(
       (environment) => environment.environmentId === member.environmentId,
     )?.serverConfig?.settings.projectSettingsOverrides?.[member.id];
     for (const key of Object.keys(overrides ?? {})) {
-      if (isProjectScopedSettingKey(key)) keys.add(key);
+      if (!isProjectScopedSettingKey(key)) continue;
+      // Both agent tools are one row, so they count once.
+      keys.add(key === "enableAgentDeviceAccess" ? "enableAgentBrowserAccess" : key);
     }
   }
   return keys.size;
 }
 
+function changedDetail(count: number): string | undefined {
+  return count > 0 ? `${count} changed` : undefined;
+}
+
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
   const selected = groups.find((group) => group.projectKey === value.project);
-  const changed = selected ? changedSettingCount(selected, environments) : 0;
   const projects = projectScopeMenuGroups(groups, value).map((group) => ({
     group,
     machines: settingsScopeProjectMachines(group, environments, true).join(", "),
@@ -338,7 +347,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
       value={projectAxisValue(value)}
       onChange={(next) => onChange(selectProjectAxis(value, next))}
       searchLabel="Search projects"
-      detail={changed > 0 ? `${changed} changed` : undefined}
+      detail={selected ? changedDetail(changedSettingCount(selected, environments)) : undefined}
       allOption={{ value: ALL_PROJECTS_VALUE, label: "Every project" }}
       options={projects.map(({ group, machines }) => {
         const sameName = projects.filter(
@@ -355,6 +364,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
         return {
           value: group.projectKey,
           label: group.displayName,
+          detail: changedDetail(changedSettingCount(group, environments)),
           secondary: group.archived
             ? ["Archived", secondary].filter(Boolean).join(" · ")
             : secondary,
