@@ -176,8 +176,8 @@ The main area shows one workspace at a time: a strip of columns, each a stack of
 pane a bar of tabs. A tab is a thread's chat, a surface of a thread (changes, files, a file, a
 browser, a terminal, a pull request, a device), a launcher that starts a thread or opens a
 surface, or the **Pull requests** or **Tasks** page. A thread's chat has one tab across all workspaces;
-opening a thread that is already open focuses its tab. Settings, which includes Usage, opens
-as a card above the layout.
+opening a thread that is already open focuses its tab. Settings opens
+as a card above the layout, and Usage as a full window page.
 
 - **New workspace** (on the **Workspaces** label, also in the **View options** menu and the command
   palette) adds one at the end of the list under a numbered name, with that name selected for
