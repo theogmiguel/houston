@@ -14,7 +14,11 @@ describe("thread command subtitle", () => {
           branch="feature/an-unreasonably-long-branch-name-that-never-fits"
           worktreePath="/tmp/worktree"
           isCurrent={false}
-          pullRequest={<span data-testid="pr" style={{ whiteSpace: "nowrap" }}>#123456</span>}
+          pullRequest={
+            <span data-testid="pr" style={{ whiteSpace: "nowrap" }}>
+              #123456
+            </span>
+          }
           driverKind={ProviderDriverKind.make("claudeAgent")}
           providerDisplayName="Claude"
         />

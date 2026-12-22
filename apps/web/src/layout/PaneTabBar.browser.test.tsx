@@ -249,9 +249,8 @@ describe("placements", () => {
     await using screen = await render(<BarOf placement="window" />, { router: false });
     const bar = screen.container.querySelector<HTMLElement>("[data-layout-tab-bar='window']")!;
     expect(bar.getBoundingClientRect().height).toBe(40);
-    const [active, resting] = screen.container.querySelectorAll<HTMLElement>(
-      "[data-layout-pane-tab]",
-    );
+    const [active, resting] =
+      screen.container.querySelectorAll<HTMLElement>("[data-layout-pane-tab]");
     expect(active!.getBoundingClientRect().height).toBe(30);
     expect(getComputedStyle(active!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(resting!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
