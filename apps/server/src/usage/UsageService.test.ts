@@ -3093,3 +3093,148 @@ describe("UsageService", () => {
     }).pipe(Effect.scoped),
   );
 });
+
+describe("thread breakdown", () => {
+  const BREAKDOWN: UsageSummaryInput = { ...WINDOW, threadBreakdown: true };
+
+  const seedThread = (threadId: string, projectId: string, nativeIds: readonly string[]) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT OR IGNORE INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+           created_at, updated_at, payload_json)
+        VALUES (${threadId}, ${projectId}, 'secret title', 'claudeAgent', 'full-access', 'default',
+          '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z', '{}')
+      `;
+      for (const nativeId of nativeIds) {
+        yield* sql`
+          INSERT INTO houston_provider_native_sessions
+            (provider_thread_id, thread_id, provider, native_id, first_seen_at, origin)
+          VALUES (${`${threadId}:${nativeId}`}, ${threadId}, 'claudeAgent', ${nativeId},
+            '2026-08-01T00:00:00Z', 'recorded')
+        `;
+      }
+    });
+
+  const outputByThread = (summary: UsageSummary) => {
+    const totals: Record<string, number> = {};
+    for (const row of summary.threadRows ?? []) {
+      const key = row.threadId ?? "unattributed";
+      totals[key] = (totals[key] ?? 0) + row.totals.outputTokens;
+    }
+    return totals;
+  };
+
+  const write = (path: string, lines: readonly string[]) =>
+    Effect.promise(() => NodeFSP.writeFile(path, lines.join("")));
+
+  const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+
+  it.effect("adds up to the buckets across sessions, duplicates and unmatched sessions", () =>
+    Effect.gen(function* () {
+      const { home, transcript, settings } = yield* setup;
+      const first = claudeLine(1, 5, "claude-fable-5", "session-a");
+      yield* write(transcript, [
+        first,
+        claudeLine(2, 7, "claude-fable-5", "session-b"),
+        claudeLine(3, 11, "claude-fable-5", "session-outside"),
+        claudeLine(4, 13, "claude-fable-5", "session-deleted"),
+        claudeLine(5, 17, "claude-fable-5", "session-contested"),
+      ]);
+      yield* write(NodePath.join(NodePath.dirname(transcript), "zz-resumed.jsonl"), [first]);
+
+      yield* Effect.gen(function* () {
+        yield* seedThread("thread-1", "project-1", ["session-a", "session-b"]);
+        yield* seedThread("thread-deleted", "project-1", ["session-deleted"]);
+        yield* seedThread("thread-2", "project-2", ["session-contested"]);
+        yield* seedThread("thread-3", "project-2", ["session-contested"]);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET deleted_at = '2026-08-02T00:00:00Z' WHERE thread_id = 'thread-deleted'
+        `;
+        const service = yield* UsageService.make;
+
+        const plain = yield* service.readSummary(WINDOW);
+        const summary = yield* service.readSummary(BREAKDOWN);
+
+        assert.notProperty(plain, "threadRows");
+        assert.notProperty(plain.sources[0]!, "breakdownKey");
+        assert.deepStrictEqual(summary.buckets, plain.buckets);
+        assert.deepStrictEqual(outputByThread(summary), { "thread-1": 12, unattributed: 41 });
+        const rows = summary.threadRows ?? [];
+        assert.strictEqual(rows.length, 2);
+        assert.strictEqual(rows.find((row) => row.threadId !== null)?.projectId, "project-1");
+        for (const row of rows) {
+          assert.strictEqual(
+            summary.sources.find((source) => source.breakdownKey === row.sourceKey)?.fingerprint
+              .provider,
+            row.provider,
+          );
+        }
+        for (const field of ["costUsd", "cacheSavingsUsd"] as const) {
+          assert.closeTo(
+            sum(rows.map((row) => row[field])),
+            sum(summary.buckets.map((bucket) => bucket[field])),
+            1e-9,
+          );
+        }
+        assert.strictEqual(
+          sum(rows.map((row) => totalTokens(row.totals))),
+          sum(summary.buckets.map((bucket) => totalTokens(bucket.totals))),
+        );
+        const encoded = encodeUnknownJsonString(rows);
+        for (const hidden of ["secret title", "session-", home]) {
+          assert.notInclude(encoded, hidden);
+        }
+      }).pipe(Effect.provide(layerService({ prefix: "breakdown", home, settings })));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("keeps rows inside an exact time window and matches a session file path", () =>
+    Effect.gen(function* () {
+      const { home, transcript, settings } = yield* setup;
+      yield* write(transcript, [
+        claudeLine(1, 5, "claude-fable-5", "session-a", "2026-08-01T10:00:00Z"),
+        claudeLine(2, 7, "claude-fable-5", "session-a", "2026-08-01T12:00:00Z"),
+      ]);
+
+      yield* Effect.gen(function* () {
+        const realTranscript = yield* Effect.promise(() => NodeFSP.realpath(transcript));
+        yield* seedThread("thread-by-path", "project-1", [realTranscript]);
+        const service = yield* UsageService.make;
+
+        const summary = yield* service.readSummary({
+          ...BREAKDOWN,
+          resolution: "hour",
+          sinceTime: "2026-08-01T11:30:00Z",
+          untilTime: "2026-08-01T12:30:00Z",
+        });
+
+        assert.deepStrictEqual(outputByThread(summary), { "thread-by-path": 7 });
+      }).pipe(Effect.provide(layerService({ prefix: "breakdown-hour", home, settings })));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("attributes usage to an archived thread", () =>
+    Effect.gen(function* () {
+      const { home, transcript, settings } = yield* setup;
+      yield* write(transcript, [claudeLine(1, 5, "claude-fable-5", "session-archived")]);
+
+      yield* Effect.gen(function* () {
+        yield* seedThread("thread-archived", "project-1", ["session-archived"]);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET archived_at = '2026-08-02T00:00:00Z' WHERE thread_id = 'thread-archived'
+        `;
+        const service = yield* UsageService.make;
+
+        const summary = yield* service.readSummary(BREAKDOWN);
+
+        assert.deepStrictEqual(outputByThread(summary), { "thread-archived": 5 });
+      }).pipe(Effect.provide(layerService({ prefix: "breakdown-archived", home, settings })));
+    }).pipe(Effect.scoped),
+  );
+});
