@@ -77,3 +77,36 @@ describe("playNotificationSound", () => {
     expect(audio.started).toBe(1);
   });
 });
+
+describe("waitingNotificationMode", () => {
+  let waitingNotificationMode: (typeof import("./threadNotifications"))["waitingNotificationMode"];
+  beforeEach(async () => {
+    ({ waitingNotificationMode } = await import("./threadNotifications"));
+  });
+
+  it.each([
+    ["off", false, "off"],
+    ["off", true, "notifications"],
+    ["notifications", false, "notifications"],
+    ["notifications", true, "notifications"],
+    ["sound", false, "sound"],
+    ["sound", true, "sound"],
+    ["notifications-and-sound", false, "notifications-and-sound"],
+    ["notifications-and-sound", true, "notifications-and-sound"],
+  ] as const)(
+    "derives an unset mode from %s with the waiting notice %s",
+    (notificationMode, notifyWhenThreadWaits, expected) => {
+      expect(waitingNotificationMode({ notificationMode, notifyWhenThreadWaits })).toBe(expected);
+    },
+  );
+
+  it("keeps a chosen mode over the older keys", () => {
+    expect(
+      waitingNotificationMode({
+        notificationMode: "notifications-and-sound",
+        notifyWhenThreadWaits: true,
+        waitingNotificationMode: "off",
+      }),
+    ).toBe("off");
+  });
+});
