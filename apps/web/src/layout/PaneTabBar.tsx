@@ -62,6 +62,19 @@ const TAB_GAP_PX = 2;
 /** Room the strip leaves for the add button and the icon-only facts and details toggle. */
 const BAR_END_RESERVE = "11rem";
 
+/** The width of the strip's edge fades, in px; the active tab is revealed clear of them. */
+const TAB_STRIP_FADE_PX = 28;
+
+/** Marks which strip edges have tabs hidden beyond them, so only those edges fade. */
+function syncTabStripEdges(strip: HTMLElement, overflowing: boolean): void {
+  const atStart = strip.scrollLeft <= 1;
+  const atEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  const fade =
+    !overflowing || (atStart && atEnd) ? null : atStart ? "end" : atEnd ? "start" : "both";
+  if (fade === null) delete strip.dataset.overflow;
+  else strip.dataset.overflow = fade;
+}
+
 /**
  * Keep overflow reachable by wheel and touch, and reveal the active tab without moving its pane.
  * `onOverflow` reports whether the tabs are wider than the strip.
@@ -90,13 +103,22 @@ function useTabStripBehavior(
       -TAB_GAP_PX,
     );
     strip.style.minWidth = `min(${Math.max(0, floor)}px, calc(100% - ${BAR_END_RESERVE}))`;
+    const syncEdges = () => syncTabStripEdges(strip, strip.scrollWidth > strip.clientWidth + 1);
     const reveal = () => {
-      onOverflow(strip.scrollWidth > strip.clientWidth + 1);
-      if (!tab) return;
-      const bounds = strip.getBoundingClientRect();
-      const rect = tab.getBoundingClientRect();
-      if (rect.left < bounds.left) strip.scrollLeft -= bounds.left - rect.left;
-      else if (rect.right > bounds.right) strip.scrollLeft += rect.right - bounds.right;
+      const overflowing = strip.scrollWidth > strip.clientWidth + 1;
+      onOverflow(overflowing);
+      if (overflowing && tab) {
+        const bounds = strip.getBoundingClientRect();
+        const rect = tab.getBoundingClientRect();
+        const innerLeft = bounds.left + TAB_STRIP_FADE_PX;
+        const innerRight = bounds.right - TAB_STRIP_FADE_PX;
+        // A tab wider than the space between the fades cannot clear both; it keeps its start
+        // clear, so repeated reveals settle instead of alternating between the two edges.
+        if (rect.left < innerLeft || rect.width > innerRight - innerLeft)
+          strip.scrollLeft -= innerLeft - rect.left;
+        else if (rect.right > innerRight) strip.scrollLeft += rect.right - innerRight;
+      }
+      syncTabStripEdges(strip, overflowing);
     };
     const wheel = (event: WheelEvent) => {
       if (
@@ -110,15 +132,18 @@ function useTabStripBehavior(
       event.preventDefault();
       event.stopPropagation();
       strip.scrollLeft += wheelDeltaPx(event.deltaY, event);
+      syncEdges();
     };
     setWheelScroller(strip, () => strip.scrollWidth > strip.clientWidth);
     strip.addEventListener("wheel", wheel, { passive: false });
+    strip.addEventListener("scroll", syncEdges, { passive: true });
     const stop = observeResize(tab ? [strip, tab] : [strip], reveal);
     reveal();
     return () => {
       stop();
       setWheelScroller(strip, null);
       strip.removeEventListener("wheel", wheel);
+      strip.removeEventListener("scroll", syncEdges);
     };
   });
   return stripRef;
