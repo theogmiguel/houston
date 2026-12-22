@@ -215,6 +215,8 @@ describe("long titles and overflow", () => {
       .querySelector("[data-layout-pane-tab='tab-23']")!
       .getBoundingClientRect();
     expect(active.right).toBeLessThanOrEqual(bounds.right + 1);
+    // The last tab is at the end: tabs are hidden only to its left.
+    expect(strip.dataset.overflow).toBe("start");
   });
 
   it("turns the wheel into sideways scrolling over an overflowing strip", async () => {
@@ -232,6 +234,73 @@ describe("long titles and overflow", () => {
     await using screen = await render(<BarOf width={600} />, { router: false });
     const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
     expect(strip.hasAttribute("data-overflowing")).toBe(false);
+    expect(strip.dataset.overflow).toBeUndefined();
+  });
+
+  it("fades only the edges that have tabs hidden beyond them", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `tab-${index}`);
+    using _layout = openLayout([[[names]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "tab-23";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<BarOf width={420} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+
+    // The last tab is active and revealed: nothing is hidden to the right.
+    await vi.waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+    expect(strip.dataset.overflow).toBe("start");
+
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(strip.dataset.overflow).toBe("end"));
+
+    strip.scrollLeft = Math.round((strip.scrollWidth - strip.clientWidth) / 2);
+    strip.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(strip.dataset.overflow).toBe("both"));
+  });
+
+  it("reveals a middle active tab clear of the edge fades", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `tab-${index}`);
+    using _layout = openLayout([[[names]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "tab-12";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<BarOf width={420} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    const bounds = strip.getBoundingClientRect();
+    await vi.waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+    const active = screen.container
+      .querySelector<HTMLElement>("[data-layout-pane-tab='tab-12']")!
+      .getBoundingClientRect();
+    expect(active.left).toBeGreaterThanOrEqual(bounds.left + 28 - 1);
+    expect(active.right).toBeLessThanOrEqual(bounds.right - 28 + 1);
+    expect(strip.dataset.overflow).toBe("both");
+  });
+
+  it("settles on a tab wider than the space between the fades instead of alternating", async () => {
+    const names = Array.from({ length: 8 }, (_, index) => `tab-${index}`);
+    const tabLabel = vi.fn(label);
+    using _layout = openLayout([[[names]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "tab-4";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<BarOf width={70} tabLabel={tabLabel} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    const tab = screen.container.querySelector<HTMLElement>("[data-layout-pane-tab='tab-4']")!;
+    expect(tab.getBoundingClientRect().width).toBeGreaterThan(70 - 56);
+    await vi.waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+    const settled = strip.scrollLeft;
+    for (let pass = 0; pass < 4; pass += 1) {
+      const rendered = tabLabel.mock.calls.length;
+      useLayoutStore
+        .getState()
+        .setLayoutFromServer(structuredClone(useLayoutStore.getState().layout));
+      await vi.waitFor(() => expect(tabLabel.mock.calls.length).toBeGreaterThan(rendered));
+      expect(strip.scrollLeft).toBe(settled);
+    }
+    expect(tab.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      strip.getBoundingClientRect().left + 28 - 1,
+    );
   });
 });
 

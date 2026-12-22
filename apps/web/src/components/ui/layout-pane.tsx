@@ -164,7 +164,7 @@ export function LayoutTabBar({
   );
 }
 
-/** The scrolling row of tabs: no scrollbar, a fade at the edge while tabs overflow. */
+/** The scrolling row of tabs: no scrollbar, fading only edges that have tabs hidden beyond them. */
 export function LayoutTabStrip({
   overflowing,
   ref,
@@ -178,7 +178,7 @@ export function LayoutTabStrip({
       data-layout-tab-strip=""
       data-overflowing={overflowing ? "" : undefined}
       className={cn(
-        "flex min-w-0 items-stretch overflow-x-auto pe-2.5 overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflowing]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)]",
+        "flex min-w-0 items-stretch overflow-x-auto pe-2.5 overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflow=end]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)] data-[overflow=start]:[mask-image:linear-gradient(90deg,transparent,black_28px)] data-[overflow=both]:[mask-image:linear-gradient(90deg,transparent,black_28px,black_calc(100%-28px),transparent)]",
         className,
       )}
       {...props}
