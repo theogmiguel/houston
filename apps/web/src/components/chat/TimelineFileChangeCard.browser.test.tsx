@@ -100,6 +100,7 @@ it("keeps the inline diff behind the shared row and qualifies it with its own li
   );
   const row = screen.container.querySelector<HTMLElement>("[data-timeline-changes] > div")!;
   expect(getComputedStyle(row).borderTopLeftRadius).toBe(resolveRadius("var(--r-ctl)"));
+  await screen.getByRole("button", { name: "Expand 1 file" }).click();
   await expect.element(screen.getByText("context")).toBeVisible();
   await expect.element(screen.getByText("added")).toBeVisible();
 });

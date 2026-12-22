@@ -9,7 +9,6 @@ import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { memo, use, useLayoutEffect, useRef, useState } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import ChatMarkdown from "../ChatMarkdown";
-import { Minimize2Icon } from "lucide-react";
 import { ChevronDown, ChevronRight } from "lucide";
 import { MorphIcon } from "~/components/MorphIcon";
 import type { CommandOutputView } from "@houston-app/client-runtime/state/command-output";
@@ -505,8 +504,7 @@ function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnap
 function CompactingLabel({ createdAt }: { createdAt: string | null }) {
   const t = useT();
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <Minimize2Icon aria-hidden="true" className="size-3" />
+    <span>
       {createdAt ? (
         <span>
           {t("Compacting for")} <WorkingTimer createdAt={createdAt} />
@@ -524,7 +522,7 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const label = row.boardSummary ?? row.summary;
+  const label = row.summary;
   return (
     <WorkLogButton
       aria-label={label}

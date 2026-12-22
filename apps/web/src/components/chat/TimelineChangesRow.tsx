@@ -13,6 +13,8 @@ import {
   TIMELINE_CHANGE_FILE_CLS,
   TIMELINE_CHANGE_ICON_CLS,
   TIMELINE_CHANGE_LINE_CLS,
+  TIMELINE_CHANGE_LINK_NAME_CLS,
+  TIMELINE_CHANGE_LINK_STAT_CLS,
   TIMELINE_CHANGE_MORE_CLS,
   TIMELINE_CHANGE_STAT_CLS,
   TIMELINE_CHANGE_TOGGLE_CLS,
@@ -242,12 +244,12 @@ export function TimelineTouchedFiles({
               }
             >
               <PierreEntryIcon pathValue={file.path} kind="file" theme={resolvedTheme} />
-              <span className="min-w-0 truncate text-body text-(--t1)">{name}</span>
+              <span className={cn("min-w-0 truncate", TIMELINE_CHANGE_LINK_NAME_CLS)}>{name}</span>
               <DiffStatLabel
                 additions={file.additions}
                 deletions={file.deletions}
                 layout="inline"
-                className="shrink-0 text-xs"
+                className={cn("shrink-0", TIMELINE_CHANGE_LINK_STAT_CLS)}
               />
             </TooltipTrigger>
             <TooltipPopup>{file.path}</TooltipPopup>

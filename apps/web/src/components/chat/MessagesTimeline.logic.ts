@@ -617,7 +617,6 @@ type MessagesTimelineRowContent =
       hiddenCount: number;
       expanded: boolean;
       summary: string;
-      boardSummary?: string;
       summaryKind: ToolGroupSummaryKind;
       toolSurface?: WorkLogEntry["toolSurface"];
       toolIcon?: WorkLogEntry["toolIcon"];
@@ -1261,48 +1260,6 @@ function itemizedFailedRunIds(
   return new Set(
     [...failedRunIds].filter((runId) => !usageLimited.has(runId) || otherFailures.has(runId)),
   );
-}
-
-/** The Board's collapsed work line: "read 9 files · edited 3 · ran 2 commands". */
-export function boardWorkSummary(entries: ReadonlyArray<WorkLogEntry>): string | null {
-  const toolEntries = entries.filter((entry) => entry.itemType !== "reasoning");
-  const target = toolEntries.length > 0 ? toolEntries : entries;
-  if (target.length === 0) return null;
-  const counts = new Map<string, number>();
-  for (const entry of target) {
-    const action = toolGroupAction(entry);
-    counts.set(action, (counts.get(action) ?? 0) + 1);
-  }
-  const parts: string[] = [];
-  const read = counts.get("read");
-  if (read) parts.push(`read ${read} ${read === 1 ? "file" : "files"}`);
-  const edit = counts.get("edit");
-  if (edit) parts.push(`edited ${edit}`);
-  const command = counts.get("command");
-  if (command) parts.push(`ran ${command} ${command === 1 ? "command" : "commands"}`);
-  const codeSearch = (counts.get("code-search") ?? 0) + (counts.get("search") ?? 0);
-  if (codeSearch) parts.push(`searched ${codeSearch} ${codeSearch === 1 ? "time" : "times"}`);
-  // A call into a named integration reads as "used Houston" on the fold line.
-  const sourceNames = [
-    ...new Set(target.flatMap((entry) => (entry.toolSource ? [entry.toolSource.name] : []))),
-  ];
-  if (sourceNames.length > 0) parts.push(`used ${sourceNames.slice(0, 2).join(", ")}`);
-  if (parts.length === 0) {
-    return toolEntries.length === 0 && target.length === 1
-      ? "thought"
-      : summarizeToolGroup(target).summary.toLowerCase();
-  }
-  return parts.slice(0, 3).join(" · ");
-}
-
-/**
- * The work line's label: the status word once, then the counts. A group with a call in flight
- * reads "Running · ran 1 command" rather than stacking the status word on a past-tense verb.
- */
-export function groupBoardLabel(entries: ReadonlyArray<WorkLogEntry>): string {
-  const summary = boardWorkSummary(entries) ?? "";
-  const running = entries.some((entry) => entry.toolLifecycleStatus === "inProgress");
-  return running && summary.length > 0 ? `Running · ${summary}` : summary;
 }
 
 function deriveTurnFolds(input: {
@@ -2405,9 +2362,6 @@ export function deriveMessagesTimelineRows(input: {
               singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
                 ? singleEntry.label
                 : summarizeToolGroup(visibleGroupedEntries).summary,
-            ...(boardWorkSummary(visibleGroupedEntries)
-              ? { boardSummary: groupBoardLabel(visibleGroupedEntries) }
-              : {}),
             summaryKind,
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
@@ -2626,6 +2580,7 @@ function closeExpandedFolds(
     const members = new Set([...fold.hiddenEntryIds, ...fold.steers.map((steer) => steer.id)]);
     let owner: string | null = null;
     let next = 0;
+    let first: number | null = null;
     let last: number | null = null;
     for (const [index, row] of rows.entries()) {
       while (next < entryRowStarts.length && entryRowStarts[next]!.start <= index) {
@@ -2634,8 +2589,13 @@ function closeExpandedFolds(
       }
       if (owner === null || !members.has(owner) || row.kind === "turn-fold") continue;
       if (row.kind === "message" && row.message.role === "user") continue;
-      inFold.add(row.id);
+      first ??= index;
       last = index;
+      inFold.add(row.id);
+    }
+    // Rows that never fold, such as a compaction, keep their place inside the rail.
+    for (const row of first === null || last === null ? [] : rows.slice(first + 1, last)) {
+      if (row.kind !== "message" && row.kind !== "assistant-meta") inFold.add(row.id);
     }
     if (last !== null) endsFold.add(last);
   }

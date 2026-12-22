@@ -18,3 +18,26 @@ export const RESTART_NOTE_TIME_CLS = "tabular-nums";
 /** Ink of the note on a finished turn's fold line and on the running turn's working row. */
 export const RESTART_NOTE_FOLD_CLS = "text-callout text-(--houston)";
 export const RESTART_NOTE_WORKING_CLS = "text-(--t2)";
+
+/** A work row read as a phrase and its value: the action in body type, the value in mono. */
+export const WORK_PHRASE_CLS = "text-body text-(--t2)";
+export const WORK_VALUE_CLS = "font-mono text-mono text-(--houston)";
+
+/** The rail an open turn fold's rows hang from. */
+export const TURN_FOLD_RAIL_CLS = "border-s border-(--line-strong)";
+/** The line inside an open fold that marks where a steer landed. */
+export const STEER_NOTE_CLS = "text-body text-muted-foreground";
+
+/** The card that ends a failed run. */
+export const RUN_FAILURE_CARD_CLS = "rounded-xl border border-(--card-edge) bg-(--raised)";
+export const RUN_FAILURE_TITLE_CLS = "text-sm font-medium text-foreground";
+export const RUN_FAILURE_REASON_CLS =
+  "whitespace-pre-wrap wrap-anywhere text-body text-muted-foreground";
+export const RUN_FAILURE_WARNING_INK_CLS = "text-warning";
+export const RUN_FAILURE_ERROR_INK_CLS = "text-(--stop-ink)";
+
+/** Marks the block whose hover or focus reveals its floating actions. */
+export const CODE_BLOCK_GROUP_CLS = "group/code";
+/** A code block's actions floating over its code, shown while the block is hovered or focused. */
+export const CODE_BLOCK_FLOATING_ACTIONS_CLS =
+  "rounded-md bg-secondary opacity-0 group-hover/code:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100";

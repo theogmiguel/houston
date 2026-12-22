@@ -11,3 +11,5 @@ export const TIMELINE_CHANGE_TOGGLE_CLS =
   "flex shrink-0 cursor-pointer items-center rounded-(--r-badge) outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 export const TIMELINE_CHANGE_DIFF_CLS =
   "max-h-96 overflow-auto rounded-(--r-ctl) border border-(--border) bg-(--code-bg) py-1.5 font-mono text-mono leading-5";
+export const TIMELINE_CHANGE_LINK_NAME_CLS = "text-body text-(--t1)";
+export const TIMELINE_CHANGE_LINK_STAT_CLS = "text-xs";

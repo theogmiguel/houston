@@ -2973,6 +2973,16 @@ code {
   margin-block: 0.75rem;
 }
 
+/* The code block frame owns the spacing, so its code must not add an empty band inside it. */
+.messages-timeline-scroll .chat-markdown .chat-markdown-codeblock pre {
+  margin-block: 0;
+}
+
+/* A plan is read as a document card, where its sections sit at the body size. */
+[data-proposed-plan] .chat-markdown :is(h1, h2, h3, h4) {
+  font-size: 1em;
+}
+
 /* The gap sits between blocks only; at a message's edges it would add to the bubble's padding. */
 .messages-timeline-scroll .chat-markdown > :first-child {
   margin-top: 0;

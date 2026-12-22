@@ -570,7 +570,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     row.groupedWithPrevious && "rounded-tr-md",
     (mediaAboveText || row.groupedWithNext) && "rounded-br-md",
   );
-  // Files sent without words show as cards, not as a bubble around a name chip.
   const fileCardsOnly =
     !folded &&
     otherUserFiles.length > 0 &&
@@ -584,6 +583,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         ? ""
         : reference.label,
     ).trim() === "";
+  // Files are their own cards, never a list inside the bubble; pasted text stays with the words.
+  const cardFiles = fileCardsOnly
+    ? otherUserFiles
+    : unchippedFiles.filter((file) => folded === false && file.source?._tag !== "pasted-text");
+  const inlineFiles = unchippedFiles.filter((file) => !cardFiles.includes(file));
   const audioOnly =
     !folded &&
     userAudio.length > 0 &&
@@ -858,12 +862,28 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           {mediaBlock}
         </div>
       ) : null}
+      {cardFiles.length > 0 ? (
+        <div
+          className={cn("flex flex-col items-end gap-1", BUBBLE_MAX_WIDTH_CLASS)}
+          onCopyCapture={onBodyCopyCapture}
+        >
+          {cardFiles.map((file) => (
+            <UserFileCard
+              key={file.id}
+              file={file}
+              copyMarkdown={
+                attachmentReferences.find((reference) => reference.attachmentId === file.id)?.source
+              }
+            />
+          ))}
+        </div>
+      ) : null}
       <div
         className={cn(
           "relative min-w-0 rounded-2xl text-prose leading-5 text-(--bubble-ink)",
           BUBBLE_MAX_WIDTH_CLASS,
           USER_BUBBLE_SURFACE_CLASS,
-          mediaAboveText && "rounded-tr-(--r-badge)",
+          (mediaAboveText || (cardFiles.length > 0 && !fileCardsOnly)) && "rounded-tr-(--r-badge)",
           BUBBLE_CHIP_CLASS_NAME,
           !mediaOnly && !fileCardsOnly && !audioOnly && "px-3.5 py-2.5",
           folded && "ps-9",
@@ -919,23 +939,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               ))}
             </div>
           ) : null}
-          {fileCardsOnly ? (
-            <div className="flex flex-col items-end gap-1" onCopyCapture={onBodyCopyCapture}>
-              {otherUserFiles.map((file) => (
-                <UserFileCard
-                  key={file.id}
-                  file={file}
-                  copyMarkdown={
-                    attachmentReferences.find((reference) => reference.attachmentId === file.id)
-                      ?.source
-                  }
-                />
-              ))}
-            </div>
-          ) : null}
-          {!fileCardsOnly && (unchippedFiles.length > 0 || unknownAttachments.length > 0) ? (
+          {!fileCardsOnly && (inlineFiles.length > 0 || unknownAttachments.length > 0) ? (
             <div className="mb-2 flex flex-col gap-1">
-              {unchippedFiles.map((file) => {
+              {inlineFiles.map((file) => {
                 const pastedText = file.source?._tag === "pasted-text";
                 const label = userMessageFileLabel(file);
                 const fileIdentity = (

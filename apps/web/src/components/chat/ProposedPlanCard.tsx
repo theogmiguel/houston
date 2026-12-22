@@ -154,7 +154,10 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   };
 
   return (
-    <div className="rounded-2xl border border-(--card-edge) bg-(--raised) px-4 pt-3 pb-2">
+    <div
+      data-proposed-plan=""
+      className="rounded-2xl border border-(--card-edge) bg-(--raised) px-4 pt-3 pb-2"
+    >
       <div className="flex items-start gap-2">
         <h3
           data-thread-find-text="true"

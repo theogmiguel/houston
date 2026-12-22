@@ -3371,3 +3371,180 @@ describe("MessagesTimeline language", () => {
     }
   });
 });
+
+describe("MessagesTimeline conversation reading", () => {
+  const runId = RunId.make("run-1");
+  const at = (second: number) => DateTime.makeUnsafe(Date.parse(CREATED_AT) + second * 1000);
+  const item = (type: string, second: number, fields: Record<string, unknown>) =>
+    v2Item(type, {
+      id: `${type}-${second}`,
+      ordinal: second,
+      startedAt: at(second),
+      completedAt: at(second + 1),
+      updatedAt: at(second + 1),
+      ...fields,
+    });
+  const asks = (second: number, text: string, inputIntent = "turn_start") =>
+    item("user_message", second, {
+      messageId: MessageId.make(`user-${second}`),
+      text,
+      attachments: [],
+      inputIntent,
+      createdBy: "user",
+      creationSource: "web",
+    });
+  const says = (second: number, text: string) =>
+    item("assistant_message", second, {
+      messageId: MessageId.make(`assistant-${second}`),
+      text,
+      streaming: false,
+    });
+  const runs = (second: number, input: string, fields: Record<string, unknown> = {}) =>
+    item("command_execution", second, { input, output: "", exitCode: 0, ...fields });
+  const entriesOf = (items: ReadonlyArray<never>) =>
+    deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: items,
+      optimisticMessages: [],
+    });
+  const run = (status: "completed" | "running" | "failed") => ({
+    latestRun: {
+      runId,
+      status,
+      startedAt: CREATED_AT,
+      completedAt: status === "running" ? null : CREATED_AT,
+    },
+    isWorking: status === "running",
+    runningRunId: status === "running" ? runId : null,
+    activeTurnStartedAt: status === "running" ? CREATED_AT : null,
+  });
+
+  it("keeps a compaction and a notice inside the open fold's rail, between the steps", async () => {
+    setup();
+    await using screen = await renderTimeline(
+      entriesOf([
+        asks(0, "Do it"),
+        runs(1, "ls", { title: "List the folder" }),
+        item("compaction", 2, { driver: "claudeAgent" }),
+        item("system_notice", 3, { message: "Notion did not connect", level: "warning" }),
+        runs(4, "pwd", { title: "Show the folder" }),
+        says(5, "Done."),
+      ]),
+      run("completed"),
+    );
+    await click(screen.button(/^Worked for/));
+    const rows = [...screen.container.querySelectorAll("[data-turn-fold-rail]")].map(
+      (rail) => rail.textContent ?? "",
+    );
+    expect(rows.some((text) => text.includes("Context compacted"))).toBe(true);
+    expect(rows.some((text) => text.includes("Notion did not connect"))).toBe(true);
+    expect(screen.text()).not.toContain("Used");
+  });
+
+  it("names a command ahead of it and summarises edits in a sentence", async () => {
+    setup();
+    await using screen = await renderTimeline(
+      entriesOf([
+        asks(0, "Do it"),
+        item("file_change", 1, { fileName: "a.ts", additions: 1, deletions: 0 }),
+        item("file_change", 2, { fileName: "b.ts", additions: 2, deletions: 1 }),
+        runs(3, "rg -n h-10", { title: "Find fixed heights" }),
+        says(4, "Done."),
+      ]),
+      run("completed"),
+    );
+    await click(screen.button(/^Worked for/));
+    expect(screen.text()).toContain("Find fixed heightsrg -n h-10");
+    expect(screen.text()).toContain("Changed 2 files");
+  });
+
+  it("marks where a steer landed and keeps the steered message under the request", async () => {
+    setup();
+    await using screen = await renderTimeline(
+      entriesOf([
+        asks(0, "Do it"),
+        runs(1, "ls"),
+        asks(2, "Also the light theme", "steer"),
+        runs(3, "pwd"),
+        says(4, "Done."),
+      ]),
+      run("completed"),
+    );
+    expect(screen.text()).toContain("Steered");
+    await click(screen.button(/^Worked for/));
+    expect(screen.text()).toContain("You steered");
+  });
+
+  it("shows the running command's last two output lines on the one live line", async () => {
+    setup();
+    await using screen = await renderTimeline(
+      entriesOf([
+        asks(0, "Do it"),
+        runs(1, "pnpm test", {
+          title: "Run the tests",
+          status: "running",
+          completedAt: null,
+          output: "first line\nsecond line\nthird line",
+        }),
+      ]),
+      run("running"),
+    );
+    const live = screen.container.querySelectorAll('[data-timeline-row-kind="working"]');
+    expect(live).toHaveLength(1);
+    expect(live[0]!.textContent).toContain("Run the tests");
+    expect(live[0]!.textContent).toContain("second line");
+    expect(live[0]!.textContent).toContain("third line");
+    expect(live[0]!.textContent).not.toContain("first line");
+  });
+
+  it("ends a failed run with one card that copies the reason and tries again", async () => {
+    setup();
+    const onRetry = vi.fn();
+    await using screen = await renderTimeline(
+      entriesOf([
+        asks(0, "Do it"),
+        item("error", 1, {
+          status: "failed",
+          failure: {
+            class: "provider_error",
+            message: "The connection closed (code 1006).",
+            code: null,
+            retryable: true,
+          },
+        }),
+      ]),
+      { ...run("failed"), failedRunRetry: { runId, onRetry } },
+    );
+    expect(screen.text()).toContain("The connection closed (code 1006).");
+    expect(screen.buttons("Copy the error")).toHaveLength(1);
+    await click(screen.button("Try again"));
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it("shows attached files as their own cards with a size, outside the bubble", async () => {
+    setup();
+    await using screen = await renderTimeline(
+      entriesOf([
+        item("user_message", 0, {
+          messageId: MessageId.make("user-files"),
+          text: "Read these notes",
+          attachments: [
+            {
+              type: "file",
+              id: "notes",
+              name: "notes.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 842_000,
+            },
+          ],
+          inputIntent: "turn_start",
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      ]),
+    );
+    await act(async () => {});
+    const bubble = screen.container.querySelector("[data-user-message-bubble]")!;
+    expect(bubble.textContent).not.toContain("notes.pdf");
+    expect(screen.text()).toContain("822 KB");
+  });
+});

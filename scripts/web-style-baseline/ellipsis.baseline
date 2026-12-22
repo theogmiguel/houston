@@ -47,6 +47,5 @@
 3 apps/web/src/components/settings/ThemeCommunityResults.tsx
 1 apps/web/src/components/settings/ThemeImportDialog.tsx
 2 apps/web/src/components/WorktreeBaseBranchPicker.tsx
-1 apps/web/src/proposedPlan.ts
 1 apps/web/src/state/sourceControlActions.ts
 2 apps/web/src/threadSync.ts

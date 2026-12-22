@@ -124,7 +124,7 @@ import {
   ActivityShimmerOverlay,
   RestartNoteTrigger,
 } from "./TimelineRowParts";
-import { RESTART_NOTE_FOLD_CLS } from "../ui/work-log-recipes";
+import { RESTART_NOTE_FOLD_CLS, STEER_NOTE_CLS, TURN_FOLD_RAIL_CLS } from "../ui/work-log-recipes";
 import {
   WorkGroupSection,
   WorkingTimelineRow,
@@ -1597,7 +1597,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
   );
   // The rail runs through the rows' own bottom gaps, so it stays unbroken across rows.
   return row.inFold ? (
-    <div data-turn-fold-rail="" className="ms-1 border-s border-(--line-strong) ps-3">
+    <div data-turn-fold-rail="" className={cn("ms-1 ps-3", TURN_FOLD_RAIL_CLS)}>
       {content}
     </div>
   ) : (
@@ -1609,7 +1609,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
 function SteerNoteTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "steer-note" }> }) {
   const t = useT();
   return (
-    <div className="flex min-h-7 min-w-0 items-center gap-2 px-1 text-body text-muted-foreground">
+    <div className={cn("flex min-h-7 min-w-0 items-center gap-2 px-1", STEER_NOTE_CLS)}>
       <CornerUpRightIcon aria-hidden className="size-3.5 shrink-0" />
       <span className="shrink-0 text-(--t2)">{t("You steered")}</span>
       <span className="min-w-0 truncate">{row.text}</span>
@@ -1753,7 +1753,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           data-scroll-anchor-ignore
           onClick={toggle}
           aria-busy={loading}
-          className="flex h-7 min-w-0 flex-1 cursor-pointer select-none items-center gap-2 rounded-(--r-ctl) px-2 text-left text-body text-(--t2) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="flex h-7 min-w-0 flex-1 cursor-pointer select-none items-center gap-2 rounded-(--r-ctl) px-1 text-left text-body text-(--t2) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
           <span className="shrink-0">{row.label}</span>
           <MorphIcon

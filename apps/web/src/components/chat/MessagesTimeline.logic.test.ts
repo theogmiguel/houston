@@ -34,8 +34,6 @@ import {
   resolveAssistantMessageCopyState,
   type MessagesTimelineRow,
   workEntryDisplayLabel,
-  boardWorkSummary,
-  groupBoardLabel,
 } from "./MessagesTimeline.logic";
 
 const liveLine = (rows: ReadonlyArray<MessagesTimelineRow>) =>
@@ -59,65 +57,6 @@ describe("resolveAssistantMessageCopyState", () => {
       text: "Created [report.xlsx](<outputs/report.xlsx>).\n\nHello World (Document template)",
       visible: true,
     });
-  });
-});
-
-describe("boardWorkSummary", () => {
-  it("counts the Board's read, edit and command line", () => {
-    const entry = (id: string, fields: Record<string, unknown>) =>
-      ({
-        id,
-        createdAt: "2026-10-30T12:00:00Z",
-        label: id,
-        tone: "tool" as const,
-        ...fields,
-      }) as never;
-    const entries = [
-      ...Array.from({ length: 9 }, (_, index) =>
-        entry(`read-${index}`, { requestKind: "file-read" }),
-      ),
-      ...Array.from({ length: 3 }, (_, index) =>
-        entry(`edit-${index}`, { itemType: "file_change" }),
-      ),
-      ...Array.from({ length: 2 }, (_, index) =>
-        entry(`command-${index}`, { itemType: "command_execution" }),
-      ),
-    ];
-    expect(boardWorkSummary(entries)).toBe("read 9 files · edited 3 · ran 2 commands");
-  });
-
-  it("names an integration the turn called, so the fold line reads 'ran 1 command · used Houston'", () => {
-    const entry = (id: string, fields: Record<string, unknown>) =>
-      ({
-        id,
-        createdAt: "2026-10-30T12:00:00Z",
-        label: id,
-        tone: "tool" as const,
-        ...fields,
-      }) as never;
-    expect(
-      boardWorkSummary([
-        entry("command", { itemType: "command_execution" }),
-        entry("houston", {
-          itemType: "dynamic_tool",
-          toolSource: { key: "houston", name: "Houston", kind: "integration" },
-        }),
-      ]),
-    ).toBe("ran 1 command · used Houston");
-  });
-
-  it("names the running status once ahead of the counts, never beside a past-tense verb", () => {
-    const entry = (toolLifecycleStatus: string) =>
-      ({
-        id: toolLifecycleStatus,
-        createdAt: "2026-10-30T12:00:00Z",
-        label: "ls",
-        tone: "tool" as const,
-        itemType: "command_execution",
-        toolLifecycleStatus,
-      }) as never;
-    expect(groupBoardLabel([entry("inProgress")])).toBe("Running · ran 1 command");
-    expect(groupBoardLabel([entry("completed")])).toBe("ran 1 command");
   });
 });
 

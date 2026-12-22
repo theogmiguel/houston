@@ -1,4 +1,13 @@
 import { useThreadErrorCardShows } from "./ThreadErrorBanner";
+import {
+  WORK_PHRASE_CLS,
+  WORK_VALUE_CLS,
+  RUN_FAILURE_CARD_CLS,
+  RUN_FAILURE_TITLE_CLS,
+  RUN_FAILURE_REASON_CLS,
+  RUN_FAILURE_WARNING_INK_CLS,
+  RUN_FAILURE_ERROR_INK_CLS,
+} from "../ui/work-log-recipes";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { useT } from "~/i18n/useT";
@@ -284,7 +293,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             })
         : undefined;
     return (
-      <div className="px-1 py-0.5 max-phone:px-0">
+      <div className="py-0.5">
         <TimelineFileChangeCard
           item={failureItem}
           workspaceRoot={workspaceRoot}
@@ -397,7 +406,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               turnItemHasDetail(workEntry.projectedItem.item),
             );
   const toolParts =
-    isReasoning || workEntry.questionAnswer ? null : workEntryToolParts(workEntry, workspaceRoot);
+    isReasoning || workEntry.questionAnswer || workEntry.itemType === "system_notice"
+      ? null
+      : workEntryToolParts(workEntry, workspaceRoot);
   // A row inside a group shows its time only when it differs from the group header's.
   const headerTime = groupView?.createdAt ?? headerCreatedAt;
   const repeatsGroupTime =
@@ -515,15 +526,13 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 />
               ) : decisionText !== null ? (
                 <span className="flex min-w-0 items-baseline gap-2">
-                  <span className="shrink-0 text-body text-(--t2)">{decisionText}</span>
-                  <span className="min-w-0 truncate font-mono text-mono text-(--houston)">
-                    {decidedOn}
-                  </span>
+                  <span className={cn("shrink-0", WORK_PHRASE_CLS)}>{decisionText}</span>
+                  <span className={cn("min-w-0 truncate", WORK_VALUE_CLS)}>{decidedOn}</span>
                 </span>
               ) : name !== null ? (
                 <span className="flex min-w-0 items-baseline gap-2">
-                  <span className="min-w-0 truncate text-body text-(--t2)">{name}</span>
-                  <span className="min-w-0 truncate font-mono text-mono text-(--houston)">
+                  <span className={cn("max-w-3/4 shrink-0 truncate", WORK_PHRASE_CLS)}>{name}</span>
+                  <span className={cn("min-w-0 truncate", WORK_VALUE_CLS)}>
                     {workEntry.command}
                   </span>
                 </span>
@@ -812,18 +821,22 @@ function RunFailureCard({
       role="alert"
       data-v2-item-type="error"
       data-v2-item-visibility={workEntry.projectedItem?.visibility}
-      className="mx-1 flex flex-wrap items-start gap-2.5 rounded-xl border border-(--card-edge) bg-(--raised) px-3.5 py-3 max-phone:mx-0"
+      className={cn(
+        "mx-1 flex flex-wrap items-start gap-2.5 px-3.5 py-3 max-phone:mx-0",
+        RUN_FAILURE_CARD_CLS,
+      )}
     >
       <TriangleAlertIcon
         aria-hidden
-        className={cn("mt-0.5 size-4 shrink-0", warning ? "text-warning" : "text-(--stop-ink)")}
+        className={cn(
+          "mt-0.5 size-4 shrink-0",
+          warning ? RUN_FAILURE_WARNING_INK_CLS : RUN_FAILURE_ERROR_INK_CLS,
+        )}
       />
       <div className="min-w-48 flex-1">
-        <p className="m-0 text-sm font-medium text-foreground">{title}</p>
+        <p className={cn("m-0", RUN_FAILURE_TITLE_CLS)}>{title}</p>
         {warning ? null : (
-          <p className="m-0 mt-0.5 whitespace-pre-wrap wrap-anywhere text-body text-muted-foreground">
-            {item.failure.message}
-          </p>
+          <p className={cn("m-0 mt-0.5", RUN_FAILURE_REASON_CLS)}>{item.failure.message}</p>
         )}
         {verificationUrl !== undefined ? (
           <div className="pt-1">

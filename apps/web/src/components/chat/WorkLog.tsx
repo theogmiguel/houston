@@ -110,9 +110,9 @@ const interactionClassName =
 function useRowClassName(interactive: boolean) {
   const grouped = use(GroupedRows);
   return cn(
-    // The 4px inset puts the hover fill on the prose column's edges (messages use px-1); the 4px
-    // padding keeps the icon and label where an 8px-padded full-width row had them.
-    "group/timeline-row relative mx-1 w-[calc(100%-0.5rem)] min-w-0 rounded-(--r-ctl) px-1 text-left transition-colors max-phone:mx-0 max-phone:w-full max-phone:px-0",
+    // The 4px inset matches the messages' padding, so everything the agent says or does shares
+    // one left edge.
+    "group/timeline-row relative mx-1 w-[calc(100%-0.5rem)] min-w-0 rounded-(--r-ctl) text-left transition-colors max-phone:mx-0 max-phone:w-full",
     grouped ? "py-0" : "py-0.5",
     interactive && "hover:bg-(--hover)",
     interactive && interactionClassName,

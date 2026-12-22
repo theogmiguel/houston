@@ -1,4 +1,5 @@
 import { Check, Copy } from "lucide";
+import { CODE_BLOCK_FLOATING_ACTIONS_CLS, CODE_BLOCK_GROUP_CLS } from "../ui/work-log-recipes";
 import { PlayIcon, WrapTextIcon } from "lucide-react";
 import { toHtml } from "hast-util-to-html";
 import React, { use, useEffect, useState, type ReactNode } from "react";
@@ -68,7 +69,10 @@ export function MarkdownCodeBlockFrame({
   return (
     <Wrapper
       dir="ltr"
-      className="chat-markdown-codeblock group/code relative my-[0.65rem] text-start overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:bg-input/32"
+      className={cn(
+        CODE_BLOCK_GROUP_CLS,
+        "chat-markdown-codeblock relative my-[0.65rem] text-start overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:bg-input/32",
+      )}
       data-language={language}
       data-wrap={wrapped ? "true" : "false"}
     >
@@ -77,7 +81,7 @@ export function MarkdownCodeBlockFrame({
         className={cn(
           "chat-markdown-codeblock-header flex items-center justify-between gap-2 select-none",
           floatingActions
-            ? "absolute end-1 top-1 rounded-md bg-secondary opacity-0 group-hover/code:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
+            ? cn("absolute end-1 top-1", CODE_BLOCK_FLOATING_ACTIONS_CLS)
             : "pt-1.5 pr-1.5 pb-0 pl-3",
           headerProps?.className,
         )}
