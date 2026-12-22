@@ -14,17 +14,24 @@ export const NOTIFICATION_MODE_LABELS = {
 
 type AlertSettings = Pick<
   ClientSettings,
-  "notificationMode" | "waitingNotificationMode" | "notifyWhenThreadWaits"
+  | "notificationMode"
+  | "waitingNotificationMode"
+  | "notifyWhenThreadWaits"
+  | "inAppNotificationsEnabled"
 >;
 
 /**
- * What a pending question or approval does. Unset keeps what the older keys meant: the
- * mode that covered every alert, or else the separate waiting notice.
+ * What a pending question or approval does. Unset keeps what the older keys did: any of them
+ * being on raised a notification, and the mode decided the sound.
  */
 export function waitingNotificationMode(settings: AlertSettings): NotificationMode {
   if (settings.waitingNotificationMode !== undefined) return settings.waitingNotificationMode;
-  if (settings.notificationMode !== "off") return settings.notificationMode;
-  return settings.notifyWhenThreadWaits ? "notifications" : "off";
+  if (hasNotificationSound(settings.notificationMode)) return "notifications-and-sound";
+  return settings.notificationMode !== "off" ||
+    settings.notifyWhenThreadWaits ||
+    settings.inAppNotificationsEnabled
+    ? "notifications"
+    : "off";
 }
 
 export function hasNotificationSound(mode: NotificationMode) {

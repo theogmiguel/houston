@@ -85,18 +85,24 @@ describe("waitingNotificationMode", () => {
   });
 
   it.each([
-    ["off", false, "off"],
-    ["off", true, "notifications"],
-    ["notifications", false, "notifications"],
-    ["notifications", true, "notifications"],
-    ["sound", false, "sound"],
-    ["sound", true, "sound"],
-    ["notifications-and-sound", false, "notifications-and-sound"],
-    ["notifications-and-sound", true, "notifications-and-sound"],
+    ["off", false, false, "off"],
+    ["off", true, false, "notifications"],
+    ["off", false, true, "notifications"],
+    ["notifications", false, false, "notifications"],
+    ["notifications", true, true, "notifications"],
+    ["sound", false, false, "notifications-and-sound"],
+    ["sound", true, false, "notifications-and-sound"],
+    ["notifications-and-sound", false, false, "notifications-and-sound"],
   ] as const)(
-    "derives an unset mode from %s with the waiting notice %s",
-    (notificationMode, notifyWhenThreadWaits, expected) => {
-      expect(waitingNotificationMode({ notificationMode, notifyWhenThreadWaits })).toBe(expected);
+    "derives an unset mode from %s with the waiting notice %s and in-app notices %s",
+    (notificationMode, notifyWhenThreadWaits, inAppNotificationsEnabled, expected) => {
+      expect(
+        waitingNotificationMode({
+          notificationMode,
+          notifyWhenThreadWaits,
+          inAppNotificationsEnabled,
+        }),
+      ).toBe(expected);
     },
   );
 
@@ -105,6 +111,7 @@ describe("waitingNotificationMode", () => {
       waitingNotificationMode({
         notificationMode: "notifications-and-sound",
         notifyWhenThreadWaits: true,
+        inAppNotificationsEnabled: true,
         waitingNotificationMode: "off",
       }),
     ).toBe("off");

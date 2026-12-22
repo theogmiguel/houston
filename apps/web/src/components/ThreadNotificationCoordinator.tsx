@@ -172,13 +172,10 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ): WaitingNoticeExistingOutcome => {
     const { thread, status } = state;
-    // A chosen waiting mode takes questions and approvals; unset, one mode covers every alert.
-    const currentMode = () => {
-      const { notificationMode, waitingNotificationMode: waiting } = getClientSettings();
-      return kind === "input" && (status === "input" || status === "approval")
-        ? (waiting ?? notificationMode)
-        : notificationMode;
-    };
+    const currentMode = () =>
+      kind === "input" && (status === "input" || status === "approval")
+        ? waitingNotificationMode(getClientSettings())
+        : getClientSettings().notificationMode;
     const mode = currentMode();
     const { inAppNotificationsEnabled } = getClientSettings();
     const active = (router.state.matches.at(-1)?.params ?? {}) as {
@@ -286,16 +283,14 @@ export function startThreadNotifications(
   const waitingRequestKey = (environmentId: EnvironmentId, threadId: ThreadId, requestId: string) =>
     `${environmentId}:${threadId}:${requestId}`;
 
-  // Reads the waiting mode, not the gate. An unset mode notices whenever environments are watched.
+  // Reads the waiting mode, not the gate.
   const presentWaiting = (
     environmentId: EnvironmentId,
     target: WaitedThread,
     notice: WaitingNotice,
   ) => {
-    const settings = getClientSettings();
-    const mode = waitingNotificationMode(settings);
-    const showsNotification =
-      settings.waitingNotificationMode === undefined || hasDesktopNotifications(mode);
+    const mode = waitingNotificationMode(getClientSettings());
+    const showsNotification = hasDesktopNotifications(mode);
     // The reminder belongs to the notification; a mode without one has nothing to repeat.
     if (notice.reminder && !showsNotification) return;
     const t = (source: string) => translate(resolveLocale(getClientSettings().language), source);
@@ -558,10 +553,7 @@ export function startThreadNotifications(
   let stopModeListeners = () => {};
   const applyMode = () => {
     const settings = getClientSettings();
-    const modes = [
-      settings.notificationMode,
-      settings.waitingNotificationMode ?? settings.notificationMode,
-    ] as const;
+    const modes = [settings.notificationMode, waitingNotificationMode(settings)] as const;
     if (modes.join() === appliedModes) return;
     appliedModes = modes.join();
     stopModeListeners();

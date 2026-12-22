@@ -419,7 +419,7 @@ it("notifies a waiting question with every other notification setting off", asyn
   state.shells.set("one", shell({ hasPendingUserInput: true }));
 
   expect(notifyThread).toHaveBeenCalledWith({
-    id: "one:thread:request-1",
+    id: "one:thread",
     title: "Input needed",
     body: "Test thread",
   });

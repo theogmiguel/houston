@@ -5,7 +5,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 
 /** A model picker drawn as a quiet value rather than a bordered button. */
 export const QUIET_PICKER_TRIGGER_CLASSNAME =
-  "min-w-0 max-w-none shrink-0 border-transparent bg-transparent text-xs font-normal text-foreground shadow-none hover:bg-hover max-phone:text-headline";
+  "min-w-0 max-w-none shrink-0 border-transparent bg-transparent text-xs font-normal text-foreground shadow-none sm:text-xs hover:bg-hover max-phone:text-headline";
 
 export interface ValueOption<Value extends string> {
   readonly value: Value;

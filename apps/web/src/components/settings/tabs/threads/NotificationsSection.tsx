@@ -1,3 +1,4 @@
+import { waitingNotificationMode } from "../../../../threadNotifications";
 import { searchableSetting } from "../../settingsSearch";
 import { NotificationSettings } from "../../NotificationSettings";
 import { useScopedSettings, useUpdateScopedSettings } from "../../useScopedSettings";
@@ -16,7 +17,13 @@ function InAppNotificationsRow() {
           label="While Houston has focus"
           labels={["In-app notice", "Show nothing"]}
           checked={settings.inAppNotificationsEnabled}
-          onChange={(checked) => updateSettings({ inAppNotificationsEnabled: checked })}
+          onChange={(checked) =>
+            updateSettings({
+              inAppNotificationsEnabled: checked,
+              // An unset waiting mode reads this key, so keep what it means before changing it.
+              waitingNotificationMode: waitingNotificationMode(settings),
+            })
+          }
         />
       }
     />

@@ -298,7 +298,7 @@ export function FallbackModelRow() {
               triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
               triggerAriaLabel="Fallback model"
               {...(!mixedFallback && settings.fallbackModelSelection === null
-                ? { activeProviderIconClassName: "hidden" }
+                ? { hideProviderIcon: true }
                 : {})}
               {...(mixedFallback
                 ? { triggerLabel: "Mixed" }
