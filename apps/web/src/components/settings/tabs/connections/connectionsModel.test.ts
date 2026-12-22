@@ -139,6 +139,8 @@ describe("copyableMcpServer", () => {
     [["https://example.com/?q=sk-x#sk-x"]],
     [["postgres://me:sk-x@[bad"]],
     [['{"apiKey":"sk-x"}']],
+    [["--pwd", "sk-x"]],
+    [["https://example.com/?sk-x"]],
   ])("leaves the credential in %j behind", (args) => {
     expect(stdioArgs(args).join(" ")).not.toContain("sk-x");
   });
@@ -149,13 +151,19 @@ describe("copyableMcpServer", () => {
       transport: {
         type: "http",
         url: "https://me:sk-x@example.com/mcp?team=a",
-        headers: [{ name: "X-Team", value: "sk-x", sensitive: false }],
+        headers: [
+          { name: "X-Team", value: "sk-x", sensitive: false },
+          { name: "Authorization", value: "", sensitive: false },
+        ],
       },
     });
 
     expect(config.transport).toMatchObject({
       url: "https://example.com/mcp?team=REMOVED",
-      headers: [{ name: "X-Team", value: "", sensitive: true }],
+      headers: [
+        { name: "X-Team", value: "", sensitive: true },
+        { name: "Authorization", value: "", sensitive: true },
+      ],
     });
   });
 });

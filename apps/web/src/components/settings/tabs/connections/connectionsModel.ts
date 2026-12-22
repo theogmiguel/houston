@@ -221,7 +221,7 @@ export function mcpCell(machine: MachineSnapshot, name: string): Cell {
 
 // Lookarounds rather than \b, so `GITHUB_PAT` matches and `path` does not.
 const CREDENTIAL =
-  /key|token|secret|passw|auth|credential|signature|cookie|bearer|dsn|(?<![a-z])pat(?![a-z])/i;
+  /key|token|secret|pass|pwd|auth|credential|signature|cookie|bearer|dsn|(?<![a-z])pat(?![a-z])/i;
 const URL_LIKE = /^[a-z][a-z\d+.-]*:\/\//i;
 const FLAG = /^--?[a-z][\w.-]*$/i;
 // A word, number, package or path: no spaces, quotes, `=`, `:` or braces to hide a value behind.
@@ -239,7 +239,11 @@ function copyableUrl(value: string): string {
   url.username = "";
   url.password = "";
   url.hash = "";
-  for (const key of url.searchParams.keys()) url.searchParams.set(key, REMOVED);
+  // A parameter without a value may itself be the token, so its name goes too.
+  for (const [key, held] of [...url.searchParams]) {
+    if (held === "") url.searchParams.delete(key);
+    else url.searchParams.set(key, REMOVED);
+  }
   return url.toString();
 }
 
@@ -262,12 +266,14 @@ function copyableArgument(arg: string, previous: string): string {
  * or header value, and only the arguments and URL parts that cannot carry a credential.
  */
 export function copyableMcpServer(config: McpServerConfig): McpServerConfig {
-  const blank = <T extends { sensitive: boolean; value: string }>(variables: ReadonlyArray<T>) =>
+  const blank = <T extends { name: string; sensitive: boolean; value: string }>(
+    variables: ReadonlyArray<T>,
+  ) =>
     variables.map((variable) => ({
       ...variable,
       value: "",
       // What it held is unknown to be public, so what replaces it starts as a secret.
-      sensitive: variable.sensitive || variable.value !== "",
+      sensitive: variable.sensitive || variable.value !== "" || CREDENTIAL.test(variable.name),
       // Redacted would claim the other machine already holds the value.
       valueRedacted: false,
     }));
