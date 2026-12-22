@@ -323,7 +323,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : null;
   const decision = approvalDecision(workEntry);
   const decisionText =
-    decision === "allowed" ? t("You allowed") : decision === "declined" ? t("You declined") : null;
+    decision === "allowed"
+      ? t("You allowed")
+      : decision === "not_granted"
+        ? t("Not allowed")
+        : null;
   const approvalItem = failureItem?.type === "approval_request" ? failureItem : null;
   const previewText =
     isReasoning && expanded

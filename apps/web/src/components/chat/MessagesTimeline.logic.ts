@@ -781,11 +781,18 @@ export function mergeFileChangeIntoRead(
   };
 }
 
-/** What you answered to an approval request, once it is resolved. */
-export function approvalDecision(entry: WorkLogEntry): "allowed" | "declined" | null {
+/**
+ * How an approval request ended. Only your accept completes one; a cancelled one may have been
+ * declined or withdrawn by the provider, so it is never reported as your choice.
+ */
+export function approvalDecision(entry: WorkLogEntry): "allowed" | "not_granted" | null {
   const item = entry.projectedItem?.item;
   if (item?.type !== "approval_request") return null;
-  return item.status === "completed" ? "allowed" : item.status === "cancelled" ? "declined" : null;
+  return item.status === "completed"
+    ? "allowed"
+    : item.status === "cancelled"
+      ? "not_granted"
+      : null;
 }
 
 /** A named command, a failed call or your decision reads as its own step, never as part of a count. */

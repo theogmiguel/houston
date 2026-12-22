@@ -28,6 +28,7 @@ import {
   deriveMessagesTimelineRows,
   timelineTurnFoldRunIdsByEntryId,
   liveAnswerPreview,
+  approvalDecision,
   deriveMessagesTimelineRowsWithState,
   shouldCollapseUserMessage,
   resolveAssistantMessageCopyState,
@@ -2733,6 +2734,18 @@ describe("deriveMessagesTimelineRows", () => {
       expect.objectContaining({ toolLifecycleStatus: "failed" }),
     );
   });
+});
+
+it.each([
+  ["completed", "allowed"],
+  ["cancelled", "not_granted"],
+  ["failed", null],
+  ["interrupted", null],
+] as const)("reports a %s approval request as %s", (status, expected) => {
+  const entry = {
+    projectedItem: { item: { type: "approval_request", status } },
+  } as unknown as Parameters<typeof approvalDecision>[0];
+  expect(approvalDecision(entry)).toBe(expected);
 });
 
 describe("v2 run and attempt history", () => {
