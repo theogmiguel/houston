@@ -168,6 +168,8 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-03-17T19:12:28.000Z",
 };
 let projectTitle = project.title;
+let projectPatch: Partial<OrchestrationProjectShell> = {};
+let responseFixtures: Record<string, (input: never) => unknown> = {};
 
 const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
   id: TurnItemId.make(id),
@@ -767,7 +769,7 @@ const handlers: Record<string, (input: never) => unknown> = {
           snapshot: {
             schemaVersion: 1,
             snapshotSequence: sequence,
-            projects: [{ ...project, title: projectTitle }],
+            projects: [{ ...project, ...projectPatch, title: projectTitle }],
             threads: threads.map(currentShellOf),
             archivedThreads: [],
           },
@@ -1049,6 +1051,7 @@ const handlers: Record<string, (input: never) => unknown> = {
 // Unanswered calls stay pending, like a server that has not replied yet.
 const client = new Proxy(handlers, {
   get: (target, method: string) =>
+    responseFixtures[method] ??
     target[method] ??
     (() => {
       const rpc = WsRpcGroup.requests.get(method);
@@ -1119,6 +1122,12 @@ export function installFakeEnvironment(
   options: {
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
+    /** The default provider's plan limits, for the usage bars. */
+    readonly usageLimits?: ServerProvider["usageLimits"];
+    /** Fields of the fixture project to replace, such as its scripts. */
+    readonly project?: Partial<OrchestrationProjectShell>;
+    /** Answers for individual RPCs by method name, ahead of the built-in handlers. */
+    readonly responses?: Record<string, (input: never) => unknown>;
     readonly providerModels?: ServerProvider["models"];
     /** Replaces the server's providers, the signed-in Codex by default. */
     readonly providers?: ReadonlyArray<ServerProvider>;
@@ -1159,6 +1168,8 @@ export function installFakeEnvironment(
   gitActionRequests.length = 0;
   deletedThreadIds = new Set(options.deletedThreadIds ?? []);
   projectTitle = options.projectTitle ?? project.title;
+  projectPatch = options.project ?? {};
+  responseFixtures = options.responses ?? {};
   vcsStatusFixture = options.vcsStatus ?? null;
   workspaceFilesFixture = options.workspaceFiles === true;
   projectRepositoriesFixture = options.repositories ?? null;
@@ -1182,7 +1193,14 @@ export function installFakeEnvironment(
       Effect.runSync(Queue.offer(queue, workflowsFixture.approvals));
     }
   }
-  Object.assign(serverConfig, { providers: options.providers ?? defaultProviders });
+  Object.assign(serverConfig, {
+    providers:
+      options.providers ??
+      (options.usageLimits
+        ? defaultProviders.map((provider) => ({ ...provider, usageLimits: options.usageLimits }))
+        : defaultProviders),
+  });
+  if (options.usageLimits) publishServerConfig();
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
   globalThis.fetch = async (input, init) => {
@@ -1203,7 +1221,7 @@ export function installFakeEnvironment(
         encodeShellSnapshot({
           schemaVersion: 1,
           snapshotSequence: sequence,
-          projects: [{ ...project, title: projectTitle }],
+          projects: [{ ...project, ...projectPatch, title: projectTitle }],
           threads: threads.map(currentShellOf),
           archivedThreads: [],
         }),
@@ -1237,6 +1255,8 @@ export function installFakeEnvironment(
       shellSubscribers.clear();
       deletedThreadIds = new Set();
       projectTitle = project.title;
+      projectPatch = {};
+      responseFixtures = {};
       vcsStatusFixture = null;
       workspaceFilesFixture = false;
       projectRepositoriesFixture = null;
