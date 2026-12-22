@@ -3289,9 +3289,10 @@ export default function ChatView(props: ChatViewProps) {
           },
         }
       : {}),
-    "settings-appearance": () => void navigate({ to: "/settings/appearance" }),
+    "settings-appearance": () =>
+      void navigate({ to: "/settings/app", hash: "settings-section-look" }),
     "settings-keybindings": () => void navigate({ to: "/settings/keybindings" }),
-    "settings-general": () => void navigate({ to: "/settings/general" }),
+    "settings-general": () => void navigate({ to: "/settings/app" }),
     "settings-tools": () => void navigate({ to: "/settings/tools" }),
     "settings-voice": () => void navigate({ to: "/settings/voice" }),
     "settings-providers": () =>

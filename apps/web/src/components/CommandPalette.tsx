@@ -267,7 +267,7 @@ import { Swap } from "./ui/swap";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
-import { settingsForThisPlatform, SETTINGS_SECTION_LABELS } from "./settings/settingsSearch";
+import { settingsForThisPlatform, settingsSearchItemLocation } from "./settings/settingsSearch";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import {
   resolveShortcutCommand,
@@ -1154,7 +1154,7 @@ function OpenCommandPaletteDialog(props: {
 
   const openConnectionSettings = () => {
     setOpen(false);
-    void navigate({ to: "/settings/connections" });
+    void navigate({ to: "/settings/machines" });
   };
   const addProjectEntry = resolveAddProjectEntry(
     addProjectEnvironmentOptions,
@@ -1810,7 +1810,7 @@ function OpenCommandPaletteDialog(props: {
     icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "usage.open",
     run: async () => {
-      await navigate({ to: "/settings/usage" });
+      await navigate({ to: "/usage" });
     },
   });
 
@@ -1933,10 +1933,10 @@ function OpenCommandPaletteDialog(props: {
   ).map((item) => ({
     kind: "action",
     value: `setting:${item.id}`,
-    searchTerms: [item.title, SETTINGS_SECTION_LABELS[item.to], ...(item.searchTerms ?? [])],
+    searchTerms: [item.title, settingsSearchItemLocation(item), ...(item.searchTerms ?? [])],
     title: item.title,
     // The group is already headed "Settings"; the row names only its section.
-    description: SETTINGS_SECTION_LABELS[item.to],
+    description: settingsSearchItemLocation(item),
     ...(item.secondary ? { secondary: true } : {}),
     ...(item.keybindingCommand
       ? {

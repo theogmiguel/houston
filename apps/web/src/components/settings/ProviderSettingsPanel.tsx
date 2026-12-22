@@ -104,7 +104,6 @@ import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSectio
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerClients } from "./providerDriverMeta";
 import { searchableSetting } from "./settingsSearch";
-import { CompactIdleThreadsRow } from "./SettingsPanels";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import {
   backgroundActivityOverrideSettings,
@@ -298,11 +297,18 @@ interface ProviderSettingsTarget {
   readonly projectIds?: readonly ProjectId[];
 }
 
-export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
-  return (
-    <SettingsPageContainer className="@container/providers gap-8">
-      <ProviderSettingsPanelContent key={target.environmentId ?? ""} {...target} />
-    </SettingsPageContainer>
+export function ProviderSettingsPanel({
+  embedded = false,
+  ...target
+}: ProviderSettingsTarget & {
+  /** Renders inside a page that already owns the scroller, as the Connections tab does. */
+  readonly embedded?: boolean;
+}) {
+  const content = <ProviderSettingsPanelContent key={target.environmentId ?? ""} {...target} />;
+  return embedded ? (
+    <div className="@container/providers flex flex-col gap-8">{content}</div>
+  ) : (
+    <SettingsPageContainer className="@container/providers gap-8">{content}</SettingsPageContainer>
   );
 }
 
@@ -596,7 +602,8 @@ export function EnvironmentProviderSettings({
   // The route's instanceId search param is the selection, so deep links and Back agree.
   const selectInstance = useStableCallback((instanceId: ProviderInstanceId | null) => {
     void navigate({
-      to: ".",
+      // An instance has a screen of its own; the list it came from may be on the Connections tab.
+      to: instanceId === null ? "." : "/settings/providers",
       search: (previous: Record<string, unknown>) => {
         const { instanceId: _previousInstanceId, ...rest } = previous;
         return instanceId === null ? rest : { ...rest, instanceId };
@@ -1224,7 +1231,6 @@ export function EnvironmentProviderSettings({
             </div>
           }
         />
-        <CompactIdleThreadsRow />
       </SettingsSection>
 
       <UsageProviderSettings

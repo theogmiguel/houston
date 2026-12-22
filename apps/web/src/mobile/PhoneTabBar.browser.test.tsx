@@ -125,7 +125,7 @@ it("navigates between the four tabs and marks the open one", async () => {
   });
 
   await openTab("Settings");
-  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/general"), {
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/threads"), {
     timeout: 10_000,
   });
   await vi.waitFor(() => expect(tab("Settings")?.getAttribute("aria-current")).toBe("page"), {
@@ -155,7 +155,7 @@ it("keeps the tab bar on nested settings pages", async () => {
   await waitForHome();
 
   await openTab("Settings");
-  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/general"), {
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/threads"), {
     timeout: 10_000,
   });
   await vi.waitFor(() => expect(tabBar()).not.toBeNull(), { timeout: 5_000 });

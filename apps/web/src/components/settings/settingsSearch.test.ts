@@ -15,7 +15,6 @@ import {
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
   searchSettings,
-  SETTINGS_NAV_GROUPS,
   SETTINGS_SECTION_LABELS,
   SETTINGS_SEARCH_ITEMS,
   sourceControlHostSearchItems,
@@ -27,14 +26,15 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
   {
     id: "word-wrap",
     title: "Word wrap",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["long lines in code previews"],
   },
   {
     id: "network-access",
     title: "Network access",
     to: "/settings/access",
-    searchTerms: ["remote pairing backend"],
+    searchTerms: ["remote pairing sharing backend"],
   },
   {
     id: "providers",
@@ -45,23 +45,25 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
   {
     id: "provider-updates",
     title: "Update checks",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
   },
   {
     id: "automatic-updates",
     title: "Automatic updates",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
   },
 ];
 
 describe("searchSettings", () => {
   it("finds a setting by its translated title or section", () => {
     const translated = (source: string) =>
-      ({ "Automatic updates": "Atualizações automáticas", General: "Geral" })[source] ?? source;
+      ({ "Automatic updates": "Atualizações automáticas", Window: "Janela" })[source] ?? source;
     const ids = (query: string) => searchSettings(query, ITEMS, translated).map((item) => item.id);
 
     expect(ids("atualizações")).toEqual(["automatic-updates"]);
-    expect(ids("geral")).toContain("automatic-updates");
+    expect(ids("janela")).toContain("automatic-updates");
     expect(ids("automatic")).toEqual(["automatic-updates"]);
   });
 
@@ -80,8 +82,7 @@ describe("searchSettings", () => {
     }
   });
 
-  it("lists the Secrets page in nav and search", () => {
-    expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.paths)).toContain("/settings/secrets");
+  it("lists the Secrets page in search", () => {
     expect(searchSettings("1password").map((item) => item.to)).toContain("/settings/secrets");
   });
 
@@ -119,7 +120,7 @@ describe("searchSettings", () => {
     expect(searchSettings("houston command").map((item) => item.id)).not.toContain("cli-command");
     expect(searchSettings("wsl")).toEqual([]);
     expect(searchSettings("update track")).toEqual([]);
-    expect(searchSettings("mobile app")).toEqual([]);
+    expect(searchSettings("mobile app").map((item) => item.id)).not.toContain("mobile-app");
   });
 
   it("hides settings whose controls are unavailable", () => {
@@ -174,7 +175,7 @@ describe("searchSettings", () => {
     expect(results(true)).toContainEqual(
       expect.objectContaining({
         id: "linked-environments",
-        to: "/settings/connections",
+        to: "/settings/machines",
         targetId: "linked-environments",
       }),
     );
@@ -431,33 +432,36 @@ describe("source control host search items", () => {
 
 describe("movedSettingsPath", () => {
   it("sends old links to the page their row moved to", () => {
-    expect(movedSettingsPath("/settings/general", "text-generation-model")).toBe(
-      "/settings/threads",
-    );
-    expect(movedSettingsPath("/settings/connections", "authorized-clients")).toBe(
-      "/settings/access",
-    );
-    expect(movedSettingsPath("/settings/source-control", "worktree-branch-naming")).toBe(
-      "/settings/worktrees",
-    );
-    expect(movedSettingsPath("/settings/appearance", "diff-color-scheme")).toBe("/settings/diffs");
-    expect(movedSettingsPath("/settings/connections", "network-access")).toBe("/settings/access");
-    expect(movedSettingsPath("/settings/storage", "storage-worktrees")).toBe("/settings/worktrees");
-    expect(movedSettingsPath("/settings/storage", "")).toBe("/settings/maintenance");
-    expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/devices");
-    expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/labs");
-    // Scheduled tasks and workflows share one page, whichever old address a link has.
-    expect(movedSettingsPath("/settings/scheduled-tasks", "")).toBe("/settings/automations");
-    expect(movedSettingsPath("/settings/workflows", "")).toBe("/settings/automations");
+    for (const [from, hash, to] of [
+      ["/settings/general", "text-generation-model", "/settings/threads"],
+      ["/settings/general", "time-format", "/settings/app"],
+      ["/settings/general", "", "/settings/app"],
+      ["/settings/chat", "", "/settings/app"],
+      ["/settings/diffs", "", "/settings/app"],
+      ["/settings/worktrees", "", "/settings/threads"],
+      ["/settings/maintenance", "", "/settings/threads"],
+      ["/settings/connections", "authorized-clients", "/settings/access"],
+      ["/settings/connections", "network-access", "/settings/access"],
+      ["/settings/connections", "remote-environments", "/settings/machines"],
+      ["/settings/source-control", "worktree-branch-naming", "/settings/threads"],
+      ["/settings/appearance", "theme", "/settings/app"],
+      ["/settings/storage", "storage-worktrees", "/settings/threads"],
+      ["/settings/integrations", "devices", "/settings/devices"],
+      ["/settings/labs", "", "/settings/app"],
+      ["/settings/beta", "", "/settings/app"],
+      ["/settings/projects", "project-defaults", "/settings/threads"],
+      ["/settings/scheduled-tasks", "", "/settings/automations"],
+      ["/settings/workflows", "", "/settings/automations"],
+    ] as const) {
+      expect(movedSettingsPath(from, hash), `${from}#${hash}`).toBe(to);
+    }
   });
 
   it("leaves current pages alone", () => {
     expect(movedSettingsPath("/settings/voice", "local-voice-input")).toBeNull();
     expect(movedSettingsPath("/settings/voice", "transcription-environment")).toBeNull();
-    expect(movedSettingsPath("/settings/general", "time-format")).toBeNull();
-    expect(movedSettingsPath("/settings/projects", "project-defaults")).toBeNull();
-    expect(movedSettingsPath("/settings/connections", "remote-environments")).toBeNull();
-    expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
+    expect(movedSettingsPath("/settings/app", "time-format")).toBeNull();
+    expect(movedSettingsPath("/settings/storage", "")).toBeNull();
   });
 });
 

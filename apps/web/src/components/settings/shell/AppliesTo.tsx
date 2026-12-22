@@ -1,14 +1,14 @@
 import { useLocation } from "@tanstack/react-router";
-import { ChevronDownIcon, FolderIcon, LaptopIcon, LayersIcon, ServerIcon } from "lucide-react";
+import { FolderIcon, LaptopIcon, LayersIcon, MonitorIcon, ServerIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping";
 import {
   useEnvironments,
   usePrimaryEnvironmentId,
   type EnvironmentPresentation,
-} from "../../state/environments";
-import { Button } from "../ui/button";
+} from "../../../state/environments";
+import { Button } from "../../ui/button";
 import {
   Menu,
   MenuItem,
@@ -18,9 +18,9 @@ import {
   MenuRadioItemIndicator,
   MenuSearchInput,
   MenuTrigger,
-} from "../ui/menu";
-import { useOptionalSettingsScope } from "./SettingsScopeContext";
-import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
+} from "../../ui/menu";
+import { useOptionalSettingsScope } from "../SettingsScopeContext";
+import { resolveSettingsScope, type SettingsScopeSearch } from "../settingsScope";
 import {
   ALL_ENVIRONMENTS_VALUE,
   ALL_PROJECTS_VALUE,
@@ -33,23 +33,32 @@ import {
   settingsScopeEnvironmentLabel,
   settingsScopeEnvironmentLabels,
   settingsScopeProjectMachines,
-} from "./settingsScopeAxis";
+} from "../settingsScopeAxis";
+import { isProjectScopedSettingKey } from "../scopedSettings";
+import { normalizeSettingsPathname } from "./sections";
 
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
-  "/settings/general",
   "/settings/appearance",
-  "/settings/diffs",
+  "/settings/theme",
   "/settings/keybindings",
   "/settings/snap-shot",
-  "/settings/usage",
-  "/settings/connections",
+  "/settings/about",
+  "/settings/open-source-licenses",
+  "/settings/machines",
   // Network access and authorized clients belong to the environment serving this app.
   "/settings/access",
-  "/settings/about",
+  "/usage",
+  "/settings/usage",
 ]);
 
-const SCOPE_TRIGGER_CLS =
-  "h-auto min-h-0 min-w-0 max-w-72 shrink justify-start gap-1 px-1 py-0 max-phone:gap-1.5 max-phone:[&_svg]:mx-0 font-medium text-foreground text-[length:var(--text-body)] hover:bg-hover";
+/** Tabs whose settings no project can change, so only the machine is worth choosing. */
+export const SETTINGS_MACHINE_ONLY_PATHS: ReadonlySet<string> = new Set([
+  "/settings/app",
+  "/settings/connections",
+  "/settings/storage",
+]);
+
+const SCOPE_TRIGGER_CLS = "min-w-0 max-w-72 shrink";
 const SCOPE_TRIGGER_ICON_CLS = "size-3.5 shrink-0 text-muted-foreground";
 const SCOPE_SECONDARY_CLS = "text-xs text-muted-foreground";
 const SCOPE_PATH_CLS = `${SCOPE_SECONDARY_CLS} font-mono`;
@@ -63,13 +72,16 @@ interface SettingsScopeMenuProps {
   readonly onChange: (next: SettingsScopeSearch) => void;
 }
 
-export function SettingsScopeSentence() {
+export function AppliesTo() {
   const scope = useOptionalSettingsScope();
-  const pathname = useLocation({ select: (location) => location.pathname });
+  const pathname = useLocation({
+    select: (location) => normalizeSettingsPathname(location.pathname),
+  });
   const { environments } = useEnvironments();
-  if (scope === null) return null;
-  // A device-only page has no project or environment axis, and its heading already names what it covers.
-  if (SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
+  if (scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
+  const machineOnly = SETTINGS_MACHINE_ONLY_PATHS.has(pathname);
+  // One machine and nothing chosen leaves nothing to say on a tab without a project axis.
+  if (machineOnly && environments.length < 2 && !scope.search.machine) return null;
   const props: SettingsScopeMenuProps = {
     value: scope.search,
     singleEnvironment: scope.singleEnvironment,
@@ -78,18 +90,11 @@ export function SettingsScopeSentence() {
     onChange: scope.selectScope,
   };
   return (
-    <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-body text-muted-foreground">
-      <span className="flex min-w-0 items-center gap-1">
-        <span className="shrink-0">Applying settings for</span>
-        <ProjectScopeMenu {...props} />
-      </span>
-      <span className="flex min-w-0 items-center gap-1">
-        <span className="shrink-0">
-          {scope.search.machine || scope.scope.kind === "checkout" ? "on" : "across"}
-        </span>
-        <EnvironmentScopeMenu {...props} />
-      </span>
-    </p>
+    <div className="flex min-w-0 flex-wrap items-center gap-2 text-body text-muted-foreground">
+      <span className="shrink-0">Applies to</span>
+      {machineOnly ? null : <ProjectScopeMenu {...props} />}
+      <EnvironmentScopeMenu {...props} />
+    </div>
   );
 }
 
@@ -106,22 +111,24 @@ function ScopeTrigger({
   label,
   icon,
   offline,
+  detail,
 }: {
   ariaLabel: string;
   label: string;
   icon: ReactNode;
   offline?: boolean | undefined;
+  detail?: string | undefined;
 }) {
   return (
     <MenuTrigger
       aria-label={`${ariaLabel}: ${label}`}
-      render={<Button variant="ghost" size="sm" touch="exempt" />}
+      render={<Button variant="secondary" size="sm" touch="exempt" />}
       className={SCOPE_TRIGGER_CLS}
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
       {offline ? <span className={SCOPE_OFFLINE_CLS}>Offline</span> : null}
-      <ChevronDownIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
+      {detail ? <span className={SCOPE_SECONDARY_CLS}>{detail}</span> : null}
     </MenuTrigger>
   );
 }
@@ -149,6 +156,7 @@ function ScopeMenu({
   searchLabel,
   onChange,
   offline,
+  detail,
 }: {
   ariaLabel: string;
   icon: ReactNode;
@@ -159,6 +167,7 @@ function ScopeMenu({
   searchLabel: string;
   onChange: (next: string) => void;
   offline?: boolean | undefined;
+  detail?: string | undefined;
 }) {
   const [query, setQuery] = useState("");
   const choices = allOption ? [allOption, ...options] : options;
@@ -175,7 +184,13 @@ function ScopeMenu({
         if (!open) setQuery("");
       }}
     >
-      <ScopeTrigger ariaLabel={ariaLabel} label={label} icon={icon} offline={offline} />
+      <ScopeTrigger
+        ariaLabel={ariaLabel}
+        label={label}
+        icon={icon}
+        offline={offline}
+        detail={detail}
+      />
       <MenuPopup align="start" className={searchable ? "w-80" : undefined}>
         <div className="w-72 max-w-full">
           {searchable ? (
@@ -239,7 +254,7 @@ function EnvironmentScopeMenu({
       ariaLabel="Environment scope"
       icon={
         selected === undefined ? (
-          <LayersIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
+          <MonitorIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
         ) : primary ? (
           <LaptopIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
         ) : (
@@ -253,7 +268,7 @@ function EnvironmentScopeMenu({
             ? "Unavailable environment"
             : singleEnvironment
               ? "No environments"
-              : "All environments"
+              : "Every machine"
       }
       value={environmentValue}
       onChange={(next) => onChange(selectEnvironmentAxis(value, next))}
@@ -264,7 +279,7 @@ function EnvironmentScopeMenu({
           ? null
           : {
               value: ALL_ENVIRONMENTS_VALUE,
-              label: "All environments",
+              label: "Every machine",
               secondary: "Every connected machine",
             }
       }
@@ -285,8 +300,26 @@ function EnvironmentScopeMenu({
   );
 }
 
+/** How many settings the project overrides across the machines it lives on. */
+function changedSettingCount(
+  group: SidebarProjectSnapshot,
+  environments: readonly EnvironmentPresentation[],
+): number {
+  const keys = new Set<string>();
+  for (const member of group.memberProjects) {
+    const overrides = environments.find(
+      (environment) => environment.environmentId === member.environmentId,
+    )?.serverConfig?.settings.projectSettingsOverrides?.[member.id];
+    for (const key of Object.keys(overrides ?? {})) {
+      if (isProjectScopedSettingKey(key)) keys.add(key);
+    }
+  }
+  return keys.size;
+}
+
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
   const selected = groups.find((group) => group.projectKey === value.project);
+  const changed = selected ? changedSettingCount(selected, environments) : 0;
   const projects = projectScopeMenuGroups(groups, value).map((group) => ({
     group,
     machines: settingsScopeProjectMachines(group, environments, true).join(", "),
@@ -294,12 +327,19 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
   return (
     <ScopeMenu
       ariaLabel="Project scope"
-      icon={<FolderIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />}
-      label={selected?.displayName ?? (value.project ? "Unavailable project" : "All projects")}
+      icon={
+        selected === undefined ? (
+          <LayersIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
+        ) : (
+          <FolderIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
+        )
+      }
+      label={selected?.displayName ?? (value.project ? "Unavailable project" : "Every project")}
       value={projectAxisValue(value)}
       onChange={(next) => onChange(selectProjectAxis(value, next))}
       searchLabel="Search projects"
-      allOption={{ value: ALL_PROJECTS_VALUE, label: "All projects" }}
+      detail={changed > 0 ? `${changed} changed` : undefined}
+      allOption={{ value: ALL_PROJECTS_VALUE, label: "Every project" }}
       options={projects.map(({ group, machines }) => {
         const sameName = projects.filter(
           (other) =>

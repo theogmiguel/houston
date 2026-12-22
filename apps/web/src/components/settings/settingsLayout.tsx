@@ -3,7 +3,7 @@ import { AuthSettingsWriteScope } from "@houston-app/contracts";
 import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/environments";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useServerConfigs } from "../../state/entities";
-import { InfoIcon, Undo2Icon } from "lucide-react";
+import { InfoIcon, RotateCcwIcon } from "lucide-react";
 import {
   DEFAULT_SERVER_SETTINGS,
   isManagedSettingPath,
@@ -22,16 +22,11 @@ import { cn } from "../../lib/utils";
 import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
 import { Button } from "../ui/button";
 import { PHONE_SETTINGS_TAP_TARGETS_CLS } from "../ui/phone-recipes";
-import { PageHeading } from "../ui/page-heading";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useT } from "../../i18n/useT";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
-import { SettingsScopeSentence } from "./SettingsScopeSentence";
-import {
-  SETTINGS_SECTION_DESCRIPTIONS,
-  SETTINGS_SECTION_LABELS,
-  type SettingsPath,
-} from "./settingsSearch";
+import { AppliesTo } from "./shell/AppliesTo";
+import { InnerScreenBar } from "./shell/InnerScreenBar";
 import {
   isProjectScopedSettingKey,
   listProjectOverrides,
@@ -39,7 +34,6 @@ import {
   scopedSettingsAreMixed,
   scopedSettingsSource,
 } from "./scopedSettings";
-import { useOpenProviderInstanceId } from "./openProviderInstance";
 import { useClearProjectOverrides, useClearScopedSettings } from "./useScopedSettings";
 import {
   SettingInheritance,
@@ -63,6 +57,9 @@ interface SettingsSearchTargetContextValue {
 }
 
 const noop = () => undefined;
+
+/** "line" is the one-line row a tab section holds: no description, the state under the label. */
+export const SettingsRowLayoutContext = createContext<"stacked" | "line">("stacked");
 const SettingsSearchTargetContext = createContext<SettingsSearchTargetContextValue>({
   targetId: null,
   highlightTarget: true,
@@ -102,7 +99,8 @@ function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): vo
   const scroll = () =>
     scrollTarget.scrollIntoView({
       behavior: reducedMotion ? "auto" : "smooth",
-      block: "center",
+      // A tab's section is read from its heading down; a row is shown with its surroundings.
+      block: target.dataset?.settingsSection === undefined ? "center" : "start",
     });
   scroll();
   const panel = target.parentElement?.closest<HTMLElement>(
@@ -332,6 +330,7 @@ export function SettingsRow({
   mixed: mixedOverride,
   managed,
   hideInheritance = false,
+  projectVisible = false,
   children,
   className,
   ...rowProps
@@ -351,8 +350,11 @@ export function SettingsRow({
   managed?: string | undefined;
   /** Keeps the row's inert state and reset while leaving the inheritance glyph out. */
   hideInheritance?: boolean;
+  /** Keeps a line row under a chosen project although no setting of it is project scoped. */
+  projectVisible?: boolean;
   children?: ReactNode;
 }) {
+  const line = useContext(SettingsRowLayoutContext) === "line";
   const targetRef = useSettingsSearchTarget<HTMLDivElement>(rowProps.id);
   const t = useT();
   const primarySettingsAvailable = usePrimarySettingsAvailable();
@@ -509,6 +511,66 @@ export function SettingsRow({
     ) : null;
   const renderedStatus = status;
 
+  if (line) {
+    if (isProjectScope && scopedKeys.length === 0 && !projectVisible) return null;
+    const overridden = source === "project" || source === "mixed";
+    // The accent and the reset already say a project changed it; the glyph is for the rest.
+    const showGlyph = mixed || overridingProjects.length > 0 || source === "houston.json";
+    return (
+      <div
+        {...rowProps}
+        ref={targetRef}
+        tabIndex={rowProps.id ? -1 : rowProps.tabIndex}
+        data-slot="settings-row"
+        data-overridden={overridden ? "" : undefined}
+        className={cn(
+          "@container/settings-row min-h-11 px-4 py-2 aria-disabled:opacity-64 aria-disabled:[&_*]:text-muted-foreground",
+          className,
+        )}
+      >
+        <div className="flex min-h-7 items-center justify-between gap-6 max-phone:flex-wrap max-phone:gap-y-2">
+          <div className="min-w-0">
+            <div className="flex min-h-5 items-center gap-1.5">
+              <h3 className="text-body text-foreground">
+                {typeof title === "string" ? t(title) : title}
+              </h3>
+              {showGlyph ? renderedInheritance : null}
+            </div>
+            {renderedStatus ? (
+              <div className="text-xs text-muted-foreground">{renderedStatus}</div>
+            ) : null}
+          </div>
+          {renderedReset || renderedControl ? (
+            <div
+              data-slot="settings-row-control"
+              className="flex min-w-0 items-center justify-end gap-1.5 max-phone:ms-auto [&_[data-slot=select-trigger]]:border-transparent [&_[data-slot=select-trigger]]:bg-transparent! [&_[data-slot=select-trigger]]:shadow-none [&_[data-slot=select-trigger]]:w-auto! [&_[data-slot=select-trigger]]:min-w-11! [&>div:has([data-slot=select-trigger])]:w-auto"
+            >
+              {renderedReset}
+              {renderedControl ? (
+                <div
+                  className={cn(
+                    "flex min-w-0 flex-wrap items-center justify-end gap-2",
+                    overridden &&
+                      "[&_[data-slot=select-trigger]]:text-(--accent-ink) [&_button]:text-(--accent-ink) [&_input]:text-(--accent-ink)",
+                  )}
+                >
+                  {renderedControl}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {unavailable && children ? (
+          <div inert className="opacity-50">
+            {children}
+          </div>
+        ) : (
+          children
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       {...rowProps}
@@ -590,7 +652,7 @@ export function SettingResetButton({
               onClick();
             }}
           >
-            <Undo2Icon className="size-3" />
+            <RotateCcwIcon className="size-3" />
           </Button>
         }
       />
@@ -599,33 +661,6 @@ export function SettingResetButton({
   );
 }
 
-const SETTINGS_DETAIL_PAGE_HEADINGS: Readonly<
-  Record<string, { readonly title: string; readonly description: string }>
-> = {
-  "/settings/open-source-licenses": {
-    title: "Open source licenses",
-    description: "The third-party software this app includes.",
-  },
-};
-
-/** The one-line description every settings page opens with; its title is the breadcrumb. */
-function SettingsPageHeading() {
-  const t = useT();
-  const openProviderInstanceId = useOpenProviderInstanceId();
-  const pathname = useLocation({
-    select: (location) => location.pathname.replace(/\/+$/, "") || "/",
-  });
-  const section =
-    (Object.hasOwn(SETTINGS_SECTION_LABELS, pathname)
-      ? {
-          title: SETTINGS_SECTION_LABELS[pathname as SettingsPath],
-          description: SETTINGS_SECTION_DESCRIPTIONS[pathname as SettingsPath],
-        }
-      : undefined) ?? SETTINGS_DETAIL_PAGE_HEADINGS[pathname];
-  // A provider's own page opens with that provider's header instead.
-  if (section === undefined || openProviderInstanceId !== undefined) return null;
-  return <PageHeading title={t(section.title)} description={t(section.description)} />;
-}
 const LEADING_HASH = /^#/;
 
 export function SettingsPageContainer({
@@ -673,13 +708,13 @@ export function SettingsPageContainer({
           width={width}
           className={cn(
             width === "readable" &&
-              "max-w-(--settings-w) gap-7 px-6 pt-8 pb-16 sm:px-8 max-phone:px-4 max-phone:pt-6",
+              "max-w-[52rem] gap-7 px-6 pt-7 pb-12 sm:px-8 max-phone:px-4 max-phone:pt-5",
             className,
           )}
         >
-          <div className="flex flex-col gap-3">
-            <SettingsPageHeading />
-            <SettingsScopeSentence />
+          <div className="flex flex-col gap-3 empty:hidden">
+            <InnerScreenBar />
+            <AppliesTo />
           </div>
           {children}
         </WorkspacePageContainer>

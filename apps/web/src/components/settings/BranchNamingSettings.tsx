@@ -50,7 +50,6 @@ export function WorktreeBranchNamingRow() {
     <SettingsRow
       serverScoped
       settingKeys={["branchNamePrefix"]}
-      {...searchableSetting("worktree-branch-naming")}
       title="Worktree branch naming"
       description="How a new worktree's branch is named."
       resetAction={
@@ -93,11 +92,9 @@ export function BranchNamingAdvancedSettings() {
   const settings = useScopedSettings();
   const { targets } = useSettingsScope();
   const scopeKey = targets.map((target) => `${target.environmentId}:${target.projectId}`).join(",");
-  const prefixEdited = useRef(false);
   const instructionsEdited = useRef(false);
   const updateSettings = useUpdateScopedSettings();
   const modeMixed = useScopedSettingsMixed(["branchNamingMode"]);
-  const prefixMixed = useScopedSettingsMixed(["branchNamePrefix"]);
   const instructionsMixed = useScopedSettingsMixed(["branchNameInstructions"]);
 
   return (
@@ -105,6 +102,7 @@ export function BranchNamingAdvancedSettings() {
       <SettingsRow
         serverScoped
         settingKeys={["branchNamingMode"]}
+        id={searchableSetting("worktree-branch-naming").id}
         title="Branch naming mode"
         description="Choose how new worktree branches are named from your first message."
         status={
@@ -146,44 +144,6 @@ export function BranchNamingAdvancedSettings() {
           </Select>
         }
       />
-      {!modeMixed && settings.branchNamingMode === "static" ? (
-        <SettingsRow
-          serverScoped
-          settingKeys={["branchNamePrefix"]}
-          title="Branch prefix"
-          description="For example, houston or houston/ produces houston/add-search. Leave empty for no prefix."
-          resetAction={
-            prefixMixed ||
-            settings.branchNamePrefix !== DEFAULT_SERVER_SETTINGS.branchNamePrefix ? (
-              <SettingResetButton
-                label="branch prefix"
-                onClick={() =>
-                  updateSettings({ branchNamePrefix: DEFAULT_SERVER_SETTINGS.branchNamePrefix })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Input
-              key={`${scopeKey}:${prefixMixed}:${settings.branchNamePrefix}`}
-              aria-label="Branch prefix"
-              autoCapitalize="none"
-              spellCheck={false}
-              onChange={() => {
-                prefixEdited.current = true;
-              }}
-              placeholder={prefixMixed ? "Mixed" : "No prefix"}
-              defaultValue={prefixMixed ? "" : settings.branchNamePrefix}
-              onBlur={(event) => {
-                const value = event.target.value.trim();
-                if (prefixEdited.current && (prefixMixed || value !== settings.branchNamePrefix))
-                  updateSettings({ branchNamePrefix: value });
-                prefixEdited.current = false;
-              }}
-            />
-          }
-        />
-      ) : null}
       {!modeMixed && settings.branchNamingMode === "custom" ? (
         <SettingsRow
           serverScoped

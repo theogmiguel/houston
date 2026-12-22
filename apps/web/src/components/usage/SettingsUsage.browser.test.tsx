@@ -69,7 +69,7 @@ async function mountApp(path: string, width: number, height: number) {
 const TIMEOUT = 60_000;
 
 it(
-  "Usage is a Settings section whose period and metric controls sit above its content",
+  "the Usage page inside Settings keeps its period and metric controls sit above its content",
   async () => {
     using _environment = installFakeEnvironment([threadWithHistory("thread-a", 2)], {
       usage: { buckets: [bucket("2026-11-05", 1.25)] },
@@ -79,8 +79,6 @@ it(
     await vi.waitFor(() => {
       expect(document.querySelector('[aria-label="Usage metric"]')).not.toBeNull();
     });
-    const nav = document.querySelector<HTMLElement>("nav");
-    expect(nav?.textContent).toContain("Usage");
     expect(router.state.location.pathname).toBe("/settings/usage");
     const metric = document.querySelector<HTMLElement>('[aria-label="Usage metric"]')!;
     const period = document.querySelector<HTMLElement>('[aria-label="Usage period"]')!;
@@ -105,7 +103,7 @@ it(
 );
 
 it(
-  "the /usage route opens Settings at the Usage section on a desktop window",
+  "the /usage route opens the Usage page inside Settings on a desktop window",
   async () => {
     using _environment = installFakeEnvironment([threadWithHistory("thread-a", 2)], {
       usage: { buckets: [] },

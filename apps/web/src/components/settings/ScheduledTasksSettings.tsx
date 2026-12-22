@@ -817,11 +817,13 @@ function ScheduledTaskEnvironmentSection({
   );
 }
 
-function ScheduledTaskRow({
+export function ScheduledTaskRow({
   environmentId,
   task,
   onEdit,
+  projectVisible = false,
 }: {
+  readonly projectVisible?: boolean;
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
   readonly onEdit: () => void;
@@ -864,6 +866,7 @@ function ScheduledTaskRow({
   return (
     <SettingsRow
       title={task.title}
+      projectVisible={projectVisible}
       description={<span className="line-clamp-2">{task.prompt}</span>}
       status={
         <div className="flex flex-wrap items-center gap-2">
