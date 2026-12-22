@@ -88,6 +88,7 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
     );
   }
   if (
+    pathname === "/settings/connections" ||
     SETTINGS_DEVICE_ONLY_PATHS.has(pathname) ||
     SETTINGS_MACHINE_ONLY_PATHS.has(pathname) ||
     pathname === "/settings/projects"
@@ -141,18 +142,18 @@ function SettingsRouteLayout() {
   const navigate = Route.useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   // The App and Connections tabs have no project axis; the URL keeps the choice for Threads.
-  const scopeSearch = SETTINGS_MACHINE_ONLY_PATHS.has(pathname)
-    ? { ...rawSearch, project: undefined, checkout: undefined }
-    : rawSearch;
+  // The Connections tab has a column per machine, so a chosen one narrows nothing there.
+  const scopeSearch =
+    pathname === "/settings/connections"
+      ? {}
+      : SETTINGS_MACHINE_ONLY_PATHS.has(pathname)
+        ? { ...rawSearch, project: undefined, checkout: undefined }
+        : rawSearch;
   return (
     <SettingsScopeProvider
       search={scopeSearch}
       // Providers and secrets are set up one machine at a time.
-      singleEnvironment={
-        pathname === "/settings/providers" ||
-        pathname === "/settings/secrets" ||
-        pathname === "/settings/connections"
-      }
+      singleEnvironment={pathname === "/settings/providers" || pathname === "/settings/secrets"}
       onChange={(next) => {
         // Send every axis so retain middleware recognizes "all" as an explicit target.
         void navigate({
@@ -184,11 +185,8 @@ export const Route = createFileRoute("/_chat/settings")({
     const moved = movedSettingsPath(location.pathname, location.hash);
     if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });
     // Agents are listed on the Connections tab; this route is one agent's screen.
-    const { instanceId, environmentId } = search as {
-      readonly instanceId?: string;
-      readonly environmentId?: string;
-    };
-    if (location.pathname === "/settings/providers" && !instanceId && !environmentId) {
+    const { instanceId } = search as { readonly instanceId?: string };
+    if (location.pathname === "/settings/providers" && !instanceId) {
       throw redirect({
         to: "/settings/connections",
         search: true,

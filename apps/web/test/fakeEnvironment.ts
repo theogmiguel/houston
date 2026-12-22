@@ -155,6 +155,7 @@ const mutableProvider = (
   serverConfig.providers as unknown as Array<{ models: ServerProvider["models"] }>
 )[0]!;
 const defaultProviderModels = [...mutableProvider.models];
+const defaultProviders = serverConfig.providers;
 
 const project: OrchestrationProjectShell = {
   id: PROJECT_ID,
@@ -1119,6 +1120,8 @@ export function installFakeEnvironment(
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
     readonly providerModels?: ServerProvider["models"];
+    /** Replaces the server's providers, the signed-in Codex by default. */
+    readonly providers?: ReadonlyArray<ServerProvider>;
     /** Serves a small workspace through the Files, diff and git RPCs. */
     readonly workspaceFiles?: boolean;
     /** The checkout status every VCS subscription reports until disposed. */
@@ -1179,6 +1182,7 @@ export function installFakeEnvironment(
       Effect.runSync(Queue.offer(queue, workflowsFixture.approvals));
     }
   }
+  Object.assign(serverConfig, { providers: options.providers ?? defaultProviders });
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
   globalThis.fetch = async (input, init) => {

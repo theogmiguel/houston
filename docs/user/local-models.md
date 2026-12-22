@@ -5,6 +5,10 @@ model servers on this machine or your network so Houston can check that they ans
 their models, context windows and load. Ollama, LM Studio, llama.cpp's `llama-server`, vLLM,
 SGLang and other servers that answer `GET /v1/models` are detected.
 
+The **Local models** table in **Settings ▸ Connections** shows each server on each machine.
+**Add** in a machine's cell registers one there, and **Inference servers** under the table opens
+the screen described below.
+
 The address must be reachable from the machine running the Houston server. `localhost` means that
 machine, even when you are connected from a phone or another computer.
 

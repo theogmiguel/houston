@@ -78,7 +78,10 @@ export function AppliesTo() {
     select: (location) => normalizeSettingsPathname(location.pathname),
   });
   const { environments } = useEnvironments();
-  if (scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
+  // The Connections tab shows every machine, and an agent's title names its own.
+  if (scope === null || pathname === "/settings/connections") return null;
+  if (SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
+  const agentScreen = pathname === "/settings/providers";
   const machineOnly = SETTINGS_MACHINE_ONLY_PATHS.has(pathname);
   // One machine and nothing chosen leaves nothing to say on a tab without a project axis.
   if (machineOnly && environments.length < 2 && !scope.search.machine) return null;
@@ -93,7 +96,7 @@ export function AppliesTo() {
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-body text-muted-foreground">
       <span className="shrink-0">Applies to</span>
       {machineOnly ? null : <ProjectScopeMenu {...props} />}
-      <EnvironmentScopeMenu {...props} />
+      {agentScreen ? null : <EnvironmentScopeMenu {...props} />}
     </div>
   );
 }

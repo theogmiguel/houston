@@ -1,11 +1,28 @@
 # Environments and task sources
 
+## The Connections tab
+
+**Settings ▸ Connections** shows what Houston is connected to, one column per machine. **Agents**,
+**Tools** and **Local models** each list a row per connection, and each cell says what that
+machine answers: **Ready**, or what is left to do (**Sign in**, **Update**, **Install**, **Add**,
+**Copy here**). Pressing a cell does it for that machine, or opens the screen where it is done.
+A cell reads **Off**, **Checking**, **Unsupported** or an error when that is what the server
+reports. An offline machine offers **Reconnect** and its cells read **Unknown**.
+
+**Add connection** adds an agent, MCP server, inference server, source control account, issue
+tracker, machine, device source, task source or secret provider. **Machines**, **Devices**,
+**Task sources**, **Access** and **Secrets** below the tables open their own screens.
+
+Press an agent's name to open it. The two names in the title switch the agent and the machine,
+and **Add account** adds another instance of the same agent. Update checks, automatic updates,
+the health check interval and usage providers are under **more** in the Agents table.
+
 Houston runs threads on a **server**. The app attaches to the server for its channel on
 this machine, and can also reach servers on other machines as **environments**.
 
 ## Environments
 
-**Settings ▸ Connections ▸ Environments** lists the environments this device can use.
+**Settings ▸ Connections ▸ Machines** lists the environments this device can use.
 **Add environment** offers:
 
 - **Remote link** — enter the other machine's address and a pairing code.
@@ -80,7 +97,7 @@ and offers **Add environment** with the machine's address filled in. An expired 
 
 ## Sharing and access
 
-**Settings ▸ Connections ▸ Sharing & access** controls this machine's server:
+**Settings ▸ Connections ▸ Access** controls this machine's server:
 
 - **Network access** — off means the server listens on `127.0.0.1` only; on lets other
   devices on the network pair with it.
@@ -107,7 +124,7 @@ Changing network access restarts the server. Existing tunnels keep working.
 ### Encrypted remote control
 
 Controlling this server from another device sends prompts, files and agent output over the
-network. Two optional switches in **Settings ▸ Connections ▸ Sharing & access** protect that
+network. Two optional switches in **Settings ▸ Connections ▸ Access** protect that
 traffic. Both are off by default.
 
 **Private transports only** refuses remote connections that do not arrive over this machine,
@@ -143,7 +160,7 @@ Good to know:
 
 ### Device approval
 
-**Require approval for new devices** in **Settings ▸ Connections ▸ Sharing & access** is off by
+**Require approval for new devices** in **Settings ▸ Connections ▸ Access** is off by
 default, so pairing behaves as before. When it is on, a device that completes pairing with a
 pairing link, QR code or pairing code appears under **Authorized clients** as waiting for
 approval. It holds no permission at all: every request and every WebSocket method it makes is
@@ -168,7 +185,7 @@ pending devices.
 ## Use Houston from a phone
 
 A paired phone browser uses the same server as the desktop app. Turn on **Network access**
-and **Pair a device** under **Settings ▸ Connections ▸ Sharing & access**, then open the
+and **Pair a device** under **Settings ▸ Connections ▸ Access**, then open the
 pairing link in the phone's browser, or open the server's address and paste the pairing code.
 The address must be reachable from the phone. A Tailscale HTTPS address (the tailnet's
 MagicDNS name) is the recommended route: it provides the secure context that some browser
