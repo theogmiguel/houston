@@ -1,70 +1,35 @@
+import { useCloseAppModal } from "../../../sidebar/mainAppLocation";
 import { DEFAULT_UNIFIED_SETTINGS } from "@houston-app/contracts/settings";
-import { useTheme } from "../../../../hooks/useTheme";
+import { useT } from "../../../../i18n/useT";
 import { useScopedSettings, useUpdateScopedSettings } from "../../useScopedSettings";
+import { Button } from "../../../ui/button";
 import { Switch } from "../../../ui/switch";
-import { SettingResetButton, useSettingsSearchTarget } from "../../settingsLayout";
+import { SettingResetButton } from "../../settingsLayout";
 import { searchableSetting } from "../../settingsSearch";
-import { useCustomThemes } from "../../../../hooks/useCustomThemes";
-import { themeLibraryCount, ThemeLibrary } from "../../ThemeSettings";
-import { useEnvironmentThemeDefinitions } from "../../../../hooks/useEnvironmentTheme";
+import { ThemeAppearanceTiles } from "../../ThemeAppearanceTiles";
+import { themeChoiceName, useSelectedThemes } from "../../themeChoices";
+import { useThemeDockStore } from "../../themeDockStore";
 import { CodeFontRow, InterfaceFontRow } from "../../TypographySettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { LinkRow } from "../../shell/LinkRow";
 
-/** Light, dark or the system's, as the tiles the theme library draws. */
-function ColorSchemeRow() {
-  const {
-    appearanceMode,
-    refreshTheme,
-    resolvedTheme,
-    setAppearanceMode,
-    setTheme,
-    setThemeHalf,
-    theme,
-    themeHalves,
-  } = useTheme();
-  const customThemes = useCustomThemes();
-  const targetRef = useSettingsSearchTarget<HTMLDivElement>(searchableSetting("color-scheme").id);
-  return (
-    <div
-      ref={targetRef}
-      id={searchableSetting("color-scheme").id}
-      tabIndex={-1}
-      className="px-4 py-3 outline-none"
-    >
-      <ThemeLibrary
-        appearanceMode={appearanceMode}
-        customThemes={customThemes}
-        initialAppearance={resolvedTheme}
-        refreshTheme={refreshTheme}
-        isImportOpen={false}
-        setAppearanceMode={setAppearanceMode}
-        setTheme={setTheme}
-        setThemeHalf={setThemeHalf}
-        theme={theme}
-        themeHalves={themeHalves}
-        onImportOpenChange={() => undefined}
-        view="tiles"
-      />
-    </div>
-  );
-}
-
-function ThemeLinkRow() {
-  const customThemes = useCustomThemes();
-  const environmentThemes = useEnvironmentThemeDefinitions();
+/** Names the theme in use, both of them when light and dark differ. */
+export function ThemeLinkRow() {
+  const selected = useSelectedThemes();
+  const light = themeChoiceName(selected.light);
+  const dark = themeChoiceName(selected.dark);
   return (
     <LinkRow
       id={searchableSetting("theme").id}
       label="Theme"
-      value={`${themeLibraryCount(customThemes, environmentThemes)} themes`}
+      value={light === dark ? light : `${light} light, ${dark} dark`}
       to="/settings/theme"
     />
   );
 }
 
-function AnimationsRow() {
+export function AnimationsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -93,15 +58,27 @@ function AnimationsRow() {
   );
 }
 
+/** Leaves Settings and docks the theme panel beside the threads. */
+export function EditOnScreenButton() {
+  const t = useT();
+  const closeAppModal = useCloseAppModal();
+  const openDock = useThemeDockStore((store) => store.openDock);
+  return (
+    <Button size="compact" variant="outline" onClick={() => void closeAppModal().then(openDock)}>
+      {t("Edit on screen")}
+    </Button>
+  );
+}
+
 export function LookSection() {
   return (
-    <TabSection id="look">
-      <ColorSchemeRow />
+    <TabSection id="look" headerAction={<EditOnScreenButton />}>
+      <ThemeAppearanceTiles />
       <ThemeLinkRow />
       <InterfaceFontRow />
       <CodeFontRow />
       <AnimationsRow />
-      <LinkRow label="More: chat, sidebar, fonts" to="/settings/appearance" />
+      <LinkRow label="More" value="Fonts, chat, sidebar" to="/settings/appearance" />
     </TabSection>
   );
 }

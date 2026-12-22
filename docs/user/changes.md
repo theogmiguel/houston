@@ -15,7 +15,7 @@ without bound. Paths that look like secrets are excluded or redacted, for you an
 agent asked to review the diff.
 
 **Split view** in the diff menu switches between stacked and side-by-side layout; the default
-is set in **Settings ▸ Diffs & pull requests**. Press `/` to focus the filename filter,
+is set in **Settings ▸ App ▸ Diffs**. Press `/` to focus the filename filter,
 then `J` and `K` to move through matching files while you are not typing in a field.
 
 To find text in a diff, click into it and press `Ctrl+F`. The find strip counts matches;

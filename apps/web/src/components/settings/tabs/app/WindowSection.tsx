@@ -19,7 +19,9 @@ import {
   readLastEnabledProjectGroupingMode,
   rememberEnabledProjectGroupingMode,
 } from "../../SettingsPanels.logic";
-import { SettingResetButton } from "../../settingsLayout";
+import { SettingResetButton, SettingsSearchTarget } from "../../settingsLayout";
+import { CheckIcon } from "lucide-react";
+import { Toggle, ToggleGroup } from "../../../ui/toggle-group";
 import {
   isSupportedLocale,
   NATIVE_LANGUAGE_NAMES,
@@ -134,7 +136,7 @@ function TimeFormatRow() {
   );
 }
 
-function ProjectOrderRow() {
+export function ProjectOrderRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -179,76 +181,29 @@ function ProjectOrderRow() {
   );
 }
 
-function UnpinConfirmationRow() {
+const ASK_BEFORE = [
+  { key: "confirmThreadUnpin", id: "unpin-confirmation", label: "Unpin" },
+  { key: "confirmThreadArchive", id: "archive-confirmation", label: "Archive" },
+  { key: "confirmThreadDelete", id: "delete-confirmation", label: "Delete" },
+] as const;
+
+/** The three confirmations as one row; each toggle carries its own setting's anchor. */
+function AskBeforeRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const t = useT();
+  const changed = ASK_BEFORE.some(({ key }) => settings[key] !== DEFAULT_UNIFIED_SETTINGS[key]);
   return (
     <OptionRow
-      {...searchableSetting("unpin-confirmation")}
+      title={t("Ask before")}
       resetAction={
-        settings.confirmThreadUnpin !== DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin ? (
+        changed ? (
           <SettingResetButton
-            label="unpin confirmation"
+            label="confirmations"
             onClick={() =>
               updateSettings({
                 confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
-              })
-            }
-          />
-        ) : null
-      }
-      control={
-        <Switch
-          checked={settings.confirmThreadUnpin}
-          onCheckedChange={(checked) => updateSettings({ confirmThreadUnpin: Boolean(checked) })}
-          aria-label="Confirm thread unpinning"
-        />
-      }
-    />
-  );
-}
-
-function ArchiveConfirmationRow() {
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  return (
-    <OptionRow
-      {...searchableSetting("archive-confirmation")}
-      resetAction={
-        settings.confirmThreadArchive !== DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive ? (
-          <SettingResetButton
-            label="archive confirmation"
-            onClick={() =>
-              updateSettings({
                 confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
-              })
-            }
-          />
-        ) : null
-      }
-      control={
-        <Switch
-          checked={settings.confirmThreadArchive}
-          onCheckedChange={(checked) => updateSettings({ confirmThreadArchive: Boolean(checked) })}
-          aria-label="Confirm thread archiving"
-        />
-      }
-    />
-  );
-}
-
-function DeleteConfirmationRow() {
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  return (
-    <OptionRow
-      {...searchableSetting("delete-confirmation")}
-      resetAction={
-        settings.confirmThreadDelete !== DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete ? (
-          <SettingResetButton
-            label="delete confirmation"
-            onClick={() =>
-              updateSettings({
                 confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
               })
             }
@@ -256,17 +211,33 @@ function DeleteConfirmationRow() {
         ) : null
       }
       control={
-        <Switch
-          checked={settings.confirmThreadDelete}
-          onCheckedChange={(checked) => updateSettings({ confirmThreadDelete: Boolean(checked) })}
-          aria-label="Confirm thread deletion"
-        />
+        <ToggleGroup
+          multiple
+          aria-label={t("Ask before")}
+          value={ASK_BEFORE.filter(({ key }) => settings[key]).map(({ id }) => id)}
+          onValueChange={(next) =>
+            updateSettings({
+              confirmThreadUnpin: next.includes("unpin-confirmation"),
+              confirmThreadArchive: next.includes("archive-confirmation"),
+              confirmThreadDelete: next.includes("delete-confirmation"),
+            })
+          }
+        >
+          {ASK_BEFORE.map(({ key, id, label }) => (
+            <SettingsSearchTarget key={id} id={id} className="rounded-(--r-ctl)">
+              <Toggle value={id} variant="outline" size="compact">
+                {settings[key] ? <CheckIcon aria-hidden /> : null}
+                {t(label)}
+              </Toggle>
+            </SettingsSearchTarget>
+          ))}
+        </ToggleGroup>
       }
     />
   );
 }
 
-function ProjectGroupingRow() {
+export function ProjectGroupingRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
@@ -339,7 +310,7 @@ function PrivacyModeRow() {
   );
 }
 
-function EnvironmentIdentificationRow() {
+export function EnvironmentIdentificationRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -370,7 +341,7 @@ function EnvironmentIdentificationRow() {
   );
 }
 
-function CustomFrontendRow() {
+export function CustomFrontendRow() {
   // Switching frontends reloads the window, so one read per mount cannot go stale.
   const [isCustom] = useState(() => window.hostBridge?.isCustomFrontend?.() === true);
   const bridge = window.hostBridge;
@@ -429,25 +400,24 @@ function RestoreDefaultsRow() {
 export function WindowSection() {
   return (
     <TabSection id="window">
+      <KeepInTraySetting />
+      <QuitShortcutSetting />
+      <AskBeforeRow />
       <LanguageRow />
       <TimeFormatRow />
-      <QuitShortcutSetting />
-      <KeepInTraySetting />
-      <ProjectGroupingRow />
-      <ProjectOrderRow />
-      <PrivacyModeRow />
-      <EnvironmentIdentificationRow />
       <MoreRows
         targetIds={[
-          "unpin-confirmation",
-          "archive-confirmation",
-          "delete-confirmation",
+          "project-grouping",
+          "project-order",
+          "privacy-mode",
+          "environment-identification",
           "custom-frontend",
         ]}
       >
-        <UnpinConfirmationRow />
-        <ArchiveConfirmationRow />
-        <DeleteConfirmationRow />
+        <ProjectGroupingRow />
+        <ProjectOrderRow />
+        <PrivacyModeRow />
+        <EnvironmentIdentificationRow />
         <CustomFrontendRow />
         <RestoreDefaultsRow />
       </MoreRows>

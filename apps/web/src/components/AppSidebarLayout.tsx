@@ -1,3 +1,4 @@
+import { ThemeDock } from "./settings/ThemeDock";
 import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import {
@@ -449,6 +450,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
         <SidebarRail onDoubleClick={resetSidebarWidth} />
       </Sidebar>
       <PhoneShell>{children}</PhoneShell>
+      <ThemeDock />
       <ThreadDragOverlay />
       <BackgroundThreadAnnouncer />
       <SidebarControl />

@@ -668,8 +668,11 @@ export function SettingsPageContainer({
   className,
   width = "readable",
   searchTargetFallbacks,
+  headerAction,
 }: {
   children: ReactNode;
+  /** A button on the back row of an inner screen. */
+  headerAction?: ReactNode;
   className?: string;
   width?: WorkspacePageWidth;
   /** Anchor to focus instead when a hash names a row that is not mounted, or an id that moved. */
@@ -713,7 +716,7 @@ export function SettingsPageContainer({
           )}
         >
           <div className="flex flex-col gap-3 empty:hidden">
-            <InnerScreenBar />
+            <InnerScreenBar action={headerAction} />
             <AppliesTo />
           </div>
           {children}

@@ -1,6 +1,7 @@
 import { ProviderDriverKind, type EnvironmentId } from "@houston-app/contracts";
 import { Link, useLocation } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { useEnvironmentSettings } from "../../../hooks/useSettings";
 import { useT } from "../../../i18n/useT";
@@ -33,7 +34,7 @@ const driverLabel = (driver: ProviderDriverKind | undefined, instanceId: string)
   providerClients.get(driver ?? ProviderDriverKind.make(instanceId))?.label ?? instanceId;
 
 /** The back row of a page one level below a tab: the tab's name and the screen's title. */
-export function InnerScreenBar() {
+export function InnerScreenBar({ action }: { readonly action?: ReactNode }) {
   const t = useT();
   const pathname = useLocation({
     select: (location) => normalizeSettingsPathname(location.pathname),
@@ -67,6 +68,7 @@ export function InnerScreenBar() {
           <ProviderInstanceLabel environmentId={environmentId} instanceId={instanceId} />
         )}
       </h2>
+      {action ? <div className="ms-auto shrink-0">{action}</div> : null}
     </div>
   );
 }

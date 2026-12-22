@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { OpenVsxThemeExtension, OpenVsxThemeSort } from "../../openVsxThemes";
-import { createThemeSearch, type ThemeSearchView } from "./ThemeSearchSection";
+import { createThemeSearch, type ThemeSearchView } from "./themeSearch";
 
 interface Request {
   readonly query: string;

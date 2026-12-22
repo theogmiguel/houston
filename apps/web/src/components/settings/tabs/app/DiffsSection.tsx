@@ -1,7 +1,7 @@
 import { searchableSetting } from "../../settingsSearch";
 import { DEFAULT_UNIFIED_SETTINGS, type DiffLayout } from "@houston-app/contracts/settings";
 import { useScopedSettings, useUpdateScopedSettings } from "../../useScopedSettings";
-import { Select, SelectItem, SelectPopup, SelectTrigger } from "../../../ui/select";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../../ui/select";
 import { Switch } from "../../../ui/switch";
 import { Toggle, ToggleGroup } from "../../../ui/toggle-group";
 import { SettingResetButton } from "../../settingsLayout";
@@ -30,20 +30,24 @@ function DiffLayoutRow() {
         ) : null
       }
       control={
-        <ToggleGroup
-          aria-label="Diff layout"
-          variant="segmented"
-          value={[settings.diffLayout]}
-          onValueChange={(next) => {
-            const value = next[0];
-            if (value === "stacked" || value === "split") {
-              updateSettings({ diffLayout: value });
-            }
+        <Select
+          value={settings.diffLayout}
+          onValueChange={(value) => {
+            if (value === "stacked" || value === "split") updateSettings({ diffLayout: value });
           }}
         >
-          <Toggle value="stacked">{DIFF_LAYOUT_LABELS.stacked}</Toggle>
-          <Toggle value="split">{DIFF_LAYOUT_LABELS.split}</Toggle>
-        </ToggleGroup>
+          <SelectTrigger size="sm" aria-label="Diff layout">
+            <SelectValue>{DIFF_LAYOUT_LABELS[settings.diffLayout]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value="stacked">
+              {DIFF_LAYOUT_LABELS.stacked}
+            </SelectItem>
+            <SelectItem hideIndicator value="split">
+              {DIFF_LAYOUT_LABELS.split}
+            </SelectItem>
+          </SelectPopup>
+        </Select>
       }
     />
   );

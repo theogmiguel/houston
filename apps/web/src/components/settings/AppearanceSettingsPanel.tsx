@@ -1,4 +1,12 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import {
+  AppWindowIcon,
+  MessageSquareTextIcon,
+  PaletteIcon,
+  PanelLeftIcon,
+  TypeIcon,
+  type LucideIcon,
+} from "lucide-react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   type ChatWidth,
@@ -16,12 +24,12 @@ import {
   SettingResetButton,
   SettingsPageContainer,
   SettingsRow,
-  SettingsSection,
+  SettingsRowLayoutContext,
+  useSettingsSearchTarget,
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
-import { AdvancedSettings } from "./AdvancedSettings";
 import { LayoutSettingsSection } from "../../layout/LayoutSettingsSection";
-import { TypographySection, WordWrapRow } from "./TypographySettings";
+import { CodeFontRow, InterfaceFontRow, TypographyRows, WordWrapRow } from "./TypographySettings";
 import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 
@@ -35,6 +43,46 @@ const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string> = {
   label: "Word",
   bars: "Bars",
 };
+
+import { useT } from "../../i18n/useT";
+import { SettingsGroup } from "./SettingsGroup";
+import { ThemeAppearanceTiles } from "./ThemeAppearanceTiles";
+import { AnimationsRow, EditOnScreenButton, ThemeLinkRow } from "./tabs/app/LookSection";
+import {
+  CustomFrontendRow,
+  EnvironmentIdentificationRow,
+  ProjectGroupingRow,
+  ProjectOrderRow,
+} from "./tabs/app/WindowSection";
+
+function LookCard({
+  id,
+  title,
+  icon: Icon,
+  children,
+}: {
+  readonly id: string;
+  readonly title: string;
+  readonly icon: LucideIcon;
+  readonly children: ReactNode;
+}) {
+  const t = useT();
+  const targetRef = useSettingsSearchTarget<HTMLElement>(id);
+  return (
+    <section ref={targetRef} id={id} tabIndex={-1} className="space-y-2 outline-none">
+      <h2
+        data-settings-scroll-target
+        className="flex min-h-7 items-center gap-2 text-heading font-semibold"
+      >
+        <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        {t(title)}
+      </h2>
+      <SettingsGroup className="rounded-(--r-group) border-(--card-edge) empty:hidden">
+        {children}
+      </SettingsGroup>
+    </section>
+  );
+}
 
 export function AppearanceSettingsPanel() {
   const settings = useScopedSettings();
@@ -54,203 +102,213 @@ export function AppearanceSettingsPanel() {
   } as CSSProperties;
 
   return (
-    <SettingsPageContainer>
-      <SettingsSection id="appearance-interface" title="Interface">
-        <SettingsRow
-          {...searchableSetting("setting-appearance-contrast")}
-          description="Adjust the contrast of colors and borders across the interface."
-          resetAction={
-            settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast ? (
-              <SettingResetButton
-                label="contrast"
-                onClick={() =>
-                  updateSettings({
-                    appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="flex w-full items-center gap-3 sm:w-52">
-              <span
-                aria-hidden="true"
-                className="min-w-9 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
-              >
-                {formatAppearanceContrast(settings.appearanceContrast)}
-              </span>
-              <input
-                aria-label="Contrast"
-                className="settings-slider min-w-0 flex-1"
-                id="appearance-contrast"
-                max={MAX_APPEARANCE_CONTRAST}
-                min={MIN_APPEARANCE_CONTRAST}
-                onChange={(event) => {
-                  const appearanceContrast = Number(event.currentTarget.value);
-                  if (
-                    Number.isInteger(appearanceContrast) &&
-                    appearanceContrast >= MIN_APPEARANCE_CONTRAST &&
-                    appearanceContrast <= MAX_APPEARANCE_CONTRAST
-                  ) {
-                    updateSettings({ appearanceContrast });
+    <SettingsPageContainer headerAction={<EditOnScreenButton />}>
+      <SettingsRowLayoutContext value="line">
+        <LookCard id="appearance-interface" title="Colors" icon={PaletteIcon}>
+          <ThemeAppearanceTiles />
+          <ThemeLinkRow />
+          <SettingsRow
+            {...searchableSetting("setting-appearance-contrast")}
+            description="Adjust the contrast of colors and borders across the interface."
+            resetAction={
+              settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast ? (
+                <SettingResetButton
+                  label="contrast"
+                  onClick={() =>
+                    updateSettings({
+                      appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
+                    })
                   }
-                }}
-                step={5}
-                style={appearanceContrastSliderStyle}
-                type="range"
-                value={settings.appearanceContrast}
-              />
-            </div>
-          }
-        />
+                />
+              ) : null
+            }
+            control={
+              <div className="flex w-full items-center gap-3 sm:w-52">
+                <span
+                  aria-hidden="true"
+                  className="min-w-9 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
+                >
+                  {formatAppearanceContrast(settings.appearanceContrast)}
+                </span>
+                <input
+                  aria-label="Contrast"
+                  className="settings-slider min-w-0 flex-1"
+                  id="appearance-contrast"
+                  max={MAX_APPEARANCE_CONTRAST}
+                  min={MIN_APPEARANCE_CONTRAST}
+                  onChange={(event) => {
+                    const appearanceContrast = Number(event.currentTarget.value);
+                    if (
+                      Number.isInteger(appearanceContrast) &&
+                      appearanceContrast >= MIN_APPEARANCE_CONTRAST &&
+                      appearanceContrast <= MAX_APPEARANCE_CONTRAST
+                    ) {
+                      updateSettings({ appearanceContrast });
+                    }
+                  }}
+                  step={5}
+                  style={appearanceContrastSliderStyle}
+                  type="range"
+                  value={settings.appearanceContrast}
+                />
+              </div>
+            }
+          />
 
-        <SettingsRow
-          {...searchableSetting("setting-glass-opacity")}
-          description="Higher values make composer banners and translucent controls more solid."
-          resetAction={
-            settings.glassOpacity !== DEFAULT_UNIFIED_SETTINGS.glassOpacity ? (
-              <SettingResetButton
-                label="glass opacity"
-                onClick={() =>
-                  updateSettings({ glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="flex w-full items-center gap-3 sm:w-52">
-              <span
-                aria-hidden="true"
-                className="min-w-8 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
-              >
-                {settings.glassOpacity}
-                <span className="phone:hidden">%</span>
-              </span>
-              <input
-                aria-label="Glass opacity"
-                className="settings-slider min-w-0 flex-1"
-                id="glass-opacity"
-                max={MAX_GLASS_OPACITY}
-                min={MIN_GLASS_OPACITY}
-                onChange={(event) => {
-                  const glassOpacity = Number(event.currentTarget.value);
-                  if (
-                    Number.isInteger(glassOpacity) &&
-                    glassOpacity >= MIN_GLASS_OPACITY &&
-                    glassOpacity <= MAX_GLASS_OPACITY
-                  ) {
-                    updateSettings({ glassOpacity });
+          <SettingsRow
+            {...searchableSetting("setting-glass-opacity")}
+            description="Higher values make composer banners and translucent controls more solid."
+            resetAction={
+              settings.glassOpacity !== DEFAULT_UNIFIED_SETTINGS.glassOpacity ? (
+                <SettingResetButton
+                  label="glass opacity"
+                  onClick={() =>
+                    updateSettings({ glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity })
                   }
-                }}
-                step={5}
-                style={glassOpacitySliderStyle}
-                type="range"
-                value={settings.glassOpacity}
-              />
-            </div>
-          }
-        />
-      </SettingsSection>
-
-      <TypographySection />
-
-      <LayoutSettingsSection />
-
-      <SettingsSection id="appearance-chat" title="Chat">
-        <SettingsRow
-          {...searchableSetting("chat-width")}
-          description="Set how wide messages and the composer can grow on large screens."
-          resetAction={
-            settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth ? (
-              <SettingResetButton
-                label="chat width"
-                onClick={() => updateSettings({ chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth })}
-              />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-40">
-              <Select
-                value={settings.chatWidth}
-                onValueChange={(value) => {
-                  if (value === "comfortable" || value === "wide" || value === "full")
-                    updateSettings({ chatWidth: value });
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Chat width">
-                  <SelectValue>{CHAT_WIDTH_LABELS[settings.chatWidth]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="comfortable">Comfortable (default)</SelectItem>
-                  <SelectItem value="wide">Wide</SelectItem>
-                  <SelectItem value="full">Full</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
-        <ThreadDetailsItemsRow />
-        <SidebarRowLayoutRow />
-        <SettingsRow
-          {...searchableSetting("effort-display")}
-          description="Show reasoning effort in the composer as its name, such as High, or as bars."
-          resetAction={
-            settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay ? (
-              <SettingResetButton
-                label="effort display"
-                onClick={() =>
-                  updateSettings({ effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay })
+                />
+              ) : null
+            }
+            control={
+              <div className="flex w-full items-center gap-3 sm:w-52">
+                <span
+                  aria-hidden="true"
+                  className="min-w-8 text-right max-phone:w-10 max-phone:min-w-10 font-sans text-xs tabular-nums text-muted-foreground"
+                >
+                  {settings.glassOpacity}
+                  <span className="phone:hidden">%</span>
+                </span>
+                <input
+                  aria-label="Glass opacity"
+                  className="settings-slider min-w-0 flex-1"
+                  id="glass-opacity"
+                  max={MAX_GLASS_OPACITY}
+                  min={MIN_GLASS_OPACITY}
+                  onChange={(event) => {
+                    const glassOpacity = Number(event.currentTarget.value);
+                    if (
+                      Number.isInteger(glassOpacity) &&
+                      glassOpacity >= MIN_GLASS_OPACITY &&
+                      glassOpacity <= MAX_GLASS_OPACITY
+                    ) {
+                      updateSettings({ glassOpacity });
+                    }
+                  }}
+                  step={5}
+                  style={glassOpacitySliderStyle}
+                  type="range"
+                  value={settings.glassOpacity}
+                />
+              </div>
+            }
+          />
+        </LookCard>
+        <LookCard id="appearance-sidebar" title="Sidebar" icon={PanelLeftIcon}>
+          <SidebarRowLayoutRow />
+          <ProjectGroupingRow />
+          <ProjectOrderRow />
+        </LookCard>
+        <LookCard id="appearance-window" title="Interface" icon={AppWindowIcon}>
+          <AnimationsRow />
+          <EnvironmentIdentificationRow />
+          <CustomFrontendRow />
+        </LookCard>
+        <LookCard id="typography" title="Text" icon={TypeIcon}>
+          <InterfaceFontRow />
+          <CodeFontRow />
+          <TypographyRows />
+          <WordWrapRow />
+        </LookCard>
+        <LookCard id="appearance-chat" title="Chat" icon={MessageSquareTextIcon}>
+          <SettingsRow
+            {...searchableSetting("chat-width")}
+            description="Set how wide messages and the composer can grow on large screens."
+            resetAction={
+              settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth ? (
+                <SettingResetButton
+                  label="chat width"
+                  onClick={() => updateSettings({ chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth })}
+                />
+              ) : null
+            }
+            control={
+              <div className="w-full sm:w-40">
+                <Select
+                  value={settings.chatWidth}
+                  onValueChange={(value) => {
+                    if (value === "comfortable" || value === "wide" || value === "full")
+                      updateSettings({ chatWidth: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Chat width">
+                    <SelectValue>{CHAT_WIDTH_LABELS[settings.chatWidth]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="comfortable">Comfortable (default)</SelectItem>
+                    <SelectItem value="wide">Wide</SelectItem>
+                    <SelectItem value="full">Full</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+          <SettingsRow
+            {...searchableSetting("effort-display")}
+            description="Show reasoning effort in the composer as its name, such as High, or as bars."
+            resetAction={
+              settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay ? (
+                <SettingResetButton
+                  label="effort display"
+                  onClick={() =>
+                    updateSettings({ effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <div className="w-full sm:w-40">
+                <Select
+                  value={settings.effortDisplay}
+                  onValueChange={(value) => {
+                    if (value === "bars" || value === "label")
+                      updateSettings({ effortDisplay: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Effort display">
+                    <SelectValue>{EFFORT_DISPLAY_LABELS[settings.effortDisplay]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="label">Word (default)</SelectItem>
+                    <SelectItem value="bars">Bars</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+          <SettingsRow
+            {...searchableSetting("math-rendering")}
+            description="Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable."
+            resetAction={
+              settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled ? (
+                <SettingResetButton
+                  label="math rendering"
+                  onClick={() =>
+                    updateSettings({
+                      mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.mathRenderingEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ mathRenderingEnabled: Boolean(checked) })
                 }
+                aria-label="Render math"
               />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-40">
-              <Select
-                value={settings.effortDisplay}
-                onValueChange={(value) => {
-                  if (value === "bars" || value === "label")
-                    updateSettings({ effortDisplay: value });
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Effort display">
-                  <SelectValue>{EFFORT_DISPLAY_LABELS[settings.effortDisplay]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="label">Word (default)</SelectItem>
-                  <SelectItem value="bars">Bars</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
-        <WordWrapRow />
-        <SettingsRow
-          {...searchableSetting("math-rendering")}
-          description="Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable."
-          resetAction={
-            settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled ? (
-              <SettingResetButton
-                label="math rendering"
-                onClick={() =>
-                  updateSettings({
-                    mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.mathRenderingEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ mathRenderingEnabled: Boolean(checked) })
-              }
-              aria-label="Render math"
-            />
-          }
-        />
-        <AdvancedSettings targetIds={[searchableSetting("composer-context").id]}>
+            }
+          />
           <SettingsRow
             {...searchableSetting("composer-context")}
             description="Keep branch and worktree controls below the composer after a thread starts."
@@ -278,8 +336,10 @@ export function AppearanceSettingsPanel() {
               />
             }
           />
-        </AdvancedSettings>
-      </SettingsSection>
+          <ThreadDetailsItemsRow />
+        </LookCard>
+      </SettingsRowLayoutContext>
+      <LayoutSettingsSection />
     </SettingsPageContainer>
   );
 }

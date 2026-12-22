@@ -211,7 +211,7 @@ as a card above the layout, and Usage as a full window page.
   column** and **Push pane out to its own column** rearrange the strip. Drag the edge between
   two columns or stacked panes to resize them, or double-click it to split their room evenly.
   The workspaces overview zooms out to every workspace.
-- Columns always fill at least the window's width. **Settings ▸ Appearance ▸ Behavior** sets
+- Columns always fill at least the window's width. **Settings ▸ App ▸ Look ▸ More ▸ Behavior** sets
   what happens when a new pane has no room (**When it doesn't fit**): **Shrink, then scroll**
   (the default) narrows columns to 420px before the strip scrolls, **Always shrink** keeps every
   column in view, and **Always scroll** keeps column widths and scrolls. The same block sets where
@@ -279,7 +279,7 @@ and threads that came back. Those threads leave their groups while the rail is n
 on desktop and on by default in a phone-width browser; a saved choice wins on either. The
 section is hidden when nothing is waiting.
 
-**Customize rows…** (or **Settings ▸ Appearance ▸ Sidebar thread rows ▸ Customize**) chooses what
+**Customize rows…** (or **Settings ▸ App ▸ Look ▸ More ▸ Thread rows ▸ Customize**) chooses what
 each thread card shows and on which line. Drag items between the **Top**, **Middle** and
 **Bottom** lines, or into **Hidden**; with the keyboard, use the arrow keys or an item's
 **Move to** menu. An item's menu switches its form, such as a wrapping title or a compact
@@ -444,8 +444,8 @@ thread back.
 for every agent (see [Tools](tools.md)).
 
 The composer sends a message to the thread's provider. It accepts pasted images and files,
-`@` file references, slash commands and provider skills. **Rich text composer**, the send
-shortcut and skill visibility are in **Settings ▸ Chat**.
+`@` file references, slash commands and provider skills. **Format text as you type**, the send
+shortcut and skill visibility are in **Settings ▸ App ▸ Writing**.
 
 Drag a file chip shown in the composer or a message within the window to open its file
 surface where you drop it. In the desktop app, drag the same chip out of the window to drop the
@@ -484,7 +484,7 @@ it does. If Claude drops a steer without reading it, the message is sent as the 
 the place it was sent among queued messages. If Claude neither reads nor drops it, the turn
 keeps showing as working until you press Stop. If Claude's process exits first, the turn fails
 and the steer shows as unconfirmed; it is not sent again, so send it again if needed.
-**Follow-up behavior** in **Settings ▸ Chat** sets what a plain send does while a turn runs.
+**Follow-up behavior** in **Settings ▸ Threads ▸ While running** sets what a plain send does while a turn runs.
 
 Hovering a finished assistant response shows **Reply to this response**. It adds a quote chip
 with the opening of that response (up to 300 characters) to the composer, which the chip's
@@ -541,7 +541,7 @@ thread can open now, the command palette or the shortcut. A thread's **details**
 and usage limits. The card starts closed and stays as you leave it.
 
 In the layout a thread's surfaces open as tabs, beside or below its chat as set in the layout
-settings in **Settings ▸ Appearance**, instead of a panel that follows the focused pane.
+settings in **Settings ▸ App ▸ Look ▸ More**, instead of a panel that follows the focused pane.
 A thread's surfaces follow its chat: when another thread's chat takes its place in a pane, by
 any route, the surfaces and terminal that sit where the settings put them hide, and the new
 chat's own show again. Nothing is closed, so pages, logins and shells keep running, and both

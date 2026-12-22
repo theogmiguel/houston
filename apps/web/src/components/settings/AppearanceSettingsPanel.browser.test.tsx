@@ -76,7 +76,7 @@ describe("AppearanceSettingsPanel", () => {
       range.selectNodeContents(element);
       return range.getBoundingClientRect().left;
     };
-    const labels = ["Interface", "Typography", "Chat"];
+    const labels = ["Colors", "Text", "Chat"];
     const edges = labels.map((name) => textLeft(heading(name)));
     expect(edges, `left edges of ${labels.join(", ")}`).toEqual(edges.map(() => edges[0]));
   });

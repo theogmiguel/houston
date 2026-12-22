@@ -14,7 +14,7 @@ tailnet is a fetch you chose, from an address you typed; Houston sends no teleme
 
 ## Choose a frontend
 
-Open **Settings ▸ Appearance ▸ Custom frontend** in the desktop app and choose **Choose…**. The
+Open **Settings ▸ App ▸ Window ▸ More ▸ Custom frontend** in the desktop app and choose **Choose…**. The
 command palette offers the same picker as **Custom frontend ▸ Configure…**, and the **View** menu
 as **Use Custom Frontend…**. Paste a development server URL or a build folder path, then choose
 **Trust and Use**. Houston remembers this choice on this device. Only this native window can
@@ -60,7 +60,7 @@ pnpm install
 pnpm --filter @houston-app/web dev:built
 ```
 
-After the first build, choose **Settings ▸ Appearance ▸ Custom frontend ▸ Choose…** and browse to
+After the first build, choose **Settings ▸ App ▸ Window ▸ More ▸ Custom frontend ▸ Choose…** and browse to
 `apps/web/dist`.
 Leave the command running to rebuild on edits. For a one-off build, run `pnpm --filter
 @houston-app/web exec vp build`.
@@ -89,7 +89,7 @@ again.
 
 ## Switch back or recover
 
-While a custom frontend runs, **Use bundled** in **Settings ▸ Appearance ▸ Custom frontend** and
+While a custom frontend runs, **Use bundled** in **Settings ▸ App ▸ Window ▸ More ▸ Custom frontend** and
 **Custom frontend ▸ Restore bundled frontend** in the command palette clear your saved choice.
 **View ▸ Restore Bundled Frontend** does the same. The desktop app owns the menu, so you can use it
 even when the custom page is blank or stuck. Houston's own crash screen and the
