@@ -118,8 +118,23 @@ describe("copyableMcpServer", () => {
       transport: {
         type: "stdio",
         command: "npx",
-        args: ["server", "--api-key", "sk-1", "--token=sk-2", "--port=3000"],
-        env: [{ name: "GITHUB_TOKEN", value: "sk-3", sensitive: false }],
+        args: [
+          "server",
+          "--api-key",
+          "sk-1",
+          "--token=sk-2",
+          "--port=3000",
+          "--header",
+          "X-Custom: sk-7",
+          "Authorization: Bearer sk-8",
+          "--url=https://me:sk-9@example.com/",
+          "--api-key",
+          "-sk-10",
+        ],
+        env: [
+          { name: "GITHUB_TOKEN", value: "sk-3", sensitive: false },
+          { name: "DATABASE_URL", value: "postgres://me:sk-11@db/app", sensitive: false },
+        ],
       },
     });
     const http = copyableMcpServer({
@@ -133,7 +148,19 @@ describe("copyableMcpServer", () => {
 
     expect(JSON.stringify([stdio, http])).not.toContain("sk-");
     expect(stdio.transport).toMatchObject({
-      args: ["server", "--api-key", "", "--token=", "--port=3000"],
+      args: [
+        "server",
+        "--api-key",
+        "",
+        "--token=",
+        "--port=3000",
+        "--header",
+        "X-Custom:",
+        "Authorization:",
+        "--url=https://example.com/",
+        "--api-key",
+        "",
+      ],
     });
     expect(http.transport).toMatchObject({ url: "https://example.com/mcp?apiKey=&team=a" });
   });
