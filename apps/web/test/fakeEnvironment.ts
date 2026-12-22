@@ -23,6 +23,8 @@ import {
   ProviderInstanceId,
   RunId,
   ServerConfig,
+  type ServerSettings,
+  ServerSettingsError,
   type ScheduledTask,
   type ServerProvider,
   ThreadId,
@@ -975,6 +977,24 @@ const handlers: Record<string, (input: never) => unknown> = {
           }),
         }),
   [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
+  [WS_METHODS.serverUpdateSettings]: (input: never) => {
+    if (settingsFixture === null) return Effect.never;
+    const { patch } = input as { readonly patch: Partial<ServerSettings> };
+    settingsFixture.writes.push(patch);
+    if (settingsFixture.failure !== null) {
+      return Effect.fail(
+        new ServerSettingsError({
+          settingsPath: settingsFixture.failure,
+          operation: "write-file",
+        }),
+      );
+    }
+    // A new object, so subscribers see that the settings changed.
+    const config = serverConfig as { settings: ServerSettings };
+    config.settings = { ...config.settings, ...patch } as ServerSettings;
+    publishServerConfig();
+    return Effect.succeed(config.settings);
+  },
   [WS_METHODS.scheduledTasksSubscribe]: () =>
     subscribe(scheduledTasksFixture === null ? [] : [{ tasks: scheduledTasksFixture }], (queue) => {
       scheduledTaskSubscribers.add(queue);
@@ -1312,6 +1332,40 @@ export function advertiseCapabilities(extra: Record<string, unknown>): Disposabl
     [Symbol.dispose]: () => {
       globalThis.fetch = baseFetch;
       configEnvironment.capabilities = baseConfigCapabilities;
+      publishServerConfig();
+    },
+  };
+}
+
+let settingsFixture: {
+  readonly writes: Array<Partial<ServerSettings>>;
+  failure: string | null;
+} | null = null;
+
+/**
+ * Serves `settings` over the defaults and takes writes until disposed. `writes` records every
+ * patch; `fail` makes later writes fail naming that path.
+ */
+export function advertiseServerSettings(
+  settings: Partial<ServerSettings>,
+  extra: { readonly managedPolicy?: ServerConfig["managedPolicy"] } = {},
+) {
+  const config = serverConfig as { settings: ServerSettings; managedPolicy?: unknown };
+  const base = config.settings;
+  config.settings = { ...base, ...settings };
+  if (extra.managedPolicy) config.managedPolicy = extra.managedPolicy;
+  const fixture = { writes: [] as Array<Partial<ServerSettings>>, failure: null as string | null };
+  settingsFixture = fixture;
+  publishServerConfig();
+  return {
+    writes: fixture.writes,
+    fail(path: string) {
+      fixture.failure = path;
+    },
+    [Symbol.dispose]: () => {
+      settingsFixture = null;
+      config.settings = base;
+      delete config.managedPolicy;
       publishServerConfig();
     },
   };

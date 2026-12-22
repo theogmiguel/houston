@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 
+import { useProjects } from "../../../../state/entities";
 import { useEnvironmentQuery } from "../../../../state/query";
 import { serverEnvironment } from "../../../../state/server";
 import type { EnvironmentPresentation } from "../../../../state/environments";
@@ -14,6 +15,8 @@ import { TabSection } from "../../shell/TabSection";
 function MachineTaskRows({ environment }: { readonly environment: EnvironmentPresentation }) {
   const { scope } = useSettingsScope();
   const navigate = useNavigate();
+  const projects = useProjects();
+  const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
   const tasksQuery = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({
       environmentId: environment.environmentId,
@@ -38,6 +41,15 @@ function MachineTaskRows({ environment }: { readonly environment: EnvironmentPre
       environmentId={environment.environmentId}
       task={task}
       projectVisible
+      summary={{
+        projectName: isProjectScope
+          ? null
+          : (projects.find(
+              (project) =>
+                project.environmentId === environment.environmentId &&
+                project.id === task.projectId,
+            )?.title ?? null),
+      }}
       onEdit={() =>
         void navigate({
           to: "/settings/automations",

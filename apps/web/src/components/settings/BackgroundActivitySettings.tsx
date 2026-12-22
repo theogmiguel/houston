@@ -34,8 +34,9 @@ import {
   resolveBackgroundActivityProfileOption,
 } from "./SettingsPanels.logic";
 import { IntervalSecondsField } from "./IntervalSecondsField";
-import { PolicyTooltip, SettingResetButton, SettingsRow } from "./settingsLayout";
+import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
+import { ValueSelect } from "./tabs/threads/ValueSelect";
 
 const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<BackgroundActivityProfile, string> = {
   balanced: "Normal",
@@ -238,33 +239,27 @@ export function GitFetchIntervalRow() {
       {...searchableSetting("git-fetch-interval")}
       description="How often each project fetches its remote."
       control={
-        <Select
+        <ValueSelect
+          label="Git fetch interval"
           value={String(automaticGitFetchIntervalSeconds)}
-          onValueChange={(value) => {
-            const seconds = Number(value);
-            if (!Number.isInteger(seconds) || seconds < 0) return;
+          options={GIT_FETCH_INTERVAL_OPTION_SECONDS.map((seconds) => ({
+            value: String(seconds),
+            label: gitFetchIntervalLabel(seconds),
+          }))}
+          onChange={(value) =>
             updateSettings(
               backgroundActivityOverrideSettings(
                 settings.backgroundActivity,
                 resolvedBackgroundActivity,
                 {
-                  automaticGitFetchInterval: Duration.seconds(normalizeIntervalSeconds(seconds)),
+                  automaticGitFetchInterval: Duration.seconds(
+                    normalizeIntervalSeconds(Number(value)),
+                  ),
                 },
               ),
-            );
-          }}
-        >
-          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label="Git fetch interval">
-            <SelectValue>{gitFetchIntervalLabel(automaticGitFetchIntervalSeconds)}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {GIT_FETCH_INTERVAL_OPTION_SECONDS.map((seconds) => (
-              <SelectItem hideIndicator key={seconds} value={String(seconds)}>
-                {gitFetchIntervalLabel(seconds)}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+            )
+          }
+        />
       }
     />
   );
@@ -296,16 +291,7 @@ export function BackgroundActivitySettingsRow() {
     <SettingsRow
       serverScoped
       settingKeys={["backgroundActivity"]}
-      id={searchableSetting("background-activity").id}
-      title={
-        <span className="inline-flex items-center gap-1.5">
-          {searchableSetting("background-activity").title}
-          <PolicyTooltip>
-            This shared policy gates background work such as Git refreshes and provider health
-            probes after their individual intervals elapse.
-          </PolicyTooltip>
-        </span>
-      }
+      {...searchableSetting("background-activity")}
       description={backgroundActivityDescription}
       resetAction={
         canResetBackgroundActivity ? (
@@ -317,46 +303,21 @@ export function BackgroundActivitySettingsRow() {
       }
       control={
         <>
-          <Select
+          <ValueSelect
+            label="Background activity profile"
             value={mixedBackgroundActivity ? null : backgroundActivityProfileOption}
-            onValueChange={(value) => {
-              if (value === "advanced") {
-                if (isEnvironmentScope) setBackgroundActivityDialogOpen(true);
-                return;
-              }
-              if (value === "balanced" || value === "performance" || value === "battery-saver") {
-                updateSettings(backgroundActivityProfileSettings(value));
-              }
+            options={(["balanced", "performance", "battery-saver", "advanced"] as const).map(
+              (value) => ({
+                value,
+                label: BACKGROUND_ACTIVITY_PROFILE_OPTION_LABELS[value],
+                disabled: value === "advanced" && !isEnvironmentScope,
+              }),
+            )}
+            onChange={(value) => {
+              if (value === "advanced") setBackgroundActivityDialogOpen(true);
+              else updateSettings(backgroundActivityProfileSettings(value));
             }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-full sm:w-40"
-              aria-label="Background activity profile"
-            >
-              <SelectValue>
-                {(value: BackgroundActivityProfileOption | null) =>
-                  value === null ? "Mixed" : BACKGROUND_ACTIVITY_PROFILE_OPTION_LABELS[value]
-                }
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem hideIndicator value="balanced">
-                {BACKGROUND_ACTIVITY_PROFILE_LABELS.balanced}
-              </SelectItem>
-              <SelectItem hideIndicator value="performance">
-                {BACKGROUND_ACTIVITY_PROFILE_LABELS.performance}
-              </SelectItem>
-              <SelectItem hideIndicator value="battery-saver">
-                {BACKGROUND_ACTIVITY_PROFILE_LABELS["battery-saver"]}
-              </SelectItem>
-              <SelectItem hideIndicator value="advanced" disabled={!isEnvironmentScope}>
-                {isEnvironmentScope
-                  ? BACKGROUND_ACTIVITY_PROFILE_OPTION_LABELS.advanced
-                  : `${BACKGROUND_ACTIVITY_PROFILE_OPTION_LABELS.advanced} (one environment)`}
-              </SelectItem>
-            </SelectPopup>
-          </Select>
+          />
           {backgroundActivityProfileOption === "advanced" && isEnvironmentScope ? (
             <Tooltip>
               <TooltipTrigger

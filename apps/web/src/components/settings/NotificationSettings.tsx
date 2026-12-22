@@ -6,132 +6,106 @@ import {
   hasNotificationSound,
   NOTIFICATION_MODE_LABELS,
   unlockNotificationAudio,
+  waitingNotificationMode,
 } from "../../threadNotifications";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Switch } from "../ui/switch";
-import { SettingsRow } from "./settingsLayout";
+import { OptionRow } from "./shell/OptionRow";
+import { ValueSelect } from "./tabs/threads/ValueSelect";
 import { searchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 type NotificationMode = keyof typeof NOTIFICATION_MODE_LABELS;
+type AlertRow = "waiting" | "finished";
 
+const MODE_OPTIONS = (Object.keys(NOTIFICATION_MODE_LABELS) as NotificationMode[]).map((value) => ({
+  value,
+  label: NOTIFICATION_MODE_LABELS[value],
+}));
+
+/** The two alert rows: what a question or approval does, and what a finished or failed run does. */
 export function NotificationSettings() {
-  const mode = useScopedSettings((settings) => settings.notificationMode);
-  const waitWhenThreadWaits = useScopedSettings((settings) => settings.notifyWhenThreadWaits);
+  const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  const finished = settings.notificationMode;
+  const waiting = waitingNotificationMode(settings);
+  const [permission, setPermission] = useState<{ row: AlertRow; message: string } | null>(null);
   const [requesting, setRequesting] = useState(false);
   const desktopNotifier = window.hostBridge?.notifyThread;
 
-  const applyMode = async (value: NotificationMode) => {
-    setPermissionMessage(null);
+  const save = (row: AlertRow, mode: NotificationMode) =>
+    updateSettings(
+      row === "waiting"
+        ? { waitingNotificationMode: mode }
+        : // An unset waiting mode follows this one, so keep what it means before changing it.
+          { notificationMode: mode, waitingNotificationMode: waiting },
+    );
+
+  const applyMode = async (row: AlertRow, value: NotificationMode) => {
+    setPermission(null);
+    const refuse = (message: string) => setPermission({ row, message });
     if (hasNotificationSound(value)) unlockNotificationAudio();
     if (hasDesktopNotifications(value) && desktopNotifier) {
       const support = await window.hostBridge
         ?.notificationsSupported()
         .catch(() => ({ supported: false, reason: null }));
       if (!support?.supported) {
-        setPermissionMessage(
+        refuse(
           support?.reason
             ? `This computer cannot show notifications: ${support.reason} Sound only is still available.`
             : "This computer has no running notification service. Sound only is still available.",
         );
         return;
       }
-      updateSettings({ notificationMode: value });
+      save(row, value);
       return;
     }
     if (hasDesktopNotifications(value)) {
       if (typeof Notification === "undefined" || !window.isSecureContext) {
-        setPermissionMessage(
+        refuse(
           "Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.",
         );
         return;
       }
       setRequesting(true);
-      const permission = await settlePromise(() => Notification.requestPermission());
+      const result = await settlePromise(() => Notification.requestPermission());
       setRequesting(false);
-      if (permission._tag === "Failure") {
-        setPermissionMessage(
-          "Notifications are unavailable in this browser. Sound only is still available.",
-        );
+      if (result._tag === "Failure") {
+        refuse("Notifications are unavailable in this browser. Sound only is still available.");
         return;
       }
-      if (permission.value !== "granted") {
-        setPermissionMessage(
+      if (result.value !== "granted") {
+        refuse(
           "Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.",
         );
         return;
       }
     }
-    updateSettings({ notificationMode: value });
+    save(row, value);
   };
+
+  const row = (
+    id: "waiting-notifications" | "thread-notifications",
+    alert: AlertRow,
+    mode: NotificationMode,
+  ) => (
+    <OptionRow
+      {...searchableSetting(id)}
+      status={permission?.row === alert ? permission.message : null}
+      control={
+        <ValueSelect
+          label={searchableSetting(id).title}
+          disabled={requesting}
+          value={mode}
+          options={MODE_OPTIONS}
+          onChange={(value) => void applyMode(alert, value)}
+        />
+      }
+    />
+  );
 
   return (
     <>
-      <SettingsRow
-        {...searchableSetting("thread-notifications")}
-        description="System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Houston is open."
-        status={permissionMessage}
-        control={
-          <Switch
-            checked={mode !== "off"}
-            disabled={requesting}
-            aria-label="Thread notifications"
-            onCheckedChange={(checked) => {
-              if (!checked) {
-                updateSettings({ notificationMode: "off" });
-                return;
-              }
-              if (mode === "off") void applyMode("notifications");
-            }}
-          />
-        }
-      />
-      <SettingsRow
-        {...searchableSetting("waiting-notifications")}
-        description="Send one system notice when a thread asks a question or needs approval, even when thread notifications are off, and one reminder after 30 minutes. Applies to this device while Houston is open."
-        control={
-          <Switch
-            checked={waitWhenThreadWaits}
-            onCheckedChange={(checked) =>
-              updateSettings({ notifyWhenThreadWaits: Boolean(checked) })
-            }
-            aria-label="Notify me when a thread waits for me"
-          />
-        }
-      />
-      <SettingsRow
-        title="Notification style"
-        description="Notifications, sound, or both."
-        control={
-          <Select
-            value={mode}
-            disabled={requesting}
-            onValueChange={async (value) => {
-              if (
-                value !== "off" &&
-                value !== "notifications" &&
-                value !== "sound" &&
-                value !== "notifications-and-sound"
-              )
-                return;
-              await applyMode(value);
-            }}
-          >
-            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Notification style">
-              <SelectValue>{NOTIFICATION_MODE_LABELS[mode]}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {Object.entries(NOTIFICATION_MODE_LABELS).map(([value, label]) => (
-                <SelectItem key={value} hideIndicator value={value}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        }
-      />
+      {row("waiting-notifications", "waiting", waiting)}
+      {row("thread-notifications", "finished", finished)}
     </>
   );
 }

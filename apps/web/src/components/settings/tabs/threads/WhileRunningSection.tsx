@@ -24,16 +24,13 @@ import {
 import { useSettingsScope } from "../../SettingsScopeContext";
 import { scopedIdleCompaction } from "../../scopedSettings";
 import { SnoozePresetsRow } from "../../SnoozePresetsSettings";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../../ui/select";
-import { Switch } from "../../../ui/switch";
-import { Toggle, ToggleGroup } from "../../../ui/toggle-group";
-import { ScopedSwitch } from "../../ScopedSwitch";
-import { PolicyTooltip, SettingResetButton } from "../../settingsLayout";
+import { SettingResetButton } from "../../settingsLayout";
 import { searchableSetting } from "../../settingsSearch";
 import { BackgroundActivitySettingsRow } from "../../BackgroundActivitySettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { MoreRows } from "../../shell/MoreRows";
+import { ToggleValue, ValueSelect } from "./ValueSelect";
 
 const RELEASE_IDLE_SESSION_MINUTES = [5, 10, 30, 60] as const;
 
@@ -45,14 +42,6 @@ function FollowUpRow() {
   return (
     <OptionRow
       {...searchableSetting("follow-up-behavior")}
-      title={
-        <span className="inline-flex items-center gap-1.5">
-          {searchableSetting("follow-up-behavior").title}
-          <PolicyTooltip label="Follow-up behavior details">
-            What a message sent while the agent works does.
-          </PolicyTooltip>
-        </span>
-      }
       resetAction={
         settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior ? (
           <SettingResetButton
@@ -66,20 +55,15 @@ function FollowUpRow() {
         ) : null
       }
       control={
-        <ToggleGroup
-          aria-label="Follow-up behavior"
-          variant="segmented"
-          value={[settings.followUpBehavior]}
-          onValueChange={(next) => {
-            const value = next[0];
-            if (value === "queue" || value === "steer") {
-              updateSettings({ followUpBehavior: value });
-            }
-          }}
-        >
-          <Toggle value="queue">Queue</Toggle>
-          <Toggle value="steer">Steer</Toggle>
-        </ToggleGroup>
+        <ValueSelect
+          label="Messages sent mid-turn"
+          value={settings.followUpBehavior}
+          options={[
+            { value: "steer", label: "Steer the agent" },
+            { value: "queue", label: "Wait in the queue" },
+          ]}
+          onChange={(value) => updateSettings({ followUpBehavior: value })}
+        />
       }
     />
   );
@@ -107,14 +91,14 @@ function ResponseStreamingRow() {
         ) : null
       }
       control={
-        <Switch
-          checked={
-            mixedResponseStreamingMode ? false : settings.responseStreamingMode === "paragraph"
-          }
-          onCheckedChange={(checked) =>
-            updateSettings({ responseStreamingMode: checked ? "paragraph" : "turn" })
-          }
-          aria-label="Response streaming"
+        <ValueSelect
+          label="Response streaming"
+          value={mixedResponseStreamingMode ? null : settings.responseStreamingMode}
+          options={[
+            { value: "paragraph", label: "By paragraph" },
+            { value: "turn", label: "Whole turn" },
+          ]}
+          onChange={(value) => updateSettings({ responseStreamingMode: value })}
         />
       }
     />
@@ -152,28 +136,17 @@ function ReleaseIdleRow() {
         ) : null
       }
       control={
-        <Select
+        <ValueSelect
+          label="Free an idle agent's memory after"
           value={String(releaseIdleMinutes)}
-          onValueChange={(value) => {
-            const minutes = Number(value);
-            if (Number.isInteger(minutes)) {
-              updateSettings({ releaseIdleAgentSessionsAfter: Duration.minutes(minutes) });
-            }
-          }}
-        >
-          <SelectTrigger size="sm" className="w-32" aria-label="Release idle agent sessions after">
-            <SelectValue>
-              {releaseIdleMinutes} {releaseIdleMinutes === 1 ? "minute" : "minutes"}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {releaseIdleMinuteOptions.map((minutes) => (
-              <SelectItem hideIndicator key={minutes} value={String(minutes)}>
-                {minutes} minutes
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+          options={releaseIdleMinuteOptions.map((minutes) => ({
+            value: String(minutes),
+            label: `${minutes} ${minutes === 1 ? "minute" : "minutes"}`,
+          }))}
+          onChange={(value) =>
+            updateSettings({ releaseIdleAgentSessionsAfter: Duration.minutes(Number(value)) })
+          }
+        />
       }
     />
   );
@@ -182,60 +155,76 @@ function ReleaseIdleRow() {
 function HoldSubagentsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const concurrentRunsValue = String(settings.concurrentRuns);
+  const mixed = useScopedSettingsMixed(["holdNewSubagentsUnderLoad"]);
   return (
     <OptionRow
       serverScoped
       {...searchableSetting("hold-new-subagents-under-load")}
-      settingKeys={["holdNewSubagentsUnderLoad", "concurrentRuns"]}
-      control={
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={concurrentRunsValue}
-            onValueChange={(value) => {
-              if (value === "auto") {
-                updateSettings({ concurrentRuns: "auto" });
-                return;
-              }
-              const parsed = Number(value);
-              if (Number.isInteger(parsed)) {
-                updateSettings({
-                  concurrentRuns: Math.min(
-                    MAX_CONCURRENT_RUNS,
-                    Math.max(MIN_CONCURRENT_RUNS, parsed),
-                  ),
-                });
-              }
-            }}
-          >
-            <SelectTrigger size="sm" className="w-32" aria-label="Concurrent runs">
-              <SelectValue>
-                {settings.concurrentRuns === "auto" ? "Auto" : `${settings.concurrentRuns} runs`}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem hideIndicator value="auto">
-                Auto
-              </SelectItem>
-              {Array.from(
-                { length: MAX_CONCURRENT_RUNS - MIN_CONCURRENT_RUNS + 1 },
-                (_, index) => MIN_CONCURRENT_RUNS + index,
-              ).map((runs) => (
-                <SelectItem hideIndicator key={runs} value={String(runs)}>
-                  {runs} {runs === 1 ? "run" : "runs"}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-          <ScopedSwitch
-            settingKeys={["holdNewSubagentsUnderLoad"]}
-            checked={settings.holdNewSubagentsUnderLoad}
-            onCheckedChange={(checked) =>
-              updateSettings({ holdNewSubagentsUnderLoad: Boolean(checked) })
+      settingKeys={["holdNewSubagentsUnderLoad"]}
+      resetAction={
+        settings.holdNewSubagentsUnderLoad !==
+        DEFAULT_UNIFIED_SETTINGS.holdNewSubagentsUnderLoad ? (
+          <SettingResetButton
+            label="new sub-agents under load"
+            onClick={() =>
+              updateSettings({
+                holdNewSubagentsUnderLoad: DEFAULT_UNIFIED_SETTINGS.holdNewSubagentsUnderLoad,
+              })
             }
-            aria-label="Hold new sub-agents under load"
           />
-        </div>
+        ) : null
+      }
+      control={
+        <ToggleValue
+          label="New sub-agents under load"
+          labels={["Wait", "Start at once"]}
+          mixed={mixed}
+          checked={settings.holdNewSubagentsUnderLoad}
+          onChange={(checked) => updateSettings({ holdNewSubagentsUnderLoad: checked })}
+        />
+      }
+    />
+  );
+}
+
+function ConcurrentRunsRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["concurrentRuns"]);
+  return (
+    <OptionRow
+      serverScoped
+      id="concurrent-runs"
+      title="Concurrent runs"
+      settingKeys={["concurrentRuns"]}
+      resetAction={
+        settings.concurrentRuns !== DEFAULT_UNIFIED_SETTINGS.concurrentRuns ? (
+          <SettingResetButton
+            label="concurrent runs"
+            onClick={() =>
+              updateSettings({ concurrentRuns: DEFAULT_UNIFIED_SETTINGS.concurrentRuns })
+            }
+          />
+        ) : null
+      }
+      control={
+        <ValueSelect
+          label="Concurrent runs"
+          value={mixed ? null : String(settings.concurrentRuns)}
+          options={[
+            { value: "auto", label: "Auto" },
+            ...Array.from(
+              { length: MAX_CONCURRENT_RUNS - MIN_CONCURRENT_RUNS + 1 },
+              (_, index) => MIN_CONCURRENT_RUNS + index,
+            ).map((runs) => ({
+              value: String(runs),
+              label: `${runs} ${runs === 1 ? "run" : "runs"}`,
+            })),
+          ]}
+          onChange={(value) =>
+            updateSettings({ concurrentRuns: value === "auto" ? "auto" : Number(value) })
+          }
+        />
       }
     />
   );
@@ -244,6 +233,7 @@ function HoldSubagentsRow() {
 function ContinueThreadsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["continueThreadsAfterServerUpdate"]);
   const { connectedEnvironments } = useSettingsScope();
   const hasServerTargets = connectedEnvironments.length > 0;
   return (
@@ -272,14 +262,12 @@ function ContinueThreadsRow() {
         ) : null
       }
       control={
-        <ScopedSwitch
-          settingKeys={["continueThreadsAfterServerUpdate"]}
+        <ToggleValue
+          label="Continue threads after restarts"
+          mixed={mixed}
           checked={settings.continueThreadsAfterServerUpdate}
           disabled={!hasServerTargets}
-          onCheckedChange={(checked) =>
-            updateSettings({ continueThreadsAfterServerUpdate: Boolean(checked) })
-          }
-          aria-label="Continue threads after restarts"
+          onChange={(checked) => updateSettings({ continueThreadsAfterServerUpdate: checked })}
         />
       }
     />
@@ -289,6 +277,7 @@ function ContinueThreadsRow() {
 function KeepAwakeRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["keepAwakeWhileAgentsWork"]);
   const { connectedEnvironments } = useSettingsScope();
   const hasServerTargets = connectedEnvironments.length > 0;
   return (
@@ -311,14 +300,13 @@ function KeepAwakeRow() {
         ) : null
       }
       control={
-        <ScopedSwitch
-          settingKeys={["keepAwakeWhileAgentsWork"]}
+        <ToggleValue
+          label="Computer while agents work"
+          labels={["Stays awake", "Can sleep"]}
+          mixed={mixed}
           checked={settings.keepAwakeWhileAgentsWork}
           disabled={!hasServerTargets}
-          onCheckedChange={(checked) =>
-            updateSettings({ keepAwakeWhileAgentsWork: Boolean(checked) })
-          }
-          aria-label="Keep awake while agents work"
+          onChange={(checked) => updateSettings({ keepAwakeWhileAgentsWork: checked })}
         />
       }
     />
@@ -348,36 +336,17 @@ export function CompactIdleThreadsRow() {
         ) : null
       }
       control={
-        <Select
+        <ValueSelect
+          label="Compact idle threads"
           value={idleCompaction.mixed ? null : globalIdleCompaction(settings)}
-          onValueChange={(value) => {
-            const mode = IDLE_COMPACTION_MODES.find((candidate) => candidate.value === value);
-            if (mode) updateSettings({ idleCompaction: mode.value });
-          }}
-        >
-          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Compact idle threads">
-            <SelectValue>
-              {(value: string | null) =>
-                value === null
-                  ? "Mixed"
-                  : IDLE_COMPACTION_MODES.find((mode) => mode.value === value)?.label
-              }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {IDLE_COMPACTION_MODES.map((mode) => (
-              <SelectItem
-                hideIndicator
-                key={mode.value}
-                value={mode.value}
-                // A server from before modes has only the on/off switch, so it cannot store "Never".
-                disabled={mode.value === "off" && !idleCompaction.neverAvailable}
-              >
-                {mode.label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+          options={IDLE_COMPACTION_MODES.map((mode) => ({
+            value: mode.value,
+            label: mode.label,
+            // A server from before modes has only the on/off switch, so it cannot store "Never".
+            disabled: mode.value === "off" && !idleCompaction.neverAvailable,
+          }))}
+          onChange={(value) => updateSettings({ idleCompaction: value })}
+        />
       }
     />
   );
@@ -386,6 +355,7 @@ export function CompactIdleThreadsRow() {
 export function HoldAgentMessagesAfterStopRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["holdAgentMessagesAfterStop"]);
 
   return (
     <OptionRow
@@ -406,13 +376,11 @@ export function HoldAgentMessagesAfterStopRow() {
         ) : null
       }
       control={
-        <ScopedSwitch
-          settingKeys={["holdAgentMessagesAfterStop"]}
+        <ToggleValue
+          label="Hold agent messages after Stop"
+          mixed={mixed}
           checked={settings.holdAgentMessagesAfterStop}
-          onCheckedChange={(checked) =>
-            updateSettings({ holdAgentMessagesAfterStop: Boolean(checked) })
-          }
-          aria-label="Hold agent messages after Stop"
+          onChange={(checked) => updateSettings({ holdAgentMessagesAfterStop: checked })}
         />
       }
     />
@@ -422,6 +390,7 @@ export function HoldAgentMessagesAfterStopRow() {
 export function HoldUnlimitedThreadsRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["holdUnlimitedThreads"]);
 
   return (
     <OptionRow
@@ -441,11 +410,11 @@ export function HoldUnlimitedThreadsRow() {
         ) : null
       }
       control={
-        <ScopedSwitch
-          settingKeys={["holdUnlimitedThreads"]}
+        <ToggleValue
+          label="Also hold threads that have not hit the limit"
+          mixed={mixed}
           checked={settings.holdUnlimitedThreads}
-          onCheckedChange={(checked) => updateSettings({ holdUnlimitedThreads: Boolean(checked) })}
-          aria-label="Also hold threads that have not hit the limit"
+          onChange={(checked) => updateSettings({ holdUnlimitedThreads: checked })}
         />
       }
     />
@@ -497,41 +466,26 @@ export function AgentMemoryLimitRow() {
       status={statusText}
       settingKeys={["agentMemoryLimit"]}
       control={
-        <Select
+        <ValueSelect
+          label="Agent memory limit"
           value={String(value)}
-          onValueChange={(next) => {
+          options={["auto" as const, "off" as const, ...options].map((limit) => ({
+            value: String(limit),
+            label: agentMemoryLimitLabel(limit),
+          }))}
+          onChange={(next) => {
             if (next === "auto" || next === "off") {
               updateSettings({ agentMemoryLimit: next });
               return;
             }
-            const parsed = Number(next);
-            if (Number.isInteger(parsed)) {
-              updateSettings({
-                agentMemoryLimit: Math.min(
-                  MAX_AGENT_MEMORY_LIMIT_GIB,
-                  Math.max(MIN_AGENT_MEMORY_LIMIT_GIB, parsed),
-                ),
-              });
-            }
+            updateSettings({
+              agentMemoryLimit: Math.min(
+                MAX_AGENT_MEMORY_LIMIT_GIB,
+                Math.max(MIN_AGENT_MEMORY_LIMIT_GIB, Number(next)),
+              ),
+            });
           }}
-        >
-          <SelectTrigger size="sm" className="w-32" aria-label="Agent memory limit">
-            <SelectValue>{agentMemoryLimitLabel(value)}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem hideIndicator value="auto">
-              {agentMemoryLimitLabel("auto")}
-            </SelectItem>
-            <SelectItem hideIndicator value="off">
-              Off
-            </SelectItem>
-            {options.map((gib) => (
-              <SelectItem hideIndicator key={gib} value={String(gib)}>
-                {gib} GiB
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        />
       }
     />
   );
@@ -570,65 +524,60 @@ export function AgentMemoryPressureRow() {
       status={statusText}
       settingKeys={["agentMemoryPressureStop"]}
       control={
-        <Select
+        <ValueSelect
+          label="Stop agents under memory pressure"
           value={value}
-          onValueChange={(next) => {
-            if (next === "auto" || next === "off") {
-              updateSettings({ agentMemoryPressureStop: next });
-            }
-          }}
-        >
-          <SelectTrigger size="sm" className="w-32" aria-label="Stop agents under memory pressure">
-            <SelectValue>{agentMemoryPressureStopLabel(value)}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem hideIndicator value="auto">
-              On
-            </SelectItem>
-            <SelectItem hideIndicator value="off">
-              Off
-            </SelectItem>
-          </SelectPopup>
-        </Select>
+          options={[
+            { value: "auto", label: "On" },
+            { value: "off", label: "Off" },
+          ]}
+          onChange={(next) => updateSettings({ agentMemoryPressureStop: next })}
+        />
       }
     />
   );
 }
 
-/** What a thread does at a usage limit: hold until it resets, resume then, or both. */
+type UsageLimitChoice = "stop" | "hold" | "resume";
+
+/** What a thread does at a usage limit: two settings read and written as one choice. */
 function UsageLimitRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const keys = ["snoozeLimitedThreads", "autoResumeLimitedThreads"] as const;
+  const mixed = useScopedSettingsMixed(keys);
+  // Resuming implies waiting for the reset, so it reads as "Hold, then resume" either way.
+  const choice: UsageLimitChoice = settings.autoResumeLimitedThreads
+    ? "resume"
+    : settings.snoozeLimitedThreads
+      ? "hold"
+      : "stop";
+  const write = (next: UsageLimitChoice) =>
+    updateSettings({
+      snoozeLimitedThreads: next !== "stop",
+      autoResumeLimitedThreads: next === "resume",
+    });
   return (
     <OptionRow
       serverScoped
       {...searchableSetting("snooze-limited-threads")}
-      settingKeys={["snoozeLimitedThreads", "autoResumeLimitedThreads"]}
+      settingKeys={keys}
+      resetAction={
+        choice !== "stop" ? (
+          <SettingResetButton label="at a usage limit" onClick={() => write("stop")} />
+        ) : null
+      }
       control={
-        <div className="flex items-center gap-4">
-          <span className="flex items-center gap-2 text-muted-foreground">
-            Hold
-            <ScopedSwitch
-              settingKeys={["snoozeLimitedThreads"]}
-              checked={settings.snoozeLimitedThreads}
-              onCheckedChange={(checked) =>
-                updateSettings({ snoozeLimitedThreads: Boolean(checked) })
-              }
-              aria-label="Hold until limits reset"
-            />
-          </span>
-          <span className="flex items-center gap-2 text-muted-foreground">
-            Resume
-            <ScopedSwitch
-              settingKeys={["autoResumeLimitedThreads"]}
-              checked={settings.autoResumeLimitedThreads}
-              onCheckedChange={(checked) =>
-                updateSettings({ autoResumeLimitedThreads: Boolean(checked) })
-              }
-              aria-label="Resume after usage limits"
-            />
-          </span>
-        </div>
+        <ValueSelect
+          label="At a usage limit"
+          value={mixed ? null : choice}
+          options={[
+            { value: "stop", label: "Stop" },
+            { value: "hold", label: "Hold until it resets" },
+            { value: "resume", label: "Hold, then resume" },
+          ]}
+          onChange={write}
+        />
       }
     />
   );
@@ -658,6 +607,7 @@ export function WhileRunningSection() {
           "snooze-options",
           "hold-agent-messages-after-stop",
           "background-activity",
+          "concurrent-runs",
           "agent-memory-limit",
           "agent-memory-pressure-stop",
           "compact-idle-threads",
@@ -669,6 +619,7 @@ export function WhileRunningSection() {
         <SnoozePresetsRow />
         <HoldAgentMessagesAfterStopRow />
         <BackgroundActivitySettingsRow />
+        <ConcurrentRunsRow />
         <AgentMemoryLimitRow />
         <AgentMemoryPressureRow />
         <CompactIdleThreadsRow />

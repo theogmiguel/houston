@@ -120,6 +120,8 @@ const NEEDS_MORE_THAN_THE_FAKE_HOST = [
   "/settings/source-control#source-control-host-github",
   "/settings/storage#storage-delete-now",
   "/settings/task-sources#task-sources-slack",
+  // Listed only while new threads start in a new worktree; the fake host starts them locally.
+  "/settings/threads#start-from-origin",
   "/settings/threads#storage-worktrees-location",
   "/settings/tools#mcp-add-server",
   "/settings/voice#speech-correction-word",

@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useRef } from "react";
 import { DEFAULT_UNIFIED_SETTINGS } from "@houston-app/contracts/settings";
 import * as Equal from "effect/Equal";
+import { waitingNotificationMode } from "../../threadNotifications";
 import { APP_VERSION } from "../../branding";
 import { openDesktopUpdateReleaseNotes } from "../desktopUpdate.toast";
 import { getDesktopUpdateReleaseUrl } from "../desktopUpdate.logic";
@@ -165,6 +166,8 @@ export function settingsRestoreDefaultsPatch() {
     language: DEFAULT_UNIFIED_SETTINGS.language,
     timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
     notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
+    // Unset cannot be written back; "off" is what unset means at the defaults.
+    waitingNotificationMode: "off" as const,
     inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
     wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
     persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
@@ -290,14 +293,12 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? ["Time format"]
       : []),
     ...(settings.notificationMode !== DEFAULT_UNIFIED_SETTINGS.notificationMode
-      ? ["Thread notifications"]
+      ? ["Finished or failed"]
       : []),
     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
-      ? ["In-app notifications"]
+      ? ["While Houston has focus"]
       : []),
-    ...(settings.notifyWhenThreadWaits !== DEFAULT_UNIFIED_SETTINGS.notifyWhenThreadWaits
-      ? ["Notify when a thread waits"]
-      : []),
+    ...(waitingNotificationMode(settings) !== "off" ? ["Question or approval"] : []),
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? ["Project Grouping"]
       : []),

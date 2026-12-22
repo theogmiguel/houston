@@ -27,14 +27,14 @@ import {
 import { providerInstanceEntriesFor } from "../../../../providerInstances";
 import { useEnvironmentProviders } from "../../../../state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "../../../../state/server";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../../ui/select";
 import { toastManager } from "../../../ui/toast";
-import { SETTINGS_PICKER_TRIGGER_CLASSNAME, SettingResetButton } from "../../settingsLayout";
+import { SettingResetButton } from "../../settingsLayout";
 import { GitFetchIntervalRow } from "../../BackgroundActivitySettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { MoreRows } from "../../shell/MoreRows";
 import { SourceControlWritingRows } from "../../SourceControlWritingSettings";
+import { QUIET_PICKER_TRIGGER_CLASSNAME, ValueSelect } from "./ValueSelect";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 
@@ -132,7 +132,7 @@ function TextGenerationModelRow() {
               lockedProvider={null}
               instanceEntries={textGenerationModelInstanceEntries}
               modelOptionsByInstance={textGenerationModelOptionsByInstance}
-              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
               {...(mixedTextGenerationModel ? { triggerLabel: "Mixed" } : {})}
               getModelDisabledReason={textGenerationModelDisabledReason}
               {...(environmentId
@@ -174,7 +174,7 @@ function TextGenerationModelRow() {
                 modelOptions={textGenModelOptions}
                 allowPromptInjectedEffort={false}
                 planModeEnabled={settings.planModeEnabled || selectsPlanAgent(textGenModelOptions)}
-                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
                 onModelOptionsChange={(nextOptions) => {
                   updateSettings({
                     textGenerationModelSelection: resolveAppModelSelectionState(
@@ -220,27 +220,15 @@ function TextGenerationFallbackRow() {
         ) : null
       }
       control={
-        <Select
+        <ValueSelect
+          label="Fallback"
           value={settings.textGenerationFallback}
-          onValueChange={(value) => {
-            if (value === "local" || value === "any" || value === "none") {
-              updateSettings({ textGenerationFallback: value });
-            }
-          }}
-        >
-          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Fallback">
-            <SelectValue>
-              {(value: TextGenerationFallback) => TEXT_GENERATION_FALLBACK_LABELS[value]}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {TEXT_GENERATION_FALLBACKS.map((value) => (
-              <SelectItem key={value} hideIndicator value={value}>
-                {TEXT_GENERATION_FALLBACK_LABELS[value]}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+          options={TEXT_GENERATION_FALLBACKS.map((value) => ({
+            value,
+            label: TEXT_GENERATION_FALLBACK_LABELS[value],
+          }))}
+          onChange={(value) => updateSettings({ textGenerationFallback: value })}
+        />
       }
     />
   );

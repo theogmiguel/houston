@@ -23,7 +23,6 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 
 import { Input } from "../ui/input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import {
   NumberField,
@@ -41,6 +40,8 @@ import { worktreesDirectoryProblem } from "./worktreesDirectoryInput";
 import type { ScopedSettingsTarget } from "./scopedSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { searchableSetting } from "./settingsSearch";
+import { DaysSelect } from "./tabs/threads/DaysSelect";
+import { ToggleValue, ValueSelect } from "./tabs/threads/ValueSelect";
 import {
   useClearScopedSettings,
   useScopedSettings,
@@ -55,7 +56,6 @@ export function WorktreesDirectoryRow() {
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["worktreesDirectory"]);
   const edited = useRef(false);
-  const inputRef = useRef<HTMLInputElement>(null);
   const draft = useRef("");
   const [problem, setProblem] = useState<string | null>(null);
   if (
@@ -90,7 +90,6 @@ export function WorktreesDirectoryRow() {
         <div className="flex w-full items-center gap-2 sm:w-auto">
           <Input
             key={`${scopeKey}:${mixed}:${settings.worktreesDirectory}`}
-            ref={inputRef}
             className="w-full sm:w-[190px]"
             font="mono"
             aria-label="Worktree location"
@@ -119,9 +118,6 @@ export function WorktreesDirectoryRow() {
               edited.current = false;
             }}
           />
-          <Button size="sm" variant="ghost" onClick={() => inputRef.current?.focus()}>
-            Change
-          </Button>
         </div>
       }
     />
@@ -194,7 +190,7 @@ function RetentionControl({
 const KEEP_WHEN_LABELS = {
   "any-local-files": "Any local files",
   "uncommitted-changes": "Uncommitted changes",
-  "tracked-changes": "Edited tracked files",
+  "tracked-changes": "Changes to tracked files",
 } as const;
 
 function lastRunSummary(
@@ -560,12 +556,6 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
       : enabledModes.length === 1 && !hasExtraRule
         ? (enabledModes[0]?.value ?? "custom")
         : "custom";
-  const cleanupLabel =
-    cleanupValue === "custom"
-      ? "Custom"
-      : cleanupValue === "off"
-        ? "Off"
-        : (cleanupModes.find((entry) => entry.value === cleanupValue)?.label ?? "Off");
   const cleanupRuleKeys = [
     "worktreeOnDelete",
     "worktreeOnMerge",
@@ -579,8 +569,7 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
   const cleanupManagedPaths = isProjectScope
     ? ["worktreeCleanup"]
     : ["worktreeCleanup", ...cleanupRuleKeys.map((key) => `storageCleanup.${key}`)];
-  const handleCleanupChange = (value: string | null) => {
-    if (value === null) return;
+  const handleCleanupChange = (value: string) => {
     if (value === "off") {
       updateWorktree({ ...cleanupRulesOff });
       return;
@@ -618,30 +607,14 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
             }
             serverScoped={!isProjectScope}
             control={
-              <Select
+              <ValueSelect
+                label="Keep worktrees with"
                 value={ruleStatus("worktreeKeepWhen") ? null : settings.worktreeKeepWhen}
-                onValueChange={(next) => {
-                  if (
-                    next === "any-local-files" ||
-                    next === "uncommitted-changes" ||
-                    next === "tracked-changes"
-                  )
-                    updateWorktree({ worktreeKeepWhen: next });
-                }}
-              >
-                <SelectTrigger size="sm" aria-label="Keep worktrees with local changes">
-                  <SelectValue>
-                    {ruleStatus("worktreeKeepWhen")
-                      ? "Mixed"
-                      : KEEP_WHEN_LABELS[settings.worktreeKeepWhen]}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="any-local-files">Any local files</SelectItem>
-                  <SelectItem value="uncommitted-changes">Uncommitted changes</SelectItem>
-                  <SelectItem value="tracked-changes">Edited tracked files</SelectItem>
-                </SelectPopup>
-              </Select>
+                options={(
+                  ["any-local-files", "uncommitted-changes", "tracked-changes"] as const
+                ).map((value) => ({ value, label: KEEP_WHEN_LABELS[value] }))}
+                onChange={(worktreeKeepWhen) => updateWorktree({ worktreeKeepWhen })}
+              />
             }
           />
         )}
@@ -657,18 +630,18 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
         managedPaths={cleanupManagedPaths}
         serverScoped={!isProjectScope}
         control={
-          <Select value={cleanupStatus ? null : cleanupValue} onValueChange={handleCleanupChange}>
-            <SelectTrigger size="sm" aria-label="Worktree cleanup">
-              <SelectValue>{cleanupStatus ? "Mixed" : cleanupLabel}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem value="off">Off</SelectItem>
-              <SelectItem value="deleted">When deleted</SelectItem>
-              <SelectItem value="merged">When merged</SelectItem>
-              <SelectItem value="inactive">When inactive</SelectItem>
-              {cleanupValue === "custom" ? <SelectItem value="custom">Custom</SelectItem> : null}
-            </SelectPopup>
-          </Select>
+          <ValueSelect
+            label="Worktree cleanup"
+            value={cleanupStatus ? null : cleanupValue}
+            options={[
+              { value: "off", label: "Off" },
+              { value: "deleted", label: "When deleted" },
+              { value: "merged", label: "When merged" },
+              { value: "inactive", label: "When inactive" },
+              ...(cleanupValue === "custom" ? [{ value: "custom" as const, label: "Custom" }] : []),
+            ]}
+            onChange={handleCleanupChange}
+          />
         }
       />
       {isProjectScope && (
@@ -685,73 +658,62 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
           settingKeys={["worktreeCleanup"]}
           mixed={mixedModes}
           control={
-            <Select
+            <ValueSelect
+              label="Automatic worktree cleanup"
               value={mixedModes ? null : mode}
-              onValueChange={(next) => {
+              options={[
+                { value: "inherit", label: "Inherit" },
+                { value: "off", label: "Off" },
+                { value: "custom", label: "Custom" },
+              ]}
+              onChange={(next) => {
                 if (next === "inherit") clearSettings(["worktreeCleanup"]);
                 else if (next === "off") updateSettings({ worktreeCleanup: { mode: "off" } });
-                else if (next === "custom")
-                  updateSettings({ worktreeCleanup: { mode: "custom", rules: {} } });
+                else updateSettings({ worktreeCleanup: { mode: "custom", rules: {} } });
               }}
-            >
-              <SelectTrigger size="sm" aria-label="Automatic worktree cleanup">
-                <SelectValue>
-                  {mixedModes
-                    ? "Mixed"
-                    : mode === "inherit"
-                      ? "Inherit"
-                      : mode === "off"
-                        ? "Off"
-                        : "Custom"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem value="inherit">Inherit</SelectItem>
-                <SelectItem value="off">Off</SelectItem>
-                <SelectItem value="custom">Custom</SelectItem>
-              </SelectPopup>
-            </Select>
+            />
           }
         />
       )}
       <SettingsRow
-        title="Delete worktrees with deleted threads"
+        title="Remove worktrees after deleting a thread"
         status={ruleStatus("worktreeOnDelete")}
         managedPaths={lockablePath("worktreeOnDelete")}
         description="Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept."
         serverScoped={!isProjectScope}
         control={
-          <Switch
-            aria-label="Delete worktrees with deleted threads"
+          <ToggleValue
+            label="Remove worktrees after deleting a thread"
             checked={settings.worktreeOnDelete}
-            onCheckedChange={(worktreeOnDelete) => updateWorktree({ worktreeOnDelete })}
+            onChange={(worktreeOnDelete) => updateWorktree({ worktreeOnDelete })}
           />
         }
       />
       <SettingsRow
-        title="Delete merged worktrees"
+        title="Remove worktrees after merge"
         status={ruleStatus("worktreeOnMerge")}
         managedPaths={lockablePath("worktreeOnMerge")}
         description="Remove worktrees whose pull request is merged and whose commits are included in the default branch."
         serverScoped={!isProjectScope}
         control={
-          <Switch
-            aria-label="Delete merged worktrees"
+          <ToggleValue
+            label="Remove worktrees after merge"
             checked={settings.worktreeOnMerge}
-            onCheckedChange={(worktreeOnMerge) => updateWorktree({ worktreeOnMerge })}
+            onChange={(worktreeOnMerge) => updateWorktree({ worktreeOnMerge })}
           />
         }
       />
       <SettingsRow
-        title="Delete inactive worktrees"
+        title="Remove worktrees after inactivity"
         status={ruleStatus("worktreeAfterDays")}
         managedPaths={lockablePath("worktreeAfterDays")}
         description="Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."
         serverScoped={!isProjectScope}
         control={
-          <RetentionControl
-            label="Delete inactive worktrees"
+          <DaysSelect
+            label="Remove worktrees after inactivity"
             value={settings.worktreeAfterDays}
+            max={3650}
             onChange={(worktreeAfterDays) => updateWorktree({ worktreeAfterDays })}
           />
         }
@@ -762,7 +724,7 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
             environment.serverConfig?.environment.capabilities.settledWorktreeCleanup === true,
         ) && (
           <SettingsRow
-            title="Delete closed worktrees"
+            title="Remove worktrees after a thread closes"
             managedPaths={lockablePath("worktreeSettledAfterDays")}
             status={[
               ruleStatus("worktreeSettledAfterDays"),
@@ -775,10 +737,11 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
             description="Remove worktrees this many days after their thread closes. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."
             serverScoped={!isProjectScope}
             control={
-              <RetentionControl
-                label="Delete closed worktrees"
+              <DaysSelect
+                label="Remove worktrees after a thread closes"
                 value={settings.worktreeSettledAfterDays}
-                minimum={0}
+                min={0}
+                max={3650}
                 onChange={(worktreeSettledAfterDays) =>
                   updateWorktree({ worktreeSettledAfterDays })
                 }
@@ -787,16 +750,16 @@ export function WorktreeCleanupRows({ part }: { readonly part: "keep-when" | "ru
           />
         )}
       <SettingsRow
-        title="Delete unchanged worktrees"
+        title="Remove unchanged worktrees"
         status={ruleStatus("worktreeUnchanged")}
         managedPaths={lockablePath("worktreeUnchanged")}
         description="Remove worktrees with no commits beyond the default branch."
         serverScoped={!isProjectScope}
         control={
-          <Switch
-            aria-label="Delete unchanged worktrees"
+          <ToggleValue
+            label="Remove unchanged worktrees"
             checked={settings.worktreeUnchanged}
-            onCheckedChange={(worktreeUnchanged) => updateWorktree({ worktreeUnchanged })}
+            onChange={(worktreeUnchanged) => updateWorktree({ worktreeUnchanged })}
           />
         }
       />
