@@ -216,6 +216,15 @@ const make = Effect.gen(function* () {
     const resolved = path.resolve(
       expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
     );
+    yield* projects
+      .assertWorkspaceRootAllowed(resolved)
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "ProjectWorkspaceRootError"
+            ? invalid(error.message)
+            : failure(error.message),
+        ),
+      );
     const stat = yield* fileSystem.stat(resolved).pipe(Effect.option);
     if (Option.isSome(stat) && stat.value.type !== "Directory") {
       return yield* invalid(

@@ -150,6 +150,21 @@ export const ReceivedProjectIcon = ForwardCompatibleUnion(projectIconMembers, "k
   ),
 );
 
+export const ProjectWorktreeRootKind = Schema.Literals([
+  "managed-worktrees-directory",
+  "linked-worktree",
+]);
+export type ProjectWorktreeRootKind = typeof ProjectWorktreeRootKind.Type;
+
+/** A project root Houston keeps in its worktrees area or that is itself a linked worktree. */
+export const ProjectWorktreeRootNotice = Schema.Struct({
+  kind: ProjectWorktreeRootKind,
+  message: TrimmedNonEmptyString,
+  owningProjectId: Schema.NullOr(ProjectId),
+  owningProjectTitle: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type ProjectWorktreeRootNotice = typeof ProjectWorktreeRootNotice.Type;
+
 export const Project = Schema.Struct({
   id: ProjectId,
   title: TrimmedNonEmptyString,
@@ -162,6 +177,8 @@ export const Project = Schema.Struct({
   // Opt-in because background sync performs network I/O and may move the checkout.
   autoPull: Schema.optional(Schema.Boolean),
   scripts: Schema.Array(ProjectScript),
+  /** Set when the root sits in Houston's worktrees area or is a linked worktree. */
+  worktreeRootNotice: Schema.optional(Schema.NullOr(ProjectWorktreeRootNotice)),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,

@@ -4,6 +4,7 @@ import {
   type OrchestrationProjectShell,
 } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -20,6 +21,7 @@ import {
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
@@ -56,6 +58,7 @@ export const layer = HttpApiBuilder.group(
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
 
     const enrichProjectShells = Effect.fn("http.orchestration.enrichProjectShells")(
       (projects: ReadonlyArray<OrchestrationProjectShell>) =>
@@ -70,6 +73,13 @@ export const layer = HttpApiBuilder.group(
               })),
             ),
           { concurrency: 16 },
+        ).pipe(
+          Effect.flatMap((enriched) =>
+            Option.match(projectService, {
+              onNone: () => Effect.succeed(enriched),
+              onSome: (service) => service.attachWorktreeRootNotices(enriched),
+            }),
+          ),
         ),
     );
 

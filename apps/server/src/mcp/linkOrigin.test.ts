@@ -135,6 +135,7 @@ const layerTools = Layer.mergeAll(
   Layer.provide(
     Layer.mock(ProjectService.ProjectService)({
       getById: () => Effect.succeedNone,
+      assertWorkspaceRootAllowed: () => Effect.void,
       create: (input) =>
         Effect.succeed({
           id: input.projectId,

@@ -6,6 +6,23 @@ import { type ProjectService } from "./ProjectService.ts";
 
 type ProjectMutations = Pick<ProjectService["Service"], "create" | "delete" | "update">;
 
+/** The refusal a caller can act on keeps the server's message; anything else is generic. */
+export const projectMutationErrorMessage = (cause: unknown): string => {
+  if (typeof cause !== "object" || cause === null) return "Failed to mutate project.";
+  const tag = "_tag" in cause ? cause._tag : undefined;
+  const message = "message" in cause ? cause.message : undefined;
+  if (
+    typeof message === "string" &&
+    (tag === "ProjectNotEmptyError" ||
+      tag === "ProjectInvalidError" ||
+      tag === "ProjectWorkspaceRootError" ||
+      tag === "ProjectConflictError")
+  ) {
+    return message;
+  }
+  return "Failed to mutate project.";
+};
+
 export const projectMutationOperation = Effect.fn("projectMutationOperation")(function* (
   projects: ProjectMutations,
   mutation: ProjectMutation,

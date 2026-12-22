@@ -6,17 +6,22 @@ import {
   type ProjectCreatePayload,
   type ProjectUpdatePayload,
   type ProjectSnapshot,
+  ProjectWorktreeRootNotice,
   type ThreadId,
 } from "@houston-app/contracts";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as KeyedLock from "@houston-app/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
@@ -33,6 +38,7 @@ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecuto
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
+import * as WorktreeRootGuard from "./WorktreeRootGuard.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as HoustonTaskStore from "../houston/tasks/TaskStore.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -99,6 +105,16 @@ export class ProjectInvalidError extends Schema.TaggedError<ProjectInvalidError>
   }
 }
 
+/** Refused because the root is in Houston's worktrees area or is a linked worktree itself. */
+export class ProjectWorkspaceRootError extends Schema.TaggedError<ProjectWorkspaceRootError>()(
+  "ProjectWorkspaceRootError",
+  { workspaceRoot: Schema.String, notice: ProjectWorktreeRootNotice },
+) {
+  override get message(): string {
+    return this.notice.message;
+  }
+}
+
 export class ProjectOperationError extends Schema.TaggedError<ProjectOperationError>()(
   "ProjectOperationError",
   {
@@ -125,12 +141,22 @@ export type ProjectServiceError =
   | ProjectConflictError
   | ProjectNotEmptyError
   | ProjectInvalidError
+  | ProjectWorkspaceRootError
   | ProjectOperationError;
 
 export class ProjectService extends Context.Service<
   ProjectService,
   {
     readonly create: (input: ProjectCreateInput) => Effect.Effect<Project, ProjectServiceError>;
+    /** Refuses a root in Houston's worktrees area or a linked worktree itself. */
+    readonly assertWorkspaceRootAllowed: (
+      workspaceRoot: string,
+      options?: { readonly ignoreProjectId?: ProjectId },
+    ) => Effect.Effect<void, ProjectServiceError>;
+    /** Adds worktree-root notices to project shells for the shell snapshots. */
+    readonly attachWorktreeRootNotices: <P extends WorktreeRootGuard.WorktreeRootProject>(
+      projects: ReadonlyArray<P>,
+    ) => Effect.Effect<ReadonlyArray<P>>;
     readonly bootstrap: (
       input: ProjectBootstrapInput,
     ) => Effect.Effect<
@@ -178,6 +204,16 @@ export const make = Effect.gen(function* () {
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const guardFileSystem = yield* FileSystem.FileSystem;
+  const guardPath = yield* Path.Path;
+  const guardServices = {
+    config: serverConfig,
+    settings: serverSettings,
+    fileSystem: guardFileSystem,
+    path: guardPath,
+    home: yield* HostProcess.HomeDirectory,
+  } satisfies WorktreeRootGuard.WorktreeRootGuardServices;
   // Houston: the server and the project CLI provide the Tasks store; upstream's own test
   // assemblies do not, and a deletion that misses it is swept at the next server start.
   const houstonTasks = yield* Effect.serviceOption(HoustonTaskStore.HoustonTaskStore);
@@ -194,9 +230,30 @@ export const make = Effect.gen(function* () {
   const projectLocks = yield* KeyedLock.make<ProjectId>();
   const workspaceLocks = yield* KeyedLock.make<string>();
 
+  const listProjectRows = Effect.fn("ProjectService.listProjectRows")(function* () {
+    return yield* projects
+      .list()
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
+        ),
+      );
+  });
+
+  const identityOf = (row: ProjectStore.ProjectRow) => ({
+    id: row.projectId,
+    title: row.title,
+    workspaceRoot: row.workspaceRoot,
+  });
+
+  const listActiveIdentities = Effect.fn("ProjectService.listActiveIdentities")(function* () {
+    return (yield* listProjectRows()).filter((row) => row.deletedAt === null).map(identityOf);
+  });
+
   const toProject = (
     row: ProjectStore.ProjectRow,
     enrichment: ProjectEnrichmentService.ProjectEnrichment | null,
+    notice: ProjectWorktreeRootNotice | null,
   ): Project => ({
     id: row.projectId,
     title: row.title,
@@ -208,6 +265,7 @@ export const make = Effect.gen(function* () {
     autoPull: row.autoPull,
     projectIcon: row.projectIcon,
     scripts: row.scripts,
+    ...(notice === null ? {} : { worktreeRootNotice: notice }),
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -215,12 +273,20 @@ export const make = Effect.gen(function* () {
     deletedAt: row.deletedAt,
   });
 
-  const hydrate = Effect.fn("ProjectService.hydrate")(function* (row: ProjectStore.ProjectRow) {
+  const hydrate = Effect.fn("ProjectService.hydrate")(function* (
+    row: ProjectStore.ProjectRow,
+    identities?: ReadonlyArray<WorktreeRootGuard.WorktreeRootProject>,
+  ) {
     const enrichment =
       row.deletedAt === null
         ? yield* projectEnrichment.getAvailable(row.workspaceRoot)
         : yield* projectEnrichment.peek(row.workspaceRoot);
-    return toProject(row, enrichment);
+    const candidates = identities ?? (yield* listActiveIdentities());
+    const notice = yield* WorktreeRootGuard.resolveWorktreeRootNotice(guardServices, {
+      workspaceRoot: row.workspaceRoot,
+      projects: candidates,
+    });
+    return toProject(row, enrichment, notice);
   });
 
   const readRow = (projectId: ProjectId, options?: { readonly includeDeleted?: boolean }) =>
@@ -252,6 +318,24 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
+
+  const assertWorkspaceRootAllowed: ProjectService["Service"]["assertWorkspaceRootAllowed"] =
+    Effect.fn("ProjectService.assertWorkspaceRootAllowed")(function* (workspaceRoot, options) {
+      const identities = (yield* listActiveIdentities()).filter(
+        (project) => project.id !== options?.ignoreProjectId,
+      );
+      const notice = yield* WorktreeRootGuard.resolveWorktreeRootNotice(guardServices, {
+        workspaceRoot,
+        projects: identities,
+      });
+      if (notice !== null) {
+        return yield* new ProjectWorkspaceRootError({ workspaceRoot, notice });
+      }
+    });
+
+  const attachWorktreeRootNotices: ProjectService["Service"]["attachWorktreeRootNotices"] = (
+    projects,
+  ) => WorktreeRootGuard.attachWorktreeRootNoticesWithServices(guardServices, projects);
 
   const commit = Effect.fn("ProjectService.commit")(function* (command: ProjectCommand) {
     const { projectId } = command;
@@ -339,13 +423,16 @@ export const make = Effect.gen(function* () {
         cause: "The accepted project command did not produce a project row.",
       });
     }
-    return yield* hydrate(row.value);
+    const identities = yield* listActiveIdentities();
+    return yield* hydrate(row.value, identities);
   });
 
   const getById: ProjectService["Service"]["getById"] = Effect.fn("ProjectService.getById")(
     function* (projectId, options) {
       const row = yield* readRow(projectId, options);
-      return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
+      if (Option.isNone(row)) return Option.none();
+      const identities = yield* listActiveIdentities();
+      return Option.some(yield* hydrate(row.value, identities));
     },
   );
 
@@ -366,11 +453,14 @@ export const make = Effect.gen(function* () {
     ).pipe(
       Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
     );
-    return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
+    if (Option.isNone(row)) return Option.none();
+    const identities = yield* listActiveIdentities();
+    return Option.some(yield* hydrate(row.value, identities));
   });
 
   const create: ProjectService["Service"]["create"] = Effect.fn("ProjectService.create")(
     function* (input) {
+      yield* assertWorkspaceRootAllowed(input.workspaceRoot);
       const workspaceRoot = yield* normalizeWorkspaceRoot({
         projectId: input.projectId,
         workspaceRoot: input.workspaceRoot,
@@ -403,6 +493,9 @@ export const make = Effect.gen(function* () {
               projectId: input.projectId,
               workspaceRoot: input.workspaceRoot,
             });
+      if (workspaceRoot !== previousRoot) {
+        yield* assertWorkspaceRootAllowed(workspaceRoot, { ignoreProjectId: input.projectId });
+      }
       yield* commit({
         type: "project.meta.update",
         commandId: input.commandId,
@@ -574,12 +667,23 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const enrichShell = (shell: OrchestrationProjectShell) =>
+  const enrichShell = (
+    shell: OrchestrationProjectShell,
+    identities: ReadonlyArray<WorktreeRootGuard.WorktreeRootProject>,
+  ) =>
     projectEnrichment.getAvailable(shell.workspaceRoot).pipe(
-      Effect.map((enrichment) => ({
-        ...shell,
-        repositoryIdentity: enrichment.repositoryIdentity,
-      })),
+      Effect.flatMap((enrichment) =>
+        WorktreeRootGuard.resolveWorktreeRootNotice(guardServices, {
+          workspaceRoot: shell.workspaceRoot,
+          projects: identities,
+        }).pipe(
+          Effect.map((notice) => ({
+            ...shell,
+            repositoryIdentity: enrichment.repositoryIdentity,
+            ...(notice === null ? {} : { worktreeRootNotice: notice }),
+          })),
+        ),
+      ),
     );
 
   const getShell: ProjectService["Service"]["getShell"] = Effect.fn("ProjectService.getShell")(
@@ -591,7 +695,9 @@ export const make = Effect.gen(function* () {
             (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
           ),
         );
-      return Option.isNone(shell) ? shell : Option.some(yield* enrichShell(shell.value));
+      if (Option.isNone(shell)) return shell;
+      const identities = yield* listActiveIdentities();
+      return Option.some(yield* enrichShell(shell.value, identities));
     },
   );
 
@@ -605,18 +711,24 @@ export const make = Effect.gen(function* () {
           (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
         ),
       );
-    return yield* Effect.forEach(shells, enrichShell, { concurrency: 16 });
+    const identities = shells.map((shell) => ({
+      id: shell.id,
+      title: shell.title,
+      workspaceRoot: shell.workspaceRoot,
+    }));
+    return yield* Effect.forEach(shells, (shell) => enrichShell(shell, identities), {
+      concurrency: 16,
+    });
   });
 
-  const listRows = projects
-    .list()
-    .pipe(
-      Effect.mapError((cause) => new ProjectOperationError({ operation: "list-projects", cause })),
-    );
+  const listRows = listProjectRows();
 
   const snapshot = Effect.gen(function* () {
     const rows = yield* listRows;
-    const hydrated = yield* Effect.forEach(rows, hydrate, { concurrency: 8 });
+    const identities = rows.filter((row) => row.deletedAt === null).map(identityOf);
+    const hydrated = yield* Effect.forEach(rows, (row) => hydrate(row, identities), {
+      concurrency: 8,
+    });
     return {
       projects: hydrated,
       updatedAt: DateTime.formatIso(yield* DateTime.now),
@@ -626,10 +738,11 @@ export const make = Effect.gen(function* () {
   const listPage: ProjectService["Service"]["listPage"] = Effect.fn("ProjectService.listPage")(
     function* ({ cursor, limit }) {
       const rows = (yield* listRows).filter((project) => project.deletedAt === null);
+      const identities = rows.map(identityOf);
       const projects = yield* Effect.forEach(
         rows.slice(cursor, cursor + limit),
         (row) =>
-          hydrate(row).pipe(
+          hydrate(row, identities).pipe(
             Effect.filterOrElse(
               (project) => project.repositoryIdentity !== null,
               (project) =>
@@ -646,6 +759,8 @@ export const make = Effect.gen(function* () {
 
   return ProjectService.of({
     create,
+    assertWorkspaceRootAllowed,
+    attachWorktreeRootNotices,
     bootstrap,
     update,
     delete: deleteProject,

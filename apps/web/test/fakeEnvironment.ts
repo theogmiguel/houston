@@ -168,6 +168,21 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-03-17T19:12:28.000Z",
 };
 let projectTitle = project.title;
+let projectWorktreeRootNotice: OrchestrationProjectShell["worktreeRootNotice"];
+let additionalProjects: ReadonlyArray<OrchestrationProjectShell> = [];
+
+function projectsSnapshot(): ReadonlyArray<OrchestrationProjectShell> {
+  return [
+    {
+      ...project,
+      title: projectTitle,
+      ...(projectWorktreeRootNotice === undefined
+        ? {}
+        : { worktreeRootNotice: projectWorktreeRootNotice }),
+    },
+    ...additionalProjects,
+  ];
+}
 
 const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
   id: TurnItemId.make(id),
@@ -767,7 +782,7 @@ const handlers: Record<string, (input: never) => unknown> = {
           snapshot: {
             schemaVersion: 1,
             snapshotSequence: sequence,
-            projects: [{ ...project, title: projectTitle }],
+            projects: projectsSnapshot(),
             threads: threads.map(currentShellOf),
             archivedThreads: [],
           },
@@ -1119,6 +1134,8 @@ export function installFakeEnvironment(
   options: {
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
+    readonly projectWorktreeRootNotice?: OrchestrationProjectShell["worktreeRootNotice"];
+    readonly additionalProjects?: ReadonlyArray<OrchestrationProjectShell>;
     readonly providerModels?: ServerProvider["models"];
     /** Replaces the server's providers, the signed-in Codex by default. */
     readonly providers?: ReadonlyArray<ServerProvider>;
@@ -1159,6 +1176,8 @@ export function installFakeEnvironment(
   gitActionRequests.length = 0;
   deletedThreadIds = new Set(options.deletedThreadIds ?? []);
   projectTitle = options.projectTitle ?? project.title;
+  projectWorktreeRootNotice = options.projectWorktreeRootNotice;
+  additionalProjects = options.additionalProjects ?? [];
   vcsStatusFixture = options.vcsStatus ?? null;
   workspaceFilesFixture = options.workspaceFiles === true;
   projectRepositoriesFixture = options.repositories ?? null;
@@ -1203,7 +1222,7 @@ export function installFakeEnvironment(
         encodeShellSnapshot({
           schemaVersion: 1,
           snapshotSequence: sequence,
-          projects: [{ ...project, title: projectTitle }],
+          projects: projectsSnapshot(),
           threads: threads.map(currentShellOf),
           archivedThreads: [],
         }),
@@ -1237,6 +1256,8 @@ export function installFakeEnvironment(
       shellSubscribers.clear();
       deletedThreadIds = new Set();
       projectTitle = project.title;
+      projectWorktreeRootNotice = undefined;
+      additionalProjects = [];
       vcsStatusFixture = null;
       workspaceFilesFixture = false;
       projectRepositoriesFixture = null;
