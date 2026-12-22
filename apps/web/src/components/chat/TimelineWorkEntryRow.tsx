@@ -79,7 +79,6 @@ import {
   THINKING_PREVIEW_PLUGINS,
   THOUGHT_PREVIEW_PLUGINS,
 } from "./TimelineWorkEntryRow.logic";
-import { TimelinePlanCard } from "./TimelinePlanCard";
 import { TimelineFileChangeCard } from "./TimelineFileChangeCard";
 import { McpServerSignInNotice } from "./McpServerSignInNotice";
 import { McpSignInNotice } from "./McpSignInNotice";
@@ -264,20 +263,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         createdAt={workEntry.createdAt}
         timestampFormat={timestampFormat}
       />
-    );
-  }
-  if (failureItem?.type === "todo_list") {
-    const planRunIsLatest =
-      failureItem.runId === null ||
-      activity.latestRunId === null ||
-      failureItem.runId === activity.latestRunId;
-    return (
-      <div className="px-1 py-0.5 max-phone:px-0">
-        <TimelinePlanCard
-          steps={failureItem.steps}
-          active={activity.isWorking && planRunIsLatest}
-        />
-      </div>
     );
   }
   if (failureItem?.type === "file_change") {
