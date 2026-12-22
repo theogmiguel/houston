@@ -337,6 +337,8 @@ interface ProviderSettingsFormProps {
   readonly value: unknown;
   readonly idPrefix: string;
   readonly variant: "card" | "dialog" | "settings";
+  /** Draws only these of the definition's fields, for a screen that groups them. */
+  readonly keys?: ReadonlyArray<string> | undefined;
   readonly onChange: (nextConfig: Record<string, unknown> | undefined) => void;
   /** Config keys an administrator's policy pins, shown inert with the reason. */
   readonly managed?: { readonly keys: ReadonlySet<string>; readonly reason: string } | undefined;
@@ -682,8 +684,10 @@ export function ProviderSettingsForm({
   onChange,
   managed,
   environmentId,
+  keys,
 }: ProviderSettingsFormProps) {
-  const fields = deriveProviderSettingsFields(definition, value);
+  const derived = deriveProviderSettingsFields(definition, value);
+  const fields = keys === undefined ? derived : derived.filter((field) => keys.includes(field.key));
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
     readProviderConfigString(value, "source") === "local";

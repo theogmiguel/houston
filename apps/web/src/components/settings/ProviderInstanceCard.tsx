@@ -3,7 +3,13 @@ import { Spinner } from "~/components/ui/spinner";
 import {
   AlertTriangleIcon,
   CheckIcon,
-  ChevronRightIcon,
+  BracesIcon,
+  CircleUserRoundIcon,
+  FoldVerticalIcon,
+  PackageIcon,
+  PuzzleIcon,
+  SparklesIcon,
+  TagIcon,
   ArrowUpCircleIcon,
   DownloadIcon,
   ExternalLinkIcon,
@@ -44,6 +50,7 @@ import {
 import { cn } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { normalizeProviderAccentColor } from "../../providerInstances";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { CopyButton } from "../ui/copy-button";
@@ -68,12 +75,16 @@ import {
   seedRowsDraft,
 } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
-import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { ProviderAutoUpdateRow } from "./ProviderAutoUpdateRow";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { Text } from "../ui/text";
-import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  SettingResetButton,
+  SettingsRow,
+  SettingsRowLayoutContext,
+  SettingsSection,
+} from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
@@ -84,6 +95,24 @@ import {
   getProviderSummary,
   getProviderVersionLabel,
 } from "./providerStatus";
+
+// The driver settings that decide how a thread's context is compacted.
+const CONTEXT_FIELD_KEYS: ReadonlySet<string> = new Set([
+  "autoCompactWindow",
+  "compactIdleThreads",
+  "compactStaleThreadsOnWake",
+]);
+const SECTION_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
+
+const accountSectionId = (instanceId: ProviderInstanceId) =>
+  `provider-instance-${instanceId}-account`;
+
+/** The sign-in controls live in the Account card; the warning above sends the person there. */
+function focusAccount(instanceId: ProviderInstanceId) {
+  const section = document.getElementById(accountSectionId(instanceId));
+  section?.scrollIntoView({ block: "start" });
+  (section?.querySelector<HTMLElement>('[data-slot="settings-row"] button') ?? section)?.focus();
+}
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -155,12 +184,6 @@ function providerEnvironmentsEqual(
       );
     })
   );
-}
-
-function readConfigString(config: unknown, key: string): string | null {
-  if (config === null || typeof config !== "object") return null;
-  const value = (config as Record<string, unknown>)[key];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 /** Preserve explicit empty arrays/objects; clearing a custom list differs from selecting driver defaults. */
@@ -727,8 +750,10 @@ interface ProviderInstanceCardProps {
   readonly instance: ProviderInstanceConfig;
   readonly driverOption: ProviderClientDefinition | undefined;
   readonly liveProvider: ServerProvider | undefined;
-  readonly mode: "list" | "editor";
-  readonly onSelect?: (() => void) | undefined;
+  /** The screen's heading; the display name when the caller has none. */
+  readonly title?: ReactNode;
+  readonly onAddAccount?: (() => void) | undefined;
+  readonly environmentLabel?: string | undefined;
   readonly readOnly?: boolean | undefined;
   readonly canWriteSettings?: boolean;
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => void;
@@ -786,8 +811,9 @@ export function ProviderInstanceCard({
   instance,
   driverOption,
   liveProvider,
-  mode,
-  onSelect,
+  title,
+  onAddAccount,
+  environmentLabel,
   readOnly = false,
   canWriteSettings = true,
   onUpdate,
@@ -975,31 +1001,6 @@ export function ProviderInstanceCard({
     updateEnvironment(providerEnvironmentWithoutNames(instance.environment, new Set([field.name])));
   };
 
-  const usesRegistryIcon = readConfigString(instance.config, "source") !== "local";
-  const acpRegistryAgentId = usesRegistryIcon
-    ? (readConfigString(instance.config, "agentId") ?? undefined)
-    : undefined;
-  const acpRegistryIconUrl = usesRegistryIcon
-    ? (readConfigString(instance.config, "registryIconUrl") ?? undefined)
-    : undefined;
-  const titleIconNode = (
-    <ProviderInstanceIcon
-      driverKind={driverKind ?? instance.driver}
-      displayName={displayName}
-      accentColor={accentColor}
-      acpRegistryAgentId={acpRegistryAgentId}
-      acpRegistryIconUrl={acpRegistryIconUrl}
-      showBadge={Boolean(accentColor)}
-      className="size-5"
-      iconClassName="size-4 text-foreground/80"
-      badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
-    />
-  );
-
-  const versionCodeNode = versionLabel ? (
-    <code className="text-xs text-muted-foreground">{versionLabel}</code>
-  ) : null;
-
   const statusDotNode =
     statusKey === "warning" || statusKey === "error" ? (
       <span className={cn("size-1.5 shrink-0 rounded-full", statusStyle.dot)} aria-hidden />
@@ -1040,19 +1041,15 @@ export function ProviderInstanceCard({
               render={
                 <Button
                   type="button"
-                  size={mode === "list" ? "icon-micro" : "icon-xs"}
+                  size="icon-xs"
                   variant="ghost-muted"
-                  className={mode === "list" ? "pointer-events-auto relative shrink-0" : undefined}
                   aria-label={`${updateProgress ? "Updating" : versionAdvisory.title}, view details`}
                 >
                   {updateProgress ? (
-                    <Spinner tone="muted" {...(mode === "list" ? { size: "sm" as const } : {})} />
+                    <Spinner tone="muted" />
                   ) : (
                     <VersionAdvisoryIcon
-                      className={cn(
-                        mode === "list" && "size-3.5",
-                        hasCompatibilityWarning && "text-warning",
-                      )}
+                      className={cn(hasCompatibilityWarning && "text-warning")}
                     />
                   )}
                 </Button>
@@ -1173,85 +1170,12 @@ export function ProviderInstanceCard({
     </span>
   );
 
-  if (mode === "list") {
-    return (
-      <div
-        data-slot="settings-row"
-        className={cn(
-          "group flex min-h-18 items-center gap-3 px-4 py-3 transition-colors",
-          "hover:bg-muted/25",
-        )}
-      >
-        <div
-          className={cn(
-            "pointer-events-none relative flex min-w-0 flex-1 items-start gap-3 rounded-md text-left transition-opacity",
-            !enabled && "opacity-60 group-hover:opacity-100",
-          )}
-        >
-          <button
-            type="button"
-            className="pointer-events-auto absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            onClick={onSelect}
-            aria-label={`Open ${displayName} settings`}
-          />
-          {titleIconNode}
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-medium text-foreground">{displayName}</span>
-              {versionLabel ? (
-                <code className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">
-                  {versionLabel}
-                </code>
-              ) : null}
-              {versionAdvisoryNode}
-            </span>
-            <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-normal text-muted-foreground">
-              {statusDotNode && !updateProgress ? (
-                <span className="flex h-[1.45em] shrink-0 items-center">{statusDotNode}</span>
-              ) : null}
-              <ProviderStatusDiagnostic detail={statusDiagnostic}>
-                <span
-                  tabIndex={statusDiagnostic ? 0 : undefined}
-                  aria-live="polite"
-                  className="pointer-events-auto line-clamp-2 max-phone:line-clamp-3 [overflow-wrap:anywhere]"
-                >
-                  {updateProgress ? (
-                    `Updating · ${updateProgress}`
-                  ) : (
-                    <>
-                      {summary.headline}
-                      {needsAttention && inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
-                    </>
-                  )}
-                </span>
-              </ProviderStatusDiagnostic>
-            </span>
-          </span>
-        </div>
-        <span className="flex h-5 shrink-0 items-center gap-1">
-          {enablementControl}
-          {onSelect ? (
-            <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/70" />
-          ) : null}
-        </span>
-      </div>
-    );
-  }
-
-  const editorHeaderAction = (
-    <div className="flex shrink-0 items-center gap-1.5">
-      {driverOption?.badgeLabel ? (
-        <Badge variant="warning" size="sm" className="shrink-0">
-          {driverOption.badgeLabel}
-        </Badge>
-      ) : null}
-      {versionCodeNode}
-      {versionAdvisoryNode}
+  const removal =
+    headerAction || onDelete ? (
       <span
         inert={readOnly}
         aria-disabled={readOnly || undefined}
-        // Empty, it would still add a flex gap and pull the version off the column edge.
-        className={cn("inline-flex items-center gap-1 empty:hidden", readOnly && "opacity-50")}
+        className={cn("inline-flex items-center gap-1", readOnly && "opacity-50")}
       >
         {headerAction}
         {onDelete ? (
@@ -1268,8 +1192,7 @@ export function ProviderInstanceCard({
           </Button>
         ) : null}
       </span>
-    </div>
-  );
+    ) : null;
 
   // Provider status gets its own row instead of hanging under the name field.
   const statusContent = (
@@ -1308,9 +1231,18 @@ export function ProviderInstanceCard({
     </>
   );
 
-  const runtimeFields = driverOption ? (
+  const fields = driverOption ? deriveProviderSettingsFields(driverOption) : [];
+  const contextKeys = fields.filter((field) => CONTEXT_FIELD_KEYS.has(field.key));
+  const extraKeys = fields.filter(
+    (field) => field.control === "switch" && !CONTEXT_FIELD_KEYS.has(field.key),
+  );
+  const installationKeys = fields.filter(
+    (field) => !contextKeys.includes(field) && !extraKeys.includes(field),
+  );
+  const settingsForm = (shown: typeof fields) => (
     <ProviderSettingsForm
-      definition={driverOption}
+      definition={driverOption!}
+      keys={shown.map((field) => field.key)}
       value={instance.config}
       idPrefix={`provider-instance-${instanceId}`}
       variant="settings"
@@ -1318,6 +1250,9 @@ export function ProviderInstanceCard({
       managed={instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }}
       environmentId={environmentId}
     />
+  );
+  const runtimeFields = driverOption ? (
+    settingsForm(installationKeys)
   ) : (
     <SettingsRow
       title="Driver"
@@ -1330,168 +1265,74 @@ export function ProviderInstanceCard({
     />
   );
 
+  const signedOut =
+    enabled &&
+    liveProvider !== undefined &&
+    (liveProvider.readiness?.state === "signedOut" ||
+      liveProvider.readiness?.state === "rejected" ||
+      liveProvider.auth.status === "unauthenticated");
+  const readOnlyClass = readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined;
+  const managedCodex =
+    instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed";
+
   return (
-    <>
-      {/* Narrow, the actions take their own line under the name instead of squeezing it. */}
-      <header className="@container/provider-header flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
-        <ProviderInstanceIcon
-          driverKind={driverKind ?? instance.driver}
-          displayName={displayName}
-          accentColor={accentColor}
-          acpRegistryAgentId={acpRegistryAgentId}
-          acpRegistryIconUrl={acpRegistryIconUrl}
-          showBadge={Boolean(accentColor)}
-          className="size-9 shrink-0"
-          iconClassName="size-7 text-foreground/80"
-          badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3.5 min-w-3.5 px-0.5 text-4xs"
-        />
+    <SettingsRowLayoutContext value="line">
+      <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1">
-          <Text as="h2" variant="title" weight="semibold" truncate>
-            {displayName}
-          </Text>
-          <Text as="div" variant="callout" tone="muted" className="mt-1">
-            {statusContent}
-          </Text>
+          {title ?? (
+            <Text as="h2" variant="title" weight="semibold" truncate>
+              {displayName}
+            </Text>
+          )}
         </div>
-        <div className="flex shrink-0 items-center gap-2 pt-1 @max-[30rem]/provider-header:basis-full @max-[30rem]/provider-header:ps-12 @max-[30rem]/provider-header:pt-0">
-          {editorHeaderAction}
+        <div className="flex shrink-0 items-center gap-2">
+          {driverOption?.badgeLabel ? (
+            <Badge variant="warning" size="sm">
+              {driverOption.badgeLabel}
+            </Badge>
+          ) : null}
           {enablementControl}
         </div>
       </header>
 
-      <SettingsSection title="General">
-        <SettingsRow
-          title="Display name"
-          control={
-            <div
-              inert={readOnly}
-              aria-disabled={readOnly || undefined}
-              className={cn(
-                "flex w-full min-w-0 items-center justify-end @min-[32rem]/settings-row:w-auto",
-                readOnly && "opacity-50 select-none",
-              )}
-            >
-              <DraftInput
-                id={`provider-instance-${instanceId}-display-name`}
-                size="compact"
-                className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
-                value={instance.displayName ?? ""}
-                onCommit={updateDisplayName}
-                placeholder={driverOption?.label ?? "Instance label"}
-                spellCheck={false}
-              />
-            </div>
-          }
-        />
-        <SettingsRow
-          title="Accent color"
-          description="Marks this instance's icon so it stands apart from other instances."
-          control={
-            <div
-              inert={readOnly}
-              aria-disabled={readOnly || undefined}
-              className={readOnly ? "opacity-50 select-none" : undefined}
-            >
-              <ProviderAccentColorPicker
-                layout="inline"
-                displayName={displayName}
-                value={accentColor}
-                onCommit={updateAccentColor}
-              />
-            </div>
-          }
-        />
-        <SettingsRow
-          title="Runs local models"
-          description="Every model this instance can select runs on hardware you control. Local instances come first and handle background writing such as titles and commit messages."
-          control={
-            <Switch
-              checked={instance.inference === "local"}
-              disabled={readOnly}
-              onCheckedChange={(checked) => updateInference(Boolean(checked))}
-              aria-label="Runs local models"
-            />
-          }
-        />
-        <ProviderAutoUpdateRow
-          liveProvider={liveProvider}
-          instanceEnabled={instance.autoUpdate === true}
-          allProviders={autoUpdateAll}
-          updateChecks={providerUpdateChecks}
-          readOnly={readOnly}
-          onChange={updateAutoUpdate}
-        />
-        {INFERENCE_CAPABLE_DRIVERS.has(String(instance.driver)) ? (
-          <ModelServerRow
-            instance={instance}
-            environmentId={environmentId}
-            readOnly={readOnly}
-            onUpdate={onUpdate}
-          />
-        ) : null}
+      {signedOut ? (
+        <Alert variant="stateWarning">
+          <AlertTriangleIcon />
+          <AlertTitle>
+            {displayName} is signed out{environmentLabel ? ` on ${environmentLabel}` : ""}
+          </AlertTitle>
+          <AlertDescription>
+            Threads that run there cannot start until you sign in.
+          </AlertDescription>
+          <AlertAction>
+            <Button size="sm" onClick={() => focusAccount(instanceId)}>
+              Sign in
+            </Button>
+          </AlertAction>
+        </Alert>
+      ) : null}
+
+      <SettingsSection
+        id={accountSectionId(instanceId)}
+        title="Account"
+        icon={<CircleUserRoundIcon className={SECTION_ICON_CLASS} />}
+        headerAction={
+          onAddAccount ? (
+            <Button size="xs" variant="outline" onClick={onAddAccount}>
+              <PlusIcon className="size-3" />
+              Add account
+            </Button>
+          ) : null
+        }
+      >
+        <SettingsRow title={<div className="font-normal">{statusContent}</div>} />
+        {setup}
       </SettingsSection>
-
-      {setup || environmentFields.length > 0 ? (
-        <SettingsSection title="Installation">
-          {setup}
-          {environmentFields.length > 0 ? (
-            <div
-              inert={readOnly}
-              aria-disabled={readOnly || undefined}
-              className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
-            >
-              {environmentFields.map((field) => (
-                <ProviderEnvironmentFieldRow
-                  key={field.name}
-                  field={field}
-                  variable={readProviderEnvironmentVariable(instance.environment, field.name)}
-                  idPrefix={`provider-instance-${instanceId}`}
-                  onCommit={updateEnvironmentField}
-                  onSecretChange={updateEnvironmentFieldSecret}
-                  onRemove={removeEnvironmentField}
-                  managedReason={
-                    instanceLocks?.wholeEnvironment ||
-                    instanceLocks?.environmentNames.has(field.name)
-                      ? instanceLocks.reason
-                      : undefined
-                  }
-                  secretSources={secretSources}
-                />
-              ))}
-            </div>
-          ) : null}
-        </SettingsSection>
-      ) : null}
-
-      {instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed" ? (
-        <div
-          inert={readOnly}
-          aria-disabled={readOnly || undefined}
-          className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
-        >
-          <FoldedSettingsSection
-            key={instanceId}
-            id={`provider-instance-${instanceId}-runtime`}
-            title="Configuration"
-            headerPlacement="outside"
-          >
-            {runtime ?? runtimeFields}
-          </FoldedSettingsSection>
-        </div>
-      ) : !driverOption || deriveProviderSettingsFields(driverOption).length > 0 ? (
-        <SettingsSection
-          title="Configuration"
-          inert={readOnly}
-          aria-disabled={readOnly || undefined}
-          className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
-        >
-          {runtimeFields}
-        </SettingsSection>
-      ) : null}
 
       {driverOption !== undefined ? (
         <SettingsSection
           title="Models"
+          icon={<SparklesIcon className={SECTION_ICON_CLASS} />}
           footer={
             <Text as="p" variant="callout" tone="muted" className="mx-1 max-phone:mx-0">
               Model preferences and custom models are saved on the selected environment and shared
@@ -1520,8 +1361,97 @@ export function ProviderInstanceCard({
         </SettingsSection>
       ) : null}
 
+      <SettingsSection title="Installation" icon={<PackageIcon className={SECTION_ICON_CLASS} />}>
+        <SettingsRow
+          title="Version"
+          control={
+            <span className="flex items-center gap-2 text-muted-foreground">
+              {versionLabel ? <code className="text-xs">{versionLabel}</code> : "Unknown"}
+              {liveProvider?.versionAdvisory?.status === "current" ? <span>Up to date</span> : null}
+              {versionAdvisoryNode}
+            </span>
+          }
+        />
+        <ProviderAutoUpdateRow
+          liveProvider={liveProvider}
+          instanceEnabled={instance.autoUpdate === true}
+          allProviders={autoUpdateAll}
+          updateChecks={providerUpdateChecks}
+          readOnly={readOnly}
+          onChange={updateAutoUpdate}
+        />
+        {environmentFields.length > 0 ? (
+          <div
+            inert={readOnly}
+            aria-disabled={readOnly || undefined}
+            className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
+          >
+            {environmentFields.map((field) => (
+              <ProviderEnvironmentFieldRow
+                key={field.name}
+                field={field}
+                variable={readProviderEnvironmentVariable(instance.environment, field.name)}
+                idPrefix={`provider-instance-${instanceId}`}
+                onCommit={updateEnvironmentField}
+                onSecretChange={updateEnvironmentFieldSecret}
+                onRemove={removeEnvironmentField}
+                managedReason={
+                  instanceLocks?.wholeEnvironment || instanceLocks?.environmentNames.has(field.name)
+                    ? instanceLocks.reason
+                    : undefined
+                }
+                secretSources={secretSources}
+              />
+            ))}
+          </div>
+        ) : null}
+        {managedCodex || (driverOption && installationKeys.length === 0) ? null : (
+          <div inert={readOnly} aria-disabled={readOnly || undefined} className={readOnlyClass}>
+            {runtimeFields}
+          </div>
+        )}
+      </SettingsSection>
+
+      {managedCodex ? (
+        <div inert={readOnly} aria-disabled={readOnly || undefined} className={readOnlyClass}>
+          <FoldedSettingsSection
+            key={instanceId}
+            id={`provider-instance-${instanceId}-runtime`}
+            title="Configuration"
+            headerPlacement="outside"
+          >
+            {runtime ?? runtimeFields}
+          </FoldedSettingsSection>
+        </div>
+      ) : null}
+
+      {contextKeys.length > 0 && !managedCodex ? (
+        <SettingsSection
+          title="Context"
+          icon={<FoldVerticalIcon className={SECTION_ICON_CLASS} />}
+          inert={readOnly}
+          aria-disabled={readOnly || undefined}
+          className={readOnlyClass}
+        >
+          {settingsForm(contextKeys)}
+        </SettingsSection>
+      ) : null}
+
+      {extraKeys.length > 0 && !managedCodex ? (
+        <SettingsSection
+          title="Extras"
+          icon={<PuzzleIcon className={SECTION_ICON_CLASS} />}
+          inert={readOnly}
+          aria-disabled={readOnly || undefined}
+          className={readOnlyClass}
+        >
+          {settingsForm(extraKeys)}
+        </SettingsSection>
+      ) : null}
+
       <SettingsSection
         title="Environment"
+        icon={<BracesIcon className={SECTION_ICON_CLASS} />}
         inert={readOnly || instanceLocks?.wholeEnvironment}
         aria-disabled={readOnly || instanceLocks?.wholeEnvironment || undefined}
         className={readOnly ? READ_ONLY_CONTROLS_CLASS_NAME : undefined}
@@ -1552,6 +1482,69 @@ export function ProviderInstanceCard({
           readOnly={readOnly}
         />
       ) : null}
-    </>
+
+      <SettingsSection title="In Houston" icon={<TagIcon className={SECTION_ICON_CLASS} />}>
+        <SettingsRow
+          title="Display name"
+          control={
+            <div
+              inert={readOnly}
+              aria-disabled={readOnly || undefined}
+              className={cn(
+                "flex w-full min-w-0 items-center justify-end @min-[32rem]/settings-row:w-auto",
+                readOnly && "opacity-50 select-none",
+              )}
+            >
+              <DraftInput
+                id={`provider-instance-${instanceId}-display-name`}
+                size="compact"
+                className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
+                value={instance.displayName ?? ""}
+                onCommit={updateDisplayName}
+                placeholder={driverOption?.label ?? "Instance label"}
+                spellCheck={false}
+              />
+            </div>
+          }
+        />
+        <SettingsRow
+          title="Accent color"
+          control={
+            <div
+              inert={readOnly}
+              aria-disabled={readOnly || undefined}
+              className={readOnly ? "opacity-50 select-none" : undefined}
+            >
+              <ProviderAccentColorPicker
+                layout="inline"
+                displayName={displayName}
+                value={accentColor}
+                onCommit={updateAccentColor}
+              />
+            </div>
+          }
+        />
+        <SettingsRow
+          title="Runs local models"
+          control={
+            <Switch
+              checked={instance.inference === "local"}
+              disabled={readOnly}
+              onCheckedChange={(checked) => updateInference(Boolean(checked))}
+              aria-label="Runs local models"
+            />
+          }
+        />
+        {INFERENCE_CAPABLE_DRIVERS.has(String(instance.driver)) ? (
+          <ModelServerRow
+            instance={instance}
+            environmentId={environmentId}
+            readOnly={readOnly}
+            onUpdate={onUpdate}
+          />
+        ) : null}
+        {removal ? <SettingsRow title="Remove" control={removal} /> : null}
+      </SettingsSection>
+    </SettingsRowLayoutContext>
   );
 }

@@ -171,6 +171,7 @@ vi.mock(import("../ProviderUpdatesAction"), async (original) => ({
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { EnvironmentProviderSettings } from "./ProviderSettingsPanel";
+import { AgentMachineRows } from "./tabs/connections/AgentMachineRows";
 
 const environmentId = EnvironmentId.make("remote-device");
 const codexId = ProviderInstanceId.make("codex");
@@ -215,16 +216,24 @@ function panel(options?: {
           environmentId={environmentId}
           environmentLabel="Remote device"
           {...(options?.readOnly === undefined ? {} : { readOnly: options.readOnly })}
-          {...(options?.targetInstanceId === undefined
-            ? {}
-            : { targetInstanceId: options.targetInstanceId })}
+          targetInstanceId={options?.targetInstanceId ?? codexId}
         />
       </div>
     </RegistryContext.Provider>
   );
 }
 
-// The section header and the end of the provider list both offer Add provider.
+function machineRows() {
+  return (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <AgentMachineRows
+        machine={{ environmentId, label: "Remote device" } as never}
+        named={false}
+        anchor
+      />
+    </RegistryContext.Provider>
+  );
+}
 
 async function setup() {
   await page.viewport(1280, 900);
@@ -271,7 +280,7 @@ describe("EnvironmentProviderSettings routing", () => {
         },
       },
     };
-    await using _screen = await render(panel());
+    await using _screen = await render(panel({ targetInstanceId: customId }));
     await userEvent.click(page.getByRole("switch", { name: "Enable Work" }).first());
 
     expect(state.mutateProviderInstance).toHaveBeenCalledWith(
@@ -453,10 +462,10 @@ describe("EnvironmentProviderSettings instance removal", () => {
   });
 });
 
-describe("EnvironmentProviderSettings health check interval", () => {
+describe("AgentMachineRows health check interval", () => {
   it("commits interval drafts and allows retrying rejected edits", async () => {
     await setup();
-    await using _screen = await render(panel());
+    await using _screen = await render(machineRows());
     const input = page.getByRole("textbox", { name: "Provider health check interval in seconds" });
 
     await userEvent.type(input, "{ArrowUp}{ArrowDown}");
@@ -497,7 +506,7 @@ describe("EnvironmentProviderSettings health check interval", () => {
 
   it("restores the saved interval when a cleared field loses focus", async () => {
     await setup();
-    await using _screen = await render(panel());
+    await using _screen = await render(machineRows());
     const input = page.getByRole("textbox", { name: "Provider health check interval in seconds" });
 
     await userEvent.type(input, "{Backspace}{Backspace}{Backspace}");

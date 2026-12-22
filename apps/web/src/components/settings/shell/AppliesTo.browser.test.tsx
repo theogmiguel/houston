@@ -134,7 +134,7 @@ const choice = (name: RegExp) => page.getByRole("menuitemradio", { name });
 describe("settings scope sentence", () => {
   it("reads as a muted sentence with two plain triggers", async () => {
     setup();
-    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/general" });
 
     expect(screen.getByText("Applies to")).not.toBeNull();
     await expect.element(projectTrigger()).toHaveTextContent("Every project");
@@ -144,7 +144,7 @@ describe("settings scope sentence", () => {
 
   it("keeps the sentence at body size, regular weight, with the chosen values medium", async () => {
     setup();
-    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/general" });
 
     const sentence = screen.getByText("Applies to").element().closest("div")!;
     const sentenceStyle = getComputedStyle(sentence);
@@ -160,7 +160,7 @@ describe("settings scope sentence", () => {
   it("keeps the project selection and its menu primitive rows", async () => {
     const scope = setup();
     await using _screen = await render(<AppliesTo />, {
-      router: "/settings/providers",
+      router: "/settings/general",
     });
 
     await userEvent.click(projectTrigger());
@@ -190,7 +190,7 @@ describe("settings scope sentence", () => {
         ),
       ],
     });
-    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/general" });
 
     expect(screen.getByText("on")).not.toBeNull();
     await userEvent.click(environmentTrigger());
@@ -214,7 +214,7 @@ describe("settings scope sentence", () => {
       ],
     });
     await using _screen = await render(<AppliesTo />, {
-      router: "/settings/providers",
+      router: "/settings/general",
     });
 
     await userEvent.click(projectTrigger());
@@ -236,7 +236,7 @@ describe("settings scope sentence", () => {
       ],
     });
     await using _screen = await render(<AppliesTo />, {
-      router: "/settings/providers",
+      router: "/settings/general",
     });
 
     await userEvent.click(projectTrigger());
@@ -270,7 +270,7 @@ describe("settings scope sentence", () => {
         ),
       ],
     });
-    await using screen = await render(<AppliesTo />, { router: "/settings/providers" });
+    await using screen = await render(<AppliesTo />, { router: "/settings/general" });
 
     await expect.element(environmentTrigger()).toBeVisible();
     expect(environmentTrigger().element().textContent).toContain("build-server-rack-07");
@@ -281,7 +281,7 @@ describe("settings scope sentence", () => {
   it("opens from the keyboard and moves between rows", async () => {
     setup();
     await using _screen = await render(<AppliesTo />, {
-      router: "/settings/providers",
+      router: "/settings/general",
     });
 
     await userEvent.click(projectTrigger());

@@ -1,36 +1,14 @@
-import { ProviderDriverKind, type EnvironmentId } from "@houston-app/contracts";
 import { Link, useLocation } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
 
-import { useEnvironmentSettings } from "../../../hooks/useSettings";
 import { useT } from "../../../i18n/useT";
 import { useOpenProviderInstanceId } from "../openProviderInstance";
-import { providerClients } from "../providerDriverMeta";
-import { useOptionalSettingsScope } from "../SettingsScopeContext";
 import {
   normalizeSettingsPathname,
   SETTINGS_INNER_SCREENS,
   SETTINGS_TABS,
   settingsSectionDomId,
 } from "./sections";
-
-function ProviderInstanceLabel({
-  environmentId,
-  instanceId,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly instanceId: string;
-}) {
-  const instance = useEnvironmentSettings(
-    environmentId,
-    (settings) => settings.providerInstances?.[instanceId as never],
-  );
-  return <>{instance?.displayName?.trim() || driverLabel(instance?.driver, instanceId)}</>;
-}
-
-// A default instance has no saved entry; its id is its driver kind.
-const driverLabel = (driver: ProviderDriverKind | undefined, instanceId: string) =>
-  providerClients.get(driver ?? ProviderDriverKind.make(instanceId))?.label ?? instanceId;
 
 /** The back row of a page one level below a tab: the tab's name and the screen's title. */
 export function InnerScreenBar() {
@@ -39,7 +17,6 @@ export function InnerScreenBar() {
     select: (location) => normalizeSettingsPathname(location.pathname),
   });
   const instanceId = useOpenProviderInstanceId();
-  const environmentId = useOptionalSettingsScope()?.environment?.environmentId;
   const screen = SETTINGS_INNER_SCREENS[pathname];
   const tab = SETTINGS_TABS.find((candidate) => candidate.value === screen?.tab);
   if (!screen || !tab) return null;
@@ -55,18 +32,15 @@ export function InnerScreenBar() {
         <ArrowLeftIcon aria-hidden className="size-4" />
         {t(tab.label)}
       </Link>
-      <span aria-hidden className="text-muted-foreground">
-        /
-      </span>
-      <h2 className="min-w-0 truncate text-heading font-semibold">
-        {instanceId === undefined ? (
-          t(screen.title)
-        ) : environmentId === undefined ? (
-          driverLabel(undefined, instanceId)
-        ) : (
-          <ProviderInstanceLabel environmentId={environmentId} instanceId={instanceId} />
-        )}
-      </h2>
+      {/* An agent's screen draws its own title, with the instance and machine to switch. */}
+      {instanceId === undefined ? (
+        <>
+          <span aria-hidden className="text-muted-foreground">
+            /
+          </span>
+          <h2 className="min-w-0 truncate text-heading font-semibold">{t(screen.title)}</h2>
+        </>
+      ) : null}
     </div>
   );
 }
