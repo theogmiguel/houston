@@ -147,15 +147,20 @@ const searchablePaths = () => [
 ];
 
 describe("the Settings page", () => {
-  it("opens on Threads with its sections listed and no thread sidebar", async () => {
-    await using app = await open("/settings");
-    expect(app.router.state.location.pathname).toBe("/settings/threads");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
-    expect(listedSections()).toEqual(sectionTitles(0));
-    expect(currentSection()).toBe("New threads");
-    const box = scroller().closest("[data-app-modal]")!.getBoundingClientRect();
-    expect([box.left, box.width]).toEqual([0, WIDE.width]);
-  });
+  // The first load transforms every route module, which took 14 s on a busy machine.
+  it(
+    "opens on Threads with its sections listed and no thread sidebar",
+    { timeout: 60_000 },
+    async () => {
+      await using app = await open("/settings");
+      expect(app.router.state.location.pathname).toBe("/settings/threads");
+      await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
+      expect(listedSections()).toEqual(sectionTitles(0));
+      expect(currentSection()).toBe("New threads");
+      const box = scroller().closest("[data-app-modal]")!.getBoundingClientRect();
+      expect([box.left, box.width]).toEqual([0, WIDE.width]);
+    },
+  );
 
   it("has every section of the App and Connections tabs", async () => {
     await using app = await open("/settings/app");

@@ -405,20 +405,8 @@ export function WindowSection() {
       <AskBeforeRow />
       <LanguageRow />
       <TimeFormatRow />
-      <MoreRows
-        targetIds={[
-          "project-grouping",
-          "project-order",
-          "privacy-mode",
-          "environment-identification",
-          "custom-frontend",
-        ]}
-      >
-        <ProjectGroupingRow />
-        <ProjectOrderRow />
+      <MoreRows targetIds={["privacy-mode"]}>
         <PrivacyModeRow />
-        <EnvironmentIdentificationRow />
-        <CustomFrontendRow />
         <RestoreDefaultsRow />
       </MoreRows>
       <LinkRow label="About" to="/settings/about" />

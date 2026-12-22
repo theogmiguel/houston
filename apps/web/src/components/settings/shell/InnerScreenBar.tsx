@@ -46,29 +46,28 @@ export function InnerScreenBar({ action }: { readonly action?: ReactNode }) {
   if (!screen || !tab) return null;
 
   return (
-    <div className="flex min-w-0 items-center gap-2 text-body">
+    <div className="flex min-w-0 flex-col items-start gap-3">
       <Link
         to={tab.to}
         hash={settingsSectionDomId(screen.section)}
         state={{ settingsTargetHighlight: false }}
-        className="flex shrink-0 items-center gap-1.5 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-phone:min-h-11"
+        className="flex shrink-0 items-center gap-1.5 rounded-sm text-body text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-phone:min-h-11"
       >
         <ArrowLeftIcon aria-hidden className="size-4" />
         {t(tab.label)}
       </Link>
-      <span aria-hidden className="text-muted-foreground">
-        /
-      </span>
-      <h2 className="min-w-0 truncate text-heading font-semibold">
-        {instanceId === undefined ? (
-          t(screen.title)
-        ) : environmentId === undefined ? (
-          driverLabel(undefined, instanceId)
-        ) : (
-          <ProviderInstanceLabel environmentId={environmentId} instanceId={instanceId} />
-        )}
-      </h2>
-      {action ? <div className="ms-auto shrink-0">{action}</div> : null}
+      <div className="flex min-h-7 w-full min-w-0 items-center gap-4">
+        <h2 className="min-w-0 truncate text-lg font-semibold">
+          {instanceId === undefined ? (
+            t(screen.title)
+          ) : environmentId === undefined ? (
+            driverLabel(undefined, instanceId)
+          ) : (
+            <ProviderInstanceLabel environmentId={environmentId} instanceId={instanceId} />
+          )}
+        </h2>
+        {action ? <div className="ms-auto shrink-0">{action}</div> : null}
+      </div>
     </div>
   );
 }

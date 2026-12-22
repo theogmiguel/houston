@@ -442,8 +442,8 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "custom-frontend",
     title: "Custom frontend",
-    to: "/settings/app",
-    section: "window",
+    to: "/settings/appearance",
+    section: "look",
     searchTerms: ["fork vite dev server build folder hot reload interface ui bundled"],
     desktopOnly: true,
     customFrontendOnly: true,
@@ -451,8 +451,8 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "environment-identification",
     title: "Environment identification",
-    to: "/settings/app",
-    section: "window",
+    to: "/settings/appearance",
+    section: "look",
     searchTerms: ["dev nightly channel pill label hide none"],
   },
   {
@@ -521,15 +521,15 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "project-grouping",
     title: "Project grouping",
-    to: "/settings/app",
-    section: "window",
+    to: "/settings/appearance",
+    section: "look",
     searchTerms: ["combine matching repositories environments sidebar"],
   },
   {
     id: "project-order",
     title: "Project order",
-    to: "/settings/app",
-    section: "window",
+    to: "/settings/appearance",
+    section: "look",
     searchTerms: ["sort projects sidebar manual created recent"],
   },
   {
