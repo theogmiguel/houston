@@ -152,7 +152,7 @@ export const SETTINGS_INNER_SCREENS: Readonly<Record<string, InnerScreenDef>> = 
   "/settings/theme": { tab: "app", section: "look", title: "Theme" },
   "/settings/keybindings": { tab: "app", section: "shortcuts", title: "Keybindings" },
   "/settings/snap-shot": { tab: "app", section: "shortcuts", title: "SnapShots" },
-  "/settings/voice": { tab: "app", section: "writing", title: "Voice" },
+  "/settings/voice": { tab: "app", section: "writing", title: "Dictation" },
   "/settings/browser": { tab: "app", section: "browser", title: "Browser profiles" },
   "/settings/providers": { tab: "connections", section: "agents", title: "Agent" },
   "/settings/tools": { tab: "connections", section: "tools", title: "Tools" },

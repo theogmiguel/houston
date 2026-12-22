@@ -35,9 +35,8 @@ export function ThreadDetailsItemsRow() {
           <MenuTrigger
             render={
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                className="w-full justify-between sm:w-40"
                 aria-label={t("Thread details: {count} of {total} on", {
                   count: enabled,
                   total: THREAD_DETAILS_ITEMS.length,

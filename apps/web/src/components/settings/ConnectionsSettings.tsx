@@ -1521,12 +1521,7 @@ export function ConnectionsSettings({ view }: { readonly view: "environments" | 
   );
 
   if (showsAccess) {
-    return (
-      <SettingsPageContainer>
-        {primarySettings}
-        <PortForwardingSetting />
-      </SettingsPageContainer>
-    );
+    return <SettingsPageContainer>{primarySettings}</SettingsPageContainer>;
   }
 
   return (

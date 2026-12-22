@@ -232,7 +232,7 @@ export function AppearanceSettingsPanel() {
               ) : null
             }
             control={
-              <div className="w-full sm:w-40">
+              <div>
                 <Select
                   value={settings.chatWidth}
                   onValueChange={(value) => {
@@ -266,7 +266,7 @@ export function AppearanceSettingsPanel() {
               ) : null
             }
             control={
-              <div className="w-full sm:w-40">
+              <div>
                 <Select
                   value={settings.effortDisplay}
                   onValueChange={(value) => {
@@ -343,8 +343,8 @@ export function AppearanceSettingsPanel() {
           />
           <ThreadDetailsItemsRow />
         </LookCard>
+        <LayoutSettingsSection />
       </SettingsRowLayoutContext>
-      <LayoutSettingsSection />
     </SettingsPageContainer>
   );
 }

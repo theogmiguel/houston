@@ -95,7 +95,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/connections": "Connections",
   "/settings/diagnostics": "Diagnostics",
   "/settings/projects": "Project details",
-  "/settings/voice": "Voice",
+  "/settings/voice": "Dictation",
   "/settings/appearance": "Look",
   "/settings/theme": "Theme",
   "/settings/keybindings": "Keybindings",

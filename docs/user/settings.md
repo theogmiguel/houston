@@ -35,22 +35,19 @@ Notifications are under **Settings ▸ Threads ▸ Notifications**; see
 (default) and Português (Brasil). The change applies at once, is saved on this device and
 survives a restart. **Restore device defaults** returns it to English.
 
-Settings is translated throughout: its tabs, sidebar, titles and descriptions, and settings
-search, where a query matches either the translated or the
-English name. Most settings rows follow, including the Window, Look, Writing, Diffs
-and Labs groups. The thread view and
-timeline, the composer and its pickers, the sidebar and workspaces, the command palette,
-thread and workspace context menus, the common confirmation, project, tag, task, commit,
-worktree and repository dialogs, in-app thread notifications, and the desktop host's
-native menu and tray are translated too. The interface language applies to the native
-menu and tray after the setting is saved.
+In Settings, the three tabs, the agent screen, the Look screen and the theme gallery are
+translated, as are the titles of every other screen and the whole of Usage. Settings search
+matches either the translated or the English name. The thread view and timeline, the composer
+and its pickers, the sidebar and workspaces, the command palette, thread and workspace context
+menus, the common confirmation, project, tag, task, commit, worktree and repository dialogs,
+in-app thread notifications, and the desktop host's native menu and tray are translated too. The
+interface language applies to the native menu and tray after the setting is saved.
 
-Other surfaces stay in English: project, pull request, issue, task, usage, provider and
-diagnostics pages; the browser, file and terminal panels; external-link context menus;
-catalogues, provider output and agent messages; and any string without a translation.
-Values inside controls, model names, file paths and keyboard shortcuts are not
-translated. Product and developer terms (Houston, thread, worktree, commit, pull
-request) are kept in English.
+Other surfaces stay in English: parts of the remaining Settings screens; project, pull request,
+issue, task and diagnostics pages; the browser, file and terminal panels; external-link context
+menus; provider output and agent messages; and any string without a translation. Model names,
+file paths and keyboard shortcuts are not translated. Product and developer terms (Houston,
+thread, worktree, commit, pull request) are kept in English.
 
 ### Terminal
 
@@ -82,7 +79,7 @@ selection itself; there is no other comment action to bind.
 **Follow-up behavior**, for a message sent while an agent is working, is **Messages sent
 mid-turn** under **Settings ▸ Threads ▸ While running**.
 
-## Voice
+## Dictation
 
 **Settings ▸ App ▸ Writing ▸ Dictation** sets how speech is transcribed (an environment or a
 cloud provider with its API key; this device only, Off by default), the microphone and its test,
