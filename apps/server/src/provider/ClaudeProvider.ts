@@ -15,6 +15,7 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import { createModelCapabilities } from "@houston-app/shared/model";
 import { resolveSpawnCommand } from "@houston-app/shared/shell";
 import {
@@ -37,6 +38,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@houston-app/provider-core/server/snapshotProbe";
+import { spawnClaudeProcessGroup } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   hasClaudeManagedMcpConfig,
@@ -232,6 +234,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly environment: NodeJS.ProcessEnv;
   readonly cwd: string | undefined;
   readonly managedMcpConfig: boolean;
+  readonly platform: NodeJS.Platform;
 }): ClaudeQueryOptions {
   return {
     persistSession: false,
@@ -255,6 +258,8 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     },
     ...(input.cwd ? { cwd: input.cwd } : {}),
     stderr: () => {},
+    // The SDK's own spawn holds the server's main thread until the CLI has exec'd.
+    ...(input.platform === "win32" ? {} : { spawnClaudeCodeProcess: spawnClaudeProcessGroup }),
   };
 }
 
@@ -475,6 +480,7 @@ const probeClaudeCapabilities = (
       claudeEnvironment,
     );
     const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+    const platform = yield* HostProcess.Platform;
     // Workspace probes (no usage) discard models; the machine probe refreshes the shared cache.
     const graceMs = includeStatus
       ? claudeGatewayDiscoveryGraceMs({
@@ -494,6 +500,7 @@ const probeClaudeCapabilities = (
           environment: claudeEnvironment,
           cwd,
           managedMcpConfig,
+          platform,
         }),
       });
       const init = await q.initializationResult();
