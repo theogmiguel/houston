@@ -326,7 +326,7 @@ import {
   usePreparingComposerImages,
 } from "./preparingComposerImages";
 import { ComposerControlsBar } from "./ComposerControlsBar";
-import { useCompactChipTier } from "./useCompactChipTier";
+import { COMPACT_CHIP_MAX_TIER, useCompactChipTier } from "./useCompactChipTier";
 import { ChangedFilesBar, ChangedFilesList, type ChangedFilesBarProps } from "./ChangedFilesBar";
 import { bannerTrayLines } from "./composerTrayLines";
 import { ComposerAddMenu } from "./ComposerAddMenu";
@@ -2897,8 +2897,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showInlineRestingControls = isComposerCollapsedMobile;
   const composerControlsHidden = showInlineRestingControls && !restingControlsVisible;
   // The compact toolbar drops chip labels as its width runs out. On a phone one toolbar holds the
-  // context and the pickers, so it climbs pull request, branch, model; elsewhere the pickers have
-  // the card's toolbar to themselves and the context has the tab under the card.
+  // context and the pickers, so it climbs pull request, branch, then drops both: the thread's
+  // details sheet lists them. Elsewhere the pickers have the card's toolbar to themselves and the
+  // context has the tab under the card.
   const compactChipTier = useCompactChipTier(
     expandedControlsNode,
     composerNarrow && !showInlineRestingControls,
@@ -2958,6 +2959,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       terminalOpen={terminalOpen}
       traits={phoneTraitsInput}
       effortDisplay={settings.effortDisplay}
+      crowded={compactChipTier >= COMPACT_CHIP_MAX_TIER}
       runtimeMode={compatibleRuntimeMode}
       runtimeModeOptions={compatibleRuntimeModeOptions}
       planModeUiEnabled={planModeUiEnabled}
@@ -4554,13 +4556,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     )}
                   >
                     {composerControls}
-                    {isPhone && contextControls && composerNarrow
-                      ? cloneElement(contextControls, {
+                    {isPhone && contextControls && composerNarrow ? (
+                      // Hidden, not unmounted: the tier restarts when the toolbar's children change.
+                      <div
+                        className={compactChipTier >= COMPACT_CHIP_MAX_TIER ? "hidden" : "contents"}
+                      >
+                        {cloneElement(contextControls, {
                           forceNarrow: true,
                           workspaceIconOnly: compactChipTier >= 2,
                           prIconOnly: compactChipTier >= 1,
-                        })
-                      : null}
+                        })}
+                      </div>
+                    ) : null}
                     <ComposerStashBadge
                       count={stashQueue.length}
                       menuOpen={isStashMenuOpen}

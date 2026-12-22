@@ -426,6 +426,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     </ComposerActionPill>
   ) : namedAction !== null && !isSendBusy ? (
     <ComposerActionPill
+      corner
       type={showResume ? "button" : "submit"}
       {...pointerFocusProps}
       onClick={showResume ? onResume : onSubmitMessage}

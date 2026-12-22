@@ -5,7 +5,12 @@ import { cn } from "~/lib/utils";
 export type ComposerActionPillTone = "primary" | "quiet" | "outline";
 
 const PILL_CLS =
-  "inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 font-medium text-xs transition-colors duration-(--motion-feedback) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none max-phone:h-11 max-phone:rounded-(--r-ctl) max-phone:px-4 [&_svg]:pointer-events-none [&_svg]:size-3.5 [&_svg]:shrink-0";
+  "inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 font-medium text-xs transition-colors duration-(--motion-feedback) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:size-3.5 [&_svg]:shrink-0";
+
+/** A decision in a card is a full touch target; a pill in the send button's place keeps its height. */
+const PHONE_DECISION_CLS = "max-phone:h-11 max-phone:rounded-(--r-ctl) max-phone:px-4";
+const PHONE_CORNER_CLS =
+  "relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1.5";
 
 const TONE_CLS: Record<ComposerActionPillTone, string> = {
   primary:
@@ -18,6 +23,7 @@ const TONE_CLS: Record<ComposerActionPillTone, string> = {
 export function ComposerActionPill({
   tone = "primary",
   segment,
+  corner = segment !== undefined,
   className,
   type = "button",
   ...props
@@ -25,6 +31,8 @@ export function ComposerActionPill({
   readonly tone?: ComposerActionPillTone;
   /** One half of a split pill: the label, or the chevron that opens its menu. */
   readonly segment?: "label" | "chevron" | undefined;
+  /** Stands where the round send button does, beside the model. */
+  readonly corner?: boolean;
 }) {
   return (
     <button
@@ -33,9 +41,10 @@ export function ComposerActionPill({
       className={cn(
         PILL_CLS,
         TONE_CLS[tone],
-        segment === "label" && "rounded-e-none pe-2.5 max-phone:rounded-e-none",
+        corner ? PHONE_CORNER_CLS : PHONE_DECISION_CLS,
+        segment === "label" && "rounded-e-none pe-2.5",
         segment === "chevron" &&
-          "rounded-s-none border-s border-(--primary-foreground)/25 ps-1.5 pe-2 max-phone:rounded-s-none max-phone:px-2.5",
+          "rounded-s-none border-s border-(--primary-foreground)/25 ps-1.5 pe-2",
         className,
       )}
       {...props}

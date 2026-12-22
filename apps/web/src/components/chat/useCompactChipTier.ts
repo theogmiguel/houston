@@ -3,8 +3,8 @@ import { useLayoutEffect, useState } from "react";
 import { observeResize } from "~/lib/observeResize";
 
 /**
- * The most chips that can drop their label: pull request, then branch, then model. Tier 0 shows
- * every label; each step collapses the next chip to its icon.
+ * The most steps a toolbar can give way: the pull request's label, then the branch's, then the
+ * model's (on a phone, both context chips). Tier 0 shows every label.
  */
 export const COMPACT_CHIP_MAX_TIER = 3;
 

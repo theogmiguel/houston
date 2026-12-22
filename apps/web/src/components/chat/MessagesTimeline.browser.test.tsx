@@ -3468,6 +3468,14 @@ describe("MessagesTimeline conversation reading", () => {
       run("completed"),
     );
     expect(screen.text()).toContain("Steered");
+    // The mark shares the line the hover actions need, so a steer is no taller than a request.
+    const middle = (element: Element) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return (top + bottom) / 2;
+    };
+    const mark = screen.container.querySelector("[data-user-message-intent]")!;
+    const time = mark.parentElement!.querySelector("[data-user-message-timestamp]")!;
+    expect(middle(mark)).toBeCloseTo(middle(time), 0);
     await click(screen.button(/^Worked for/));
     expect(screen.text()).toContain("You steered");
   });

@@ -10,11 +10,14 @@ import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { selectActiveRightPanel, useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
   threadWithHistory,
+  withPendingChanges,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
 import { useClosedViewStore } from "../closedViewStore";
@@ -48,7 +51,37 @@ vi.mock(import("../lib/houstonProjectFileDefaults"), async (original) => ({
   readHoustonProjectFile: async () => null,
 }));
 
-const THREADS = ["thread-a", "thread-b", "thread-c"].map((name) => threadWithHistory(name, 2));
+/** A thread whose last turn changed one file. */
+function threadWithChanges(name: string): FakeThread {
+  const thread = withPendingChanges(threadWithHistory(name, 1), [
+    { path: "src/App.tsx", additions: 3, deletions: 1 },
+  ]);
+  const messages = thread.items.flatMap((item) =>
+    item.type === "assistant_message"
+      ? [
+          {
+            id: item.messageId,
+            threadId: thread.id,
+            runId: item.runId,
+            nodeId: null,
+            role: "assistant" as const,
+            text: item.text,
+            attachments: [],
+            streaming: false,
+            createdBy: "agent" as const,
+            creationSource: "provider" as const,
+            createdAt: item.updatedAt,
+            updatedAt: item.updatedAt,
+          },
+        ]
+      : [],
+  );
+  return { ...thread, messages };
+}
+const THREADS = [
+  ...["thread-a", "thread-b", "thread-c"].map((name) => threadWithHistory(name, 2)),
+  threadWithChanges("thread-changes"),
+];
 installFakeEnvironment(THREADS);
 await page.viewport(1400, 900);
 __setClientSettingsForTests({
@@ -142,6 +175,26 @@ it(
     expect(app.screen.container.querySelector('[aria-label="Toggle terminal drawer"]')).toBeNull();
     expect(selectFocusedTab(useLayoutStore.getState().layout)?.content.kind).toBe("chat");
     await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  },
+  APP_BOOT_TEST_TIMEOUT_MS,
+);
+
+it(
+  "a chat tab lists the files a turn changed under its answer and opens their diff",
+  async () => {
+    await using app = await bootAt(threadPath("thread-changes"));
+    const link = page.getByRole("button", { name: /^Open diff for .*src\/App\.tsx$/u });
+    await expect.element(link).toBeVisible();
+    await link.click();
+    await vi.waitFor(() => {
+      expect(
+        selectActiveRightPanel(
+          useRightPanelStore.getState().byThreadKey,
+          scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("thread-changes")),
+        ),
+      ).toBe("diff");
+    });
+    expect(app.router.state.location.pathname).toContain("thread-changes");
   },
   APP_BOOT_TEST_TIMEOUT_MS,
 );

@@ -92,10 +92,17 @@ export function ThreadDetailsUsage({
       : "");
   if (!limits && !contextWindow && !memory) return null;
   const windows = limits && matchedProvider && !notice ? limits.windows : [];
+  const bars = windows.length + [contextWindow, notice, memory].filter(Boolean).length;
 
   return (
     <ThreadDetailsSection title={t("Usage")}>
-      <div className="flex flex-wrap gap-x-4 gap-y-2 px-2 py-1 empty:hidden max-phone:px-4">
+      <div
+        className={cn(
+          "gap-x-4 gap-y-2 px-2 py-1 empty:hidden max-phone:px-4",
+          // Three names and figures do not fit one line of the card, so they pair up instead.
+          bars > 2 ? "grid grid-cols-2" : "flex",
+        )}
+      >
         {contextWindow ? <ContextBar usage={contextWindow} /> : null}
         {windows.map((window) => (
           <LimitBar key={window.id} window={window} now={now} providerName={providerName} />
@@ -215,7 +222,7 @@ function UsageBar({
         ? t("{label}: {percent}% left", { label, percent: left })
         : t("{label}: {value}", { label, value: value ?? "" }),
     className: cn(
-      "flex min-w-16 flex-1 flex-col gap-1.5 rounded-sm py-0.5 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-phone:min-h-11 max-phone:justify-center",
+      "flex min-w-0 flex-1 flex-col gap-1.5 rounded-sm py-0.5 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-phone:min-h-11 max-phone:justify-center",
       opensUsage ? "cursor-pointer" : "cursor-default",
     ),
   };

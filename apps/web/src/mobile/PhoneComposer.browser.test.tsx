@@ -1,5 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import type { ServerProvider } from "@houston-app/contracts";
+import type { ServerProvider, ThreadPullRequestLink } from "@houston-app/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -75,6 +75,31 @@ function runningThread(name: string) {
   };
 }
 
+const crowdedPullRequest: ThreadPullRequestLink = {
+  host: "github.com",
+  repository: "acme/app",
+  number: 1204,
+  url: "https://github.com/acme/app/pull/1204",
+  source: "created",
+  linkedAt: "2026-01-01T00:00:00.000Z",
+  stack: null,
+  snapshot: {
+    state: "open",
+    title: "feat: a calmer composer",
+    headBranch: "feature/crowded",
+    baseBranch: "main",
+    isDraft: false,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    syncedAt: "2026-01-01T00:00:00.000Z",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    reviewDecision: null,
+    checksState: "passing",
+    mergeability: "mergeable",
+  },
+};
+
 installFakeEnvironment(
   [
     threadWithHistory("phone-composer", 2),
@@ -89,6 +114,13 @@ installFakeEnvironment(
     threadWithPendingQuestion("phone-question-dark"),
     runningThread("phone-queue"),
     runningThread("phone-steer"),
+    {
+      ...runningThread("phone-crowded"),
+      branch: "feature/crowded",
+      worktreePath: "/work/crowded",
+      contextUsage: { usedTokens: 84_000, maxTokens: 200_000 },
+      pullRequests: [crowdedPullRequest],
+    },
   ],
   { providerModels },
 );
@@ -788,6 +820,52 @@ it("stops the running turn from the resting composer, and sends once there is te
   await userEvent.keyboard("One more thing");
   await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
   await expect.element(stop).not.toBeInTheDocument();
+});
+
+it.each([390, 320])("never stacks the footer's controls on each other at %ipx", async (width) => {
+  const { screen } = await openThread(width, "phone-crowded");
+  await using _screen = screen;
+  await expandComposer();
+  await userEvent.click(editor());
+  await userEvent.keyboard("Come back to this");
+  await userEvent.keyboard("{Control>}s{/Control}");
+  await expect.element(page.getByRole("button", { name: /^Stashed prompts/u })).toBeVisible();
+
+  const expectApart = () => {
+    const footer = document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!;
+    const boxes = [...footer.querySelectorAll<HTMLElement>("button")]
+      .filter((button) => button.getClientRects().length > 0)
+      .map((button) => ({
+        name: button.getAttribute("aria-label") ?? button.textContent,
+        box: rect(button),
+      }))
+      .sort((a, b) => a.box.left - b.box.left);
+    expect(boxes.length).toBeGreaterThan(3);
+    for (const [index, { name, box }] of boxes.slice(1).entries()) {
+      const previous = boxes[index]!;
+      expect(box.left, `"${name}" after "${previous.name}"`).toBeGreaterThanOrEqual(
+        previous.box.right - 0.5,
+      );
+    }
+  };
+  await vi.waitFor(expectApart);
+  const footerHeight = () =>
+    rect(document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!).height;
+  const restingHeight = footerHeight();
+
+  await userEvent.click(editor());
+  await userEvent.keyboard("One more thing");
+  await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
+  await vi.waitFor(expectApart);
+  expect(footerHeight()).toBeCloseTo(restingHeight, 0);
+  // The model's name outranks the effort word when only one of them fits.
+  const [name, effort] = ["GPT-5.4", "Medium"].map((text) =>
+    [...modelTrigger()!.querySelectorAll<HTMLElement>("span")].findLast(
+      (span) => span.textContent === text,
+    ),
+  );
+  if (width >= 390) expect(name!.scrollWidth).toBeLessThanOrEqual(name!.clientWidth);
+  expect(effort?.getClientRects().length ?? 0).toBe(0);
 });
 
 it("puts the running status row on the message gutter", async () => {

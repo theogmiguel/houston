@@ -82,6 +82,23 @@ describe("thread details usage limits", () => {
     expect(fills.map((fill) => fill.style.width)).toEqual(["70%", "40%"]);
   });
 
+  it("keeps every window's name whole when a provider reports three", async () => {
+    using _storage = freshStorage();
+    await using screen = await showUsage([
+      SESSION,
+      WEEKLY,
+      window("seven_day_opus", "weekly", "Weekly Opus", 12),
+    ]);
+    // The details card's width.
+    screen.container.style.width = "280px";
+    await expect.element(page.getByRole("link", { name: "Weekly Opus: 88% left" })).toBeVisible();
+    const labels = [...screen.container.querySelectorAll<HTMLElement>("a .truncate")];
+    expect(labels.map((label) => label.textContent)).toEqual(["Session", "Weekly", "Weekly Opus"]);
+    for (const label of labels) {
+      expect(label.scrollWidth, label.textContent ?? "").toBeLessThanOrEqual(label.clientWidth);
+    }
+  });
+
   it("marks a window that is used up", async () => {
     using _storage = freshStorage();
     await using screen = await showUsage([window("five_hour", "session", "Session", 100)]);

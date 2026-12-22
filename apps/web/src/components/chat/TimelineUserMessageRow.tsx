@@ -953,11 +953,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           )}
         </div>
       </div>
-      {(row.message.inputIntent === "steer" ||
-        row.message.inputIntent === "promoted_queued_to_steer") &&
-      !row.continuesSteer ? (
-        <UserMessageIntentMarker intent={row.message.inputIntent} />
-      ) : null}
       <UserMessageProjectedStatus row={row} />
       <div
         className={cn(
@@ -1019,6 +1014,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
             </TooltipPopup>
           </Tooltip>
+          {(row.message.inputIntent === "steer" ||
+            row.message.inputIntent === "promoted_queued_to_steer") &&
+          !row.continuesSteer ? (
+            <UserMessageIntentMarker intent={row.message.inputIntent} />
+          ) : null}
         </div>
       </div>
     </div>

@@ -262,6 +262,8 @@ export interface FakeThread {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   /** Runtime requests (pending questions, approvals) the thread projection reports. */
   readonly runtimeRequests?: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+  /** Messages the thread projection reports beside its items. */
+  readonly messages?: OrchestrationV2ThreadProjection["messages"];
   /** Checkpoints the thread projection reports; the latest ready one is the pending change set. */
   readonly checkpoints?: ReadonlyArray<OrchestrationV2Checkpoint>;
   /** Reports a running provider session whose turns support native steering. */
@@ -568,7 +570,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
           ],
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
-    messages: [],
+    messages: [...(thread.messages ?? [])],
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],

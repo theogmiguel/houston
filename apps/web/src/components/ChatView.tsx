@@ -3990,13 +3990,12 @@ export default function ChatView(props: ChatViewProps) {
                       displayThreadKey={displayedTimelineKey}
                       announceTurnStatus={!isProviderSubagent}
                       onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
-                      // Side chat runs keep no checkpoints to diff, and a fork would promote the side chat.
-                      {...(embedded
-                        ? {}
-                        : {
-                            onOpenTurnDiff: onOpenTurnDiffStable,
-                            onForkFromRun: onForkFromRunStable,
-                          })}
+                      // Side chat runs keep no checkpoints to diff.
+                      {...(parentPanel === undefined
+                        ? { onOpenTurnDiff: onOpenTurnDiffStable }
+                        : {})}
+                      // A fork would promote the side chat.
+                      {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
                       {...(secondOpinionOffered
                         ? {
                             secondOpinion: {
