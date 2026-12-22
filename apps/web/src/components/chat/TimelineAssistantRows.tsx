@@ -7,6 +7,13 @@ import { type ChatMessage, type TurnDiffSummary } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
+import {
+  ASSISTANT_FOOTER_CLS,
+  ASSISTANT_FOOTER_LATEST_CLS,
+  ASSISTANT_MODEL_CLS,
+  ASSISTANT_STATUS_CLS,
+  ASSISTANT_TIME_CLS,
+} from "../ui/assistant-footer-recipes";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
@@ -18,7 +25,6 @@ import { CopyButton } from "../ui/copy-button";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { Text } from "../ui/text";
 import { cn } from "~/lib/utils";
 import { useT } from "~/i18n/useT";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
@@ -40,7 +46,6 @@ import {
 import { MessagesSquareIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { SecondOpinionReviewCard } from "./SecondOpinionReviewCard";
-import { PHONE_META_SEPARATOR_CLS } from "~/components/ui/phone-recipes";
 
 /**
  * The hover footer closes a turn. Its 6px lead, 24px buttons less the 8px they hang below it,
@@ -48,7 +53,7 @@ import { PHONE_META_SEPARATOR_CLS } from "~/components/ui/phone-recipes";
  * `timelineSpacing` add the gap below the buttons, and the footer takes its room whether or not
  * it is showing.
  */
-const ASSISTANT_TURN_FOOTER_CLASS_NAME = "mt-1.5 -mb-2 h-6 max-phone:-ms-2";
+const ASSISTANT_TURN_FOOTER_CLASS_NAME = "mt-1.5 -mb-2 h-6";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -159,11 +164,11 @@ function AssistantSecondOpinionButton({
               render={
                 <Button
                   type="button"
-                  size="xs"
-                  variant="ghost"
+                  size="icon-xs"
+                  variant="ghost-muted"
                   aria-label={t("Request a second opinion")}
                 >
-                  <MessagesSquareIcon className="size-3" />
+                  <MessagesSquareIcon />
                 </Button>
               }
             />
@@ -270,8 +275,8 @@ function AssistantForkButton({
         render={
           <Button
             type="button"
-            size="xs"
-            variant="ghost"
+            size="icon-xs"
+            variant="ghost-muted"
             disabled={busy}
             onClick={() => {
               setBusy(true);
@@ -283,7 +288,7 @@ function AssistantForkButton({
           />
         }
       >
-        <GitForkIcon className={cn("size-3", busy && "animate-pulse")} />
+        <GitForkIcon className={cn(busy && "animate-pulse")} />
       </TooltipTrigger>
       <TooltipPopup side="top">{t("Fork from this response")}</TooltipPopup>
     </Tooltip>
@@ -317,14 +322,14 @@ function AssistantReplyButton({ message }: { message: ChatMessage }) {
         render={
           <Button
             type="button"
-            size="xs"
+            size="icon-xs"
             variant="ghost-muted"
             onClick={reply}
             aria-label={t("Reply to this response")}
           />
         }
       >
-        <ReplyIcon className="size-3" />
+        <ReplyIcon />
       </TooltipTrigger>
       <TooltipPopup side="top">{t("Reply to this response")}</TooltipPopup>
     </Tooltip>
@@ -381,20 +386,10 @@ function AssistantMessageMeta({
   return (
     <div
       data-assistant-meta-footer=""
-      className={cn(
-        "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        // The latest answer's footer stays visible in a wide single thread; a layout pane (whatever
-        // its width) and a narrow timeline keep it to hover and focus.
-        alwaysVisible
-          ? "opacity-0 @min-[560px]/timeline:not-in-data-[layout-pane-id]:opacity-100 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100"
-          : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
-        className,
-      )}
+      className={cn(ASSISTANT_FOOTER_CLS, alwaysVisible && ASSISTANT_FOOTER_LATEST_CLS, className)}
     >
       {projectedItem && projectedItem.item.status !== "completed" ? (
-        <span className="rounded-full border border-border/70 px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-          {projectedItem.item.status}
-        </span>
+        <span className={ASSISTANT_STATUS_CLS}>{projectedItem.item.status}</span>
       ) : null}
       <AssistantCopyButton
         message={message}
@@ -408,19 +403,9 @@ function AssistantMessageMeta({
       {projectedItem?.item.type === "assistant_message" ? (
         <AssistantSecondOpinionButton projectedItem={projectedItem} />
       ) : null}
-      {attribution !== null && !message.streaming ? (
-        <Text as="span" variant="callout" tone="muted" data-assistant-model-hover="true">
-          {attribution.providerDisplayName} · {attribution.modelLabel}
-        </Text>
-      ) : null}
-      {attribution !== null && !message.streaming ? (
-        <span aria-hidden className={PHONE_META_SEPARATOR_CLS}>
-          ·
-        </span>
-      ) : null}
       {!message.streaming && (
         <Tooltip>
-          <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
+          <TooltipTrigger render={<p className={ASSISTANT_TIME_CLS} />}>
             {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat)}
           </TooltipTrigger>
           <TooltipPopup>
@@ -428,6 +413,11 @@ function AssistantMessageMeta({
           </TooltipPopup>
         </Tooltip>
       )}
+      {attribution !== null && !message.streaming ? (
+        <span data-assistant-model-hover="true" className={ASSISTANT_MODEL_CLS}>
+          {attribution.providerDisplayName} · {attribution.modelLabel}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -455,7 +445,7 @@ function AssistantCopyButton({
   return (
     <CopyButton
       label={t("Copy message")}
-      size="xs"
+      size="icon-xs"
       value={assistantCopyState.text ?? ""}
       variant="ghost-muted"
     />

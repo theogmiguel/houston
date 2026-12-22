@@ -1,5 +1,4 @@
 import { use } from "react";
-import { WorkLogBlock } from "./WorkLog";
 import { V2LifecycleRow } from "./V2LifecycleRow";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { ProjectRequestCard } from "./ProjectRequestCard";
@@ -9,7 +8,7 @@ import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
   const { item, visibility } = row.projectedItem;
-  if (item.type === "subagent" && (row.subagents?.length ?? 1) > 1) {
+  if (item.type === "subagent") {
     return <V2SubagentLines key={row.id} row={row} />;
   }
   if (item.type === "secret_request") {
@@ -53,7 +52,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
 function V2SubagentLines({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
   return (
-    <WorkLogBlock continues={row.continuesWorkLog}>
+    <>
       {(row.subagents ?? [row.projectedItem]).map(({ item }) => (
         <V2LifecycleRow
           environmentId={ctx.activeThreadEnvironmentId}
@@ -63,6 +62,6 @@ function V2SubagentLines({ row }: { row: Extract<TimelineRow, { kind: "event" }>
           onOpenThread={ctx.onOpenThread}
         />
       ))}
-    </WorkLogBlock>
+    </>
   );
 }

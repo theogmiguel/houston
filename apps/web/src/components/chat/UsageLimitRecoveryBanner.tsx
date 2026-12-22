@@ -19,7 +19,7 @@ import { Button, InlineButton } from "../ui/button";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { toastManager } from "../ui/toast";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
-import { copyAdminRequest } from "./ThreadErrorBanner";
+import { copyAdminRequest } from "./composerFailure";
 import type { Translate } from "~/i18n/useT";
 
 type RecoveryProps = {

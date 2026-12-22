@@ -5,7 +5,7 @@ import "~/index.css";
 
 import { render } from "../../../test/render";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
-import { WorkLogBlock, WorkLogButton, WorkLogDetails, WorkLogList, WorkLogRow } from "./WorkLog";
+import { WorkLogButton, WorkLogDetails, WorkLogList, WorkLogRow } from "./WorkLog";
 
 it("places the hover timestamp right after the label, not at the row's far edge", async () => {
   await using screen = await render(
@@ -56,24 +56,6 @@ it("draws a work row as quiet text: no border, no resting fill, a fill on hover 
   );
   await userEvent.hover(row);
   await expect.poll(() => getComputedStyle(row).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-});
-
-it("leaves the in-turn gap below the last row of an expanded group", async () => {
-  await using screen = await render(
-    <div>
-      <WorkLogBlock layout="group-content" continues>
-        <span>inside</span>
-      </WorkLogBlock>
-      <WorkLogBlock layout="group-content" endsGroup>
-        <span>last</span>
-      </WorkLogBlock>
-    </div>,
-  );
-
-  const gap = (label: string) =>
-    getComputedStyle(screen.getByText(label).element().parentElement!).paddingBottom;
-  expect(gap("inside")).toBe("0px");
-  expect(gap("last")).toBe("12px");
 });
 
 it.each(["text", "panel", "media"] as const)(

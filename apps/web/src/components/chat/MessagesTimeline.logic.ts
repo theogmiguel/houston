@@ -2542,10 +2542,12 @@ export function deriveMessagesTimelineRows(input: {
   });
   const startsTurn = (row: MessagesTimelineRow | undefined) =>
     row?.kind === "message" && row.message.role === "user";
-  // The latest completed answer shows its footer without waiting for a hover.
+  // The answer that ends the thread shows its footer without waiting for a hover. Once a newer
+  // turn starts, the footer would sit between that answer and the new message.
   let lastAnswerMessageId: string | null = null;
   for (const row of decorated) {
-    if (row.kind === "assistant-meta") lastAnswerMessageId = row.message.id;
+    if (startsTurn(row)) lastAnswerMessageId = null;
+    else if (row.kind === "assistant-meta") lastAnswerMessageId = row.message.id;
     else if (row.kind === "message" && row.message.role === "assistant" && row.showAssistantMeta) {
       lastAnswerMessageId = row.message.id;
     }
@@ -2622,7 +2624,12 @@ function messageIsSteer(message: ChatMessage): boolean {
 }
 
 function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {
-  return row !== undefined && (row.kind === "work" || row.kind === "work-toggle");
+  return (
+    row !== undefined &&
+    (row.kind === "work" ||
+      row.kind === "work-toggle" ||
+      (row.kind === "event" && row.projectedItem.item.type === "subagent"))
+  );
 }
 
 function attachCreatedThreadSummaries(

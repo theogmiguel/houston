@@ -27,34 +27,31 @@ function resolveRadius(value: string): string {
   return radius;
 }
 
-it("draws a change as one quiet line, with Open diff inside on the right", async () => {
+it("draws a change as one 28px work row whose name opens the diff", async () => {
+  const onOpenDiff = vi.fn();
   await using screen = await render(
     <TimelineFileChangeCard
       item={fileChange()}
       workspaceRoot="/work/atlas-api"
-      onOpenDiff={() => {}}
+      onOpenDiff={onOpenDiff}
     />,
     { router: false },
   );
   const section = screen.container.querySelector<HTMLElement>(
     'section[aria-label="Diff for atlas-api/CHANGELOG.md"]',
   )!;
-  const row = section.querySelector<HTMLElement>("[data-timeline-changes] > div")!;
+  const row = section.querySelector<HTMLElement>("[data-timeline-changes]")!;
   const style = getComputedStyle(row);
   expect(style.borderTopWidth).toBe("0px");
   expect(style.borderTopLeftRadius).toBe(resolveRadius("var(--r-ctl)"));
   expect(style.height).toBe("28px");
+  expect(row.textContent).toContain("EditedCHANGELOG.md");
 
-  // The open action sits inside the row, at its right edge.
-  const open = screen.getByRole("button", { name: "Open diff" }).element();
-  const box = row.getBoundingClientRect();
-  const openBox = open.getBoundingClientRect();
-  expect(openBox.right).toBeLessThanOrEqual(box.right);
-  expect(box.right - openBox.right).toBeLessThan(12);
-  expect(openBox.left).toBeGreaterThan(box.left + box.width / 2);
+  await screen.getByRole("button", { name: "Open diff for atlas-api/CHANGELOG.md" }).click();
+  expect(onOpenDiff).toHaveBeenCalledOnce();
 });
 
-it("names the changed file with its nearest folder and keeps the full path in its label", async () => {
+it("names the changed file and keeps its full path in the label", async () => {
   await using screen = await render(
     <TimelineFileChangeCard
       item={fileChange({ fileName: "/tmp/claude-1000/scratch/d7bca/survey-cases-cleanup.py" })}
@@ -65,7 +62,7 @@ it("names the changed file with its nearest folder and keeps the full path in it
   const link = screen.container.querySelector<HTMLButtonElement>(
     'button[aria-label^="Open diff for"]',
   )!;
-  expect(link.textContent).toBe("…/d7bca/survey-cases-cleanup.py");
+  expect(link.textContent).toBe("survey-cases-cleanup.py");
   expect(link.getAttribute("aria-label")).toBe(
     "Open diff for /tmp/claude-1000/scratch/d7bca/survey-cases-cleanup.py",
   );
@@ -98,9 +95,7 @@ it("keeps the inline diff behind the shared row and qualifies it with its own li
     />,
     { router: false },
   );
-  const row = screen.container.querySelector<HTMLElement>("[data-timeline-changes] > div")!;
-  expect(getComputedStyle(row).borderTopLeftRadius).toBe(resolveRadius("var(--r-ctl)"));
-  await screen.getByRole("button", { name: "Expand 1 file" }).click();
+  await screen.getByRole("button", { name: "Edited atlas-api/CHANGELOG.md" }).click();
   await expect.element(screen.getByText("context")).toBeVisible();
   await expect.element(screen.getByText("added")).toBeVisible();
 });

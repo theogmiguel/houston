@@ -19,7 +19,7 @@ import {
 import { toastManager } from "../ui/toast";
 import { ComposerBanner } from "./ComposerBanner";
 import { NoticeText, type ComposerBannerStackItem } from "./ComposerBannerStack";
-import { copyAdminRequest, getThreadErrorBannerMessage } from "./ThreadErrorBanner";
+import { copyAdminRequest, getThreadErrorBannerMessage } from "./composerFailure";
 
 const BANNER_TONE: Record<ComposerBannerStackItem["variant"], TrayTone> = {
   default: "neutral",

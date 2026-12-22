@@ -5040,6 +5040,24 @@ describe("answer footer visibility", () => {
     expect(answerRows.map((row) => row.message.id)).toEqual(["answer-1", "answer-2"]);
     expect(answerRows.map((row) => row.assistantMetaAlwaysVisible === true)).toEqual([false, true]);
   });
+
+  it("leaves the previous answer's footer on hover while a newer turn runs", () => {
+    const first = RunId.make("run-1");
+    const second = RunId.make("run-2");
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        message("question-1", "user", first),
+        message("answer-1", "assistant", first),
+        message("question-2", "user", second),
+      ],
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const answer = rows.find((row) => row.kind === "message" && row.message.id === "answer-1");
+    expect(answer).toMatchObject({ showAssistantMeta: true });
+    expect(answer).not.toHaveProperty("assistantMetaAlwaysVisible");
+  });
 });
 
 describe("computeStableMessagesTimelineRows for workflow approvals", () => {

@@ -2553,6 +2553,14 @@ code {
   vertical-align: top;
 }
 
+.chat-markdown :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.chat-markdown :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
 .chat-markdown thead th {
   border-bottom: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
   color: var(--contrast-secondary-label);
@@ -2971,6 +2979,11 @@ code {
 .messages-timeline-scroll .chat-markdown pre,
 .messages-timeline-scroll .chat-markdown .chat-markdown-table-container {
   margin-block: 0.75rem;
+}
+
+/* Quoted words sit back from the answer's own. */
+.messages-timeline-scroll .chat-markdown blockquote {
+  color: var(--t2);
 }
 
 /* The code block frame owns the spacing, so its code must not add an empty band inside it. */

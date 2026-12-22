@@ -87,7 +87,6 @@ import { chatMarkdownClipboardPayload } from "../../markdown-clipboard";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
-import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
@@ -223,11 +222,9 @@ function UserFileCard({
 function UserVideoAttachment({
   file,
   standalone = false,
-  cornerClassName,
 }: {
   readonly file: ChatFileAttachment;
   readonly standalone?: boolean;
-  readonly cornerClassName?: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
   // Row updates rebuild attachment objects, so the asset follows only the
@@ -249,7 +246,7 @@ function UserVideoAttachment({
         className={cn(
           "flex aspect-[4/3] w-full items-center justify-center bg-black px-2 py-3 text-center text-2xs text-white/70",
           standalone
-            ? cn(MEDIA_EDGE_CLASS_NAME, "rounded-2xl", cornerClassName)
+            ? cn(MEDIA_EDGE_CLASS_NAME, "rounded-2xl")
             : "rounded-lg border border-border/80",
         )}
       >
@@ -284,9 +281,7 @@ function UserVideoAttachment({
     />
   );
   return standalone ? (
-    <div className={cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", cornerClassName)}>
-      {player}
-    </div>
+    <div className={cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl")}>{player}</div>
   ) : (
     player
   );
@@ -496,7 +491,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const t = useT();
   const ctx = use(TimelineRowCtx);
   const { onImageExpand, onFileOpen } = ctx;
-  const coarsePointer = useMediaQuery({ pointer: "coarse" });
   const senderThreadId = row.message.senderThreadId;
   const resources = selectMessageImageResources(row.message.attachments);
   const previewUrls = useAssetUrls(ctx.activeThreadEnvironmentId, resources);
@@ -565,11 +559,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   // Media sent with words sits above the bubble as its own shape, like a chat app.
   const mediaAboveText = !folded && !mediaOnly && regularImages.length + userVideos.length > 0;
   const standaloneMedia = mediaOnly || mediaAboveText;
-  // Corners that touch the bubble or a neighbouring message tighten, like the bubble's.
-  const mediaCornerClassName = cn(
-    row.groupedWithPrevious && "rounded-tr-md",
-    (mediaAboveText || row.groupedWithNext) && "rounded-br-md",
-  );
   const fileCardsOnly =
     !folded &&
     otherUserFiles.length > 0 &&
@@ -730,7 +719,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                       ? "flex min-h-16 justify-end"
                       : SNAP_SHOT_ATTACHMENT_FRAME_CLASS,
                   )
-                : cn("h-32 min-w-24 max-w-full", mediaCornerClassName),
+                : "h-32 min-w-24 max-w-full",
             )}
           >
             {image.previewUrl ? (
@@ -777,70 +766,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         ))}
         {userVideos.map((file) => (
           <div key={file.id} className="w-56 max-w-full">
-            <UserVideoAttachment
-              file={file}
-              standalone={standaloneMedia}
-              cornerClassName={mediaCornerClassName}
-            />
+            <UserVideoAttachment file={file} standalone={standaloneMedia} />
           </div>
         ))}
       </div>
     ) : null;
 
-  // Touch shows actions all the time, and narrow lanes have no room beside the
-  // bubble, so both keep the actions on their own line.
-  const floatActions = row.groupedWithNext === true && !coarsePointer;
-  const messageActions = (
-    <div
-      className={cn(
-        "flex items-center justify-end gap-x-2 gap-y-0.5",
-        floatActions ? "flex-wrap" : "shrink-0",
-      )}
-    >
-      {folded && senderThreadId ? (
-        <InlineButton onClick={() => ctx.onOpenThread(senderThreadId)} tone="muted">
-          Open thread
-        </InlineButton>
-      ) : null}
-      <Tooltip>
-        <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
-          {formatDayAwareTimestamp(row.message.createdAt, ctx.timestampFormat)}
-        </TooltipTrigger>
-        <TooltipPopup>
-          {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
-        </TooltipPopup>
-      </Tooltip>
-      <div className={cn("flex items-center gap-0.5", floatActions && "flex-wrap justify-end")}>
-        {typeof revertTurnCount === "number" && (
-          <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
-        )}
-        {copyText && (
-          <CopyButton
-            label={t("Copy message")}
-            size="xs"
-            value={contextClipboardFragment ? copyText : plainText}
-            variant="ghost-muted"
-            {...(contextClipboardFragment
-              ? {
-                  extraFlavors: {
-                    [COMPOSER_CONTEXT_CLIPBOARD_MIME]: contextClipboardFragment,
-                  },
-                }
-              : {})}
-          />
-        )}
-        {promptLink !== null && (
-          <CopyButton
-            icon={LinkIconNode}
-            label="Copy prompt link"
-            size="xs"
-            value={promptLink}
-            variant="ghost-muted"
-          />
-        )}
-      </div>
-    </div>
-  );
   return (
     <div
       className="group @container flex flex-col items-end gap-1"
@@ -883,7 +814,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           "relative min-w-0 rounded-2xl text-prose leading-5 text-(--bubble-ink)",
           BUBBLE_MAX_WIDTH_CLASS,
           USER_BUBBLE_SURFACE_CLASS,
-          (mediaAboveText || (cardFiles.length > 0 && !fileCardsOnly)) && "rounded-tr-(--r-badge)",
           BUBBLE_CHIP_CLASS_NAME,
           !mediaOnly && !fileCardsOnly && !audioOnly && "px-3.5 py-2.5",
           folded && "ps-9",
@@ -1022,16 +952,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             </div>
           )}
         </div>
-        {floatActions ? (
-          <div
-            className={cn(
-              "absolute end-full top-1/2 me-2 hidden w-max max-w-[calc(20cqw-0.5rem)] -translate-y-1/2 @min-[37rem]:flex",
-              ACTIONS_REVEAL_CLASS_NAME,
-            )}
-          >
-            {messageActions}
-          </div>
-        ) : null}
       </div>
       {(row.message.inputIntent === "steer" ||
         row.message.inputIntent === "promoted_queued_to_steer") &&
@@ -1104,9 +1024,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     </div>
   );
 }
-
-const ACTIONS_REVEAL_CLASS_NAME =
-  "items-center text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100";
 
 /** The quiet delivery state of a queued, steered or interrupting message. */
 function MessageDeliveryMarker({ delivery }: { readonly delivery: MessageDelivery }) {

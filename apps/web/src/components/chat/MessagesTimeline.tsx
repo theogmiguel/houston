@@ -1529,11 +1529,15 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow = row.kind === "work" || row.kind === "work-toggle";
   const isExpandedToolGroupHeader = row.kind === "work-toggle" && row.expanded;
+  // The rail stops with the fold's last row, so the gap after the fold sits outside it.
+  const endsRail = row.inFold === true && row.endsFoldGroup === true;
 
   const content = (
     <div
       className={cn(
-        isWorkLogRow || isSubagentGroup ? undefined : rowBottomPadding(row),
+        isWorkLogRow || endsRail || (isSubagentGroup && row.continuesWorkLog)
+          ? undefined
+          : rowBottomPadding(row),
         (row.kind === "message" && row.message.role === "assistant") ||
           row.kind === "assistant-meta"
           ? "group/assistant"
@@ -1548,9 +1552,8 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     >
       {isWorkLogRow ? (
         <WorkLogBlock
-          continues={row.continuesWorkLog}
-          endsGroup={row.endsFoldGroup}
-          leadsToTurn={row.leadsToTurn}
+          continues={endsRail || row.continuesWorkLog}
+          leadsToTurn={!endsRail && row.leadsToTurn}
           nested={
             row.kind === "work" && row.headerCreatedAt !== undefined && !row.isExpandedToolGroup
           }
@@ -1596,20 +1599,22 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     </div>
   );
   // The rail runs through the rows' own bottom gaps, so it stays unbroken across rows.
-  return row.inFold ? (
-    <div data-turn-fold-rail="" className={cn("ms-1 ps-3", TURN_FOLD_RAIL_CLS)}>
+  if (!row.inFold) return content;
+  const rail = (
+    <div data-turn-fold-rail="" className={cn("ms-1 ps-3 max-phone:ms-0", TURN_FOLD_RAIL_CLS)}>
       {content}
     </div>
-  ) : (
-    content
   );
+  return endsRail ? <div className={rowBottomPadding(row)}>{rail}</div> : rail;
 });
 
 /** Where a steer landed, inside the open fold; the message itself sits under the request. */
 function SteerNoteTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "steer-note" }> }) {
   const t = useT();
   return (
-    <div className={cn("flex min-h-7 min-w-0 items-center gap-2 px-1", STEER_NOTE_CLS)}>
+    <div
+      className={cn("flex min-h-7 min-w-0 items-center gap-2 px-1 max-phone:px-0", STEER_NOTE_CLS)}
+    >
       <CornerUpRightIcon aria-hidden className="size-3.5 shrink-0" />
       <span className="shrink-0 text-(--t2)">{t("You steered")}</span>
       <span className="min-w-0 truncate">{row.text}</span>
@@ -1753,7 +1758,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           data-scroll-anchor-ignore
           onClick={toggle}
           aria-busy={loading}
-          className="flex h-7 min-w-0 flex-1 cursor-pointer select-none items-center gap-2 rounded-(--r-ctl) px-1 text-left text-body text-(--t2) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="flex h-7 min-w-0 flex-1 cursor-pointer select-none items-center gap-2 rounded-(--r-ctl) px-1 text-left text-body text-(--t2) max-phone:px-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
           <span className="shrink-0">{row.label}</span>
           <MorphIcon

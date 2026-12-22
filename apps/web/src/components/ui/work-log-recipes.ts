@@ -36,8 +36,8 @@ export const RUN_FAILURE_REASON_CLS =
 export const RUN_FAILURE_WARNING_INK_CLS = "text-warning";
 export const RUN_FAILURE_ERROR_INK_CLS = "text-(--stop-ink)";
 
-/** Marks the block whose hover or focus reveals its floating actions. */
+/** Marks the code block or table whose hover or focus reveals its floating actions. */
 export const CODE_BLOCK_GROUP_CLS = "group/code";
-/** A code block's actions floating over its code, shown while the block is hovered or focused. */
+/** Actions floating over a code block or table, shown while it is hovered or focused. */
 export const CODE_BLOCK_FLOATING_ACTIONS_CLS =
-  "rounded-md bg-secondary opacity-0 group-hover/code:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100";
+  "rounded-md bg-secondary opacity-0 group-hover/code:opacity-100 focus-within:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:opacity-100";

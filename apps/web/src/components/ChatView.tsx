@@ -344,8 +344,8 @@ import {
   getThreadErrorBannerKey,
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
-  ThreadErrorCardProvider,
-} from "./chat/ThreadErrorBanner";
+  ComposerFailureProvider,
+} from "./chat/composerFailure";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -2882,6 +2882,10 @@ export default function ChatView(props: ChatViewProps) {
           },
         })
       : null;
+  const composerFailure = {
+    error: bannerThreadError,
+    limitRunId: limitRecoveryBanner === null ? null : (limitRecoveryRun?.runId ?? null),
+  };
   const composerBannerItems = (() => {
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3909,7 +3913,7 @@ export default function ChatView(props: ChatViewProps) {
                       onOpen={parentStrip.open}
                     />
                   )}
-                  <ThreadErrorCardProvider value={bannerThreadError}>
+                  <ComposerFailureProvider value={composerFailure}>
                     <ThreadTimeline
                       pendingApprovals={timelinePendingApprovals}
                       heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4036,7 +4040,7 @@ export default function ChatView(props: ChatViewProps) {
                         ? {}
                         : { historyControls: threadHistoryControls })}
                     />
-                  </ThreadErrorCardProvider>
+                  </ComposerFailureProvider>
                 </>
               ) : (
                 <>

@@ -1,4 +1,4 @@
-import { useThreadErrorCardShows } from "./ThreadErrorBanner";
+import { useComposerShowsFailure } from "./composerFailure";
 import {
   WORK_PHRASE_CLS,
   WORK_VALUE_CLS,
@@ -50,13 +50,14 @@ import {
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import {
-  ChevronRightIcon,
   ExternalLinkIcon,
   TriangleAlertIcon,
   XIcon,
   ShieldCheckIcon,
   CheckIcon,
 } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide";
+import { MorphIcon } from "~/components/MorphIcon";
 import { Button, InlineButton } from "../ui/button";
 import { REVEAL_ON_TIMELINE_ROW_HOVER_CLASS } from "../ui/timeline-row-reveal";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -236,9 +237,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     setExpanded(next);
   };
   const failureItem = workEntry.projectedItem?.item;
-  const cardShowsFailure = useThreadErrorCardShows(
-    failureItem?.type === "error" ? failureItem.failure.message : "",
-  );
+  const composerShowsFailure = useComposerShowsFailure(failureItem);
   const pendingApproval =
     failureItem?.type === "approval_request"
       ? ctx.pendingApprovals.get(failureItem.requestId)
@@ -293,19 +292,17 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             })
         : undefined;
     return (
-      <div className="py-0.5">
-        <TimelineFileChangeCard
-          item={failureItem}
-          workspaceRoot={workspaceRoot}
-          threadRef={ctx.threadRef ?? undefined}
-          onOpenDiff={onOpenDiff}
-        />
-      </div>
+      <TimelineFileChangeCard
+        item={failureItem}
+        workspaceRoot={workspaceRoot}
+        threadRef={ctx.threadRef ?? undefined}
+        onOpenDiff={onOpenDiff}
+      />
     );
   }
   if (failureItem?.type === "error" && failureItem.status === "failed") {
-    // An error with no turn to sit under stays in the composer slot, so this would repeat it.
-    if (cardShowsFailure && failureItem.failure.verificationUrl === undefined) return null;
+    // The composer's tray already says it: an error with no turn to sit under, or a usage limit.
+    if (composerShowsFailure && failureItem.failure.verificationUrl === undefined) return null;
     return <RunFailureCard workEntry={workEntry} item={failureItem} />;
   }
   const iconConfig = workToneIcon(workEntry.tone);
@@ -554,9 +551,23 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         </div>
       }
       meta={
-        repeatsGroupTime ? null : (
-          <TimelineRowTimestamp createdAt={workEntry.createdAt} timestampFormat={timestampFormat} />
-        )
+        <>
+          {canExpandProjectedItem ? (
+            <MorphIcon
+              className={cn(
+                "-ms-1 size-3.5 shrink-0 text-(--houston)",
+                !expanded && REVEAL_ON_TIMELINE_ROW_HOVER_CLASS,
+              )}
+              icon={expanded ? ChevronDown : ChevronRight}
+            />
+          ) : null}
+          {repeatsGroupTime ? null : (
+            <TimelineRowTimestamp
+              createdAt={workEntry.createdAt}
+              timestampFormat={timestampFormat}
+            />
+          )}
+        </>
       }
       trailing={
         <>
@@ -635,21 +646,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           workEntry.itemType !== "command_execution" ? (
             <XIcon aria-hidden className={cn("size-3 shrink-0", failedToolIconClassName)} />
           ) : null}
-          <span
-            className={cn(
-              "flex size-4 shrink-0 items-center justify-center",
-              !canExpandProjectedItem && "invisible",
-              !expanded && REVEAL_ON_TIMELINE_ROW_HOVER_CLASS,
-            )}
-            aria-hidden
-          >
-            <ChevronRightIcon
-              className={cn(
-                "size-3 shrink-0 text-icon-muted opacity-70 transition-transform duration-200",
-                expanded && "rotate-90",
-              )}
-            />
-          </span>
         </>
       }
     >

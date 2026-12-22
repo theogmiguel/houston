@@ -115,8 +115,14 @@ export function ComposerTray({
   if (lines.length === 0) return null;
   const ordered = lines.toSorted((left, right) => TRAY_RANK[left.kind] - TRAY_RANK[right.kind]);
   const folds = ordered.length > TRAY_VISIBLE_LINES;
-  let room = TRAY_VISIBLE_LINES - ordered.filter((line) => line.pinned).length;
-  const visible = folds && !showAll ? ordered.filter((line) => line.pinned || room-- > 0) : ordered;
+  const pinned = ordered.filter((line) => line.pinned);
+  const shown = ordered
+    .filter((line) => !line.pinned)
+    .slice(0, Math.max(0, TRAY_VISIBLE_LINES - pinned.length));
+  const visible =
+    folds && !showAll
+      ? ordered.filter((line) => pinned.includes(line) || shown.includes(line))
+      : ordered;
   // Consecutive lines of one group share its wrapper.
   const runs: { group: TrayLineGroup | undefined; lines: TrayLine[] }[] = [];
   for (const line of visible) {

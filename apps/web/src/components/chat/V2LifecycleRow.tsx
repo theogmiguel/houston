@@ -227,7 +227,7 @@ function SubagentAvatar({
       style={plain ? color.style : undefined}
       className={cn(
         plain
-          ? "relative inline-flex size-4 shrink-0 items-center justify-center"
+          ? "relative inline-flex size-3.5 shrink-0 items-center justify-center"
           : "relative inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted ring-2 ring-background",
         className,
       )}
@@ -483,7 +483,7 @@ function SubagentTimelineLink(props: {
     </>
   );
   const className =
-    "group/subagent flex min-h-7 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left";
+    "group/subagent flex min-h-7 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left max-phone:px-0";
   return (
     <Tooltip>
       <TooltipTrigger
