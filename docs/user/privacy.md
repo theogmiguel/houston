@@ -71,7 +71,7 @@ state directory on the machine that runs it.
   **Provider update checks** under **Settings ▸ Connections ▸ Agents** stops the CLI checks.
 - **Automatic CLI updates.** Off by default, under **Settings ▸ Connections ▸ Agents ▸ Update
   provider CLIs automatically** for every provider or **Settings ▸ Connections ▸ Agents ▸
-  <agent> ▸ Update automatically** for one. While every such switch is off,
+  Update automatically** on one agent's screen. While every such switch is off,
   the automatic updater does nothing: no extra version lookup, no updater run, no network
   request. While one is on, the
   server checks that provider's CLI about every six hours, and installs a newer version only when
