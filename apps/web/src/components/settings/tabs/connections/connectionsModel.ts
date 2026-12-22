@@ -219,48 +219,55 @@ export function mcpCell(machine: MachineSnapshot, name: string): Cell {
   }
 }
 
-const CREDENTIAL = /key|token|secret|passw|auth|credential|signature|cookie|bearer|dsn|\bpat\b/i;
-const HEADER_FLAG = /^(-H|--header)$/;
-// A header written as one argument, such as `Authorization: Bearer x`.
-const HEADER_ARGUMENT = /^([\w-]+:)\s+\S/;
+// Lookarounds rather than \b, so `GITHUB_PAT` matches and `path` does not.
+const CREDENTIAL =
+  /key|token|secret|passw|auth|credential|signature|cookie|bearer|dsn|(?<![a-z])pat(?![a-z])/i;
+const URL_LIKE = /^[a-z][a-z\d+.-]*:\/\//i;
+const FLAG = /^--?[a-z][\w.-]*$/i;
+// A word, number, package or path: no spaces, quotes, `=`, `:` or braces to hide a value behind.
+const PLAIN = /^[\w@./~^-]*$/;
+/** Stands where something was left out, so the person sees what to type. */
+const REMOVED = "REMOVED";
 
-function urlWithoutCredentials(value: string): string {
-  if (!URL.canParse(value)) return value;
+/** The address without user, password or query values; nothing of one that does not parse. */
+function copyableUrl(value: string): string {
+  if (!URL.canParse(value)) return REMOVED;
   const url = new URL(value);
-  const secretParameters = [...url.searchParams.keys()].filter((key) => CREDENTIAL.test(key));
-  if (url.username === "" && url.password === "" && secretParameters.length === 0) return value;
+  if (url.username === "" && url.password === "" && url.search === "" && url.hash === "") {
+    return value;
+  }
   url.username = "";
   url.password = "";
-  for (const key of secretParameters) url.searchParams.set(key, "");
+  url.hash = "";
+  for (const key of url.searchParams.keys()) url.searchParams.set(key, REMOVED);
   return url.toString();
 }
 
-function argumentWithoutCredentials(arg: string, previous: string): string {
-  const header = HEADER_ARGUMENT.exec(arg);
-  if (HEADER_FLAG.test(previous)) return header?.[1] ?? "";
-  if (header && CREDENTIAL.test(header[1]!)) return header[1]!;
+/** Keeps only what is recognisably harmless; anything else is left out. */
+function copyableArgument(arg: string, previous: string): string {
+  if (FLAG.test(arg)) return CREDENTIAL.test(previous) ? REMOVED : arg;
+  if (FLAG.test(previous) && CREDENTIAL.test(previous)) return REMOVED;
+  if (URL_LIKE.test(arg)) return copyableUrl(arg);
+  if (PLAIN.test(arg)) return arg;
   const equals = arg.indexOf("=");
-  if (equals > 0) {
-    const name = arg.slice(0, equals + 1);
-    if (CREDENTIAL.test(name)) return name;
-    return name + argumentWithoutCredentials(arg.slice(equals + 1), arg.slice(0, equals));
+  const name = arg.slice(0, equals);
+  if (equals > 0 && FLAG.test(name) && !CREDENTIAL.test(name)) {
+    return `${name}=${copyableArgument(arg.slice(equals + 1), name)}`;
   }
-  if (previous.startsWith("-") && !previous.includes("=") && CREDENTIAL.test(previous)) return "";
-  return urlWithoutCredentials(arg);
+  return equals > 0 && FLAG.test(name) ? `${name}=${REMOVED}` : REMOVED;
 }
 
 /**
  * What another machine is offered of an MCP server, for the person to complete: no environment
- * or header value, and no argument or URL part that reads as a credential.
+ * or header value, and only the arguments and URL parts that cannot carry a credential.
  */
 export function copyableMcpServer(config: McpServerConfig): McpServerConfig {
-  const blank = <T extends { name: string; sensitive: boolean; value: string }>(
-    variables: ReadonlyArray<T>,
-  ) =>
+  const blank = <T extends { sensitive: boolean; value: string }>(variables: ReadonlyArray<T>) =>
     variables.map((variable) => ({
       ...variable,
       value: "",
-      sensitive: variable.sensitive || CREDENTIAL.test(variable.name),
+      // What it held is unknown to be public, so what replaces it starts as a secret.
+      sensitive: variable.sensitive || variable.value !== "",
       // Redacted would claim the other machine already holds the value.
       valueRedacted: false,
     }));
@@ -272,13 +279,13 @@ export function copyableMcpServer(config: McpServerConfig): McpServerConfig {
         ? {
             ...transport,
             args: transport.args.map((arg, index) =>
-              argumentWithoutCredentials(arg, transport.args[index - 1] ?? ""),
+              copyableArgument(arg, transport.args[index - 1] ?? ""),
             ),
             env: blank(transport.env),
           }
         : {
             ...transport,
-            url: urlWithoutCredentials(transport.url),
+            url: copyableUrl(transport.url),
             headers: blank(transport.headers),
           },
   };

@@ -111,57 +111,51 @@ describe("mcpCell", () => {
   });
 });
 
+const stdioArgs = (args: string[]) => {
+  const { transport } = copyableMcpServer({
+    enabled: true,
+    transport: { type: "stdio", command: "npx", args, env: [] },
+  });
+  return transport.type === "stdio" ? transport.args : [];
+};
+
 describe("copyableMcpServer", () => {
-  it("leaves every credential behind", () => {
-    const stdio = copyableMcpServer({
-      enabled: true,
-      transport: {
-        type: "stdio",
-        command: "npx",
-        args: [
-          "server",
-          "--api-key",
-          "sk-1",
-          "--token=sk-2",
-          "--port=3000",
-          "--header",
-          "X-Custom: sk-7",
-          "Authorization: Bearer sk-8",
-          "--url=https://me:sk-9@example.com/",
-          "--api-key",
-          "-sk-10",
-        ],
-        env: [
-          { name: "GITHUB_TOKEN", value: "sk-3", sensitive: false },
-          { name: "DATABASE_URL", value: "postgres://me:sk-11@db/app", sensitive: false },
-        ],
-      },
-    });
-    const http = copyableMcpServer({
+  it("copies plain arguments as they are", () => {
+    const args = ["-y", "@scope/server@1.2.0", "--port=3000", "--root", "~/code/app", "--verbose"];
+
+    expect(stdioArgs(args)).toEqual(args);
+  });
+
+  it.each([
+    [["--api-key", "sk-x"]],
+    [["--api-key", "sk-x=="]],
+    [["--api-key", "-sk-x"]],
+    [["--token=sk-x"]],
+    [["-e", "GITHUB_PAT=sk-x"]],
+    [["--header", "X-Custom: sk-x"]],
+    [["Authorization: Bearer sk-x"]],
+    [["postgres://me:sk-x@db/app?sslmode=require"]],
+    [["--url=https://me:sk-x@example.com/"]],
+    [["https://example.com/?q=sk-x#sk-x"]],
+    [["postgres://me:sk-x@[bad"]],
+    [['{"apiKey":"sk-x"}']],
+  ])("leaves the credential in %j behind", (args) => {
+    expect(stdioArgs(args).join(" ")).not.toContain("sk-x");
+  });
+
+  it("copies no environment or header value and keeps what was filled in secret", () => {
+    const config = copyableMcpServer({
       enabled: true,
       transport: {
         type: "http",
-        url: "https://me:sk-4@example.com/mcp?apiKey=sk-5&team=a",
-        headers: [{ name: "Authorization", value: "sk-6", sensitive: false }],
+        url: "https://me:sk-x@example.com/mcp?team=a",
+        headers: [{ name: "X-Team", value: "sk-x", sensitive: false }],
       },
     });
 
-    expect(JSON.stringify([stdio, http])).not.toContain("sk-");
-    expect(stdio.transport).toMatchObject({
-      args: [
-        "server",
-        "--api-key",
-        "",
-        "--token=",
-        "--port=3000",
-        "--header",
-        "X-Custom:",
-        "Authorization:",
-        "--url=https://example.com/",
-        "--api-key",
-        "",
-      ],
+    expect(config.transport).toMatchObject({
+      url: "https://example.com/mcp?team=REMOVED",
+      headers: [{ name: "X-Team", value: "", sensitive: true }],
     });
-    expect(http.transport).toMatchObject({ url: "https://example.com/mcp?apiKey=&team=a" });
   });
 });

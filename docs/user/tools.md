@@ -1,7 +1,7 @@
 # Tools
 
 **Settings ▸ Connections** lists each machine's MCP servers and their sign-in state. **Copy here**
-copies a server's configuration to another machine. Environment variable and header values are never copied, nor are arguments or URL parts that look like credentials: the
+copies a server's configuration to another machine. Environment variable and header values are never copied, and arguments or URL parts that could hold a credential read REMOVED: the
 add form opens filled in so you can read the command or URL and type them again.
 
 **Settings ▸ Connections ▸ MCP servers, skills, rules and plugins** is where Houston keeps the MCP servers, skills, rules and
