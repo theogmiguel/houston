@@ -34,6 +34,9 @@ const DEFAULT_APPROVAL_OPTIONS = [
   { decision: "accept", label: "Approve" },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
 
+// A standing grant is never cut short: one too long for a row pill reads in full in the menu.
+const ROW_GRANT_LABEL_MAX_CHARS = 24;
+
 export const ComposerPendingApprovalActions = memo(function ComposerPendingApprovalActions({
   presentation = "composer",
   requestId,
@@ -49,7 +52,10 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const isPrimary = (option: ProviderApprovalOption) =>
     option.decision === "decline" ||
     option.decision === "accept" ||
-    (presentation === "composer" && !phone && option.decision === "acceptForSession");
+    (presentation === "composer" &&
+      !phone &&
+      option.decision === "acceptForSession" &&
+      t(option.label).length <= ROW_GRANT_LABEL_MAX_CHARS);
   const primaryOptions = options.filter(isPrimary);
   const moreOptions = options.filter((option) => !isPrimary(option));
 
@@ -72,9 +78,11 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
               className={
                 presentation === "inline"
                   ? "whitespace-normal"
-                  : phone
-                    ? "truncate"
-                    : "max-w-40 truncate"
+                  : option.decision === "acceptForSession" && !phone
+                    ? "whitespace-nowrap"
+                    : phone
+                      ? "truncate"
+                      : "max-w-40 truncate"
               }
             >
               {t(option.label)}

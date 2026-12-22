@@ -3552,8 +3552,11 @@ export default function ChatView(props: ChatViewProps) {
         )
       : null;
   // A pane with room keeps the composer under the request, so a reply can redirect the agent.
+  // A question owns the composer's drawer, so an approval open beside it takes the composer's
+  // place instead: its decisions must never show without the request they answer.
   const approvalInComposer =
     activePendingApproval !== null &&
+    pendingUserInputs.length === 0 &&
     !phoneShell &&
     paneDensity !== "compact" &&
     paneDensity !== "glance";
