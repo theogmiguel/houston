@@ -240,7 +240,7 @@ function copyableUrl(value: string): string {
   url.password = "";
   url.hash = "";
   // A parameter without a value may itself be the token, so its name goes too.
-  for (const [key, held] of [...url.searchParams]) {
+  for (const [key, held] of Array.from(url.searchParams)) {
     if (held === "") url.searchParams.delete(key);
     else url.searchParams.set(key, REMOVED);
   }
