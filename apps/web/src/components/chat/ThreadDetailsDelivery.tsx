@@ -1,10 +1,9 @@
-import { resolveThreadCurrentPullRequestLink } from "@houston-app/client-runtime/thread-pull-requests";
 import type { EnvironmentProject } from "@houston-app/client-runtime/state/shell";
 import type {
   EnvironmentId,
   PullRequestCheck,
+  PullRequestRef,
   ScopedThreadRef,
-  ThreadPullRequestLink,
 } from "@houston-app/contracts";
 import { AuthOrchestrationOperateScope } from "@houston-app/contracts";
 import { CircleXIcon, ChevronDownIcon, UploadIcon } from "lucide-react";
@@ -233,7 +232,8 @@ export interface ThreadDetailsPrDeliveryProps {
   readonly pr: ThreadPr;
   readonly number: number;
   readonly url: string;
-  readonly links: ReadonlyArray<ThreadPullRequestLink>;
+  /** The repository and number to read and act on; null falls back to the project's repository. */
+  readonly reference: Pick<PullRequestRef, "host" | "repository" | "number"> | null;
   readonly provider: Parameters<typeof prStatusIndicator>[1];
   readonly project: EnvironmentProject | null;
   readonly git: DeliveryGit;
@@ -252,7 +252,7 @@ export function ThreadDetailsPrDelivery({
   pr,
   number,
   url,
-  links,
+  reference: target,
   provider,
   project,
   git,
@@ -263,12 +263,11 @@ export function ThreadDetailsPrDelivery({
   onComposerFocusRequest,
 }: ThreadDetailsPrDeliveryProps) {
   const t = useT();
-  const currentLink = resolveThreadCurrentPullRequestLink(links);
   const model = useThreadDetailsPr({
     environmentId,
     pr,
     number,
-    reference: currentLink,
+    reference: target,
     project,
     onActed,
   });

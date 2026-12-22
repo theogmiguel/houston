@@ -1191,6 +1191,13 @@ export default function GitActionsControl({
       ? scopeProjectRef(activeEnvironmentId, repositoryProjectId)
       : null,
   );
+  // A branch pull request can come from any of the project's repositories, so its URL, not the
+  // project, names the repository that actions run against.
+  const prReference =
+    currentPullRequestLink ??
+    (prUrl === undefined
+      ? null
+      : (sourceControlClients.parseChangeRequestUrl(prUrl)?.link ?? null));
   const openPrLink = useOpenPrLink(activeThreadRef ?? undefined);
   const stopWatching = useStopWatching(activeThreadRef);
 
@@ -1827,7 +1834,7 @@ export default function GitActionsControl({
       pr={displayedPr}
       number={prNumber}
       url={prUrl}
-      links={supportsMultiplePullRequests ? pullRequestLinks : []}
+      reference={prReference}
       provider={linkedStatus?.sourceControlProvider ?? gitStatusForActions.sourceControlProvider}
       project={project}
       git={git}
