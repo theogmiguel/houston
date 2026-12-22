@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -154,7 +154,7 @@ function startRowDrag(row: HTMLElement): void {
   );
 }
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("ThreadCard drag source", () => {
   it("carries the thread's project and workspace so drop zones can accept or refuse it", async () => {

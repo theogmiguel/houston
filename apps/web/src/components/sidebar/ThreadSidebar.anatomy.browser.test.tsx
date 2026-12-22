@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -230,7 +230,7 @@ const ORDER_PREFIXES = [
   "2 subagents",
 ];
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("thread row anatomy", () => {
   it("keeps every row 76px tall whatever it carries, with 2px between its three lines, at the docked rail and the drawer", async () => {

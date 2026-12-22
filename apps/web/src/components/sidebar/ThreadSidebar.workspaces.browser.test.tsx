@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/m
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import { EnvironmentId, ThreadId } from "@houston-app/contracts";
 import { useState } from "react";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -262,7 +262,7 @@ function session(): Disposable {
   };
 }
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("workspace group", () => {
   it("lists workspaces by name, with no project tree above them", async () => {
@@ -870,7 +870,7 @@ describe("View options", () => {
       await using hidden = await render(group(workspace(), [thread()]), { router: "/" });
       expect(hidden.container.textContent).not.toContain("houston/split-drawer-state");
     } finally {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      __setClientSettingsForTests(FULL_ROW_SETTINGS);
     }
   });
 
@@ -907,7 +907,7 @@ describe("View options", () => {
       await using hidden = await render(group(workspace(), [thread({ pullRequests: [merged] })]));
       expect(hidden.container.querySelector("[data-thread-pull-request]")).toBeNull();
     } finally {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      __setClientSettingsForTests(FULL_ROW_SETTINGS);
     }
   });
 });

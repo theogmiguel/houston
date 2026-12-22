@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -126,7 +126,7 @@ function expectTitleClearOf(title: DOMRect, action: DOMRect) {
   expect(title.top >= action.bottom || title.right <= action.left).toBe(true);
 }
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("ThreadCard title against the trailing time and actions", () => {
   it("keeps a Closed row's title clear of its Reopen button", async () => {

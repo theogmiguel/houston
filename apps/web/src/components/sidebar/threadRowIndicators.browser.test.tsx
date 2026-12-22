@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -121,7 +121,7 @@ function reset() {
   fixture.primary = "env-1";
 }
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("thread row indicators", () => {
   it("shows no indicator for a quiet local thread", async () => {

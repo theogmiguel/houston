@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { membershipKeyOf } from "../../layout/threadMembership";
@@ -227,7 +227,7 @@ const cleanUp = () => ({
   },
 });
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("lifting a card over a workspace's rows", () => {
   it("opens a gap at the slot under the pointer and closes the card's own slot", async () => {

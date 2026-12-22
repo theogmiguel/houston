@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -148,7 +148,7 @@ function props(overrides: Partial<SidebarNeedsYouSectionProps> = {}): SidebarNee
   };
 }
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("SidebarNeedsYouSection", () => {
   it("lists the waiting threads in attention order with their project on the first line", async () => {

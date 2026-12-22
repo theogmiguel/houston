@@ -1,6 +1,6 @@
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -165,7 +165,7 @@ function useLayout(sidebarRowLayout: Record<string, ReadonlyArray<string>>) {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout });
 }
 
-beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("ThreadCard layout", () => {
   it("leads the default card with its title and keeps the facts on one line under it", async () => {
