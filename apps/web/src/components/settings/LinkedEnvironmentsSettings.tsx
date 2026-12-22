@@ -429,8 +429,8 @@ export function LinkEnvironmentDialog({
                 />
                 {machine !== null ? (
                   <span className="block text-xs text-muted-foreground">
-                    Create a link on {machine.label}: Settings → Connections → Create link, then
-                    paste its code here.
+                    Create a link on {machine.label}: Settings → Connections → Access → Create link,
+                    then paste its code here.
                   </span>
                 ) : null}
               </label>

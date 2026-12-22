@@ -31,7 +31,6 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { FoldChevron, FoldSummary } from "../ui/fold-summary";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageLimitValue } from "../ui/usage-limit-value";
-import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import { usageRemainingTone } from "../usage/usageRemaining";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { useThreadMemoryRow } from "./ThreadDetailsMemory";
@@ -45,11 +44,6 @@ const PACE_LABEL: Record<LimitPace, string> = {
   on: "On pace",
   under: "Under pace",
 };
-
-/** Opens Usage on its Limits view, where every account's windows sit side by side. */
-function openUsageLimits() {
-  saveUsagePagePreferences({ ...readUsagePagePreferences(), metric: "limits" });
-}
 
 const LONG_SPAN = /week|month|day/i;
 const SHORT_SPAN = /session|hour|minute/i;
@@ -345,11 +339,7 @@ function UsageRow({
     <Tooltip>
       <TooltipTrigger
         render={
-          opensUsage ? (
-            <Link to="/usage" onClick={openUsageLimits} {...rowProps} />
-          ) : (
-            <div tabIndex={0} {...rowProps} />
-          )
+          opensUsage ? <Link to="/usage" {...rowProps} /> : <div tabIndex={0} {...rowProps} />
         }
       >
         <span className="flex min-w-0 max-w-32 items-center gap-1.5 text-muted-foreground">

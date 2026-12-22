@@ -16,6 +16,7 @@ import {
   resolveDesktopTheme,
   resolveThemeAppearance,
   resolveThemeHalf,
+  setThemePreviewAppearance,
   subscribeToThemePreview,
   THEME_PREVIEW_ID,
   THEME_APPEARANCE_MODE_STORAGE_KEY,
@@ -130,6 +131,7 @@ let snapshotStale = true;
 let lastDesktopTheme: "light" | "dark" | "system" | null = null;
 let lastAppliedTheme: Omit<ThemeSnapshot, "resolvedTheme"> | null = null;
 let themeStorageReadFailure: ThemeStorageError | null = null;
+let previewHeld = false;
 
 function emitChange() {
   snapshotStale = true;
@@ -317,7 +319,10 @@ function applyTheme(
   } = {},
 ) {
   if (typeof document === "undefined" || typeof window === "undefined") return;
-  if (preservePreview && document.documentElement.dataset?.themeId === THEME_PREVIEW_ID) {
+  if (
+    preservePreview &&
+    (previewHeld || document.documentElement.dataset?.themeId === THEME_PREVIEW_ID)
+  ) {
     return;
   }
   const appearanceMode = readAppearanceModePreference(theme);
@@ -604,7 +609,7 @@ export function setAppearanceMode(
   return true;
 }
 
-function setThemeHalf(
+export function setThemeHalf(
   appearance: ThemeAppearance,
   themeId: string | null,
   revealOrigin: ThemeRevealSource | null = null,
@@ -665,6 +670,26 @@ export function refreshTheme({ preservePreview = false } = {}): void {
   lastAppliedTheme = null;
   applyTheme(getStored(), { suppressTransitions: true, preservePreview });
   emitChange();
+}
+
+/**
+ * Paints a theme without saving it, so a reload or a crash comes back to the stored one. Stored
+ * changes are not applied until `releaseThemePreview`.
+ */
+export function holdThemePreview(themeId: string | null, appearance: ThemeAppearance): void {
+  if (typeof document === "undefined") return;
+  previewHeld = true;
+  applyThemePalette(themeId ?? "system", appearance);
+  document.documentElement.classList.toggle("dark", appearance === "dark");
+  setThemePreviewAppearance(appearance);
+  syncBrowserChromeTheme();
+}
+
+export function releaseThemePreview(): void {
+  if (!previewHeld) return;
+  previewHeld = false;
+  setThemePreviewAppearance(null);
+  refreshTheme();
 }
 
 export function useTheme() {

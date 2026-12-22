@@ -44,8 +44,8 @@
 8 apps/web/src/components/settings/CodexSetupSection.tsx
 20 apps/web/src/components/settings/DiagnosticsSettings.tsx
 7 apps/web/src/components/settings/ResourceTelemetryDiagnostics.tsx
+3 apps/web/src/components/settings/ThemeCommunityResults.tsx
 1 apps/web/src/components/settings/ThemeImportDialog.tsx
-4 apps/web/src/components/settings/ThemeSearchSection.tsx
 2 apps/web/src/components/WorktreeBaseBranchPicker.tsx
 1 apps/web/src/proposedPlan.ts
 1 apps/web/src/state/sourceControlActions.ts

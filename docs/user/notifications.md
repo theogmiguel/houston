@@ -1,23 +1,19 @@
 # Notifications
 
-**Settings ▸ General ▸ Notifications** controls three kinds of notice:
+**Settings ▸ Threads ▸ Notifications** has one row per kind of event. Each takes **Stay quiet**,
+**Notification**, **Sound**, or **Notification and sound**, and applies to this device while
+Houston is open.
 
-- **Thread notifications** — system notifications and sound when a thread finishes, fails,
-  or needs input or approval. **Notification style** chooses notifications, sound, or both.
-  The setting applies to this device while Houston is open.
-- **In-app notifications** — a toast while the app has focus when another thread finishes,
-  fails or needs you.
-- **Notify me when a thread waits for me** — one system notice when a root thread gets a
-  pending question or approval, and one reminder if it is still pending after 30 minutes. It
-  works whatever the other notification settings are; it plays a sound only when the
-  notification style includes sound. A sub-agent's question notifies the same way only while
-  its coordinator is not running. A request the existing thread or in-app notice already
-  announced is not announced again. It applies to this device and is off by default.
+- **Question or approval**: a thread has a pending question or approval. With notifications on,
+  a root thread that is still waiting after 30 minutes gets one reminder. A sub-agent's question
+  notifies the same way only while its coordinator is not running. A request that an existing
+  notice already announced is not announced again.
+- **Finished or failed**: a thread finishes or fails.
+- **While Houston has focus**: **In-app notice** shows a toast when another thread finishes,
+  fails, or needs you; **Show nothing** does not.
 
-All three are off by default (`notificationMode` is `off`, `inAppNotificationsEnabled` is
-`false`). To be told when a thread finishes, turn on **Thread notifications** for a system
-notification or sound, **In-app notifications** for a toast, or both. The waiting notice turns
-on only from its setting; there is no offer on a question card.
+Everything is quiet by default. Until you choose a value for **Question or approval**, it follows
+your earlier notification settings, so upgrading does not remove an alert you had.
 
 A system notification shows the thread and its project. Clicking it raises Houston, opens
 the thread and focuses its tab. A newer notification for the same thread replaces

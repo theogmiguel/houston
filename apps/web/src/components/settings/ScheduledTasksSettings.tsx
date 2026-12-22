@@ -5,6 +5,7 @@ import {
   ArrowRightIcon,
   Clock3Icon,
   FlaskConicalIcon,
+  FolderIcon,
   InboxIcon,
   MoreHorizontalIcon,
   PackageIcon,
@@ -109,7 +110,7 @@ import { ToggleGroup, Toggle } from "../ui/toggle-group";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../ui/empty-state";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { CopyButton } from "../ui/copy-button";
 import {
   Dialog,
@@ -352,7 +353,7 @@ function statusVariant(status: ScheduledTask["lastRunStatus"]) {
   return "outline";
 }
 
-/** The scheduled tasks section of Settings → Automations. */
+/** The scheduled tasks section of Settings → Threads → Automations. */
 export function ScheduledTasksSection(target: {
   readonly environmentId?: EnvironmentId;
   readonly taskId?: ScheduledTaskId | undefined;
@@ -817,11 +818,16 @@ function ScheduledTaskEnvironmentSection({
   );
 }
 
-function ScheduledTaskRow({
+export function ScheduledTaskRow({
   environmentId,
   task,
   onEdit,
+  projectVisible = false,
+  summary,
 }: {
+  readonly projectVisible?: boolean;
+  /** Draws one line with the project, schedule and switch; the rest stays on the Automations screen. */
+  readonly summary?: { readonly projectName: string | null } | undefined;
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
   readonly onEdit: () => void;
@@ -861,9 +867,44 @@ function ScheduledTaskRow({
       );
     }
   };
+  const enabledSwitch = (
+    <Switch
+      checked={task.enabled}
+      disabled={busy || !canOperate}
+      aria-label={`Enable ${task.title}`}
+      onCheckedChange={() => void act("toggle")}
+    />
+  );
+  if (summary) {
+    const problem = task.blockedByPolicy ?? task.lastRunError;
+    return (
+      <SettingsRow
+        title={
+          <InlineButton className="max-w-full justify-start" onClick={onEdit}>
+            <span className="truncate">{task.title}</span>
+          </InlineButton>
+        }
+        projectVisible={projectVisible}
+        status={problem ? <span className="text-destructive">{problem}</span> : null}
+        control={
+          <div className="flex items-center gap-3 text-body text-muted-foreground">
+            {summary.projectName === null ? null : (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <FolderIcon aria-hidden className="size-3.5 shrink-0" />
+                <span className="max-w-40 truncate">{summary.projectName}</span>
+              </span>
+            )}
+            <span className="tabular-nums">{scheduleLabel(task.schedule)}</span>
+            {enabledSwitch}
+          </div>
+        }
+      />
+    );
+  }
   return (
     <SettingsRow
       title={task.title}
+      projectVisible={projectVisible}
       description={<span className="line-clamp-2">{task.prompt}</span>}
       status={
         <div className="flex flex-wrap items-center gap-2">
@@ -896,12 +937,7 @@ function ScheduledTaskRow({
       }
       control={
         <div className="flex items-center gap-2">
-          <Switch
-            checked={task.enabled}
-            disabled={busy || !canOperate}
-            aria-label={`Enable ${task.title}`}
-            onCheckedChange={() => void act("toggle")}
-          />
+          {enabledSwitch}
           <Menu>
             <MenuTrigger
               render={

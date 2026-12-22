@@ -1,6 +1,6 @@
 # Keybindings
 
-Open **Settings ▸ Keybindings** to see every command with its current chord, its condition
+Open **Settings ▸ App ▸ Shortcuts ▸ Keybindings** to see every command with its current chord, its condition
 and whether it is a default, a custom binding or inherited from a project. The page also
 sets the desktop's **Quick composer** global shortcut.
 
@@ -13,46 +13,46 @@ Keybindings are stored by the server, so they apply to the environment you are e
 
 ## Common defaults
 
-| Shortcut                        | Command                                                                                                 |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `Ctrl+K`                        | Command palette                                                                                         |
-| `Ctrl+N`                        | New thread                                                                                              |
-| `Ctrl+Shift+N`                  | New local thread                                                                                        |
-| `Ctrl+Alt+N`                    | New thread without a project                                                                            |
-| `Ctrl+B`                        | Toggle sidebar                                                                                          |
-| `Ctrl+J`                        | Toggle terminal drawer                                                                                  |
-| `Ctrl+Alt+B`                    | Toggle right panel                                                                                      |
-| `Ctrl+Shift+B`                  | Toggle thread details                                                                                   |
-| `Ctrl+T`                        | New right-panel surface (panel open)                                                                    |
-| `Ctrl+W`                        | Close terminal or right-panel tab                                                                       |
-| `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous terminal in the focused group (in a terminal)                                           |
-| `Ctrl+D`                        | Toggle diff (outside a terminal)                                                                        |
-| `Ctrl+P`                        | File picker                                                                                             |
-| `Ctrl+Alt+V`                    | Dictate in the composer                                                                                 |
-| `Ctrl+Shift+F`                  | Project search                                                                                          |
-| `Ctrl+F`                        | Find in thread                                                                                          |
-| `Ctrl+U`                        | Usage                                                                                                   |
-| `Ctrl+Alt+Shift+P`              | Toggle [privacy mode](appearance.md#privacy-mode)                                                       |
-| `Ctrl+Shift+T`                  | Reopen closed tab                                                                                       |
-| `Ctrl+Shift+S`                  | Close thread                                                                                            |
-| `Ctrl+Shift+P`                  | Pin thread                                                                                              |
-| `Ctrl+.` / `Ctrl+Shift+.`       | Next / previous thread needing attention                                                                |
-| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next thread                                                                                  |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab`   | Switch between recently focused threads (not in a terminal; Ctrl on macOS too)                          |
-| `Ctrl+1` … `Ctrl+9`             | Jump to a thread (desktop app)                                                                          |
-| `Ctrl+Shift+Enter`              | Steer the first queued message                                                                          |
-| `Ctrl+Alt+Enter`                | Start in the background (new thread), or send and start a new thread                                    |
-| `Esc`                           | Stop the current turn                                                                                   |
-| `Ctrl+S`                        | Stash the composer prompt                                                                               |
-| `Ctrl+Shift+M`                  | Model picker                                                                                            |
-| `Ctrl+Shift+E`                  | Reasoning effort                                                                                        |
-| `Ctrl+Shift+A`                  | Interaction mode                                                                                        |
-| `Ctrl+Shift+X`                  | Workspace                                                                                               |
-| `Ctrl+Shift+G`                  | Branch                                                                                                  |
-| `Ctrl+Shift+L`                  | Previous worktree                                                                                       |
-| `Ctrl+Shift+C`                  | Copy pull request link or thread reference                                                              |
-| `Ctrl+Shift+K`                  | Copy pull request number                                                                                |
-| `Ctrl+Q`                        | Quit the desktop app, following **Settings ▸ General ▸ Confirmations ▸ Quit shortcut** (not rebindable) |
+| Shortcut                        | Command                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------- |
+| `Ctrl+K`                        | Command palette                                                                              |
+| `Ctrl+N`                        | New thread                                                                                   |
+| `Ctrl+Shift+N`                  | New local thread                                                                             |
+| `Ctrl+Alt+N`                    | New thread without a project                                                                 |
+| `Ctrl+B`                        | Toggle sidebar                                                                               |
+| `Ctrl+J`                        | Toggle terminal drawer                                                                       |
+| `Ctrl+Alt+B`                    | Toggle right panel                                                                           |
+| `Ctrl+Shift+B`                  | Toggle thread details                                                                        |
+| `Ctrl+T`                        | New right-panel surface (panel open)                                                         |
+| `Ctrl+W`                        | Close terminal or right-panel tab                                                            |
+| `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous terminal in the focused group (in a terminal)                                |
+| `Ctrl+D`                        | Toggle diff (outside a terminal)                                                             |
+| `Ctrl+P`                        | File picker                                                                                  |
+| `Ctrl+Alt+V`                    | Dictate in the composer                                                                      |
+| `Ctrl+Shift+F`                  | Project search                                                                               |
+| `Ctrl+F`                        | Find in thread                                                                               |
+| `Ctrl+U`                        | Usage                                                                                        |
+| `Ctrl+Alt+Shift+P`              | Toggle [privacy mode](appearance.md#privacy-mode)                                            |
+| `Ctrl+Shift+T`                  | Reopen closed tab                                                                            |
+| `Ctrl+Shift+S`                  | Close thread                                                                                 |
+| `Ctrl+Shift+P`                  | Pin thread                                                                                   |
+| `Ctrl+.` / `Ctrl+Shift+.`       | Next / previous thread needing attention                                                     |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Previous / next thread                                                                       |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab`   | Switch between recently focused threads (not in a terminal; Ctrl on macOS too)               |
+| `Ctrl+1` … `Ctrl+9`             | Jump to a thread (desktop app)                                                               |
+| `Ctrl+Shift+Enter`              | Steer the first queued message                                                               |
+| `Ctrl+Alt+Enter`                | Start in the background (new thread), or send and start a new thread                         |
+| `Esc`                           | Stop the current turn                                                                        |
+| `Ctrl+S`                        | Stash the composer prompt                                                                    |
+| `Ctrl+Shift+M`                  | Model picker                                                                                 |
+| `Ctrl+Shift+E`                  | Reasoning effort                                                                             |
+| `Ctrl+Shift+A`                  | Interaction mode                                                                             |
+| `Ctrl+Shift+X`                  | Workspace                                                                                    |
+| `Ctrl+Shift+G`                  | Branch                                                                                       |
+| `Ctrl+Shift+L`                  | Previous worktree                                                                            |
+| `Ctrl+Shift+C`                  | Copy pull request link or thread reference                                                   |
+| `Ctrl+Shift+K`                  | Copy pull request number                                                                     |
+| `Ctrl+Q`                        | Quit the desktop app, following **Settings ▸ App ▸ Window ▸ Quit shortcut** (not rebindable) |
 
 ## Switching between recent threads
 
@@ -98,10 +98,10 @@ the workspace moves use `Cmd+Ctrl+Option+U` and `Cmd+Ctrl+Option+I`. Fill the wi
 `Cmd+Option+F`. A dialog above the layout keeps its own keys.
 
 **Move workspace up** and **Move workspace down** reorder the current workspace in the sidebar;
-Settings ▸ Keybindings lists them as **Layout: Move Workspace Up** and **Layout: Move Workspace
+Settings ▸ App ▸ Shortcuts ▸ Keybindings lists them as **Layout: Move Workspace Up** and **Layout: Move Workspace
 Down**. They have a default chord only on macOS, `Cmd+Option+Shift+I` (up) and
 `Cmd+Option+Shift+U` (down). On Linux and Windows they are unbound: add a binding in
-**Settings ▸ Keybindings**, or run them from **Layout…** in the command palette. The workspace
+**Settings ▸ App ▸ Shortcuts ▸ Keybindings**, or run them from **Layout…** in the command palette. The workspace
 heading's **…** menu and dragging the heading do the same.
 
 ## Terminal

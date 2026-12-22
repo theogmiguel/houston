@@ -16,10 +16,12 @@ function SettingsProvidersRoute() {
       </p>
     );
   }
+  // The layout redirects here without an instance.
+  if (!target.instanceId) return null;
   return (
     <ProviderSettingsPanel
       environmentId={environment.environmentId}
-      {...(target.instanceId ? { instanceId: target.instanceId } : {})}
+      instanceId={target.instanceId}
       projectIds={
         scope.kind === "project" || scope.kind === "checkout"
           ? scope.members
@@ -27,7 +29,6 @@ function SettingsProvidersRoute() {
               .map((member) => member.id)
           : []
       }
-      scoped
     />
   );
 }

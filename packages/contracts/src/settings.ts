@@ -462,11 +462,14 @@ export const VoiceTranscriptionDestination = Schema.Union([
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
 export const ClientSettingsSchema = Schema.Struct({
+  /** What a finished or failed run does; while `waitingNotificationMode` is unset, waiting too. */
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
+  /** What a pending question or approval does. Unset follows the two older keys. */
+  waitingNotificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Per device: one notice and one reminder when a thread waits for the user, whatever the mode. */
+  /** Read only while `waitingNotificationMode` is unset. */
   notifyWhenThreadWaits: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
@@ -721,6 +724,8 @@ export interface ProviderSettingsFormAnnotation {
   readonly placeholder?: string | undefined;
   readonly hidden?: boolean | undefined;
   readonly clearWhenEmpty?: "omit" | "persist" | undefined;
+  /** What the person must know before turning this on, shown where descriptions are not. */
+  readonly notice?: string | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
 }
@@ -913,7 +918,11 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         title: "Artifacts",
         description:
           "Let Claude publish pages as private Artifacts on claude.ai. The page's content is sent to your Claude account; needs an account with Artifacts.",
-        providerSettingsForm: { control: "switch", clearWhenEmpty: "persist" },
+        providerSettingsForm: {
+          control: "switch",
+          clearWhenEmpty: "persist",
+          notice: "Sends the page's content to your Claude account.",
+        },
       }),
     ),
     leanDelegatedChildren: Schema.Boolean.pipe(
@@ -953,7 +962,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({
         title: "Compact idle threads",
         description:
-          "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+          "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Settings ▸ Threads ▸ While running.",
         providerSettingsForm: {
           control: "select",
           options: INSTANCE_IDLE_COMPACTION_MODES,
@@ -2269,6 +2278,7 @@ export function requiredScopesForProjectMutation(
 
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
+  waitingNotificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   notifyWhenThreadWaits: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),

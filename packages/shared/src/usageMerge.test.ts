@@ -2,6 +2,9 @@ import {
   USAGE_CONTRACT_VERSION,
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+  type UsageThreadRow,
   type UsageBucket,
   type UsageDay,
   type UsageProviderKind,
@@ -567,5 +570,102 @@ describe("mergeUsage", () => {
 
     expect(merged.sessions).toBe(1);
     expect(merged.providers[0]?.sessions).toBe(1);
+  });
+});
+
+describe("mergeUsage thread breakdown", () => {
+  const shared = { provider: "claude" as const, hostId: "host", homePath: "/shared" };
+  const own = { provider: "claude" as const, hostId: "other", homePath: "/own" };
+
+  const row = (threadId: string | null, sourceKey: number, costUsd: number): UsageThreadRow => ({
+    threadId: threadId as ThreadId | null,
+    projectId: (threadId === null ? null : "project-1") as ProjectId | null,
+    provider: "claude",
+    model: "claude-fable-5",
+    sourceKey,
+    totals: bucket().totals,
+    costUsd,
+    cacheSavingsUsd: 1,
+  });
+
+  const withRows = (
+    usageSummary: UsageSummary,
+    threadRows: readonly UsageThreadRow[],
+  ): UsageSummary => ({
+    ...usageSummary,
+    sources: usageSummary.sources.map((source, breakdownKey) => ({ ...source, breakdownKey })),
+    threadRows,
+  });
+
+  const costs = (merged: ReturnType<typeof mergeUsage>) =>
+    Object.fromEntries(
+      merged.threads.map((thread) => [
+        `${thread.environmentId}/${thread.threadId}`,
+        thread.costUsd,
+      ]),
+    );
+
+  it("keeps environments' threads apart and counts a shared source once", () => {
+    const first = withRows(summary([bucket({ sourcePath: "/shared", costUsd: 5 })], [shared]), [
+      row("thread-1", 0, 3),
+      row(null, 0, 2),
+    ]);
+    const second = withRows(
+      summary(
+        [bucket({ sourcePath: "/shared", costUsd: 5 }), bucket({ sourcePath: "/own", costUsd: 6 })],
+        [shared, own],
+      ),
+      [row("thread-9", 0, 5), row("thread-1", 1, 4), row(null, 1, 2)],
+    );
+
+    const merged = mergeUsage(
+      [environment("a", first), environment("b", second)],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    expect(costs(merged)).toEqual({
+      "a/thread-1": 3,
+      "b/thread-1": 4,
+      "null/null": 4,
+    });
+    expect(merged.costUsd).toBe(11);
+  });
+
+  it("puts a server without a breakdown into the remainder", () => {
+    const current = withRows(summary([bucket({ sourcePath: "/shared" })], [shared]), [
+      row("thread-1", 0, 10),
+    ]);
+    const older = summary([bucket({ sourcePath: "/own", costUsd: 6 })], [own]);
+
+    const merged = mergeUsage(
+      [environment("a", current), environment("b", older)],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    expect(costs(merged)).toEqual({ "a/thread-1": 10, "null/null": 6 });
+    expect(mergeUsage([environment("b", older)], USAGE_CONTRACT_VERSION).threads).toEqual([]);
+  });
+
+  it("keeps usage recovered from a partial scan of a shared source in the remainder", () => {
+    const owner = withRows(summary([bucket({ sourcePath: "/shared" })], [shared]), [
+      row("thread-1", 0, 10),
+    ]);
+    const recovered = withRows(
+      summary([bucket({ sourcePath: "/shared", day: "2026-08-08" as UsageDay })], [shared]),
+      [row("thread-9", 0, 10)],
+    );
+    const partial: UsageSummary = {
+      ...recovered,
+      readAt: "2026-08-08T00:00:00.000Z",
+      sources: recovered.sources.map((source) => ({ ...source, status: "partial" })),
+    };
+
+    const merged = mergeUsage(
+      [environment("a", owner), environment("b", partial)],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    expect(costs(merged)).toEqual({ "a/thread-1": 10, "null/null": 10 });
+    expect(merged.costUsd).toBe(20);
   });
 });

@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 
 import { cn } from "../../lib/utils";
+import { SETTINGS_ROW_DIVIDERS_CLASS } from "./settingsRowDividers";
 
 export function SettingsGroup({
   variant = "grouped",
@@ -20,9 +21,7 @@ export function SettingsGroup({
         variant === "grouped"
           ? "overflow-hidden rounded-lg border border-(--contrast-card-border) bg-card"
           : "space-y-1",
-        variant === "grouped" &&
-          divided &&
-          "[&>*+*]:relative [&>*+*]:before:pointer-events-none [&>*+*]:before:absolute [&>*+*]:before:top-0 [&>*+*]:before:left-3.5 [&>*+*]:before:right-0 max-phone:[&>*+*]:before:left-4 max-phone:[&>*+*]:before:right-4 [&>*+*]:before:h-px [&>*+*]:before:bg-border [&>*+*]:before:content-['']",
+        variant === "grouped" && divided && SETTINGS_ROW_DIVIDERS_CLASS,
         className,
       )}
     />

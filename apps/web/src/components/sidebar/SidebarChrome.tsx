@@ -5,7 +5,6 @@ import { Link, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
-import { useIsPhone } from "../../mobile/usePhone";
 import { cn } from "../../lib/utils";
 import { HoustonWordmark } from "../HoustonWordmark";
 import {
@@ -181,12 +180,11 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const cycleTheme = (source: Element) => {
     setAppearanceMode(nextRailThemeMode(appearanceMode), source);
   };
-  const isPhone = useIsPhone();
   const handleUsageClick = () => {
     if (isMobile) {
       setOpenMobile(false);
     }
-    void navigate({ to: isPhone ? "/usage" : "/settings/usage" });
+    void navigate({ to: "/usage" });
   };
   const handleSettingsClick = () => {
     if (isMobile) {

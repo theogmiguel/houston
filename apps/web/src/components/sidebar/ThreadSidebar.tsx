@@ -30,7 +30,6 @@ import {
 import { type EnvironmentId, ThreadId } from "@houston-app/contracts";
 
 import { openThreadInLayout } from "../../threads/openThreadInLayout";
-import { useComposerDraftStore } from "../../composerDraftStore";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { openAddProjectDialog } from "../AddProjectDialog";
@@ -47,7 +46,8 @@ import {
   type LayoutWorkspace,
 } from "../../layout/layoutModel";
 import { chatTargetThreadRef } from "../../layout/layoutThreadRef";
-import { runInNewLayoutTab, useLayoutStore } from "../../layout/layoutStore";
+import { useLayoutStore } from "../../layout/layoutStore";
+import { openDraftInWorkspace } from "../../threads/openDraftInWorkspace";
 import {
   applyOptimisticMemberships,
   threadRefOfMembershipKey as threadRefOfKey,
@@ -186,14 +186,12 @@ import { useThreadActions } from "../../hooks/useThreadActions";
 import { useT } from "~/i18n/useT";
 import {
   useNewThreadHandler,
-  resolveWorkspaceNewThreadTarget,
+  resolveOnlyProjectRef,
   type NewThreadHandler,
 } from "../../hooks/useHandleNewThread";
-import { resolveThreadActionProjectRef } from "../../lib/chatThreadActions";
 import {
   resolveShortcutCommand,
   shouldShowThreadJumpHintsForModifiers,
-  shortcutLabelForCommand,
   threadJumpIndexFromCommand,
   threadTraversalDirectionFromCommand,
 } from "../../keybindings";
@@ -219,7 +217,6 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { NeedsYouAnswerBlock } from "../ui/needs-you-answer";
 import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
-import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
 import { WorkspaceBranch, WorkspaceIconGlyph } from "../ui/workspace-icon";
 import { requestWorkspaceIcon } from "./workspaceIconRequest";
@@ -282,6 +279,11 @@ import { useThreadSearch } from "../../state/queries";
 import { findForMessageMatch, openThreadFindOnQuery } from "../chat/threadFindStore";
 import { parseThreadRoutePathname } from "../../threadRoutes";
 
+const SidebarRowLayoutDialog = lazy(() =>
+  import("../settings/SidebarRowLayoutDialog").then((module) => ({
+    default: module.SidebarRowLayoutDialog,
+  })),
+);
 // A run no thread started opens over the sidebar only when someone opens it, so its dialog loads then.
 const WorkflowRunDialog = lazy(() =>
   import("../workflows/WorkflowRunDialog").then((module) => ({
@@ -315,7 +317,6 @@ export function ThreadSidebar({
   const setStoredFilterKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
   const storedMachineId = useUiStateStore((store) => store.sidebarMachineScopeId);
   const setStoredMachineId = useUiStateStore((store) => store.setSidebarMachineScopeId);
-  const projectOrder = useUiStateStore((store) => store.projectOrder);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
@@ -371,7 +372,8 @@ export function ThreadSidebar({
   const wakeClock = useSnoozeWakeClock(threads);
   const nowIso = new Date(wakeClock).toISOString();
 
-  const [rowLayoutOpen, setRowLayoutOpen] = useState(false);
+  // Null until first opened; it then stays mounted so closing can animate.
+  const [rowLayoutOpen, setRowLayoutOpen] = useState<boolean | null>(null);
   const [search, setSearch] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
   const [selection, setSelection] = useState<ThreadSelection>(clearThreadSelection);
@@ -541,42 +543,12 @@ export function ThreadSidebar({
   useRevealOpenThread(railRef, revealShell === undefined ? null : threadKeyOf(revealShell));
 
   const openNewThreadInWorkspace = useStableCallback((workspaceId: string) => {
-    const focusedDraftThread =
-      focusedContent?.kind === "chat" && focusedContent.target.kind === "draft"
-        ? useComposerDraftStore.getState().getDraftSession(focusedContent.target.draftId)
-        : null;
-    const target = resolveWorkspaceNewThreadTarget({
-      projects: allProjects,
-      projectOrder,
-      focusedProjectRef: resolveThreadActionProjectRef({
-        activeThread: focusedShell,
-        activeDraftThread: focusedDraftThread,
-        defaultProjectRef: null,
-        handleNewThread,
-      }),
-    });
-    if (target.kind === "picker") {
-      openCommandPalette({ open: "new-thread-in" });
+    const onlyProjectRef = resolveOnlyProjectRef(allProjects);
+    if (onlyProjectRef === null) {
+      openCommandPalette({ open: "new-thread-in", workspaceId });
       return;
     }
-    void runInNewLayoutTab(
-      async () => {
-        const opened = await handleNewThread(target.projectRef);
-        if (opened === null) return;
-        const targetWorkspace = useLayoutStore
-          .getState()
-          .layout.workspaces.find((workspace) => workspace.id === workspaceId);
-        if (targetWorkspace === undefined) return;
-        // A reused empty draft may already have a tab in another workspace; moving it keeps one.
-        useLayoutStore
-          .getState()
-          .placeContent(
-            { kind: "chat", target: { kind: "draft", draftId: opened.draftId } },
-            { kind: "column", workspaceId, index: targetWorkspace.columns.length },
-          );
-      },
-      { workspaceId },
-    );
+    void openDraftInWorkspace(workspaceId, () => handleNewThread(onlyProjectRef));
   });
 
   // Opening a thread the filter hides (history, a link, the palette) widens the filter once, so
@@ -1589,7 +1561,11 @@ export function ThreadSidebar({
                 </div>
               ) : null}
               {isPage ? null : <SidebarChromeFooter />}
-              <SidebarRowLayoutDialog open={rowLayoutOpen} onOpenChange={setRowLayoutOpen} />
+              {rowLayoutOpen === null ? null : (
+                <Suspense fallback={null}>
+                  <SidebarRowLayoutDialog open={rowLayoutOpen} onOpenChange={setRowLayoutOpen} />
+                </Suspense>
+              )}
               {dragging !== null ? (
                 <span aria-hidden className="sr-only">
                   Dragging thread
@@ -2017,7 +1993,7 @@ interface SidebarWorkspaceGroupProps {
     placement?: { readonly index: number },
   ) => void;
   onCreateWorkspace: () => void;
-  /** Opens a ready draft thread in this workspace. */
+  /** Starts a new thread in this workspace, asking for its project when there is a choice. */
   onCreateThread: (workspaceId: string) => void;
   onRenameThread: (thread: EnvironmentThreadShell, title: string) => void;
   onSetAutoClose: (thread: EnvironmentThreadShell, enabled: boolean) => void;
@@ -2081,8 +2057,6 @@ function SidebarWorkspaceGroupRow({
   const { workspaceId, name: workspaceName, threads } = section;
   const [renamingByUser, setRenaming] = useState(false);
   const renaming = renamingByUser || naming;
-  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const newThreadShortcut = shortcutLabelForCommand(keybindings, "chat.new");
   const dragState = useThreadDragState();
   const dropTarget = dragState?.target ?? null;
   const isDropTarget = dropTarget?.kind === "workspace" && dropTarget.workspaceId === workspaceId;
@@ -2185,7 +2159,7 @@ function SidebarWorkspaceGroupRow({
     setRenaming(false);
     if (naming) {
       finishNewWorkspaceNaming();
-      // A named workspace opens a ready draft, so it is ready to start a thread in.
+      // A named workspace goes straight to its first thread.
       onCreateThread(workspaceId);
     }
     return null;
@@ -2436,12 +2410,7 @@ function SidebarWorkspaceGroupRow({
                 <PlusIcon aria-hidden className="size-3.5" />
               </TooltipTrigger>
               <TooltipPopup side="top">
-                {newThreadShortcut === null
-                  ? t("New thread in {name}", { name: workspaceName })
-                  : t("New thread in {name} · {shortcut}", {
-                      name: workspaceName,
-                      shortcut: newThreadShortcut,
-                    })}
+                {t("New thread in {name}", { name: workspaceName })}
               </TooltipPopup>
             </Tooltip>
             <button

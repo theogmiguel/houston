@@ -98,7 +98,7 @@ export function subscribeToThemePreview(listener: () => void): () => void {
   return () => themePreviewListeners.delete(listener);
 }
 
-function setThemePreviewAppearance(appearance: ThemeAppearance | null): void {
+export function setThemePreviewAppearance(appearance: ThemeAppearance | null): void {
   if (themePreviewAppearance === appearance) return;
   themePreviewAppearance = appearance;
   for (const listener of themePreviewListeners) listener();
@@ -1230,8 +1230,6 @@ function withHoustonLabel(theme: ThemeDefinition): ThemeDefinition {
   const label = HOUSTON_THEME_LABELS[theme.id];
   return label === undefined ? theme : { ...theme, label };
 }
-
-export const HOUSTON_CHAT_THEME: ThemeDefinition = withHoustonLabel(BASE_CHAT_THEME);
 
 const BUILT_IN_THEME_DEFINITIONS: ReadonlyArray<ThemeDefinition> =
   BUILT_IN_THEMES.map(withHoustonLabel);

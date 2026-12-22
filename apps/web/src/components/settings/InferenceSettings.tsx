@@ -166,7 +166,7 @@ function InferenceServerOffersFrom({
     return (
       <SettingsRow
         title={`${origin.label} cannot share model servers`}
-        description={`${origin.label} runs a server version without Settings → Inference. Update it there to share its model servers with ${targetLabel}.`}
+        description={`${origin.label} runs a server version without Settings → Connections → Inference servers. Update it there to share its model servers with ${targetLabel}.`}
       />
     );
   }

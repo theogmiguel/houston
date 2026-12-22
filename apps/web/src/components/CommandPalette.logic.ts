@@ -149,7 +149,7 @@ export type SearchOverlayMode = "command" | "files" | "content";
 
 export type CommandPaletteOpenIntent =
   | { readonly kind: "add-project"; readonly request?: AddProjectFlowRequest }
-  | { readonly kind: "new-thread-in"; readonly newTab?: boolean }
+  | { readonly kind: "new-thread-in"; readonly newTab?: boolean; readonly workspaceId?: string }
   | { readonly kind: "change-theme" }
   | {
       readonly kind: "search";
@@ -177,7 +177,11 @@ export type CommandPaletteUiAction =
       readonly linkedThreads?: CommandPaletteLinkedThreads;
     }
   | { readonly _tag: "OpenAddProject"; readonly request?: AddProjectFlowRequest }
-  | { readonly _tag: "OpenNewThreadIn"; readonly newTab?: boolean }
+  | {
+      readonly _tag: "OpenNewThreadIn";
+      readonly newTab?: boolean;
+      readonly workspaceId?: string;
+    }
   | { readonly _tag: "OpenChangeTheme" }
   | {
       readonly _tag: "OpenChildSearch";
@@ -239,6 +243,7 @@ export function reduceCommandPaletteUiState(
       return openWithIntent({
         kind: "new-thread-in",
         ...(action.newTab === true ? { newTab: true } : {}),
+        ...(action.workspaceId === undefined ? {} : { workspaceId: action.workspaceId }),
       });
     case "OpenChangeTheme":
       return openWithIntent({ kind: "change-theme" });
@@ -1075,7 +1080,7 @@ export function buildPaletteRemoteSourceReadiness(
           ...entry,
           hint: entry.hint.replace(
             "Open source control settings",
-            "Open Settings -> Source control",
+            "Open Settings -> Connections -> Source control and issue trackers",
           ),
         };
   };

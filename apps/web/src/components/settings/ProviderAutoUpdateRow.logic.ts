@@ -48,7 +48,7 @@ export function describeAutoUpdate(input: {
     return {
       checked: input.allProviders || input.instanceEnabled,
       lock: "checks-off",
-      description: "Needs provider update checks on in Maintenance settings.",
+      description: "Needs provider update checks on in Connections.",
       result: null,
       failure: null,
     };
@@ -57,7 +57,7 @@ export function describeAutoUpdate(input: {
     checked: input.allProviders || input.instanceEnabled,
     lock: input.allProviders ? "all-providers" : null,
     description: input.allProviders
-      ? "On for every provider in Maintenance settings."
+      ? "On for every provider in Connections."
       : AUTO_UPDATE_DEFAULT_DESCRIPTION,
     result: state?.message ?? null,
     failure:

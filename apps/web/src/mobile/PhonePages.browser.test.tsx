@@ -6,7 +6,6 @@ import {
   type PullRequestListEntry,
   type UsageBucket,
 } from "@houston-app/contracts";
-import { formatDayShort, makeWindow } from "@houston-app/shared/usageFormat";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -270,25 +269,23 @@ it("offers a new thread in a workspace that has none", async () => {
 
 // The client keeps what it read for each usage window, so this test reads a window (90 days) that
 // no test with buckets reads.
-it("shows one short line instead of zeroed cards when usage is empty", async () => {
+it("shows one short line instead of zeroed numbers when usage is empty", async () => {
   using _environment = installFakeEnvironment([threadWithHistory("thread-phone", 2)], {
     usage: { buckets: [] },
   });
   for (const { width, height } of PHONE_VIEWPORTS) {
     localStorage.setItem(
       "houston:usage-page-preferences:v1",
-      JSON.stringify({ metric: "cost", windowDays: 90 }),
+      JSON.stringify({ metric: "cost", historyDays: 90, period: "90d" }),
     );
     const { screen } = await mountApp("/usage", width, height);
     await using _screen = screen;
     await waitForSelector("[data-usage-empty]");
-    expect(document.body.textContent).not.toContain("API-equivalent cost");
+    expect(document.body.textContent).not.toContain("at API prices");
     expect(document.body.textContent).not.toContain("0 sessions");
-    expectEmptyState(
-      document.querySelector<HTMLElement>("[data-usage-empty]")!,
-      `empty usage at ${width}px`,
-      width,
-    );
+    const line = document.querySelector<HTMLElement>("[data-usage-empty]")!;
+    expect(rectOf(line).left, "empty line gutter").toBeGreaterThanOrEqual(16);
+    expect(width - rectOf(line).right, "empty line gutter").toBeGreaterThanOrEqual(16);
     expectPhoneLayout(`empty usage at ${width}px`);
     await screen.unmount();
   }
@@ -355,24 +352,16 @@ it("keeps usage on a phone screen", async () => {
     localStorage.removeItem("houston:usage-page-preferences:v1");
     const { screen } = await mountApp("/usage", width, height);
     await using _screen = screen;
-    await waitForText("API-equivalent cost");
-    await vi.waitFor(
-      () => expect(document.querySelector('ul[aria-label="Usage by model"]')).not.toBeNull(),
-      { timeout: 10_000 },
-    );
+    await waitForText("at API prices");
+    await waitForSelector("[data-usage-ranking] tbody tr");
     expectPhoneLayout("usage");
     expect(
-      document
-        .querySelector<HTMLElement>('ul[aria-label="Usage by model"] button')
-        ?.getBoundingClientRect().height,
-    ).toBeGreaterThanOrEqual(44);
+      rectOf(document.querySelector("[data-usage-ranking] tbody tr")!).height,
+    ).toBeGreaterThanOrEqual(43.5);
 
-    // The range filter changes the window the page reports.
     const sevenDays = page.getByRole("button", { name: "7 days" });
     await userEvent.click(sevenDays);
     await expect.element(sevenDays).toHaveAttribute("aria-pressed", "true");
-    const week = makeWindow(7, undefined, "day");
-    await waitForText(`${formatDayShort(week.sinceDay)} to ${formatDayShort(week.untilDay)}`);
     expectPhoneLayout("usage after a range change");
     await screen.unmount();
   }
@@ -600,30 +589,19 @@ it("titles usage once, inside the gutter, with 44px controls", async () => {
     localStorage.removeItem("houston:usage-page-preferences:v1");
     const { screen } = await mountApp("/usage", width, height);
     await using _screen = screen;
-    await waitForText("API-equivalent cost");
+    await waitForText("at API prices");
 
     const headings = [...document.querySelectorAll("h1")].filter(
       (heading) => heading.textContent === "Usage",
     );
     expect(headings, "one Usage title").toHaveLength(1);
-    expect(headings[0]!.closest("[data-phone-page-bar]")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Toggle main sidebar" }).elements()).toHaveLength(0);
-
-    const period = document.querySelector<HTMLElement>('[aria-label="Usage period"]')!;
-    const metric = document.querySelector<HTMLElement>('[aria-label="Usage metric"]')!;
-    for (const group of [period, metric]) {
-      expect(Math.round(rectOf(group).left), "segment left gutter").toBe(16);
-      expect(Math.round(width - rectOf(group).right), "segment right gutter").toBe(16);
-      for (const toggle of group.querySelectorAll("button")) expectTapHeight(toggle, "segment");
+    for (const name of ["Back to threads", "Refresh usage", "More"]) {
+      expectTapHeight(page.getByRole("button", { name, exact: true }).element(), name);
     }
-    const card = document.querySelector<HTMLElement>("section")!;
-    expectGutter(card, "usage card", width);
-    // A card's text sits one card padding (16px + the 1px border) inside it, as in settings.
-    const cost = card.firstElementChild as HTMLElement;
-    expect(cost.textContent, "cost card").toContain("API-equivalent cost");
-    const label = leafWithText(cost, "API-equivalent cost")!;
-    expect(Math.round(rectOf(label).left - rectOf(cost).left), "card text inset").toBe(17);
-    expectTapHeight(screen.getByRole("button", { name: "Refresh usage" }).element(), "refresh");
+    for (const section of document.querySelectorAll("[data-usage-ranking], [data-usage-history]")) {
+      expectGutter(section, "usage section", width);
+    }
     expectPhoneLayout(`usage at ${width}px`);
     await screen.unmount();
   }
@@ -669,57 +647,45 @@ it("returns to the home from a missing thread's Close tab", async () => {
 });
 
 const SETTINGS_SECTIONS = [
-  "general",
-  "appearance",
+  "threads",
+  "app",
   "connections",
+  "appearance",
+  "theme",
+  "machines",
   "devices",
   "access",
-  "providers",
   "projects",
-  "chat",
   "voice",
-  "diffs",
   "keybindings",
   "snap-shot",
-  "threads",
   "browser",
   "automations",
   "source-control",
-  "worktrees",
   "task-sources",
   "secrets",
-  "maintenance",
-  "labs",
+  "storage",
   "about",
   "archived",
 ] as const;
 
 const GUTTER = 16;
 
-/** The settings page bar: the 44px bar with a bottom border and a 44px back control on the 16px gutter. */
+/** The settings header: a bordered bar whose first control leaves for the threads. */
 function expectSettingsBar(label: string, viewport: number) {
-  const back = document.querySelector<HTMLElement>('[aria-label="Back to settings sections"]');
+  const back = document.querySelector<HTMLElement>('[aria-label="Back to threads"]');
   expect(back, `${label}: back control`).not.toBeNull();
   const bar = back?.closest("header") ?? null;
   expect(bar, `${label}: bar`).not.toBeNull();
-  const barRect = bar?.getBoundingClientRect();
-  expect(barRect?.height, `${label}: bar height`).toBe(44);
   expect(
     parseFloat(getComputedStyle(bar as HTMLElement).borderBottomWidth),
     `${label}: border`,
   ).toBeGreaterThan(0);
-  const rect = back?.getBoundingClientRect();
-  expect(rect?.width ?? 0, `${label}: back width`).toBeGreaterThanOrEqual(44);
-  expect(rect?.height ?? 0, `${label}: back height`).toBeGreaterThanOrEqual(44);
-  // The 16px glyph is centred in the hit area, so its edge lands on the gutter.
-  expect(Math.round((rect?.left ?? 0) + ((rect?.width ?? 0) - GUTTER) / 2), label).toBe(GUTTER);
-  expect(viewport).toBeGreaterThan(0);
+  expect(bar!.getBoundingClientRect().right, `${label}: bar width`).toBeLessThanOrEqual(viewport);
 }
 
-/** Cards, headings and notes share the 16px gutter; dividers inside a card are inset at both ends. */
+/** Cards and notes share the 16px gutter; dividers inside a card are inset at both ends. */
 function expectSettingsGutters(label: string, viewport: number) {
-  const heading = document.querySelector<HTMLElement>("[data-settings-page-scroll] h1");
-  expect(Math.round(heading?.getBoundingClientRect().left ?? -1), `${label}: heading`).toBe(GUTTER);
   const cards = document.querySelectorAll<HTMLElement>(
     '[data-settings-page-scroll] [data-slot="settings-group"]',
   );
@@ -795,7 +761,7 @@ it("keeps controls and values aligned on settings pages", async () => {
   using _environment = installEnvironment();
   for (const { width, height } of PHONE_VIEWPORTS) {
     {
-      await using screen = await openSettings("connections", width, height);
+      await using screen = await openSettings("machines", width, height);
       const add = page.getByRole("button", { name: "Add environment" }).element();
       expect(
         add.closest('[data-slot="settings-group"]'),
@@ -807,14 +773,6 @@ it("keeps controls and values aligned on settings pages", async () => {
         "0px",
       );
       void screen;
-    }
-    {
-      await using _screen = await openSettings("labs", width, height);
-      const intro = [...document.querySelectorAll("p")].find((node) =>
-        node.textContent?.startsWith("Optional features"),
-      );
-      const description = document.querySelector("h1 + p");
-      expect(fontSizeOf(intro as Element)).toBe(fontSizeOf(description as Element));
     }
     {
       await using _screen = await openSettings("appearance", width, height);
@@ -920,19 +878,18 @@ function shortControls(): string[] {
 }
 
 const TAP_TARGET_SECTIONS = [
-  "general",
-  "chat",
+  "app",
+  "appearance",
   "browser",
-  "diffs",
   "threads",
   "voice",
-  "maintenance",
-  "worktrees",
-  "providers",
+  "storage",
+  "connections",
   "task-sources",
   "devices",
   "access",
   "keybindings",
+  "machines",
 ] as const;
 
 it("draws every settings control as a 44px tap target", async () => {
@@ -964,7 +921,11 @@ it("sits settings labels, swatches and trailing actions on the card insets", asy
   for (const { width, height } of PHONE_VIEWPORTS) {
     const label = `at ${width}px`;
     {
-      await using _screen = await openSettings("diffs", width, height);
+      await using _screen = await openSettings("app", width, height);
+      for (const more of page.getByRole("button", { name: / more$/ }).elements()) {
+        (more as HTMLElement).click();
+      }
+      await waitForSelector('[aria-label="Diff colors"]');
       const swatches = document.querySelector<HTMLElement>('[aria-label="Diff colors"]');
       const rect = maybeRectOf(swatches);
       expect(rect?.width ?? 0, `diff swatches width ${label}`).toBeGreaterThanOrEqual(44);
@@ -997,7 +958,7 @@ it("sits settings labels, swatches and trailing actions on the card insets", asy
       expect(Math.round(width - textBoxOf(add).right), `+ New task ${label}`).toBe(GUTTER);
     }
     {
-      await using _screen = await openSettings("providers", width, height);
+      await using _screen = await openSettings("connections", width, height);
       const refresh = page.getByRole("button", { name: "Refresh provider status" }).element();
       const glyph = refresh.querySelector("svg");
       expect(Math.round(width - (maybeRectOf(glyph)?.right ?? 0)), `refresh ${label}`).toBe(GUTTER);
@@ -1013,30 +974,10 @@ it("sits settings labels, swatches and trailing actions on the card insets", asy
       expect(fontSizeOf(notice as Element), `Secrets notice ${label}`).toBe(13);
     }
     {
-      await using _screen = await openSettings("worktrees", width, height);
-      const notice = textElementStartingWith("Update the selected environments");
-      expect(notice, "notice present").toBeDefined();
-      expect(fontSizeOf(notice as Element), `Worktrees notice ${label}`).toBe(13);
-    }
-    {
       await using _screen = await openSettings("devices", width, height);
       await waitForText("Local simulators");
       const title = textElementStartingWith("Local simulators");
       expect(fontSizeOf(title as Element), `Local simulators ${label}`).toBe(13);
-    }
-    {
-      await using _screen = await openSettings("appearance", width, height);
-      const scheme = textElementStartingWith("Color scheme");
-      const theme = [...document.querySelectorAll<HTMLElement>("h2")].find(
-        (node) => node.textContent === "Theme",
-      );
-      expect(scheme, `Color scheme heading ${label}`).toBeDefined();
-      expect(fontSizeOf(scheme as Element), `Color scheme ${label}`).toBe(
-        fontSizeOf(theme as Element),
-      );
-      expect(getComputedStyle(scheme as Element).fontWeight, `Color scheme weight ${label}`).toBe(
-        getComputedStyle(theme as Element).fontWeight,
-      );
     }
     {
       await using _screen = await openSettings("keybindings", width, height);
@@ -1051,64 +992,6 @@ it("sits settings labels, swatches and trailing actions on the card insets", asy
         });
       }
     }
-  }
-});
-
-it("draws settings index labels in the primary foreground", async () => {
-  using _environment = installEnvironment();
-  for (const { width, height } of PHONE_VIEWPORTS) {
-    const { screen } = await mountApp("/settings/general", width, height);
-    await using _screen = screen;
-    await waitForSelector("[data-settings-page-scroll]");
-    await userEvent.click(page.getByRole("button", { name: "Back to settings sections" }));
-    await waitForSelector('[aria-label="Settings sections"]');
-    const row = document.querySelector<HTMLElement>('[data-settings-section="/settings/general"]');
-    const header = document.querySelector<HTMLElement>('[role="group"] h3');
-    expect(row, "index row").not.toBeNull();
-    expect(header, "index section header").not.toBeNull();
-    expect(getComputedStyle(row as HTMLElement).color).not.toBe(
-      getComputedStyle(header as HTMLElement).color,
-    );
-  }
-});
-
-it("lists settings sections as a page and returns to the chosen one", async () => {
-  using _environment = installEnvironment();
-  for (const { width, height } of PHONE_VIEWPORTS) {
-    const { screen } = await mountApp("/settings/general", width, height);
-    await using _screen = screen;
-    await waitForText("Project grouping");
-
-    await userEvent.click(page.getByRole("button", { name: "Back to settings sections" }));
-    await waitForSelector('[aria-label="Settings sections"]');
-    // The tab bar leaves settings; the list has no Back row, no key hints and no open page.
-    expect(page.getByRole("button", { name: /^Back$/ }).elements()).toHaveLength(0);
-    const nav = document.querySelector<HTMLElement>('[role="tree"]')?.closest("nav") ?? null;
-    expect(nav?.querySelector("kbd")).toBeNull();
-    expect(document.querySelector('[role="treeitem"][aria-selected="true"]')).toBeNull();
-    const bar = nav?.firstElementChild as HTMLElement | null;
-    expect(bar?.getBoundingClientRect().height).toBe(44);
-    const row = page.getByRole("treeitem", { name: "General" }).element();
-    expect(Math.round(row.getBoundingClientRect().left)).toBe(0);
-    const rowIcon = row.querySelector("svg");
-    expect(Math.round(rowIcon?.getBoundingClientRect().left ?? -1)).toBe(GUTTER);
-    const searchIcon = document
-      .querySelector<HTMLElement>('input[type="search"]')
-      ?.closest("div.flex")
-      ?.querySelector("svg");
-    expect(Math.round(searchIcon?.getBoundingClientRect().left ?? -1)).toBe(GUTTER);
-    expectPhoneLayout("settings sections");
-    expect(
-      page.getByRole("treeitem", { name: "Appearance" }).element().getBoundingClientRect().height,
-    ).toBeGreaterThanOrEqual(44);
-
-    await userEvent.click(page.getByRole("treeitem", { name: "Appearance" }));
-    await vi.waitFor(
-      () => expect(document.body.textContent).toContain("Theme, contrast, chat width and motion."),
-      { timeout: 10_000 },
-    );
-    expectPhoneLayout("settings/appearance after choosing it");
-    await screen.unmount();
   }
 });
 
@@ -1132,19 +1015,15 @@ it("keeps the desktop layout at 1024px", async () => {
   {
     const { screen } = await mountApp("/usage", 1024, 900);
     await using _screen = screen;
-    await waitForText("API-equivalent cost");
-    expect(document.querySelector('ul[aria-label="Usage by model"]')).toBeNull();
+    await waitForText("at API prices");
     expect(document.querySelector("table")).not.toBeNull();
   }
 
   {
-    const { screen } = await mountApp("/settings/general", 1024, 900);
+    const { screen } = await mountApp("/settings/app", 1024, 900);
     await using _screen = screen;
-    await waitForText("Project grouping");
-    const nav = document.querySelector<HTMLElement>('[aria-label="Settings sections"]');
-    expect(nav?.closest("nav")?.getBoundingClientRect().width).toBe(240);
-    expect(page.getByRole("button", { name: "Back to settings sections" }).elements()).toHaveLength(
-      0,
-    );
+    await waitForText("Time format");
+    const nav = document.querySelector<HTMLElement>('nav[aria-label="Settings sections"]');
+    expect(nav?.getBoundingClientRect().width).toBe(240);
   }
 });

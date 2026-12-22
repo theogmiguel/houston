@@ -287,7 +287,7 @@ export function useCommandPaletteThreadItems(input: {
   };
   const openLinkedMachinesSettings = async () => {
     dispatchCommandPalette({ _tag: "SetOpen", open: false });
-    await navigate({ to: "/settings/connections", hash: "linked-environments" });
+    await navigate({ to: "/settings/machines", hash: "linked-environments" });
   };
   const failureMessage = (result: Parameters<typeof squashAtomCommandFailure>[0]) => {
     const error = squashAtomCommandFailure(result);

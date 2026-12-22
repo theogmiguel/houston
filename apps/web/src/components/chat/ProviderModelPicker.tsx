@@ -154,6 +154,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   keybindings?: ResolvedKeybindingsConfig;
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   activeProviderIconClassName?: string;
+  /** For a trigger whose label names no model, such as "Stop". */
+  hideProviderIcon?: boolean;
   instanceIndicatorBackground?: string;
   size?: ComposerControlSize;
   compact?: boolean;
@@ -468,7 +470,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         >
           {/* The provider mark tells Claude, Codex and OpenCode models apart at a glance. */}
           <span
-            className="inline-flex shrink-0 items-center"
+            className={cn("inline-flex shrink-0 items-center", props.hideProviderIcon && "hidden")}
             data-chat-provider-model-picker-icon="true"
           >
             {activeEntry ? (

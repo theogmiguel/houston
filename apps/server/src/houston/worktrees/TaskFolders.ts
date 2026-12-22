@@ -214,7 +214,7 @@ export const layer = Layer.effect(
       if (parent === null) {
         return yield* fail(
           "create",
-          `The worktree location "${current.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
+          `The worktree location "${current.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Threads → New threads → Worktree location.`,
         );
       }
       return parent;

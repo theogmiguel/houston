@@ -1,5 +1,6 @@
 import type { ServerProvider } from "@houston-app/contracts";
 
+import { useT } from "../../i18n/useT";
 import { RelativeTime } from "../RelativeTime";
 import {
   PROVIDER_UPDATE_FAILURE_CLS,
@@ -24,6 +25,7 @@ export function ProviderAutoUpdateRow({
   readonly readOnly: boolean;
   readonly onChange: (enabled: boolean) => void;
 }) {
+  const t = useT();
   const presentation = describeAutoUpdate({
     refusal: liveProvider?.versionAdvisory?.autoUpdateRefusal,
     allProviders,
@@ -35,12 +37,14 @@ export function ProviderAutoUpdateRow({
   return (
     <SettingsRow
       title="Update automatically"
-      description={
+      status={
         <>
-          {presentation.description}
+          {presentation.lock ? t(presentation.description) : null}
           {presentation.checked && state ? (
             <span className="block">
-              Checked <RelativeTime timestamp={state.checkedAt} />
+              {t("Checked {when}").split("{when}")[0]}
+              <RelativeTime timestamp={state.checkedAt} />
+              {t("Checked {when}").split("{when}")[1]}
               {presentation.result ? ` · ${presentation.result}` : null}
             </span>
           ) : null}
@@ -64,7 +68,7 @@ export function ProviderAutoUpdateRow({
           checked={presentation.checked}
           disabled={readOnly || presentation.lock !== null}
           onCheckedChange={(checked) => onChange(Boolean(checked))}
-          aria-label="Update automatically"
+          aria-label={t("Update automatically")}
         />
       }
     />
