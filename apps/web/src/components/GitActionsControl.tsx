@@ -1273,8 +1273,8 @@ export default function GitActionsControl({
         : null);
   const repositoryActionLabel =
     multiRepository && selectedRepository
-      ? `${quickAction.label} · ${selectedRepository.name}`
-      : quickAction.label;
+      ? `${t(quickAction.label)} · ${selectedRepository.name}`
+      : t(quickAction.label);
   const gitActionProgress = resolveGitActionProgressPresentation(vcsActionState);
   // A fresh draft or a thread with no turns hides delivery and changes until there is work.
   const quietEmptyDraft =
