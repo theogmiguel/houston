@@ -159,6 +159,8 @@ const detailsButton = () =>
     '[data-phone-thread-bar] [aria-label="Thread details"]',
   );
 
+const deliveryBlock = () => document.querySelector<HTMLElement>("[data-thread-details-delivery]");
+
 const detailsRowButton = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("[data-thread-details-row]")].find((row) =>
     row.textContent?.trim().startsWith(label),
@@ -183,7 +185,8 @@ const surfaceTab = () => document.querySelector<HTMLElement>("[data-layout-surfa
 /** Opens a surface from the details sheet; it becomes a tab of the thread's pane. */
 async function openSurface(label: string) {
   await openDetails();
-  await userEvent.click(detailsRowButton(label)!);
+  // The Changes surface opens from the uncommitted row.
+  await userEvent.click(detailsRowButton(label === "Changes" ? "Not committed" : label)!);
   await vi.waitFor(() => expect(detailsSheet()).toBeNull(), { timeout: 5_000 });
   return vi.waitFor(
     () => {
@@ -242,13 +245,13 @@ it("opens thread details in a bottom sheet and closes it from the sheet header",
   // Workspace and branch come from the desktop details card.
   expect(sheetText).toContain("feature/phone");
   // Changes: the base label, both line counts and the commit quick action.
-  expect(sheetText).toContain("vs main");
-  const changesRow = detailsRowButton("Changes");
+  expect(sheetText).toContain("Against main");
+  const changesRow = detailsRowButton("Not committed");
   expect(changesRow?.textContent).toContain("+3");
   expect(changesRow?.textContent).toContain("-1");
   expect(sheetText).toContain("Commit");
   // The open pull request and the context meter share the same card.
-  expect(sheetText).toContain("#42");
+  expect(deliveryBlock()?.textContent).toContain("Phone details");
   expect(sheetText).toContain("Context");
 
   await closeDetailsFromSheet();
@@ -340,7 +343,9 @@ it.each([390, 320])(
     await using _screen = screen;
     await openDetails();
     const sheet = detailsSheet()!;
-    await vi.waitFor(() => expect(allText(sheet)).toContain("#42"), { timeout: 5_000 });
+    await vi.waitFor(() => expect(deliveryBlock()?.textContent).toContain("Phone details"), {
+      timeout: 5_000,
+    });
     expectSheetRecipe(sheet, width);
 
     // One surface: the card inside the sheet adds no shadow, radius or inset of its own.
@@ -365,11 +370,12 @@ it.each([390, 320])(
       expect(icon.getBoundingClientRect().left - sheetRect.left).toBeCloseTo(16, 0);
     }
 
-    // The pull request row has a leading icon and its label shares the other rows' label column.
-    const prRow = rows.find((row) => row.textContent?.includes("#42"))!;
-    const prIcon = prRow.querySelector<SVGElement>("svg")!;
+    // The pull request's glyph sits on the same inset as the rows' icons, and its title on their
+    // label column.
+    const delivery = deliveryBlock()!;
+    const prIcon = delivery.querySelector<SVGElement>("svg")!;
     expect(prIcon.getBoundingClientRect().left - sheetRect.left).toBeCloseTo(16, 0);
-    const changesRow = detailsRowButton("Changes")!;
+    const changesRow = detailsRowButton("Not committed")!;
     const labelLeft = (row: HTMLElement, text: string) => {
       const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -381,7 +387,10 @@ it.each([390, 320])(
       }
       throw new Error(`no text "${text}" in row`);
     };
-    expect(labelLeft(prRow, "#42")).toBeCloseTo(labelLeft(changesRow, "Changes"), 0);
+    expect(labelLeft(delivery, "Phone details")).toBeCloseTo(
+      labelLeft(changesRow, "Not committed"),
+      0,
+    );
   },
 );
 
@@ -702,7 +711,9 @@ it.each([390, 320])(
     await using _screen = screen;
     await openDetails();
     const sheet = detailsSheet()!;
-    await vi.waitFor(() => expect(allText(sheet)).toContain("#42"), { timeout: 5_000 });
+    await vi.waitFor(() => expect(deliveryBlock()?.textContent).toContain("Phone details"), {
+      timeout: 5_000,
+    });
     const sheetRect = sheet.getBoundingClientRect();
     type Item = { box: DOMRect; icon: boolean; text: string };
     const items: Item[] = [
@@ -743,7 +754,7 @@ it.each([390, 320])(
     expect(trailing).toBeGreaterThanOrEqual(4);
 
     // Every row's label starts after the same 16px icon and 8px gap.
-    const changes = detailsRowButton("Changes")!;
-    expect(textLeft(changes, "Changes") - sheetRect.left).toBeCloseTo(40, 0);
+    const changes = detailsRowButton("Not committed")!;
+    expect(textLeft(changes, "Not committed") - sheetRect.left).toBeCloseTo(40, 0);
   },
 );

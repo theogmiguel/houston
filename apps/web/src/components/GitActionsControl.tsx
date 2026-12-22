@@ -1,4 +1,12 @@
-import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
+import {
+  ThreadDetailsDeliveryFrame,
+  ThreadDetailsNoPrDelivery,
+  ThreadDetailsPrDelivery,
+  type DeliveryGit,
+} from "./chat/ThreadDetailsDelivery";
+import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
+import { ThreadDetailsPrRows, useStopWatching } from "./chat/ThreadDetailsPrRows";
+import { ThreadDetailsGroup } from "./chat/ThreadDetailsSection";
 import { useT } from "~/i18n/useT";
 import {
   ThreadDetailsRowButton,
@@ -27,7 +35,7 @@ import type {
 } from "@houston-app/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { flushSync } from "react-dom";
@@ -38,9 +46,8 @@ import {
   CloudUploadIcon,
   FileDiffIcon,
   GitBranchIcon,
-  GitBranchPlusIcon,
   GitCommitIcon,
-  InfoIcon,
+  GitCompareIcon,
   LockIcon,
   GlobeIcon,
 } from "lucide-react";
@@ -56,7 +63,6 @@ import {
   type GitActionProgressPresentation,
   type GitActionIconName,
   type GitActionMenuItem,
-  type GitQuickAction,
   type DefaultBranchConfirmableAction,
   requiresDefaultBranchConfirmation,
   resolveChangesTotals,
@@ -83,7 +89,7 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
-import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "~/components/ui/menu";
+import { MenuItem, MenuItemLabel } from "~/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
@@ -97,7 +103,13 @@ import {
   useVcsInitAction,
   useVcsPullAction,
 } from "../state/sourceControlActions";
-import { useQuietThreadProjection, useQuietThreadShell } from "~/state/entities";
+import { useProject, useQuietThreadProjection, useQuietThreadShell } from "~/state/entities";
+import { scopeProjectRef } from "@houston-app/client-runtime/environment";
+import { resolveThreadCurrentPullRequestLink } from "@houston-app/client-runtime/thread-pull-requests";
+import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
+import { useOpenPrLink } from "~/lib/openPullRequestLink";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { useLinkedThreadPullRequest } from "./ThreadStatusIndicators";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -112,13 +124,7 @@ import { useVcsStatusRefreshOnPaneVisible } from "~/hooks/useVcsStatusRefreshOnP
 import { randomUUID } from "~/lib/utils";
 import { resolvePathLinkTarget } from "@houston-app/shared/fileLinks";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import {
-  THREAD_DETAILS_PANEL_CHEVRON_CLASS,
-  THREAD_DETAILS_PANEL_ICON_CLASS,
-  THREAD_DETAILS_PANEL_LABEL_CLASS,
-  THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
-  THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
-} from "./chat/threadDetailsPanelStyles";
+import { THREAD_DETAILS_PANEL_LABEL_CLASS } from "./chat/threadDetailsPanelStyles";
 import { getSourceControlPresentation, sourceControlIcon } from "~/sourceControlPresentation";
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
 import { formatDiffCount } from "@houston-app/client-runtime/diff-count";
@@ -138,10 +144,14 @@ interface GitActionsControlProps {
   gitCwd: string | null;
   activeThreadRef: ScopedThreadRef | null;
   draftId?: DraftId;
-  compact?: boolean;
+  /** The pull request, its facts and linked issues. */
+  showDelivery?: boolean;
   showActions?: boolean;
   showChanges?: boolean;
   onOpenChanges?: () => void;
+  onComposerFocusRequest?: (() => void) | undefined;
+  /** Drawn between the delivery block and the changes rows. */
+  between?: ReactNode;
 }
 
 interface PendingDefaultBranchAction {
@@ -308,29 +318,6 @@ function GitActionItemIcon({
   if (icon === "commit") return <GitCommitIcon />;
   if (icon === "push") return <CloudUploadIcon />;
   return <SourceControlIcon />;
-}
-
-function GitQuickActionIcon({
-  quickAction,
-  SourceControlIcon,
-  className = "size-3.5",
-}: {
-  quickAction: GitQuickAction;
-  className?: string;
-  SourceControlIcon: ReturnType<typeof getSourceControlPresentation>["Icon"];
-}) {
-  if (quickAction.kind === "open_publish") return <CloudUploadIcon className={className} />;
-  if (quickAction.kind === "run_pull") return <CloudDownloadIcon className={className} />;
-  if (quickAction.kind === "run_action") {
-    if (quickAction.action === "commit") return <GitCommitIcon className={className} />;
-    if (quickAction.action === "push" || quickAction.action === "commit_push") {
-      return <CloudUploadIcon className={className} />;
-    }
-    return <SourceControlIcon className={className} />;
-  }
-  if (quickAction.label === "Commit") return <GitCommitIcon className={className} />;
-  if (quickAction.label === "Push") return <CloudUploadIcon className={className} />;
-  return <InfoIcon className={className} />;
 }
 
 /** A status line under the git actions menu items. */
@@ -1011,14 +998,15 @@ export default function GitActionsControl({
   gitCwd: requestedGitCwd,
   activeThreadRef,
   draftId,
-  compact = false,
+  showDelivery = true,
   showActions = true,
   showChanges = true,
   onOpenChanges,
+  onComposerFocusRequest,
+  between,
 }: GitActionsControlProps) {
   const t = useT();
   const { visible: paneVisible } = useLayoutPane();
-  const panelAnchorRef = useRef<HTMLDivElement | null>(null);
   const updateThreadMetadata = useAtomCommand(
     threadEnvironment.updateMetadata,
     "thread branch metadata update",
@@ -1169,13 +1157,7 @@ export default function GitActionsControl({
   const isRepo = gitStatus?.isRepo ?? true;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
   const gitStatusForActions = gitStatus;
-  const resolvedChangesTotals = resolveChangesTotals(gitStatusForActions);
-  const changesTotals = resolvedChangesTotals ?? { insertions: 0, deletions: 0 };
-  const changesBaseLabel = resolvedChangesTotals
-    ? resolvedChangesTotals.baseRef === null
-      ? "Uncommitted"
-      : `vs ${resolvedChangesTotals.baseRef}`
-    : null;
+  const changesTotals = resolveChangesTotals(gitStatusForActions);
 
   const allFiles = gitStatusForActions?.workingTree.files ?? [];
   // Changed-file paths are repository-relative, so they must resolve against
@@ -1184,6 +1166,33 @@ export default function GitActionsControl({
   const selectedFiles = allFiles.filter((f) => !excludedFiles.has(f.path));
   const allSelected = excludedFiles.size === 0;
   const noneSelected = selectedFiles.length === 0;
+
+  const linkedStatus = useLinkedThreadPullRequest(
+    activeEnvironmentId,
+    activeServerThreadShell?.linkedPullRequest,
+    true,
+    activeServerThreadShell?.pullRequests,
+    activeServerThreadShell?.branchPullRequest,
+  );
+  const supportsMultiplePullRequests = useSupportsMultiplePullRequests(activeEnvironmentId);
+  const pullRequestLinks = activeServerThreadShell?.pullRequests ?? [];
+  const currentPullRequestLink = supportsMultiplePullRequests
+    ? resolveThreadCurrentPullRequestLink(pullRequestLinks)
+    : null;
+  const threadBranch = activeServerThread?.branch ?? activeDraftThread?.branch ?? null;
+  const branchPullRequest =
+    threadBranch === null || gitStatus?.refName === threadBranch ? (gitStatus?.pr ?? null) : null;
+  const displayedPr =
+    linkedStatus?.pr ?? (currentPullRequestLink === null ? branchPullRequest : null);
+  const prNumber = currentPullRequestLink?.number ?? displayedPr?.number;
+  const prUrl = currentPullRequestLink?.url ?? displayedPr?.url;
+  const project = useProject(
+    activeEnvironmentId !== null && repositoryProjectId !== null
+      ? scopeProjectRef(activeEnvironmentId, repositoryProjectId)
+      : null,
+  );
+  const openPrLink = useOpenPrLink(activeThreadRef ?? undefined);
+  const stopWatching = useStopWatching(activeThreadRef);
 
   const initAction = useVcsInitAction(sourceControlScope);
   const runImmediateGitAction = useGitStackedAction(sourceControlScope);
@@ -1250,14 +1259,14 @@ export default function GitActionsControl({
       ? `${quickAction.label} · ${selectedRepository.name}`
       : quickAction.label;
   const gitActionProgress = resolveGitActionProgressPresentation(vcsActionState);
-  // A fresh draft or a thread with no turns hides commit, push, and diff rows until there is work.
+  // A fresh draft or a thread with no turns hides delivery and changes until there is work.
   const quietEmptyDraft =
     (draftId !== undefined || activeServerThreadShell?.latestRun === null) &&
     gitActionProgress === null &&
     !gitStatusError &&
     quickAction.disabled &&
-    !changesTotals.insertions &&
-    !changesTotals.deletions;
+    !changesTotals?.insertions &&
+    !changesTotals?.deletions;
   const pendingDefaultBranchActionCopy = pendingDefaultBranchAction
     ? resolveDefaultBranchActionDialogCopy({
         action: pendingDefaultBranchAction.action,
@@ -1724,185 +1733,229 @@ export default function GitActionsControl({
     </>
   );
 
-  if (!gitCwd) return null;
+  if (!gitCwd) return <>{between}</>;
+
+  const filesChanged = allFiles.length;
+  const hasLocalChanges = gitStatusForActions?.hasWorkingTreeChanges ?? false;
+  // A clean checkout with nothing to do offers no button, only the menu.
+  const idle = quickAction.kind === "show_hint" && !hasLocalChanges && !isGitActionRunning;
+  const git: DeliveryGit = {
+    activity: !showActions ? null : gitActionProgress ? (
+      <div className="flex min-h-7 items-center gap-2 rounded-md bg-hover px-2">
+        <GitActionProgressButtonContent progress={gitActionProgress} />
+        <GitActionElapsedTime
+          startedAtMs={gitActionProgress.startedAtMs}
+          className="shrink-0 text-2xs tabular-nums text-muted-foreground"
+        />
+      </div>
+    ) : visibleInlineSuccess ? (
+      <div className="flex min-h-7 items-center rounded-md bg-hover px-2">
+        <GitActionSuccessButtonContent success={visibleInlineSuccess} />
+      </div>
+    ) : null,
+    action:
+      !showActions || idle
+        ? null
+        : {
+            label: repositoryActionLabel
+              .replace("Commit, push & ", "Commit, push and open ")
+              .replace("Push & create ", "Push and open ")
+              .replace("Commit & push", "Commit and push"),
+            actionable:
+              quickActionDisabledReason === null &&
+              quickAction.kind !== "show_hint" &&
+              !isGitActionRunning,
+            unsaved: hasLocalChanges || (gitStatusForActions?.aheadCount ?? 0) > 0,
+            disabled: isGitActionRunning,
+            disabledReason: quickActionDisabledReason,
+            run: runQuickAction,
+          },
+    menu: showActions && isRepo ? gitItems : null,
+    menuDisabled: isGitActionRunning,
+    onMenuOpen: () => requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd),
+  };
+
+  const provider = sourceControlPresentation.providerName;
+  const branch = gitStatusForActions?.refName ?? null;
+  const plural = (count: number, one: string, many: string) =>
+    t(count === 1 ? one : many, { count, branch: branch ?? "" });
+  const delivery = !isRepo ? (
+    <ThreadDetailsDeliveryFrame
+      glyph={<GitBranchIcon aria-hidden className="text-muted-foreground" />}
+      title={
+        showDelivery ? (
+          <span className="text-body font-medium text-foreground">{t("Not a git repository")}</span>
+        ) : null
+      }
+      line={t("Initialize Git to track changes here.")}
+      git={{ ...git, menu: null }}
+      primary={
+        showActions
+          ? {
+              label: initAction.isPending ? t("Initializing...") : t("Initialize Git"),
+              disabled: !canWriteSourceControl || initAction.isPending,
+              onClick: initializeGit,
+            }
+          : null
+      }
+    />
+  ) : quietEmptyDraft ? null : gitStatusForActions === null ? (
+    showDelivery ? (
+      <div className="flex flex-col gap-2.5 px-2 py-0.5" aria-busy={!gitStatusError}>
+        {gitStatusError ? (
+          <p className="text-xs text-destructive-foreground">{gitStatusError}</p>
+        ) : (
+          <div className="flex min-h-10 flex-col justify-center gap-2" aria-label={t("Loading")}>
+            <span className="h-2.5 w-40 rounded-full bg-muted" />
+            <span className="h-2 w-28 rounded-full bg-muted" />
+          </div>
+        )}
+        <span className="h-7 rounded-md bg-muted" />
+      </div>
+    ) : null
+  ) : showDelivery &&
+    activeThreadRef !== null &&
+    activeEnvironmentId !== null &&
+    prNumber !== undefined &&
+    prUrl !== undefined ? (
+    <ThreadDetailsPrDelivery
+      key={prUrl}
+      environmentId={activeEnvironmentId}
+      threadRef={activeThreadRef}
+      {...(draftId ? { draftId } : {})}
+      shell={activeServerThreadShell}
+      pr={displayedPr}
+      number={prNumber}
+      url={prUrl}
+      links={supportsMultiplePullRequests ? pullRequestLinks : []}
+      provider={linkedStatus?.sourceControlProvider ?? gitStatusForActions.sourceControlProvider}
+      project={project}
+      git={git}
+      showActions={showActions}
+      onOpen={openPrLink}
+      onActed={() => requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd)}
+      onStopWatching={stopWatching(currentPullRequestLink)}
+      onComposerFocusRequest={onComposerFocusRequest}
+    />
+  ) : (
+    <ThreadDetailsNoPrDelivery
+      showFacts={showDelivery}
+      title={hasPrimaryRemote ? t("Nothing on {provider} yet", { provider }) : t("No remote yet")}
+      line={
+        !hasPrimaryRemote
+          ? t("Publish the repository to open a pull request.")
+          : branch === null
+            ? t("Detached HEAD")
+            : hasLocalChanges
+              ? plural(
+                  filesChanged,
+                  "{count} file changed on {branch}",
+                  "{count} files changed on {branch}",
+                )
+              : gitStatusForActions.behindCount > 0
+                ? plural(
+                    gitStatusForActions.behindCount,
+                    "{count} commit behind on {branch}",
+                    "{count} commits behind on {branch}",
+                  )
+                : gitStatusForActions.aheadCount > 0
+                  ? plural(
+                      gitStatusForActions.aheadCount,
+                      "{count} commit to push on {branch}",
+                      "{count} commits to push on {branch}",
+                    )
+                  : t("No changes on {branch}", { branch })
+      }
+      git={git}
+    />
+  );
+
+  const merged = displayedPr?.state === "merged";
+  const tree = gitStatusForActions?.workingTree;
+  const against = gitStatusForActions?.branchChanges;
 
   return (
     <>
-      {multiRepository && activeThreadRef && activeEnvironmentId !== null ? (
-        <div role="group" aria-label="Repositories" className="flex flex-col gap-px pb-1">
-          {repositories.map((repository) => (
-            <RepositoryActionRow
-              key={repository.key}
-              environmentId={activeEnvironmentId}
-              repository={repository}
-              selected={selectedRepository?.key === repository.key}
-              onSelect={() => {
-                useActiveRepositoryStore
-                  .getState()
-                  .setActiveRepository(activeThreadRef, repository.key);
+      <ThreadDetailsGroup>
+        {multiRepository && activeThreadRef && activeEnvironmentId !== null ? (
+          <div role="group" aria-label="Repositories" className="flex flex-col gap-px pb-1">
+            {repositories.map((repository) => (
+              <RepositoryActionRow
+                key={repository.key}
+                environmentId={activeEnvironmentId}
+                repository={repository}
+                selected={selectedRepository?.key === repository.key}
+                onSelect={() => {
+                  useActiveRepositoryStore
+                    .getState()
+                    .setActiveRepository(activeThreadRef, repository.key);
+                }}
+              />
+            ))}
+          </div>
+        ) : null}
+        {delivery}
+        {showDelivery && activeThreadRef !== null ? (
+          <>
+            <ThreadDetailsPrRows
+              threadRef={activeThreadRef}
+              links={supportsMultiplePullRequests ? pullRequestLinks : []}
+              currentLink={currentPullRequestLink}
+              onOpenLink={openPrLink}
+              onActed={() => requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd)}
+            />
+            <ThreadDetailsIssueRows
+              links={activeServerThreadShell?.issues ?? []}
+              onOpenLink={(event, link) => {
+                event.stopPropagation();
+                useRightPanelStore.getState().openIssue(activeThreadRef, {
+                  projectId: link.projectId,
+                  tracker: link.tracker,
+                  host: link.host,
+                  scope: link.scope,
+                  key: link.key,
+                  url: link.url,
+                });
               }}
             />
-          ))}
-        </div>
-      ) : null}
-      {!showActions ? null : !isRepo ? (
-        <ThreadDetailsControl
-          size="xs"
-          variant="ghost"
-          part="row"
-          panel
-          disabled={!canWriteSourceControl || initAction.isPending}
-          onClick={initializeGit}
-        >
-          <GitBranchPlusIcon className="size-3.5" aria-hidden />
-          <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-            {initAction.isPending ? "Initializing..." : "Initialize Git"}
-          </span>
-        </ThreadDetailsControl>
-      ) : quietEmptyDraft || (compact && !gitActionProgress && !visibleInlineSuccess) ? null : (
-        <div
-          role="group"
-          aria-label="Git actions"
-          ref={panelAnchorRef}
-          className={cn(
-            "shrink-0",
-            THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
-            gitActionProgress && "bg-black/[0.035] dark:bg-white/[0.055]",
-          )}
-        >
-          {gitActionProgress ? (
-            <ThreadDetailsControl
-              aria-label={
-                gitActionProgress.output
-                  ? `${gitActionProgress.status} ${gitActionProgress.output}`
-                  : gitActionProgress.status
-              }
-              part="primary"
-              panel
-              multiline
-              disabled
-              size="xs"
-              variant="ghost"
-            >
-              <GitActionProgressButtonContent progress={gitActionProgress} />
-            </ThreadDetailsControl>
-          ) : visibleInlineSuccess ? (
-            <ThreadDetailsControl part="primary" multiline disabled size="xs" variant="ghost">
-              <GitActionSuccessButtonContent success={visibleInlineSuccess} />
-            </ThreadDetailsControl>
-          ) : quickActionDisabledReason ? (
-            <Popover>
-              <PopoverTrigger
-                openOnHover
-                render={
-                  <ThreadDetailsControl
-                    aria-disabled="true"
-                    part="primary"
-                    panel
-                    size="xs"
-                    variant="ghost"
-                  />
-                }
-              >
-                <GitQuickActionIcon
-                  quickAction={quickAction}
-                  SourceControlIcon={SourceControlIcon}
-                  className={THREAD_DETAILS_PANEL_ICON_CLASS}
-                />
-                <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-                  {repositoryActionLabel}
-                </span>
-              </PopoverTrigger>
-              <PopoverPopup tooltipStyle side="bottom" align="start">
-                {quickActionDisabledReason}
-              </PopoverPopup>
-            </Popover>
-          ) : (
-            <ThreadDetailsControl
-              variant="ghost"
-              size="xs"
-              part="primary"
-              panel
-              disabled={!canWriteSourceControl || isGitActionRunning || quickAction.disabled}
-              onClick={runQuickAction}
-            >
-              <GitQuickActionIcon
-                quickAction={quickAction}
-                SourceControlIcon={SourceControlIcon}
-                className={THREAD_DETAILS_PANEL_ICON_CLASS}
-              />
-              <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
-                {repositoryActionLabel}
-              </span>
-            </ThreadDetailsControl>
-          )}
-          {gitActionProgress ? (
-            <GitActionElapsedTime
-              startedAtMs={gitActionProgress.startedAtMs}
-              className="flex h-8 shrink-0 items-center self-start pe-2.5 text-2xs font-normal tabular-nums text-muted-foreground"
-            />
-          ) : (
-            <>
-              <span aria-hidden="true" className={THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS} />
-              <Menu
-                onOpenChange={(open) => {
-                  if (open) {
-                    requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd);
-                  }
-                }}
-              >
-                <MenuTrigger
-                  render={
-                    <ThreadDetailsControl
-                      aria-label="Git action options"
-                      size="sm"
-                      variant="ghost"
-                      part="secondary"
-                      panel
+          </>
+        ) : null}
+      </ThreadDetailsGroup>
+      {between}
+      <ThreadDetailsGroup>
+        {showChanges && isRepo && !quietEmptyDraft && !merged ? (
+          <>
+            {hasLocalChanges && tree ? (
+              <ThreadDetailsRowButton disabled={!onOpenChanges} onClick={onOpenChanges}>
+                <ThreadDetailsRowContent
+                  icon={<FileDiffIcon aria-hidden />}
+                  label={t("Not committed")}
+                  right={
+                    <ThreadDetailsRowDiffCount
+                      insertions={tree.insertions}
+                      deletions={tree.deletions}
                     />
                   }
-                  disabled={isGitActionRunning}
-                >
-                  <ChevronDownIcon
-                    aria-hidden="true"
-                    className={THREAD_DETAILS_PANEL_CHEVRON_CLASS}
-                  />
-                </MenuTrigger>
-                <MenuPopup align="end" anchor={panelAnchorRef} className="w-(--anchor-width)">
-                  {gitItems}
-                </MenuPopup>
-              </Menu>
-            </>
-          )}
-        </div>
-      )}
-
-      {showChanges && isRepo && !quietEmptyDraft ? (
-        <ThreadDetailsRowButton disabled={!onOpenChanges} onClick={onOpenChanges}>
-          <ThreadDetailsRowContent
-            icon={<FileDiffIcon aria-hidden />}
-            label="Changes"
-            value={
-              changesBaseLabel ? (
-                <Tooltip>
-                  <TooltipTrigger render={<span className="pointer-events-auto" />}>
-                    {changesBaseLabel}
-                  </TooltipTrigger>
-                  <TooltipPopup side="top" className="max-w-96 break-words">
-                    {changesBaseLabel}
-                  </TooltipPopup>
-                </Tooltip>
-              ) : null
-            }
-            right={
-              <ThreadDetailsRowDiffCount
-                insertions={changesTotals?.insertions ?? 0}
-                deletions={changesTotals?.deletions ?? 0}
-              />
-            }
-          />
-        </ThreadDetailsRowButton>
-      ) : null}
+                />
+              </ThreadDetailsRowButton>
+            ) : null}
+            {against?.baseRef && (against.insertions > 0 || against.deletions > 0) ? (
+              <ThreadDetailsRowButton disabled={!onOpenChanges} onClick={onOpenChanges}>
+                <ThreadDetailsRowContent
+                  icon={<GitCompareIcon aria-hidden />}
+                  label={t("Against {branch}", { branch: against.baseRef })}
+                  right={
+                    <ThreadDetailsRowDiffCount
+                      insertions={against.insertions}
+                      deletions={against.deletions}
+                    />
+                  }
+                />
+              </ThreadDetailsRowButton>
+            ) : null}
+          </>
+        ) : null}
+      </ThreadDetailsGroup>
 
       <Dialog
         open={isCommitDialogOpen}

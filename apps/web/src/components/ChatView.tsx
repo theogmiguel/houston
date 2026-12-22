@@ -4487,6 +4487,12 @@ export default function ChatView(props: ChatViewProps) {
                 onAddProjectScript={saveProjectScriptStable}
                 onUpdateProjectScript={updateProjectScriptStable}
                 onDeleteProjectScript={deleteProjectScriptStable}
+                tasks={
+                  composerTasks?.type === "todo_list" &&
+                  (isWorking || composerTasks.steps.some((step) => step.status !== "completed"))
+                    ? composerTasks.steps
+                    : null
+                }
                 usage={{
                   providerInstanceId: activeProviderInstanceId,
                   providers: providerStatuses,

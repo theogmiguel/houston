@@ -16,27 +16,19 @@ import {
   sortUsageWindows,
 } from "@houston-app/shared/usageLimits";
 import { Link } from "@tanstack/react-router";
-import * as Schema from "effect/Schema";
-import { CalendarIcon, GaugeIcon, MemoryStickIcon, TimerIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { providerClients } from "../settings/providerDriverMeta";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { FoldChevron, FoldSummary } from "../ui/fold-summary";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageLimitValue } from "../ui/usage-limit-value";
 import { usageRemainingTone } from "../usage/usageRemaining";
-import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { useThreadMemoryRow } from "./ThreadDetailsMemory";
-import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
-import { summarizeFoldedLimits } from "./ThreadDetailsUsage.logic";
 import { useT } from "~/i18n/useT";
 
 const PACE_LABEL: Record<LimitPace, string> = {
@@ -44,17 +36,6 @@ const PACE_LABEL: Record<LimitPace, string> = {
   on: "On pace",
   under: "Under pace",
 };
-
-const LONG_SPAN = /week|month|day/i;
-const SHORT_SPAN = /session|hour|minute/i;
-
-/** A limit window's glyph, from the span its label names; other windows read as a gauge. */
-function UsageGlyph({ label }: { readonly label: string }) {
-  const className = "size-4 shrink-0";
-  if (LONG_SPAN.test(label)) return <CalendarIcon aria-hidden className={className} />;
-  if (SHORT_SPAN.test(label)) return <TimerIcon aria-hidden className={className} />;
-  return <GaugeIcon aria-hidden className={className} />;
-}
 
 export interface ThreadDetailsUsageInput {
   readonly providerInstanceId: ProviderInstanceId | null;
@@ -82,11 +63,6 @@ export function ThreadDetailsUsage({
   showContext = true,
 }: ThreadDetailsUsageInput) {
   const t = useT();
-  const [folded, setFolded] = useLocalStorage(
-    `houston:thread-details:limits-folded:${providerInstanceId ?? ""}`,
-    false,
-    Schema.Boolean,
-  );
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const report =
@@ -115,16 +91,17 @@ export function ThreadDetailsUsage({
       ? (providerClients.get(matchedProvider.driver)?.label ?? matchedProvider.driver)
       : "");
   if (!limits && !contextWindow && !memory) return null;
+  const windows = limits && matchedProvider && !notice ? limits.windows : [];
 
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-usage-heading"
-      title={t("Usage")}
-      showHeading={false}
-    >
-      <div className="grid grid-cols-[minmax(0,auto)_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+    <ThreadDetailsSection title={t("Usage")}>
+      <div className="flex flex-wrap gap-x-4 gap-y-2 px-2 py-1 empty:hidden max-phone:px-4">
+        {contextWindow ? <ContextBar usage={contextWindow} /> : null}
+        {windows.map((window) => (
+          <LimitBar key={window.id} window={window} now={now} providerName={providerName} />
+        ))}
         {notice ? (
-          <UsageRow
+          <UsageBar
             label={t("Limits")}
             left={null}
             value={t("Unavailable")}
@@ -132,78 +109,22 @@ export function ThreadDetailsUsage({
             opensUsage
           />
         ) : null}
-        {limits && matchedProvider && !notice && limits.windows.length > 0 ? (
-          <Collapsible
-            open={!folded}
-            onOpenChange={(open) => setFolded(!open)}
-            className="col-span-3 grid grid-cols-subgrid"
-          >
-            <CollapsibleTrigger render={<ThreadDetailsControl className="group/fold col-span-3" />}>
-              <ProviderInstanceIcon
-                driverKind={matchedProvider.driver}
-                displayName={providerName}
-                accentColor={matchedProvider.accentColor}
-                iconClassName="size-4"
-              />
-              <span className="min-w-0 truncate">{providerName}</span>
-              <span className="ms-auto flex shrink-0 items-center gap-2">
-                <FoldedLimitValues windows={limits.windows} />
-                <FoldChevron />
-              </span>
-            </CollapsibleTrigger>
-            <CollapsiblePanel animate={false} className="col-span-3 grid grid-cols-subgrid">
-              {limits.windows.map((window) => (
-                <LimitRow key={window.id} window={window} now={now} />
-              ))}
-            </CollapsiblePanel>
-          </Collapsible>
-        ) : null}
-        {contextWindow ? <ContextRow usage={contextWindow} spaced={limits !== undefined} /> : null}
         {memory ? (
-          <MemoryRow
-            environmentId={memory.environmentId}
-            threadId={memory.threadId}
-            spaced={limits !== undefined || contextWindow !== null || notice !== null}
-          />
+          <MemoryBar environmentId={memory.environmentId} threadId={memory.threadId} />
         ) : null}
       </div>
     </ThreadDetailsSection>
   );
 }
 
-/** The room left in each window, shown in place of the rows while the provider is folded. */
-function FoldedLimitValues({
-  windows,
-}: {
-  readonly windows: readonly ServerProviderUsageWindow[];
-}) {
-  const t = useT();
-  const { shown, hidden } = summarizeFoldedLimits(windows);
-  return (
-    <FoldSummary>
-      {shown.map((window) => {
-        const left = remainingPercent(window);
-        const tone = usageRemainingTone(left);
-        return (
-          <UsageLimitValue key={window.id} emphasized={tone === "low" || tone === "empty"}>
-            <span className="sr-only">
-              {t("{label}: {percent}% left", { label: window.label, percent: left })}
-            </span>
-            <span aria-hidden>{left}%</span>
-          </UsageLimitValue>
-        );
-      })}
-      {hidden > 0 ? <UsageLimitValue emphasized={false}>+{hidden}</UsageLimitValue> : null}
-    </FoldSummary>
-  );
-}
-
-function LimitRow({
+function LimitBar({
   window,
   now,
+  providerName,
 }: {
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
+  readonly providerName: string;
 }) {
   const t = useT();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
@@ -211,13 +132,14 @@ function LimitRow({
   const pace = paceOf(window, now);
   const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
   return (
-    <UsageRow
+    <UsageBar
       label={window.label}
       left={left}
+      opensUsage
       tooltip={
         <>
           <span className="text-foreground">
-            {t("{label}: {percent}% left", { label: window.label, percent: left })}
+            {providerName} · {t("{label}: {percent}% left", { label: window.label, percent: left })}
           </span>
           {window.resetsAt && resetsAt > now ? (
             <span className="text-muted-foreground">
@@ -231,40 +153,11 @@ function LimitRow({
           <span className="text-muted-foreground">{t("Open usage")}</span>
         </>
       }
-      opensUsage
     />
   );
 }
 
-function MemoryRow({
-  environmentId,
-  threadId,
-  spaced,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly spaced: boolean;
-}) {
-  const row = useThreadMemoryRow(environmentId, threadId);
-  return (
-    <UsageRow
-      label={row.label}
-      left={row.left}
-      className={cn(spaced && "mt-1")}
-      icon={<MemoryStickIcon aria-hidden className="size-4 shrink-0" />}
-      value={row.value}
-      tooltip={row.tooltip}
-    />
-  );
-}
-
-function ContextRow({
-  usage,
-  spaced,
-}: {
-  readonly usage: ContextWindowSnapshot;
-  readonly spaced: boolean;
-}) {
+function ContextBar({ usage }: { readonly usage: ContextWindowSnapshot }) {
   const t = useT();
   const maxTokens = usage.maxTokens ?? null;
   const left =
@@ -273,10 +166,10 @@ function ContextRow({
       : null;
   const used = formatContextWindowTokens(usage.usedTokens);
   return (
-    <UsageRow
+    <UsageBar
       label={t("Context")}
       left={left}
-      className={cn(spaced && "mt-1")}
+      value={left === null ? used : undefined}
       tooltip={
         <>
           {left !== null ? (
@@ -294,83 +187,74 @@ function ContextRow({
           </span>
         </>
       }
-      value={left === null ? used : undefined}
     />
   );
 }
 
-/** One label, hairline, and value row; the whole row opens the details tooltip. */
-function UsageRow({
+/** A label and figure over a thin bar of the room left; the whole column opens the tooltip. */
+function UsageBar({
   label,
   left,
-  tooltip,
   value,
-  className,
-  icon,
+  tooltip,
   opensUsage = false,
 }: {
   readonly label: string;
   readonly left: number | null;
-  readonly tooltip: ReactNode;
   /** Replaces the percentage when there is none. */
   readonly value?: string | undefined;
-  readonly className?: string | undefined;
-  /** Replaces the glyph chosen from the label. */
-  readonly icon?: ReactNode | undefined;
-  /** Makes the row a link to the Usage page's Limits view. */
+  readonly tooltip: ReactNode;
+  /** Makes the column a link to the Usage page's Limits view. */
   readonly opensUsage?: boolean;
 }) {
   const t = useT();
   const tone = left === null ? null : usageRemainingTone(left);
-  const rowProps = {
+  const props = {
     "aria-label":
-      value !== undefined
-        ? t("{label}: {value}", { label, value })
-        : left !== null
-          ? t("{label}: {percent}% left", { label, percent: left })
-          : label,
+      left !== null
+        ? t("{label}: {percent}% left", { label, percent: left })
+        : t("{label}: {value}", { label, value: value ?? "" }),
     className: cn(
-      "col-span-3 grid min-h-7 max-phone:min-h-11 max-phone:px-4 grid-cols-subgrid items-center rounded-md px-2 py-0.5 outline-none hover:bg-[var(--hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-[var(--hover)]",
+      "flex min-w-16 flex-1 flex-col gap-1.5 rounded-sm py-0.5 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-phone:min-h-11 max-phone:justify-center",
       opensUsage ? "cursor-pointer" : "cursor-default",
-      className,
     ),
   };
   return (
     <Tooltip>
       <TooltipTrigger
-        render={
-          opensUsage ? <Link to="/usage" {...rowProps} /> : <div tabIndex={0} {...rowProps} />
-        }
+        render={opensUsage ? <Link to="/usage" {...props} /> : <div tabIndex={0} {...props} />}
       >
-        <span className="flex min-w-0 max-w-32 items-center gap-1.5 text-muted-foreground">
-          {icon ?? <UsageGlyph label={label} />}
-          <span className="truncate">{label}</span>
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 truncate text-muted-foreground">{label}</span>
+          <UsageLimitValue emphasized={tone === "low" || tone === "empty"}>
+            {value ?? `${left}%`}
+          </UsageLimitValue>
         </span>
-        {left !== null ? (
-          <span className="relative h-1 rounded-full bg-muted-foreground/25">
-            {left > 0 ? (
-              <span
-                className={cn(
-                  "absolute inset-y-0 left-0 rounded-full",
-                  tone === "empty" ? "bg-error" : "bg-muted-foreground",
-                )}
-                style={{ width: `max(${left}%, 6px)` }}
-              />
-            ) : null}
-          </span>
-        ) : null}
-        <UsageLimitValue
-          emphasized={tone === "low" || tone === "empty"}
-          // Text-only rows span the bar column so they never widen the shared value column.
-          className={cn("text-end", left === null && "col-span-2")}
-        >
-          {value ?? `${left}%`}
-        </UsageLimitValue>
+        <span className="h-0.5 overflow-hidden rounded-full bg-(--line-strong)">
+          <span
+            data-usage-fill={tone ?? undefined}
+            className={cn(
+              "block h-full rounded-full",
+              tone === "low" ? "bg-warning" : tone === "empty" ? "bg-error" : "bg-(--t2)",
+            )}
+            style={{ width: `${tone === "empty" ? 100 : (left ?? 0)}%` }}
+          />
+        </span>
       </TooltipTrigger>
-      {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
-      <TooltipPopup side="left" sideOffset={16}>
+      <TooltipPopup side="top">
         <div className="flex flex-col gap-0.5">{tooltip}</div>
       </TooltipPopup>
     </Tooltip>
   );
+}
+
+function MemoryBar({
+  environmentId,
+  threadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const row = useThreadMemoryRow(environmentId, threadId);
+  return <UsageBar label={row.label} left={row.left} value={row.value} tooltip={row.tooltip} />;
 }

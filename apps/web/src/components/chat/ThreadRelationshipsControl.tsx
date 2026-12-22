@@ -859,7 +859,9 @@ export function ThreadRelationshipsPanel(props: {
                 : { driver: providerDriver, provider, entries: providerEntries }
             }
           />
-          <span className="shrink-0 truncate">{t(relationship)}</span>
+          <span className={cn("shrink-0 truncate", isSubagent && "sr-only")}>
+            {t(relationship)}
+          </span>
           <span className="min-w-0 truncate text-muted-foreground">{threadTitle}</span>
         </span>
         {agent && !failed && (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
@@ -1011,20 +1013,10 @@ export function ThreadRelationshipsPanel(props: {
     <>
       {lineageVisible ? (
         <ThreadDetailsSection
-          headingId="thread-details-lineage-heading"
           title={
             runningCount > 0
               ? t("Lineage · {count} running", { count: runningCount })
               : t("Lineage")
-          }
-          // A lone "Previous agents" row names itself; the heading returns for status or actions.
-          showHeading={
-            runningCount > 0 ||
-            canDetach ||
-            related.length > 0 ||
-            active.length > 0 ||
-            remoteActive.length > 0 ||
-            delegatedFrom !== undefined
           }
           data-thread-relationships-panel
           actions={
@@ -1085,7 +1077,6 @@ export function ThreadRelationshipsPanel(props: {
       ) : null}
       {sideChatsVisible ? (
         <ThreadDetailsSection
-          headingId="thread-details-side-chats-heading"
           title={
             runningSideChats > 0
               ? t("Side chats · {count} running", { count: runningSideChats })
