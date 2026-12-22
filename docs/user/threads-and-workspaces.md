@@ -153,9 +153,10 @@ one cannot be restored, the others are still restored and the failure names the 
 ## Creating a thread
 
 Choose **New thread** from a workspace's **+** or from the **New thread** action of an empty
-workspace to start a draft in that workspace, from the command palette, or press `Ctrl+N`.
-The draft belongs to the project of the thread in focus, else to the most recently active
-project; with no project yet, the project picker opens instead. With a chat already on screen,
+workspace to start a draft in that workspace: the project picker asks which project it is for,
+unless there is only one. From the command palette or with `Ctrl+N`, the draft belongs to the
+project of the thread in focus, else to the most recently active project; with no project yet,
+the project picker opens instead. With a chat already on screen,
 a new thread opens in a new tab of that pane, and a draft's tab names its project. The new-tab
 launcher lists projects in the project picker's order and can also add a project.
 
@@ -181,7 +182,7 @@ as a card above the layout, and Usage as a full window page.
 
 - **New workspace** (on the **Workspaces** label, also in the **View options** menu and the command
   palette) adds one at the end of the list under a numbered name, with that name selected for
-  editing: `Enter` keeps it and opens a new thread there, `Escape` takes the workspace back. The
+  editing: `Enter` keeps it and starts a new thread there, `Escape` takes the workspace back. The
   sidebar lists them all, and at least one always exists.
 - A column and its panes share the strip: **New pane to the right** and **New pane below**
   (under **Layout…** in the command palette) open a new tab in a new column or pane, a tab's

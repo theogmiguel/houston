@@ -1192,6 +1192,10 @@ describe("command palette opening groups", () => {
     expect(
       reduceCommandPaletteUiState(closed, { _tag: "OpenNewThreadIn", newTab: true }).openIntent,
     ).toEqual({ kind: "new-thread-in", newTab: true });
+    expect(
+      reduceCommandPaletteUiState(closed, { _tag: "OpenNewThreadIn", workspaceId: "w1" })
+        .openIntent,
+    ).toEqual({ kind: "new-thread-in", workspaceId: "w1" });
     expect(reduceCommandPaletteUiState(closed, { _tag: "OpenNewThreadIn" }).openIntent).toEqual({
       kind: "new-thread-in",
     });

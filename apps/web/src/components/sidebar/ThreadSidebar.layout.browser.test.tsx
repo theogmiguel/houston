@@ -389,17 +389,22 @@ describe("ThreadSidebar workspaces", () => {
     }
   });
 
-  it("starts the workspace's thread in the focused thread's project", async () => {
+  it("asks which project a workspace's new thread is for when there are several", async () => {
     using _seed = seed([{ name: "Notes", chats: ["t2"] }], [liveThread("t2", "project-2")]);
     await using screen = await render(<RailHarness />);
     await vi.waitFor(() => expect(groupNames(screen.container)).toEqual(["Notes"]));
 
     await userEvent.click(screen.getByRole("button", { name: "New thread in Notes" }).element());
 
-    expect(openedThreads.refs).toEqual([{ environmentId: "env-1", projectId: "project-2" }]);
+    const notes = listLayoutWorkspaces(useLayoutStore.getState().layout)[0]!;
+    expect(palette.opened).toEqual([{ open: "new-thread-in", workspaceId: notes.id }]);
+    expect(openedThreads.refs).toHaveLength(0);
   });
 
-  it("moves a reused empty draft's tab into the workspace whose heading + was clicked", async () => {
+  it("skips the question with one project, and moves its reused empty draft into the workspace", async () => {
+    const projects = fixtures.projects;
+    using _projects = { [Symbol.dispose]: () => void (fixtures.projects = projects) };
+    fixtures.projects = projects.slice(0, 1);
     using _seed = seed(
       [
         { name: "One", chats: ["t1"] },
@@ -434,6 +439,8 @@ describe("ThreadSidebar workspaces", () => {
       expect(layout.focusedWorkspaceId).toBe(one.id);
       expect(selectFocusedTab(layout)?.content).toEqual(draft);
     });
+    expect(openedThreads.refs).toEqual([{ environmentId: "env-1", projectId: "project-1" }]);
+    expect(palette.opened).toHaveLength(0);
   });
 
   it("opens the project picker instead of a no-project draft when no real project exists", async () => {
@@ -450,7 +457,9 @@ describe("ThreadSidebar workspaces", () => {
       await userEvent.click(newThread);
       await userEvent.click(screen.getByRole("button", { name: "New thread in Blank" }).element());
 
-      expect(palette.opened).toEqual([{ open: "new-thread-in" }, { open: "new-thread-in" }]);
+      const { id: workspaceId } = listLayoutWorkspaces(useLayoutStore.getState().layout)[0]!;
+      const request = { open: "new-thread-in", workspaceId };
+      expect(palette.opened).toEqual([request, request]);
       expect(openedThreads.refs).toHaveLength(0);
     } finally {
       fixtures.projects = projects;
@@ -585,7 +594,7 @@ describe("ThreadSidebar workspaces", () => {
     await vi.waitFor(() => expect(document.querySelector("[data-thread-drag-lift]")).toBeNull());
   });
 
-  it("creates a workspace in place under a default name, opens its name for editing, then opens a draft", async () => {
+  it("creates a workspace in place under a default name, opens its name for editing, then asks for its project", async () => {
     using _seed = seed([{ name: "Existing", chats: ["t1"] }], [liveThread("t1")]);
     await using screen = await render(<RailHarness />);
     await vi.waitFor(() => expect(groupNames(screen.container)).toEqual(["Existing"]));
@@ -608,7 +617,8 @@ describe("ThreadSidebar workspaces", () => {
       (workspace) => workspace.name === "Fresh",
     )!;
     expect(isBlankLayoutWorkspace(fresh)).toBe(true);
-    expect(openedThreads.refs).toHaveLength(1);
+    expect(palette.opened).toEqual([{ open: "new-thread-in", workspaceId: fresh.id }]);
+    expect(openedThreads.refs).toHaveLength(0);
   });
 
   it("takes a new workspace back on Escape and opens no draft", async () => {

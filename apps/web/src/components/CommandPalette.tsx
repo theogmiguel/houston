@@ -294,6 +294,8 @@ import {
   pinLayoutWorkspaceAction,
 } from "../layout/layoutWorkspaceActions";
 import { startNewWorkspaceAction } from "../layout/newWorkspaceNaming";
+import type { DraftId } from "../composerDraftStore";
+import { openDraftInWorkspace } from "../threads/openDraftInWorkspace";
 import { threadRecentUse } from "@houston-app/shared/paletteSearch";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
@@ -957,8 +959,18 @@ function OpenCommandPaletteDialog(props: {
     true,
   );
 
-  const opensInNewTab =
-    props.openIntent?.kind === "new-thread-in" && props.openIntent.newTab === true;
+  const newThreadIntent = props.openIntent?.kind === "new-thread-in" ? props.openIntent : null;
+  const placeNewThread = async (
+    start: () => Promise<{ readonly draftId: DraftId } | null>,
+  ): Promise<void> => {
+    if (newThreadIntent?.workspaceId !== undefined) {
+      await openDraftInWorkspace(newThreadIntent.workspaceId, start);
+    } else if (newThreadIntent?.newTab === true) {
+      await runInNewLayoutTab(start);
+    } else {
+      await start();
+    }
+  };
   const newThreadAddProjectItem: CommandPaletteActionItem = {
     kind: "action",
     value: NEW_THREAD_ADD_PROJECT_VALUE,
@@ -979,8 +991,8 @@ function OpenCommandPaletteDialog(props: {
         projectGroupByTargetKey,
         locationByEnvironmentId: projectEnvironmentLocationById,
         pin: projectPin,
-        runProject: async (project) => {
-          const startThread = async () => {
+        runProject: (project) =>
+          placeNewThread(() => {
             const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
             const contextualRefBelongsToGroup =
               contextualProjectRef !== null &&
@@ -989,14 +1001,12 @@ function OpenCommandPaletteDialog(props: {
                   projectRef.environmentId === contextualProjectRef.environmentId &&
                   projectRef.projectId === contextualProjectRef.projectId,
               );
-            await handleNewThread(
+            return handleNewThread(
               contextualRefBelongsToGroup
                 ? contextualProjectRef
                 : scopeProjectRef(project.environmentId, project.id),
             );
-          };
-          await (opensInNewTab ? runInNewLayoutTab(startThread) : startThread());
-        },
+          }),
       });
       return projectItems;
     })(),
@@ -1019,10 +1029,7 @@ function OpenCommandPaletteDialog(props: {
             title: "No project",
             icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
             shortcutCommand: "chat.newWithoutProject" as const,
-            run: () =>
-              opensInNewTab
-                ? runInNewLayoutTab(() => startScratchThread(scratchTargetEnvironmentId))
-                : startScratchThread(scratchTargetEnvironmentId),
+            run: () => placeNewThread(() => startScratchThread(scratchTargetEnvironmentId)),
           },
         ]),
   ];
@@ -1352,7 +1359,9 @@ function OpenCommandPaletteDialog(props: {
       title: t("New thread without a project"),
       icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "chat.newWithoutProject",
-      run: () => startScratchThread(scratchTargetEnvironmentId),
+      run: async () => {
+        await startScratchThread(scratchTargetEnvironmentId);
+      },
     });
   }
 
