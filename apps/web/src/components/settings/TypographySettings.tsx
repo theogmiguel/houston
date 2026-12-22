@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   MAX_CODE_FONT_SIZE,
@@ -16,6 +16,7 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { isMacPlatform } from "../../lib/utils";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Input } from "../ui/input";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_SANS_FONT_STACK,
@@ -27,13 +28,20 @@ import {
 } from "../../appearanceFonts";
 import { PromptFontPreview, TerminalFontPreview } from "./SettingsFontPreviews";
 import { discoverInstalledFonts, FontFamilyPicker, useFontEnumeration } from "./FontFamilyPicker";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import {
+  Select,
+  SelectButton,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   SettingResetButton,
   SettingsRow,
-  SettingsSection,
+  SettingsRowLayoutContext,
   useSettingsSearchTargetId,
 } from "./settingsLayout";
 import {
@@ -294,7 +302,8 @@ function SeparateFontsRow({
   );
 }
 
-export function TypographySection() {
+/** The prompt, terminal and smoothing rows, for the card that also holds the other fonts. */
+export function TypographyRows() {
   const [advanced, setAdvanced] = useLocalStorage(
     TYPOGRAPHY_ADVANCED_STORAGE_KEY,
     false,
@@ -311,7 +320,7 @@ export function TypographySection() {
   const showAdvanced =
     advanced || (searchTargetId !== null && isAdvancedTypographyTarget(searchTargetId));
   return (
-    <SettingsSection id="typography" title="Typography">
+    <>
       {showAdvanced ? (
         <>
           <PromptFontRow />
@@ -320,7 +329,7 @@ export function TypographySection() {
       ) : null}
       <SeparateFontsRow checked={showAdvanced} onCheckedChange={setAdvanced} />
       {isMacPlatform(navigator.platform) ? <FontSmoothingRow /> : null}
-    </SettingsSection>
+    </>
   );
 }
 
@@ -358,6 +367,8 @@ function FontFamilySettingsRow({
     onChange: (v: number) => void;
   };
 }) {
+  // A one-line row shows the choice as a value and keeps the fields in its menu.
+  const line = useContext(SettingsRowLayoutContext) === "line";
   const trimmed = value.trim();
   const [draft, setDraft] = useState(value);
   const [draftSettled, setDraftSettled] = useState(true);
@@ -512,9 +523,27 @@ function FontFamilySettingsRow({
       title={title}
       description={description}
       resetAction={resetAction}
-      control={control}
+      control={
+        line ? (
+          <Popover>
+            <PopoverTrigger
+              render={<SelectButton size="sm" data-slot="select-trigger" aria-label={title} />}
+            >
+              {trimmed || defaultFamily}, {size.value} px
+            </PopoverTrigger>
+            <PopoverPopup align="end" className="w-80 max-w-[calc(100vw-2rem)]">
+              <div className="space-y-2">
+                {control}
+                {preview}
+              </div>
+            </PopoverPopup>
+          </Popover>
+        ) : (
+          control
+        )
+      }
     >
-      {preview}
+      {line ? null : preview}
     </SettingsRow>
   );
 }
