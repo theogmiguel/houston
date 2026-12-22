@@ -2277,6 +2277,10 @@ code {
   text-decoration: none;
 }
 
+.chat-markdown .chat-markdown-file-link {
+  --context-chip-accent: var(--foreground);
+}
+
 /* File links and context chips own their color and focus ring. */
 .chat-markdown a:not(.chat-markdown-file-link, :has([data-slot="context-chip-label"])) {
   color: var(--info-foreground);
@@ -2549,22 +2553,10 @@ code {
   vertical-align: top;
 }
 
-/* The header is a filled, rounded strip; the body rows hang under it with the same inset. */
 .chat-markdown thead th {
-  background-color: var(--hover);
-  padding-block: 0.55rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
   color: var(--contrast-secondary-label);
   font-weight: 500;
-}
-
-.chat-markdown thead th:first-child {
-  border-start-start-radius: var(--r-ctl);
-  border-end-start-radius: var(--r-ctl);
-}
-
-.chat-markdown thead th:last-child {
-  border-start-end-radius: var(--r-ctl);
-  border-end-end-radius: var(--r-ctl);
 }
 
 .chat-markdown tbody td {

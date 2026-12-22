@@ -50,6 +50,7 @@ export function MarkdownCodeBlockFrame({
   title,
   actions,
   headerProps,
+  floatingActions = false,
   children,
 }: {
   as?: React.ElementType;
@@ -60,31 +61,38 @@ export function MarkdownCodeBlockFrame({
   title?: React.ReactNode;
   actions?: React.ReactNode;
   headerProps?: React.HTMLAttributes<HTMLDivElement>;
+  /** Drops the header band: the actions float over the code while it is hovered or focused. */
+  floatingActions?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <Wrapper
       dir="ltr"
-      className="chat-markdown-codeblock my-[0.65rem] text-start overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:bg-input/32"
+      className="chat-markdown-codeblock group/code relative my-[0.65rem] text-start overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:bg-input/32"
       data-language={language}
       data-wrap={wrapped ? "true" : "false"}
     >
       <div
         {...headerProps}
         className={cn(
-          "chat-markdown-codeblock-header flex items-center justify-between gap-2 pt-1.5 pr-1.5 pb-0 pl-3 select-none",
+          "chat-markdown-codeblock-header flex items-center justify-between gap-2 select-none",
+          floatingActions
+            ? "absolute end-1 top-1 rounded-md bg-secondary opacity-0 group-hover/code:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
+            : "pt-1.5 pr-1.5 pb-0 pl-3",
           headerProps?.className,
         )}
       >
-        {title ?? (
-          <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-2xs">
-            <MarkdownCodeBlockTitleContent
-              fenceTitle={fenceTitle}
-              language={language}
-              theme={theme}
-            />
-          </span>
-        )}
+        {floatingActions
+          ? null
+          : (title ?? (
+              <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-2xs">
+                <MarkdownCodeBlockTitleContent
+                  fenceTitle={fenceTitle}
+                  language={language}
+                  theme={theme}
+                />
+              </span>
+            ))}
         {actions}
       </div>
       {children}
@@ -221,6 +229,7 @@ export function MarkdownCodeBlock({
       theme={theme}
       wrapped={wrapped}
       headerProps={THREAD_FIND_IGNORE_PROPS}
+      floatingActions={fenceTitle === null}
       actions={
         <span className="flex items-center gap-0.5" role="toolbar" aria-label="Code block actions">
           {canWrap ? (
