@@ -326,6 +326,15 @@ it("marks the selected model with a check at the end of its row, and only that m
   expect(row.right - check.getBoundingClientRect().right).toBeLessThan(16);
   const other = page.getByRole("option", { name: /Sonnet 5\.5/ });
   expect(other.element().querySelector(".lucide-check")).toBeNull();
+
+  // The fill follows the pointer: the selected row keeps only its check.
+  await userEvent.hover(other);
+  await expect
+    .poll(() => getComputedStyle(other.element()).backgroundColor)
+    .not.toBe("rgba(0, 0, 0, 0)");
+  await expect
+    .poll(() => getComputedStyle(selected.element()).backgroundColor)
+    .toBe("rgba(0, 0, 0, 0)");
 });
 
 it("says what matched nothing and how to fill Favorites", async () => {

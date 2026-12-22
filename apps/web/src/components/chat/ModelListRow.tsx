@@ -166,6 +166,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   const row = (
     <ComboboxItem
       hideIndicator
+      selectedFill={false}
       index={props.index}
       value={modelPickerModelKey(props.instanceId, props.slug)}
       disabled={Boolean(props.disabledReason)}
@@ -226,7 +227,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
         {props.isSelected ? (
           <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-(--t1)" />
         ) : null}
-        {props.jumpLabel && !props.phone ? <Kbd>{props.jumpLabel}</Kbd> : null}
+        {props.jumpLabel && !props.phone ? <Kbd className="shrink-0">{props.jumpLabel}</Kbd> : null}
       </div>
     </ComboboxItem>
   );
