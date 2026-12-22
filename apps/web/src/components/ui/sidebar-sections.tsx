@@ -312,7 +312,7 @@ export const SIDEBAR_TABULAR_CLS = "tabular-nums";
 
 /** A thread card: 10px above and below its lines, 12px at its ends. */
 export const SIDEBAR_THREAD_ROW_CLS =
-  "group/th relative flex w-full cursor-pointer items-center gap-2 rounded-(--r-group) py-2.5 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "group/th relative flex w-full cursor-pointer items-center gap-2 rounded-(--r-group) py-1.75 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** The row's frame with its drag, file-drop and surface states. */
 export function sidebarThreadRowCls(state: {

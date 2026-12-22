@@ -1,8 +1,4 @@
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@houston-app/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
 import { canSnooze, threadWokeAt } from "@houston-app/client-runtime/state/thread-settled";
 import { useLocation } from "@tanstack/react-router";
@@ -45,9 +41,6 @@ import {
   type ThreadDropTarget,
   type WorkspaceDragSource,
 } from "../../threads/threadDrag";
-import { useProject } from "../../state/entities";
-import { useEnvironmentQuery } from "../../state/query";
-import { vcsEnvironment } from "../../state/vcs";
 import { resolveRowPullRequest } from "../../threads/rowPullRequest";
 import { isThreadRoutePathname } from "../../threadRoutes";
 import { cn } from "../../lib/utils";
@@ -97,6 +90,7 @@ import { useSearchHighlight } from "./sidebarSearchResults";
 import { ThreadHoverCard } from "./threadHoverCard";
 import { JumpHintBadge, useThreadJumpHint } from "./threadJumpHints";
 import { ThreadRowPullRequestBadge } from "./ThreadRowPullRequestBadge";
+import { useThreadBranch } from "./useThreadBranch";
 import { ThreadTimeText } from "./SidebarRowTime";
 import { threadHasStatus, ThreadStatusWord } from "./threadStatusMark";
 import { ThreadTitleInput } from "./threadTitleInput";
@@ -145,38 +139,6 @@ export function HighlightedText({ text, query }: { text: string; query: string }
 /** The narrowest a branch name gets before the line drops items: mark, a few characters, an ellipsis. */
 const BRANCH_MIN_WIDTH_PX = 56;
 
-/** Branch names every checkout is assumed to treat as the project's default. */
-const CONVENTIONAL_DEFAULT_BRANCHES: ReadonlySet<string> = new Set(["main", "master"]);
-
-/** The branch a thread recorded, else the one its checkout (worktree or project folder) has now. */
-function useThreadBranch(thread: EnvironmentThreadShell): {
-  name: string | null;
-  isDefault: boolean;
-} {
-  const readsCheckout = thread.branch === null;
-  const project = useProject(
-    readsCheckout && thread.worktreePath === null
-      ? scopeProjectRef(thread.environmentId, thread.projectId)
-      : null,
-  );
-  const cwd = thread.worktreePath ?? project?.workspaceRoot ?? null;
-  const status = useEnvironmentQuery(
-    readsCheckout && cwd !== null
-      ? vcsEnvironment.status({
-          environmentId: thread.environmentId,
-          // The row shows the branch name and whether it is the default, both local reads.
-          input: { cwd, includeRemote: false },
-        })
-      : null,
-  );
-  const name = thread.branch ?? status.data?.refName ?? null;
-  const conventional = name !== null && CONVENTIONAL_DEFAULT_BRANCHES.has(name);
-  return {
-    name,
-    isDefault: thread.branch === null ? (status.data?.isDefaultRef ?? conventional) : conventional,
-  };
-}
-
 const SIDEBAR_ROW_VISIBLE_LINES = ["top", "middle", "bottom"] as const;
 
 /** Items a line may drop behind +N when it runs out of room; the others keep their place. */
@@ -216,8 +178,10 @@ interface ThreadCardProps {
   focused: boolean;
   selected: boolean;
   dragging: boolean;
-  /** The project's name, on the row's first line. */
+  /** The project's name, for the layouts that show it. */
   projectTitle: string;
+  /** The rows around this one belong to more than one project. */
+  projectsDiffer?: boolean;
   timeLabel?: string | null;
   shelf?: "snoozed" | "settled" | null;
   runningSubagents?: number;
@@ -255,6 +219,7 @@ function ThreadCardRow({
   selected,
   dragging,
   projectTitle,
+  projectsDiffer = true,
   timeLabel = null,
   shelf = null,
   runningSubagents = 0,
@@ -441,6 +406,8 @@ function ThreadCardRow({
       : t("{count} subagents running", { count: runningSubagents });
   const hasContent = (token: SidebarRowToken): boolean => {
     switch (token.id) {
+      case "projectName":
+        return token.form !== "mixed" || projectsDiffer;
       case "branch":
         return branchName !== null || worktreeShown;
       case "tags":
@@ -753,7 +720,7 @@ function ThreadCardRow({
   const fixedItem = (token: SidebarRowToken): ReactNode => {
     switch (token.id) {
       case "projectName":
-        return (
+        return !hasContent(token) ? null : (
           <span
             key={token.key}
             data-thread-project=""

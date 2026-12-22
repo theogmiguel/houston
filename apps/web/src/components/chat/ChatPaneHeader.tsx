@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import type { ComponentProps, Ref } from "react";
 import { createPortal } from "react-dom";
 
@@ -6,6 +7,7 @@ import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { CHAT_PANE_HEADER_CLS, CHAT_PANE_HEADER_DESKTOP_CLS } from "../ui/chat-chrome-recipes";
 import { ChatHeader } from "./ChatHeader";
+import { PaneBarFacts } from "./PaneBarFacts";
 import { ChatHeaderPanelControls, type PanelLayoutControlsProps } from "./PanelLayoutControls";
 
 /**
@@ -66,7 +68,18 @@ export function ChatPaneHeader({
       ) : null}
       {paneBarSlot === null
         ? null
-        : createPortal(<ChatHeaderPanelControls {...panelControls} />, paneBarSlot)}
+        : createPortal(
+            <>
+              <PaneBarFacts
+                threadRef={scopeThreadRef(header.activeThreadEnvironmentId, header.activeThreadId)}
+                pullRequest={header.pullRequest}
+                pullRequestCount={header.pullRequestCount}
+                details={panelControls}
+              />
+              <ChatHeaderPanelControls {...panelControls} />
+            </>,
+            paneBarSlot,
+          )}
     </>
   );
 }

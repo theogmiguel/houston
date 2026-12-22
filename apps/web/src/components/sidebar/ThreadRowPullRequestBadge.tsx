@@ -48,6 +48,36 @@ export function describePullRequest(pullRequest: RowPullRequest): {
 }
 
 /**
+ * Opens a thread's pull request: the list in the right panel when it has several, else this one.
+ * Ctrl/Cmd+click and middle click open it in the browser.
+ */
+export function useOpenRowPullRequest({
+  threadRef,
+  url,
+  pullRequestCount,
+  onOpenThread,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly url: string;
+  readonly pullRequestCount: number;
+  /** Brings the thread forward once its right panel shows the pull request. */
+  readonly onOpenThread: () => void;
+}) {
+  const openPullRequestLink = useOpenPrLink(threadRef);
+  const supportsList = useSupportsMultiplePullRequests(threadRef.environmentId);
+  return (event: ReactMouseEvent<HTMLElement>) => {
+    const external = event.metaKey || event.ctrlKey || event.button === 1;
+    if (!external && supportsList && pullRequestCount > 1) {
+      event.stopPropagation();
+      useRightPanelStore.getState().open(threadRef, "pull-requests");
+      onOpenThread();
+      return;
+    }
+    if (openPullRequestLink(event, url, threadRef)) onOpenThread();
+  };
+}
+
+/**
  * The pull request badge on a thread row. The glyph carries the state (its shape and hue) and the
  * number stays neutral text. A plain click shows the pull request in the right
  * panel (the list when the thread has several); Ctrl/Cmd+click and middle-click open it in
@@ -65,7 +95,6 @@ export function ThreadRowPullRequestBadge({
   /** Brings the thread forward once its right panel shows the pull request. */
   readonly onOpenThread: () => void;
 }) {
-  const openPullRequestLink = useOpenPrLink(threadRef);
   const drag = usePullRequestSurfaceDrag({
     threadRef,
     environmentId: threadRef.environmentId,
@@ -76,7 +105,6 @@ export function ThreadRowPullRequestBadge({
         : `#${pullRequest.number} ${pullRequest.title}`,
     stopPropagation: true,
   });
-  const supportsList = useSupportsMultiplePullRequests(threadRef.environmentId);
   const presentation = describePullRequest(pullRequest);
   const tone =
     pullRequest.state === null
@@ -86,16 +114,12 @@ export function ThreadRowPullRequestBadge({
     ? pullRequestChecksStatePresentation("failing")
     : null;
 
-  const open = (event: ReactMouseEvent<HTMLElement>) => {
-    const external = event.metaKey || event.ctrlKey || event.button === 1;
-    if (!external && supportsList && pullRequestCount > 1) {
-      event.stopPropagation();
-      useRightPanelStore.getState().open(threadRef, "pull-requests");
-      onOpenThread();
-      return;
-    }
-    if (openPullRequestLink(event, pullRequest.url, threadRef)) onOpenThread();
-  };
+  const open = useOpenRowPullRequest({
+    threadRef,
+    url: pullRequest.url,
+    pullRequestCount,
+    onOpenThread,
+  });
 
   return (
     <Tooltip>

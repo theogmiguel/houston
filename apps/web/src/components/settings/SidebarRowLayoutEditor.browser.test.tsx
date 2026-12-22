@@ -1,9 +1,10 @@
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { render } from "../../../test/render";
 import { sidebarProviderEntriesAtom } from "../sidebar/sidebarProviderEntries";
 import { TooltipProvider } from "../ui/tooltip";
@@ -48,7 +49,7 @@ vi.mock(import("~/localApi"), async (original) => ({
   })) as never,
 }));
 
-function open(settings = DEFAULT_CLIENT_SETTINGS) {
+function open(settings: typeof DEFAULT_CLIENT_SETTINGS = FULL_ROW_SETTINGS) {
   __setClientSettingsForTests(settings);
   return render(
     <TooltipProvider delay={0}>
@@ -93,6 +94,8 @@ async function drag(from: HTMLElement, to: HTMLElement) {
 }
 
 const stored = () => getClientSettings().sidebarRowLayout;
+
+beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
 
 describe("sidebar row layout editor", () => {
   it("previews the layout with the real thread cards", async () => {
@@ -158,10 +161,10 @@ describe("sidebar row layout editor", () => {
 
   it("gives a chevron only to chips that have forms", async () => {
     await using _screen = await open();
-    for (const name of ["Thread title", "Branch and worktree", "Environment"]) {
+    for (const name of ["Thread title", "Project name", "Branch and worktree", "Environment"]) {
       await expect.element(page.getByRole("button", { name: `Options for ${name}` })).toBeVisible();
     }
-    expect(document.querySelectorAll('button[aria-label^="Options for"]')).toHaveLength(3);
+    expect(document.querySelectorAll('button[aria-label^="Options for"]')).toHaveLength(4);
     expect(chip("tags").parentElement!.querySelector("svg.lucide-chevron-down")).toBeNull();
     const spacer = chip("spacer-0").parentElement!;
     expect(spacer.textContent).toBe("space");
@@ -203,10 +206,10 @@ describe("sidebar row layout editor", () => {
   });
 
   it("switches the row height between Same height and Fit each thread", async () => {
-    await using _screen = await open();
-    await userEvent.click(page.getByRole("radio", { name: "Fit each thread" }));
-    await vi.waitFor(() => expect(stored().keep).toEqual([]));
+    await using _screen = await open(DEFAULT_CLIENT_SETTINGS);
     await userEvent.click(page.getByRole("radio", { name: "Same height" }));
+    await vi.waitFor(() => expect(stored().keep).toEqual(["middle", "bottom"]));
+    await userEvent.click(page.getByRole("radio", { name: "Fit each thread" }));
     await vi.waitFor(() => expect(stored()).toEqual({}));
   });
 
@@ -224,7 +227,7 @@ describe("sidebar row layout editor", () => {
   it("shows an item the retired setting hid in the Hidden lane, and saves explicitly", async () => {
     await using _screen = await open({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowShowBranch: false });
     expect(laneKeys("hidden")).toContain("branch");
-    await userEvent.click(page.getByRole("radio", { name: "Fit each thread" }));
+    await userEvent.click(page.getByRole("radio", { name: "Same height" }));
     await vi.waitFor(() => expect(stored().hidden).toContain("branch:wide"));
     expect(getClientSettings().sidebarRowShowBranch).toBe(true);
   });

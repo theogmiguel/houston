@@ -1,11 +1,11 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
-import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import { beginThreadDragAt, endThreadDrag, useThreadDropTarget } from "../../threads/threadDrag";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { act, render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
 import type { SidebarProviderEntry } from "./SidebarProviderStack";
@@ -125,6 +125,8 @@ function titleOf(row: HTMLElement): HTMLElement {
 function expectTitleClearOf(title: DOMRect, action: DOMRect) {
   expect(title.top >= action.bottom || title.right <= action.left).toBe(true);
 }
+
+beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
 
 describe("ThreadCard title against the trailing time and actions", () => {
   it("keeps a Closed row's title clear of its Reopen button", async () => {
@@ -346,7 +348,7 @@ describe("ThreadCard for a thread no workspace shows", () => {
 
 describe("ThreadCard lines at the narrowest sidebar", () => {
   it("keeps the subagent count inside the row", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
+    __setClientSettingsForTests(FULL_ROW_SETTINGS);
     await using screen = await render(
       <div style={{ width: 240 }}>
         {card(
@@ -398,7 +400,7 @@ function worstCaseRow(branch: string) {
 const SIBLING_BRANCHES = ["v2-ui-feedback-composer", "v2-ui-feedback-chrome"] as const;
 
 async function renderWorstCaseRows() {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
+  __setClientSettingsForTests(FULL_ROW_SETTINGS);
   const screen = await render(
     <div style={{ width: 240 }}>
       {SIBLING_BRANCHES.map((branch, index) => (
@@ -480,7 +482,7 @@ describe("ThreadCard status slot and branch line", () => {
     });
 
   async function renderOne(value: EnvironmentThreadShell) {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
+    __setClientSettingsForTests(FULL_ROW_SETTINGS);
     return render(
       <div style={{ width: 240 }}>
         {card(value, { timeLabel: "3d", providerEntries: PROVIDERS })}

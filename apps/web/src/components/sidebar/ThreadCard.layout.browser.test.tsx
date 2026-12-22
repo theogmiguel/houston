@@ -1,10 +1,11 @@
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
 import { ThreadCard } from "./ThreadCard";
@@ -109,6 +110,7 @@ function card(
   value: EnvironmentThreadShell,
   runningSubagents = 0,
   providerEntries: ReadonlyMap<string, SidebarProviderEntry> = PROVIDER_ENTRIES,
+  projectsDiffer = true,
 ) {
   return (
     <TooltipProvider delay={0}>
@@ -122,6 +124,7 @@ function card(
         selected={false}
         dragging={false}
         projectTitle="Houston"
+        projectsDiffer={projectsDiffer}
         runningSubagents={runningSubagents}
         onOpen={() => {}}
         onSelect={() => {}}
@@ -162,21 +165,28 @@ function useLayout(sidebarRowLayout: Record<string, ReadonlyArray<string>>) {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout });
 }
 
+beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
+
 describe("ThreadCard layout", () => {
-  it("renders the default layout in the order the card always had", async () => {
+  it("leads the default card with its title and keeps the facts on one line under it", async () => {
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     await using screen = await render(card(thread()));
-    expect(lineOrder(screen.container, "top")).toEqual(["project", "time"]);
-    expect(lineOrder(screen.container, "middle")).toEqual(["title"]);
+    expect(lineOrder(screen.container, "top")).toEqual(["title"]);
     expect(lineOrder(screen.container, "bottom")).toEqual([
-      "branch",
-      "tag",
+      "project",
       "pullRequest",
-      "provider",
+      "branch",
+      "time",
     ]);
-    expect(screen.container.querySelector("[data-thread-project-line]")).not.toBeNull();
-    expect(screen.container.querySelector("[data-thread-title-line]")).not.toBeNull();
-    expect(screen.container.querySelector("[data-thread-meta]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-thread-title-line]")).toBeNull();
+  });
+
+  it("names the project under mixed only where the rows around it differ in project", async () => {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    await using alone = await render(card(thread(), 0, PROVIDER_ENTRIES, false));
+    expect(alone.container.querySelector("[data-thread-project]")).toBeNull();
+    await using mixed = await render(card(thread(), 0, PROVIDER_ENTRIES, true));
+    expect(mixed.container.querySelector("[data-thread-project]")).not.toBeNull();
   });
 
   it("moves an item to the line it was dragged to and drops a hidden one", async () => {
@@ -441,8 +451,8 @@ describe("ThreadCard layout", () => {
       const lines = row.querySelectorAll<HTMLElement>("[data-thread-line]");
       const first = lines[0]!.getBoundingClientRect();
       const last = lines[lines.length - 1]!.getBoundingClientRect();
-      expect(first.top - frame.top).toBeGreaterThanOrEqual(10);
-      expect(frame.bottom - last.bottom).toBeGreaterThanOrEqual(10);
+      expect(first.top - frame.top).toBeGreaterThanOrEqual(7);
+      expect(frame.bottom - last.bottom).toBeGreaterThanOrEqual(7);
     }
   });
 });

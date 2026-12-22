@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -7,6 +7,8 @@ import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/m
 import { ProviderDriverKind } from "@houston-app/contracts";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
 import type { SidebarProviderEntry } from "./SidebarProviderStack";
@@ -227,6 +229,8 @@ const ORDER_PREFIXES = [
   "1 subagent",
   "2 subagents",
 ];
+
+beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
 
 describe("thread row anatomy", () => {
   it("keeps every row 76px tall whatever it carries, with 2px between its three lines, at the docked rail and the drawer", async () => {
@@ -612,9 +616,9 @@ describe("thread row status glyphs", () => {
       expect(glyph.getAttribute("aria-label")).toBe(state.word);
       expect(glyph.getBoundingClientRect().width).toBe(14);
       expect(glyph.getBoundingClientRect().height).toBe(14);
-      expect(row.querySelector("[data-thread-status]")?.textContent ?? "").toMatch(
-        new RegExp(`^${state.word}`),
-      );
+      // A plain run shows its clock alone; its glyph carries the word.
+      const beside = new RegExp(state.kind === "running" ? "^\\d" : `^${state.word}`);
+      expect(row.querySelector("[data-thread-status]")?.textContent ?? "").toMatch(beside);
       shapes.set(state.kind, glyph.querySelector("svg")!.innerHTML);
       hues.set(state.kind, getComputedStyle(glyph).color);
       // The glyph is centred on the title line and sits before its word.
@@ -622,7 +626,7 @@ describe("thread row status glyphs", () => {
       const lineBox = row.querySelector(line)!.getBoundingClientRect();
       expect(box.top + box.height / 2).toBeCloseTo(lineBox.top + lineBox.height / 2, 0);
       expect(glyph.nextElementSibling?.textContent ?? glyph.nextSibling?.textContent).toMatch(
-        new RegExp(`^${state.word}`),
+        beside,
       );
     }
     const stated = STATES.filter((state) => state.kind !== "idle");
@@ -660,7 +664,7 @@ describe("thread row status glyphs", () => {
     expect(failed).toBeGreaterThanOrEqual(11);
   });
 
-  it("states a running row's elapsed time once, after its word, in the age's place", async () => {
+  it("states a running row's elapsed time once, beside its glyph, in the age's place", async () => {
     await page.viewport(1440, 900);
     reset();
     const running = STATES.find((state) => state.kind === "running")!;
@@ -670,7 +674,7 @@ describe("thread row status glyphs", () => {
     const row = rowOf(screen.container);
     await expect
       .poll(() => row.querySelector("[data-thread-status]")?.textContent ?? "")
-      .toBe("Running 7m");
+      .toBe("7m");
     // The elapsed time replaces the age: there is no second clock on the row.
     expect(row.querySelector("[data-thread-time]")).toBeNull();
     expect(row.querySelector("[data-thread-meta] [data-thread-status]")).toBeNull();

@@ -340,7 +340,7 @@ export function LayoutTabBarActions({
       ref={ref}
       data-layout-bar-actions=""
       className={cn(
-        "ms-auto flex h-full min-w-0 items-center justify-end ps-1 [-webkit-app-region:no-drag]",
+        "group/actions ms-auto flex h-full min-w-0 items-center justify-end ps-1 [-webkit-app-region:no-drag]",
         className,
       )}
       {...props}

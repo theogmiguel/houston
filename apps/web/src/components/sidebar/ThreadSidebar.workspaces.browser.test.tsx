@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/m
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import { EnvironmentId, ThreadId } from "@houston-app/contracts";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -24,6 +24,7 @@ import {
   listLayoutWorkspaces,
   WORKSPACE_NAME_MAX_CHARS,
 } from "../../layout/layoutWorkspaces";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { act, render, type Screen } from "../../../test/render";
 import { SIDEBAR_GROUP_NAME_ON_SCREEN_CLS, SidebarOptionsMenu } from "../ui/sidebar-sections";
 import { SIDEBAR_ROW_SURFACE_CLS } from "../ui/sidebar-rail-recipes";
@@ -260,6 +261,8 @@ function session(): Disposable {
     },
   };
 }
+
+beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
 
 describe("workspace group", () => {
   it("lists workspaces by name, with no project tree above them", async () => {

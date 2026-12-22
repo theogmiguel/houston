@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { membershipKeyOf } from "../../layout/threadMembership";
@@ -7,6 +7,8 @@ import { clearThreadSelection } from "../../threads/sidebarModel";
 import { beginThreadDragAt, endThreadDrag } from "../../threads/threadDrag";
 import { cancelLayoutDrag } from "../../layout/layoutDrag";
 import { configureMotion } from "../../motion/registry";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { act, render } from "../../../test/render";
 import { ThreadContextDragGhost } from "../chat/ThreadContextDragGhost";
 import { ThreadDragOverlay } from "../ui/thread-drag-overlay";
@@ -224,6 +226,8 @@ const cleanUp = () => ({
     configureMotion({ off: false });
   },
 });
+
+beforeEach(() => __setClientSettingsForTests(FULL_ROW_SETTINGS));
 
 describe("lifting a card over a workspace's rows", () => {
   it("opens a gap at the slot under the pointer and closes the card's own slot", async () => {

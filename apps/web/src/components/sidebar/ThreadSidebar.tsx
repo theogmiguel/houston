@@ -1481,6 +1481,7 @@ export function ThreadSidebar({
                         runningSubagentsByThread.get(subagentParentKey(thread)) ?? 0
                       }
                       projectTitle={projectTitleOf(thread)}
+                      projectsDiffer={spansProjects(shelf === "snoozed" ? heldShown : closedShown)}
                       timeLabel={
                         shelf === "snoozed" && thread.snoozedUntil !== null
                           ? formatUpcomingTimestamp(thread.snoozedUntil, timestampFormat)
@@ -1816,6 +1817,15 @@ function workspaceRowId(workspaceId: string) {
   return `workspace:${workspaceId}`;
 }
 
+/** True when rows drawn together belong to more than one project, so each needs to name its own. */
+function spansProjects(
+  threads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "projectId">>,
+): boolean {
+  return (
+    new Set(threads.map((thread) => projectKeyOf(thread.environmentId, thread.projectId))).size > 1
+  );
+}
+
 /** The threads that wait on the user, lifted above the workspaces when the rail shows them. */
 export function SidebarNeedsYouSection({
   entries,
@@ -1911,6 +1921,7 @@ export function SidebarNeedsYouSection({
                 dragging={dragging?.threadId === thread.id}
                 runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
                 projectTitle={projectTitleOf(thread)}
+                projectsDiffer={spansProjects(entries.map((entry) => entry.thread))}
                 onOpen={
                   entry.group === "back"
                     ? () => onOpenThread(thread)
@@ -2430,7 +2441,7 @@ function SidebarWorkspaceGroupRow({
       <AnimatedHeight layoutOnly>
         {threads.length === 0 && section.empty && !collapsed && gapIndex === null ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
-            <WorkspaceBranch last onScreen={open} icon={section.icon}>
+            <WorkspaceBranch>
               <div
                 className={cn(
                   "flex items-center gap-2 px-2 text-xs text-secondary-label",
@@ -2449,20 +2460,13 @@ function SidebarWorkspaceGroupRow({
           </div>
         ) : shownThreads.length === 0 && gapIndex === null ? null : (
           <div data-workspace-guide="" ref={listRef} className={SIDEBAR_GROUP_THREADS_CLS}>
-            {railItems.map((item, index) => {
-              const last = index === railItems.length - 1;
+            {railItems.map((item) => {
               if (item === "gap") {
                 // The slot is empty space the rows slide apart to make. Only an empty workspace
                 // has nothing to slide, so its slot gets an outline to show where the thread lands.
                 const emptyWorkspace = shownThreads.length === 0;
                 return (
-                  <WorkspaceBranch
-                    key="rail-gap"
-                    last={last}
-                    onScreen={open}
-                    icon={section.icon}
-                    data-rail-gap=""
-                  >
+                  <WorkspaceBranch key="rail-gap" data-rail-gap="">
                     <div
                       aria-hidden
                       className={
@@ -2479,9 +2483,6 @@ function SidebarWorkspaceGroupRow({
               return (
                 <WorkspaceBranch
                   key={thread.id}
-                  last={last}
-                  onScreen={open}
-                  icon={section.icon}
                   closed={key === liftedKey}
                   {...{ [RAIL_ROW_ATTRIBUTE]: key }}
                   {...((thread.pinnedAt ?? null) === null
@@ -2502,6 +2503,7 @@ function SidebarWorkspaceGroupRow({
                     dragging={dragging?.threadId === thread.id}
                     runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
                     projectTitle={projectTitleOf(thread)}
+                    projectsDiffer={spansProjects(threads)}
                     timeLabel={
                       thread.settledOverride === "settled"
                         ? closedAgeLabel(thread, Date.parse(nowIso))
