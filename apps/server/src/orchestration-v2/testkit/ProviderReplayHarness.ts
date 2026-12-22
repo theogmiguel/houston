@@ -305,6 +305,8 @@ export function layerWithRegistry<Error>(
     /** Houston: the planners and reviewers that run read-only; none when absent. */
     readonly readOnlyThreads?: Layer.Layer<HoustonReadOnlyThreads>;
     readonly managedPolicy?: ManagedPolicyDocument;
+    /** Houston: the runtime policy below the side-thread and ceiling layers; cwd-only when absent. */
+    readonly runtimePolicy?: Layer.Layer<RuntimePolicy.RuntimePolicyV2>;
     /** Server settings a scenario needs beyond the replay defaults. */
     readonly settings?: Record<string, unknown>;
   } = {},
@@ -323,15 +325,16 @@ export function layerWithRegistry<Error>(
     ServerConfig.ServerConfig,
     makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
   ).pipe(Layer.provide(NodeServices.layer));
+  const layerProvidedPolicy = options.runtimePolicy ?? RuntimePolicy.layer;
   const layerBaseRuntime =
     scenario.runtimePolicyOverride === undefined
-      ? RuntimePolicy.layer
+      ? layerProvidedPolicy
       : RuntimePolicy.layerWithOverride(
           scenario.runtimePolicyOverride,
           scenario.runtimePolicyOverrideThreadIds === undefined
             ? {}
             : { threadIds: scenario.runtimePolicyOverrideThreadIds },
-        ).pipe(Layer.provide(RuntimePolicy.layer));
+        ).pipe(Layer.provide(layerProvidedPolicy));
   const layerDatabase = options.databaseLayer ?? SqlitePersistence.layerMemory;
   // Share one continuation queue across adapters, orchestrator, and worker through layer memoization.
   const layerContinuationRequests =

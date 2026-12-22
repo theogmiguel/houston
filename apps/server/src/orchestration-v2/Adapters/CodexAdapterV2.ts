@@ -116,7 +116,10 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import { expandHomePath } from "@houston-app/provider-core/server/pathExpansion";
-import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  buildCodexWorkspaceContext,
+} from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
   toMcpElicitationResponse,
@@ -838,10 +841,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             },
           )
         : undefined;
-    const additionalContext =
-      houstonContext === undefined && Object.keys(appContext).length === 0
-        ? undefined
-        : { ...houstonContext, ...appContext };
+    const context = {
+      ...houstonContext,
+      ...buildCodexWorkspaceContext(input.runtimePolicy),
+      ...appContext,
+    };
+    const additionalContext = Object.keys(context).length === 0 ? undefined : context;
     return yield* decodeCodexTurnStartParamsWithCollaborationMode({
       threadId: input.nativeThreadId,
       input: input.codexInput,

@@ -1,5 +1,9 @@
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
-import { buildRuntimeInstructions } from "@houston-app/provider-core/server/runtimeInstructions";
+import type { ProviderAdapterV2RuntimePolicy } from "@houston-app/provider-core/server/ProviderAdapter";
+import {
+  buildRuntimeInstructions,
+  buildWorkspaceInstructions,
+} from "@houston-app/provider-core/server/runtimeInstructions";
 
 import {
   HOUSTON_BROWSER_TOOL_INSTRUCTIONS,
@@ -57,4 +61,12 @@ export function buildCodexAdditionalContext(
     },
     ...(tools ? { houston_code_tools: { kind: "application", value: tools } } : {}),
   };
+}
+
+/** A multi-folder thread's folders, sent whether or not Houston's tools are available. */
+export function buildCodexWorkspaceContext(
+  runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
+): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+  const value = buildWorkspaceInstructions(runtimePolicy);
+  return value === "" ? {} : { houston_code_workspace: { kind: "application", value } };
 }

@@ -127,6 +127,11 @@ import {
   limitRecoveryCandidate,
   limitRecoveryWait,
 } from "../orchestration-v2/usageLimitRecovery.ts";
+import {
+  projectFolderReach,
+  unreachableFoldersReason,
+} from "../orchestration-v2/projectFolderReach.ts";
+import { unreachableRepositoriesCause } from "../orchestration-v2/RuntimePolicy.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { repositoriesOf } from "../project/threadRepositories.ts";
@@ -1395,6 +1400,43 @@ const make = Effect.gen(function* () {
   const loadOrchestrationCapableInstanceIds = () =>
     providerAdapters.list().pipe(Effect.map((instanceIds) => new Set(instanceIds)));
 
+  /**
+   * Why a child in this thread's project folder would be refused, by provider instance. Empty for a
+   * thread in a worktree, and for a project that cannot be read: other checks report that.
+   */
+  const loadFolderConstraints = Effect.fn("OrchestratorMcpService.loadFolderConstraints")(
+    function* (
+      thread: OrchestrationV2ThreadProjection["thread"],
+      providers: ReadonlyArray<ServerProvider>,
+    ) {
+      const constraints = new Map<ServerProvider["instanceId"], string>();
+      if (thread.worktreePath !== null) return constraints;
+      const project = yield* projects
+        .getById(thread.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(project)) return constraints;
+      const repositories = yield* repositoriesOf(thread, Effect.succeed(project)).pipe(
+        Effect.orDie,
+      );
+      for (const provider of providers) {
+        const adapter = yield* providerAdapters.get(provider.instanceId).pipe(Effect.option);
+        const reach = projectFolderReach({
+          projectRoot: project.value.workspaceRoot,
+          repositories,
+          adapter: Option.getOrUndefined(adapter),
+          version: provider.version,
+        });
+        if (reach.type === "unreachable") {
+          constraints.set(
+            provider.instanceId,
+            unreachableFoldersReason({ ...reach, provider: provider.driver }),
+          );
+        }
+      }
+      return constraints;
+    },
+  );
+
   /** Background agents miss foreground-only health probes; re-probe once before refusing. */
   const assertTargetEnabledForProject = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread">,
@@ -2517,6 +2559,8 @@ const make = Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
+      const folderConstraints =
+        parent === undefined ? undefined : yield* loadFolderConstraints(parent.thread, providers);
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(WHITESPACE_RUN).filter(Boolean) ?? [];
       return {
@@ -2542,10 +2586,17 @@ const make = Effect.gen(function* () {
               parent.thread.projectId,
               provider.instanceId,
             );
-          const constraints = providerConstraints(
-            enabledForCaller ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
+          const folderConstraint =
+            enabledForCaller && provider.enabled
+              ? folderConstraints?.get(provider.instanceId)
+              : undefined;
+          const constraints = [
+            ...providerConstraints(
+              enabledForCaller ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
+            ),
+            ...(folderConstraint === undefined ? [] : [folderConstraint]),
+          ];
           const { listed, omitted } = listCapabilityModels({
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
@@ -2579,7 +2630,7 @@ const make = Effect.gen(function* () {
               : { runtimeModes: [...provider.supportedRuntimeModes] }),
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
+            constraints,
           };
         }),
         features: {
@@ -2772,7 +2823,7 @@ const make = Effect.gen(function* () {
                   ? threadManagementFailure(error)
                   : failure(
                       "orchestration_error",
-                      `Unable to create delegated task: ${errorMessage(error)}`,
+                      `Unable to create delegated task: ${unreachableRepositoriesCause(error)?.message ?? errorMessage(error)}`,
                     ),
               ),
             );

@@ -14,6 +14,7 @@ export const HOUSTON_MCP_BEARER_ENV = "HOUSTON_MCP_BEARER_TOKEN";
 export const HOUSTON_PI_RUNTIME_MODE_ENV = "HOUSTON_PI_RUNTIME_MODE";
 export const HOUSTON_PI_MCP_EXTENSION_PATH_ENV = "HOUSTON_PI_MCP_EXTENSION_PATH";
 export const HOUSTON_PI_TOOL_PROFILE_ENV = "HOUSTON_PI_TOOL_PROFILE";
+export const HOUSTON_PI_WORKSPACE_ENV = "HOUSTON_PI_WORKSPACE";
 
 // These tools trigger file-change approvals, bypassed by Auto-accept edits.
 export const PI_FILE_CHANGE_TOOLS = ["edit", "write"] as const;
@@ -29,6 +30,7 @@ const TOKEN_ENV = ${JSON.stringify(HOUSTON_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(HOUSTON_PI_RUNTIME_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(HOUSTON_PI_MCP_EXTENSION_PATH_ENV)};
 const TOOL_PROFILE_ENV = ${JSON.stringify(HOUSTON_PI_TOOL_PROFILE_ENV)};
+const WORKSPACE_ENV = ${JSON.stringify(HOUSTON_PI_WORKSPACE_ENV)};
 const LEAN_TOOLS = new Set(${JSON.stringify(LEAN_MCP_TOOL_NAMES)});
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(HOUSTON_ORCHESTRATION_INSTRUCTIONS.trim())};
 const LEAN_ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(HOUSTON_LEAN_ORCHESTRATION_INSTRUCTIONS.trim())};
@@ -57,6 +59,23 @@ type McpTool = {
 function env(name: string): string | undefined {
   const value = process.env[name];
   return value && value.length > 0 ? value : undefined;
+}
+
+function addPromptSection(
+  event: {
+    systemPrompt: string;
+    systemPromptOptions?: { sections?: Record<string, string>; forceSystemPrompt?: string };
+  },
+  name: string,
+  text: string,
+): { systemPrompt: string } | undefined {
+  const sections = event.systemPromptOptions?.sections;
+  if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
+    // A full prompt override bypasses Pi's later section rendering.
+    sections[name] = text;
+    return undefined;
+  }
+  return { systemPrompt: event.systemPrompt + "\\n\\n" + text };
 }
 
 function runtimeMode(): RuntimeMode {
@@ -273,6 +292,11 @@ export default async function houstonMcpExtension(pi: ExtensionAPI) {
     );
   });
 
+  const workspaceFolders = env(WORKSPACE_ENV);
+  if (workspaceFolders !== undefined) {
+    pi.on("before_agent_start", (event) => addPromptSection(event, "houston_workspace_folders", workspaceFolders));
+  }
+
   // Keep skill chips in the request. Pi expands only one leading /skill:
   // command, so use its own frontmatter loader for every selected chip here.
   pi.on("input", async (event, ctx) => {
@@ -486,13 +510,7 @@ export default async function houstonMcpExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     reconcileDiscovery(ctx);
     const instructions = env(TOOL_PROFILE_ENV) === "lean" ? LEAN_ORCHESTRATION_INSTRUCTIONS : ORCHESTRATION_INSTRUCTIONS;
-    const sections = event.systemPromptOptions?.sections;
-    if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
-      // A full prompt override bypasses Pi's later section rendering.
-      sections.houston_code_orchestration = instructions;
-      return undefined;
-    }
-    return { systemPrompt: event.systemPrompt + "\\n\\n" + instructions };
+    return addPromptSection(event, "houston_code_orchestration", instructions);
   });
 }
 `;

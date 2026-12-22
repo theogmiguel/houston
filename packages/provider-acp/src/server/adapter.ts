@@ -369,6 +369,9 @@ const isAcpModelSelectionError = Schema.is(AcpModelSelectionError);
 const isProviderCompactionUnsupportedError = Schema.is(
   ProviderAdapter.ProviderCompactionUnsupportedError,
 );
+const isAdditionalDirectoriesUnsupportedError = Schema.is(
+  ProviderAdapter.ProviderAdditionalDirectoriesUnsupportedError,
+);
 
 /**
  * Turn-start refusals that leave the session usable. Other start failures, such as a session that
@@ -376,7 +379,9 @@ const isProviderCompactionUnsupportedError = Schema.is(
  * server keeps its recovery for them.
  */
 const refusedWithSessionIntact = (cause: unknown) =>
-  isAcpModelSelectionError(cause) || isProviderCompactionUnsupportedError(cause);
+  isAcpModelSelectionError(cause) ||
+  isProviderCompactionUnsupportedError(cause) ||
+  isAdditionalDirectoriesUnsupportedError(cause);
 
 /** A prompt-steered turn spans several prompts, each reporting its own usage. */
 function addAcpUsage(
@@ -464,6 +469,8 @@ export interface AcpAdapterV2Flavor {
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
+  /** The release from which the agent takes the policy's `workspace.extraRoots`. */
+  readonly additionalDirectoriesRelease?: ProviderAdapter.AdditionalDirectoriesRelease;
   /**
    * Runs before `session/prompt`; the check reports a failure hidden by a clean stop or a
    * retired (silent) prompt, or `completed` if the agent had finished. A failure restarts the
@@ -2656,6 +2663,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     instanceId: options.instanceId,
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
+    ...(flavor.additionalDirectoriesRelease === undefined
+      ? {}
+      : { supportsAdditionalDirectories: flavor.additionalDirectoriesRelease }),
     getCapabilities: Effect.fn("AcpAdapter.getCapabilities")(function* () {
       return yield* readCapabilities;
     }),
@@ -3668,9 +3678,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
-            ...(input.runtimePolicy.workspace === undefined
+            // A restart hands over the folders of the latest turn, not those of the first one.
+            ...(latestRuntimePolicy.workspace === undefined
               ? {}
-              : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
+              : { extraRoots: latestRuntimePolicy.workspace.extraRoots }),
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
@@ -11226,6 +11237,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* Ref.set(activeSelection, turnInput.modelSelection);
                 yield* Ref.set(activeInteractionMode, turnInput.runtimePolicy.interactionMode);
               }
+            }
+            const extraRoots = turnInput.runtimePolicy.workspace?.extraRoots ?? [];
+            if (
+              extraRoots.length > 0 &&
+              (yield* Ref.get(activeSessionSetup))?.initializeResult.agentCapabilities
+                ?.sessionCapabilities?.additionalDirectories == null
+            ) {
+              return yield* new ProviderAdapter.ProviderAdditionalDirectoriesUnsupportedError({
+                driver,
+                folders: extraRoots,
+              });
             }
             // Checked after activation: a loaded session advertises its own commands.
             const compactionSetup = yield* Ref.get(activeSessionSetup);

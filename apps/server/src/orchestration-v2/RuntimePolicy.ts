@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - the containment check is purely lexical and must not add a Path requirement to the runtime policy.
 import {
   isRuntimeModeAbove,
   managedRuntimeModeCeilingMessage,
@@ -9,10 +8,11 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@houston-app/contracts";
-import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -21,6 +21,11 @@ import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdap
 import * as ServerSettings from "../serverSettings.ts";
 import { isThreadProjectNotFoundError, repositoriesOf } from "../project/threadRepositories.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
+import {
+  projectFolderReach,
+  taskFolderReach,
+  unreachableFoldersReason,
+} from "./projectFolderReach.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 
@@ -58,24 +63,41 @@ export class RuntimePolicyAboveCeilingError extends Schema.TaggedError<RuntimePo
 
 export const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
-/** A provider would start a turn unable to read repositories the project covers. */
+/** A provider would start a turn unable to reach repositories the project covers. */
 export class RuntimePolicyUnreachableRepositoriesError extends Schema.TaggedError<RuntimePolicyUnreachableRepositoriesError>()(
   "RuntimePolicyUnreachableRepositoriesError",
   {
     threadId: ThreadId,
     provider: Schema.String,
-    missingCapability: Schema.String,
+    cwd: Schema.String,
     folders: Schema.Array(Schema.String),
+    requiredRelease: Schema.optional(
+      Schema.Struct({ minimumVersion: Schema.String, version: Schema.String }),
+    ),
   },
 ) {
   override get message(): string {
-    return `Provider ${this.provider} cannot start thread ${this.threadId}: ${this.missingCapability}. It cannot reach ${this.folders.join(", ")}; expected a provider that reads additional directories.`;
+    return unreachableFoldersReason(this);
   }
 }
 
 export const isRuntimePolicyUnreachableRepositoriesError = Schema.is(
   RuntimePolicyUnreachableRepositoriesError,
 );
+
+/** The folder refusal under however many errors wrapped it on the way out. */
+export function unreachableRepositoriesCause(
+  error: unknown,
+): RuntimePolicyUnreachableRepositoriesError | undefined {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (Predicate.isObject(current) && !seen.has(current)) {
+    if (isRuntimePolicyUnreachableRepositoriesError(current)) return current;
+    seen.add(current);
+    current = current.cause;
+  }
+  return undefined;
+}
 
 export const RuntimePolicyV2Error = Schema.Union([
   RuntimePolicyResolveError,
@@ -181,14 +203,18 @@ export const layerFromProjectStore: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
-        const supportedRuntimeModes =
-          instance === undefined
-            ? undefined
-            : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const repositories = yield* repositoriesOf(
-          input.thread,
-          projects.get(input.thread.projectId),
-        ).pipe(
+        const snapshot = instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
+        const { project, repositories } = yield* Effect.gen(function* () {
+          // A worktree thread resolves even when its project is gone.
+          const project =
+            input.thread.worktreePath === null
+              ? yield* projects.get(input.thread.projectId)
+              : Option.none();
+          return {
+            project,
+            repositories: yield* repositoriesOf(input.thread, Effect.succeed(project)),
+          };
+        }).pipe(
           Effect.mapError(
             (cause) =>
               new RuntimePolicyResolveError({
@@ -212,32 +238,41 @@ export const layerFromProjectStore: Layer.Layer<
                     }),
                 ),
               );
-        const cwd = taskFolder?.folderPath ?? repositories[0].root;
         const directories =
           taskFolder === null
             ? repositories.map((repository) => repository.root)
             : taskFolder.repositories.map((repository) => repository.worktreePath);
-        const outsideCwd = directories.filter((directory) => {
-          if (directory === cwd) return false;
-          const relative = NodePath.relative(cwd, directory);
-          return relative !== "" && (relative.startsWith("..") || NodePath.isAbsolute(relative));
-        });
-        if (
-          outsideCwd.length > 0 &&
-          instance?.orchestrationAdapter.supportsAdditionalDirectories !== true
-        ) {
+        const adapter = instance?.orchestrationAdapter;
+        const reach = Option.isSome(project)
+          ? projectFolderReach({
+              projectRoot: project.value.workspaceRoot,
+              repositories,
+              adapter,
+              version: snapshot?.version,
+            })
+          : taskFolderReach({
+              cwd: taskFolder?.folderPath ?? repositories[0].root,
+              directories,
+              adapter,
+            });
+        if (reach.type === "unreachable") {
           return yield* new RuntimePolicyUnreachableRepositoriesError({
             threadId: input.thread.id,
             provider: instance?.driverKind ?? input.modelSelection.instanceId,
-            missingCapability: "reading directories outside its cwd",
-            folders: outsideCwd,
+            cwd: reach.cwd,
+            folders: reach.folders,
+            requiredRelease: reach.requiredRelease,
           });
         }
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode: providerRuntimeMode(
+            input.thread.runtimeMode,
+            snapshot?.supportedRuntimeModes,
+          ),
           interactionMode: input.thread.interactionMode,
-          cwd,
+          cwd: reach.cwd,
           directories,
+          ...(reach.workspace === undefined ? {} : { workspace: reach.workspace }),
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
         });
       }),
