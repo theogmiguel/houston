@@ -153,7 +153,7 @@ it.live("refuses every forward while the setting is off", () =>
       forwarding.start({ environmentId: environmentId("env-ssh"), remotePort: 5432 }),
     );
     expect(result.reason).toBe("disabled");
-    expect(result.message).toContain("Settings → Connections → Port forwarding");
+    expect(result.message).toContain("Settings → Connections → Machines → Port forwarding");
     expect(yield* forwarding.list).toEqual([]);
   }).pipe(Effect.scoped, Effect.provide(serviceLayer({ enabled: false, catalog: sshCatalog() }))),
 );

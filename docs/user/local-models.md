@@ -1,6 +1,6 @@
 # Local models
 
-Houston does not run models itself. **Settings → Inference** registers the OpenAI-compatible
+Houston does not run models itself. **Settings ▸ Connections ▸ Inference servers** registers the OpenAI-compatible
 model servers on this machine or your network so Houston can check that they answer and show
 their models, context windows and load. Ollama, LM Studio, llama.cpp's `llama-server`, vLLM,
 SGLang and other servers that answer `GET /v1/models` are detected.
@@ -15,7 +15,7 @@ machine, even when you are connected from a phone or another computer.
 ## Use a local model in one step
 
 **Use a local model** finds a model server, links an agent to it and makes one of its models the
-default for new threads. It is offered during first-run setup, in **Settings → Inference**, in
+default for new threads. It is offered during first-run setup, in **Settings ▸ Connections ▸ Inference servers**, in
 the model picker while no local model exists, and in the command palette.
 
 It searches the environment's machine and the servers you already registered. A registered server
@@ -23,7 +23,7 @@ that requires an API key is offered with the models Houston reads using its save
 server and model, then the agent: Pi and OpenCode are offered, in that order, when they speak the
 server's API. The dialog states what it will change before it does: add or reuse the server, link
 the agent, and set the default. Each change is a normal settings entry, so it can be changed or
-undone in **Settings → Inference** and **Settings → Providers**. Running it again reuses the server
+undone in **Settings ▸ Connections ▸ Inference servers** and **Settings ▸ Connections ▸ Agents**. Running it again reuses the server
 and linked agent it created.
 
 If the agent is not installed or has not listed the model yet, the server and link are kept and
@@ -32,7 +32,7 @@ enter another address to check it.
 
 ## Register a server
 
-Open **Settings → Inference** and choose **Add server**:
+Open **Settings ▸ Connections ▸ Inference servers** and choose **Add server**:
 
 - **Base URL** — the server's OpenAI-compatible root, such as `http://localhost:11434/v1`.
   Houston adds `/v1` when you give only a host.
@@ -66,7 +66,7 @@ deletes the server and its saved key.
 
 Pi and OpenCode pass your image attachments to a linked model unless its engine or Houston's
 check says it reads text only. To check a model, press **Check images** next to it in
-**Settings → Inference**; attaching an image to a model nobody has checked also starts the
+**Settings ▸ Connections ▸ Inference servers**; attaching an image to a model nobody has checked also starts the
 check. Houston sends four solid-colour test images through the same queue as your threads and
 asks the model to name each colour, with a short answer limit and at most two minutes. It marks
 the model **Reads images** or **Text only**; a text-only result applies to sessions that start
@@ -103,7 +103,7 @@ checked or is down is not reported this way.
 ## Use a server in an agent
 
 Pi, OpenCode, Codex and Claude can send their model traffic through a registered server. Open the
-agent's instance in **Settings → Providers**, set **Model server**, and pick a registered server.
+agent's instance in **Settings ▸ Connections ▸ Agents**, set **Model server**, and pick a registered server.
 The instance counts as local while that server is enabled, so it leads the provider list and
 handles background writing; turning the server off makes it a cloud instance again. A linked
 instance whose server is down, removed or not ready waits with a message naming the server rather
@@ -130,7 +130,7 @@ variable Codex reads, never through its arguments or configuration files.
 
 While the server is enabled, the instance waits for it instead of using the ChatGPT or OpenAI
 login, even when the server is down or does not serve Responses. Only turning the server off in
-**Settings → Inference** makes the instance a cloud Codex again.
+**Settings ▸ Connections ▸ Inference servers** makes the instance a cloud Codex again.
 
 ### Claude on a model server
 
@@ -176,7 +176,7 @@ listening-port table, so a server on another port must be added by its address.
 
 ## Servers on your other machines
 
-Inference servers belong to one machine. **Settings → Inference** on one machine lists servers
+Inference servers belong to one machine. **Settings ▸ Connections ▸ Inference servers** on one machine lists servers
 registered on the user's other connected Houston environments, with **Add here**. The add form is
 prefilled with the address this machine would use: a `localhost` address becomes the other
 machine's host name, or its LAN address when the label is not a host name. A server this machine
@@ -243,6 +243,6 @@ place in the server's queue, and thread details show the thread's last request: 
 tokens, cached share, queue wait, time to first token, decode speed and any fallback.
 
 When the watchdog stops a reply, the thread says why, such as "Stopped a looping reply", with
-**Continue** and **Choose model** actions. **Settings → Inference** shows each server's Houston
+**Continue** and **Choose model** actions. **Settings ▸ Connections ▸ Inference servers** shows each server's Houston
 queue, prompt-cache health (TensorFold), how long ago it was checked and its latest failure, and
 lets you choose a fallback server.

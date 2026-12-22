@@ -104,7 +104,7 @@ describe("PortForwardingPanel", () => {
     await expect
       .element(
         screen.getByText(
-          "Port forwarding is off. Turn it on in Settings → Connections → Port forwarding.",
+          "Port forwarding is off. Turn it on in Settings → Connections → Machines → Port forwarding.",
         ),
       )
       .toBeVisible();

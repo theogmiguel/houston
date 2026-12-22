@@ -54,7 +54,7 @@ and stashes:
   drops one after confirmation.
 
 A new worktree copies the ignored files listed in `.worktreeinclude` and initialises its
-submodules according to **Settings ▸ Worktrees**.
+submodules according to **Settings ▸ Threads ▸ New threads ▸ Submodules**.
 
 ## Review with an agent
 

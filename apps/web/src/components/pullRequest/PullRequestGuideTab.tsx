@@ -178,7 +178,7 @@ export function PullRequestGuideTab({
   );
 }
 
-const FAILURE_HINT = "Check the review guide model in Settings → Source control.";
+const FAILURE_HINT = "Check the review guide model in Settings → Threads → Commits and merging.";
 
 function FailureDetails({ detail }: { detail: string }) {
   return (

@@ -100,7 +100,7 @@ merges, the task moves to **Done**. A stopped, failed or interrupted attempt can
 
 ## Sources
 
-Slack is configured in **Settings ▸ Task sources**; it can also be opened from the **Sources**
+Slack is configured in **Settings ▸ Connections ▸ Task sources**; it can also be opened from the **Sources**
 view. Every issue tracker is on the **Issues** page, and a task is created from an issue rather
 than imported by a source.
 
@@ -127,15 +127,15 @@ or your own decision.
 
 ## Scheduled tasks
 
-**Settings ▸ Automations ▸ Scheduled tasks** runs a prompt on a schedule, optionally with a webhook.
+**Settings ▸ Threads ▸ Automations ▸ Scheduled tasks** runs a prompt on a schedule, optionally with a webhook.
 A scheduled task survives closing the window because the server owns it. **New task** sets
 the prompt, schedule, project, provider and model; each row can be enabled, run now or
 deleted, and shows its next run and webhook deliveries.
 With no task yet, the page explains what a task does and offers three starters (a nightly check,
 issue triage on weekdays and a flaky-test watch); a starter fills in **New task** and creates
 nothing until you save.
-A task not bound to a thread runs in a new worktree, which follows **Settings ▸ Worktrees ▸
-Start from remote** (or the project's override).
+A task not bound to a thread runs in a new worktree, which follows **Settings ▸ Threads ▸ New threads ▸
+Start worktrees from** (or the project's override).
 
 A task that continues one conversation can choose what happens when a run fires while that
 thread is busy. **Wait for the turn to finish** (the default, and what every earlier task does)
