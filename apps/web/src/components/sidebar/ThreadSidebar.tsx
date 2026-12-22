@@ -219,7 +219,6 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { NeedsYouAnswerBlock } from "../ui/needs-you-answer";
 import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
-import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
 import { WorkspaceBranch, WorkspaceIconGlyph } from "../ui/workspace-icon";
 import { requestWorkspaceIcon } from "./workspaceIconRequest";
@@ -282,6 +281,11 @@ import { useThreadSearch } from "../../state/queries";
 import { findForMessageMatch, openThreadFindOnQuery } from "../chat/threadFindStore";
 import { parseThreadRoutePathname } from "../../threadRoutes";
 
+const SidebarRowLayoutDialog = lazy(() =>
+  import("../settings/SidebarRowLayoutDialog").then((module) => ({
+    default: module.SidebarRowLayoutDialog,
+  })),
+);
 // A run no thread started opens over the sidebar only when someone opens it, so its dialog loads then.
 const WorkflowRunDialog = lazy(() =>
   import("../workflows/WorkflowRunDialog").then((module) => ({
@@ -371,7 +375,8 @@ export function ThreadSidebar({
   const wakeClock = useSnoozeWakeClock(threads);
   const nowIso = new Date(wakeClock).toISOString();
 
-  const [rowLayoutOpen, setRowLayoutOpen] = useState(false);
+  // Null until first opened; it then stays mounted so closing can animate.
+  const [rowLayoutOpen, setRowLayoutOpen] = useState<boolean | null>(null);
   const [search, setSearch] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
   const [selection, setSelection] = useState<ThreadSelection>(clearThreadSelection);
@@ -1589,7 +1594,11 @@ export function ThreadSidebar({
                 </div>
               ) : null}
               {isPage ? null : <SidebarChromeFooter />}
-              <SidebarRowLayoutDialog open={rowLayoutOpen} onOpenChange={setRowLayoutOpen} />
+              {rowLayoutOpen === null ? null : (
+                <Suspense fallback={null}>
+                  <SidebarRowLayoutDialog open={rowLayoutOpen} onOpenChange={setRowLayoutOpen} />
+                </Suspense>
+              )}
               {dragging !== null ? (
                 <span aria-hidden className="sr-only">
                   Dragging thread
