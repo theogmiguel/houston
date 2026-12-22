@@ -1,5 +1,4 @@
 import type { UsageProviderKind } from "@houston-app/contracts";
-import { formatDayShort, formatTokens, formatUsd } from "@houston-app/shared/usageFormat";
 import type { DailyTotals, MergedUsage } from "@houston-app/shared/usageMerge";
 
 import { useT } from "~/i18n/useT";
@@ -8,6 +7,7 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { UsageProviderChart, type UsageChartMetric } from "./UsageProviderChart";
 import { ProviderMark } from "./UsageProviderMark";
 import { PROVIDER_PRESENTATION, providersWithUsage } from "./usageProviders";
+import { formatDayShort, formatTokens, formatUsd } from "./usageText";
 import { weeklyTotals } from "./usageWeeks";
 
 export const HISTORY_RANGES = [

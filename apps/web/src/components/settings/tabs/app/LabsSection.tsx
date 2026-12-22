@@ -1,3 +1,4 @@
+import { useT } from "../../../../i18n/useT";
 import { searchableSetting } from "../../settingsSearch";
 import { ToolCallVisibility } from "@houston-app/contracts/settings";
 import * as Schema from "effect/Schema";
@@ -9,6 +10,7 @@ import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 
 function LinkedEnvironmentsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -23,7 +25,7 @@ function LinkedEnvironmentsRow() {
           onCheckedChange={(checked) =>
             updateSettings({ linkedEnvironmentsEnabled: Boolean(checked) })
           }
-          aria-label="Linked environments"
+          aria-label={t("Linked environments")}
         />
       }
     />
@@ -31,6 +33,7 @@ function LinkedEnvironmentsRow() {
 }
 
 function PromptSuggestionsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -45,7 +48,7 @@ function PromptSuggestionsRow() {
           onCheckedChange={(checked) =>
             updateSettings({ promptSuggestionsEnabled: Boolean(checked) })
           }
-          aria-label="Suggest next prompt"
+          aria-label={t("Suggest next prompt")}
         />
       }
     />
@@ -53,6 +56,7 @@ function PromptSuggestionsRow() {
 }
 
 function SimlockHostsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -67,7 +71,7 @@ function SimlockHostsRow() {
           onCheckedChange={(checked) =>
             updateSettings({ simlockDeviceHostsEnabled: Boolean(checked) })
           }
-          aria-label="Simlock device hosts"
+          aria-label={t("Simlock device hosts")}
         />
       }
     />
@@ -84,6 +88,7 @@ const TOOL_CALL_VISIBILITY_LABELS: Record<ToolCallVisibility, string> = {
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
 
 function ToolCallVisibilityRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -97,14 +102,20 @@ function ToolCallVisibilityRow() {
               if (isToolCallVisibility(value)) updateSettings({ toolCallVisibility: value });
             }}
           >
-            <SelectTrigger size="sm" className="w-full min-w-0" aria-label="Tool calls in chat">
-              <SelectValue>{TOOL_CALL_VISIBILITY_LABELS[settings.toolCallVisibility]}</SelectValue>
+            <SelectTrigger
+              size="sm"
+              className="w-full min-w-0"
+              aria-label={t("Tool calls in chat")}
+            >
+              <SelectValue>
+                {t(TOOL_CALL_VISIBILITY_LABELS[settings.toolCallVisibility])}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem value="showAll">Show all</SelectItem>
-              <SelectItem value="hideSuccessful">Hide successful</SelectItem>
-              <SelectItem value="hideAll">Hide all</SelectItem>
-              <SelectItem value="zen">Zen</SelectItem>
+              <SelectItem value="showAll">{t("Show all")}</SelectItem>
+              <SelectItem value="hideSuccessful">{t("Hide successful")}</SelectItem>
+              <SelectItem value="hideAll">{t("Hide all")}</SelectItem>
+              <SelectItem value="zen">{t("Zen")}</SelectItem>
             </SelectPopup>
           </Select>
         </div>
@@ -114,6 +125,7 @@ function ToolCallVisibilityRow() {
 }
 
 function PlanModeRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -125,7 +137,7 @@ function PlanModeRow() {
           onCheckedChange={(checked) => {
             updateSettings({ planModeEnabled: Boolean(checked) });
           }}
-          aria-label="Plan mode"
+          aria-label={t("Plan mode")}
         />
       }
     />
@@ -133,6 +145,7 @@ function PlanModeRow() {
 }
 
 function ContextWindowRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -144,7 +157,7 @@ function ContextWindowRow() {
           onCheckedChange={(checked) =>
             updateSettings({ contextWindowMeterEnabled: Boolean(checked) })
           }
-          aria-label="Context window indicator"
+          aria-label={t("Context window indicator")}
         />
       }
     />

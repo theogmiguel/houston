@@ -29,12 +29,17 @@ import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { SettingsGroup } from "./SettingsGroup";
+import { getActiveLocale } from "../../i18n/locale";
 import { createThemeSearch } from "./themeSearch";
 
-const DOWNLOAD_FORMAT = new Intl.NumberFormat(undefined, {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
+// English keeps the browser's own grouping; another interface language formats in its own.
+const downloadFormat = () => {
+  const locale = getActiveLocale();
+  return new Intl.NumberFormat(locale === "en" ? undefined : locale, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  });
+};
 const SORT_OPTIONS: ReadonlyArray<{ value: OpenVsxThemeSort; label: string }> = [
   { value: "downloadCount", label: "Most downloaded" },
   { value: "rating", label: "Best rated" },
@@ -43,6 +48,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: OpenVsxThemeSort; label: string }> = 
 ];
 
 function SourceLink({ name, url }: { readonly name: string; readonly url: string }) {
+  const t = useT();
   let host: string | null = null;
   try {
     host = new URL(url).hostname.toLowerCase();
@@ -50,7 +56,7 @@ function SourceLink({ name, url }: { readonly name: string; readonly url: string
   const definition = host === null ? undefined : sourceControlClients.findByPublicDomain(host);
   return (
     <Button
-      aria-label={`View source for ${name}`}
+      aria-label={t("View source for {name}", { name })}
       render={<a href={url} rel="noreferrer" target="_blank" />}
       size="icon-micro"
       variant="ghost-muted"
@@ -116,7 +122,7 @@ export function ThemeCommunityResults({
     try {
       installedCollection = getStoredCustomThemeCollection(extension.collectionId);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Installed themes could not be read.");
+      setError(cause instanceof Error ? cause.message : t("Installed themes could not be read."));
       return;
     }
     const updated = installedCollection.length > 0;
@@ -138,7 +144,7 @@ export function ThemeCommunityResults({
       }
     } catch (cause) {
       if (!signal.aborted) {
-        setError(cause instanceof Error ? cause.message : "That theme could not be added.");
+        setError(cause instanceof Error ? cause.message : t("That theme could not be added."));
       }
     }
     if (themeSearch.endInstall(signal)) setInstallingId(null);
@@ -167,15 +173,20 @@ export function ThemeCommunityResults({
               searchRef.current?.setSortBy(next);
             }}
           >
-            <SelectTrigger variant="ghost" size="sm" className="w-auto" aria-label="Sort themes">
+            <SelectTrigger
+              variant="ghost"
+              size="sm"
+              className="w-auto"
+              aria-label={t("Sort themes")}
+            >
               <SelectValue>
-                {SORT_OPTIONS.find((option) => option.value === sortBy)?.label}
+                {t(SORT_OPTIONS.find((option) => option.value === sortBy)!.label)}
               </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {SORT_OPTIONS.map((option) => (
                 <SelectItem key={option.value} hideIndicator value={option.value}>
-                  {option.label}
+                  {t(option.label)}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -184,7 +195,11 @@ export function ThemeCommunityResults({
       </div>
 
       <div className="sr-only" role="status">
-        {!isSearching && results ? `${results.length} community themes found.` : ""}
+        {!isSearching && results
+          ? results.length === 1
+            ? t("1 community theme found.")
+            : t("{count} community themes found.", { count: results.length })
+          : ""}
       </div>
 
       {error ? (
@@ -233,10 +248,21 @@ export function ThemeCommunityResults({
                   <SourceLink name={extension.name} url={extension.sourceUrl} />
                 ) : null}
                 <span className="text-muted-foreground tabular-nums max-phone:hidden">
-                  {DOWNLOAD_FORMAT.format(extension.downloadCount)} {t("downloads")}
+                  {t("{count} downloads", {
+                    count: downloadFormat().format(extension.downloadCount),
+                  })}
                 </span>
                 <Button
-                  aria-label={`${installing ? progress : action} ${extension.name}`}
+                  aria-label={t(
+                    installing
+                      ? installed
+                        ? "Updating {name}"
+                        : "Adding {name}"
+                      : installed
+                        ? "Update {name}"
+                        : "Add {name}",
+                    { name: extension.name },
+                  )}
                   disabled={installingId !== null}
                   size="xs"
                   variant="outline"
@@ -259,14 +285,17 @@ export function ThemeCommunityResults({
       >
         <AlertDialogPopup>
           <AlertDialogHeader>
-            <AlertDialogTitle>Update “{pendingUpdate?.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {t("Update “{name}”?", { name: pendingUpdate?.name ?? "" })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              This replaces its installed variants, including any local edits. Variants no longer in
-              the extension will be removed.
+              {t(
+                "This replaces its installed variants, including any local edits. Variants no longer in the extension will be removed.",
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="outline" />}>{t("Cancel")}</AlertDialogClose>
             <Button
               onClick={() => {
                 const extension = pendingUpdate;
@@ -274,7 +303,7 @@ export function ThemeCommunityResults({
                 if (extension) void install(extension, true);
               }}
             >
-              Update theme
+              {t("Update theme")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

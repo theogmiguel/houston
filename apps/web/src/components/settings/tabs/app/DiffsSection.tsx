@@ -1,3 +1,4 @@
+import { useT } from "../../../../i18n/useT";
 import { searchableSetting } from "../../settingsSearch";
 import { DEFAULT_UNIFIED_SETTINGS, type DiffLayout } from "@houston-app/contracts/settings";
 import { useScopedSettings, useUpdateScopedSettings } from "../../useScopedSettings";
@@ -16,6 +17,7 @@ const DIFF_LAYOUT_LABELS: Record<DiffLayout, string> = {
 };
 
 function DiffLayoutRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -36,15 +38,15 @@ function DiffLayoutRow() {
             if (value === "stacked" || value === "split") updateSettings({ diffLayout: value });
           }}
         >
-          <SelectTrigger size="sm" aria-label="Diff layout">
-            <SelectValue>{DIFF_LAYOUT_LABELS[settings.diffLayout]}</SelectValue>
+          <SelectTrigger size="sm" aria-label={t("Diff layout")}>
+            <SelectValue>{t(DIFF_LAYOUT_LABELS[settings.diffLayout])}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
             <SelectItem hideIndicator value="stacked">
-              {DIFF_LAYOUT_LABELS.stacked}
+              {t(DIFF_LAYOUT_LABELS.stacked)}
             </SelectItem>
             <SelectItem hideIndicator value="split">
-              {DIFF_LAYOUT_LABELS.split}
+              {t(DIFF_LAYOUT_LABELS.split)}
             </SelectItem>
           </SelectPopup>
         </Select>
@@ -54,6 +56,7 @@ function DiffLayoutRow() {
 }
 
 function HideWhitespaceRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -75,7 +78,7 @@ function HideWhitespaceRow() {
         <Switch
           checked={settings.diffIgnoreWhitespace}
           onCheckedChange={(checked) => updateSettings({ diffIgnoreWhitespace: Boolean(checked) })}
-          aria-label="Hide whitespace changes by default"
+          aria-label={t("Hide whitespace changes by default")}
         />
       }
     />
@@ -83,6 +86,7 @@ function HideWhitespaceRow() {
 }
 
 function DiffFileStateRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -102,7 +106,7 @@ function DiffFileStateRow() {
       }
       control={
         <ToggleGroup
-          aria-label="Default diff file state"
+          aria-label={t("Default diff file state")}
           variant="segmented"
           value={[settings.diffFilesCollapsed ? "collapsed" : "expanded"]}
           onValueChange={(next) => {
@@ -112,8 +116,8 @@ function DiffFileStateRow() {
             }
           }}
         >
-          <Toggle value="expanded">Expanded</Toggle>
-          <Toggle value="collapsed">Collapsed</Toggle>
+          <Toggle value="expanded">{t("Expanded")}</Toggle>
+          <Toggle value="collapsed">{t("Collapsed")}</Toggle>
         </ToggleGroup>
       }
     />
@@ -121,6 +125,7 @@ function DiffFileStateRow() {
 }
 
 function ProactivePanelsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -144,7 +149,7 @@ function ProactivePanelsRow() {
           onCheckedChange={(checked) =>
             updateSettings({ proactivePanelsEnabled: Boolean(checked) })
           }
-          aria-label="Open pull requests and changes panels proactively"
+          aria-label={t("Open pull requests and changes panels proactively")}
         />
       }
     />
@@ -152,6 +157,7 @@ function ProactivePanelsRow() {
 }
 
 function DiffColorsSettingsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -180,7 +186,7 @@ function DiffColorsSettingsRow() {
               size="xs"
               variant="ghost"
               className="w-auto min-w-0 max-phone:min-w-11 max-phone:justify-center"
-              aria-label="Diff colors"
+              aria-label={t("Diff colors")}
               icon={<span aria-hidden="true" />}
             >
               <span
@@ -196,8 +202,8 @@ function DiffColorsSettingsRow() {
               </span>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem value="red-green">Red & green (default)</SelectItem>
-              <SelectItem value="blue-orange">Blue & orange</SelectItem>
+              <SelectItem value="red-green">{t("Red & green (default)")}</SelectItem>
+              <SelectItem value="blue-orange">{t("Blue & orange")}</SelectItem>
             </SelectPopup>
           </Select>
         </div>

@@ -4,6 +4,7 @@ import {
   USAGE_PRICE_FIELDS,
   type UsagePriceForm,
 } from "./usagePriceForm";
+import type { Translate } from "../../i18n/useT";
 import type { UsagePriceChange, UsagePriceTarget } from "./usagePriceTargets";
 
 export type UsagePriceField = (typeof USAGE_PRICE_FIELDS)[number]["key"];
@@ -64,6 +65,7 @@ export function usagePriceCell(
 export function usagePriceTableChanges(
   target: UsagePriceTarget,
   drafts: readonly UsagePriceDraft[],
+  t: Translate,
 ) {
   const changes: UsagePriceChange[] = [];
   const errors = new Map<string, string>();
@@ -81,12 +83,14 @@ export function usagePriceTableChanges(
       if (draft.alias === undefined && Object.keys(draft.values).length > 0) {
         errors.set(
           draft.id,
-          `${target.label} maps this model. Remove it from "Apply to" or clear its mapping first.`,
+          t('{machine} maps this model. Remove it from "Apply to" or clear its mapping first.', {
+            machine: target.label,
+          }),
         );
         continue;
       }
-      if (model === "") errors.set(draft.id, "Enter a model ID.");
-      else if (alias === model) errors.set(draft.id, "Map to a different model.");
+      if (model === "") errors.set(draft.id, t("Enter a model ID."));
+      else if (alias === model) errors.set(draft.id, t("Map to a different model."));
       else {
         if (alias !== currentAlias) changes.push({ model, alias });
         if (modelPrice(target, model)) changes.push({ model, price: null });
@@ -111,10 +115,13 @@ export function usagePriceTableChanges(
       errors.set(
         draft.id,
         model === ""
-          ? "Enter a model ID."
+          ? t("Enter a model ID.")
           : missing
-            ? `${missing.label} is required on ${target.label}.`
-            : "Use non-negative numbers for prices.",
+            ? t("{field} is required on {machine}.", {
+                field: t(missing.label),
+                machine: target.label,
+              })
+            : t("Use non-negative numbers for prices."),
       );
       continue;
     }
@@ -135,7 +142,10 @@ export function usagePriceTableChanges(
     const seen = new Set<string>();
     while (aliases.has(model)) {
       if (seen.has(model)) {
-        errors.set(draft.id, `Model mappings cannot form a cycle on ${target.label}.`);
+        errors.set(
+          draft.id,
+          t("Model mappings cannot form a cycle on {machine}.", { machine: target.label }),
+        );
         break;
       }
       seen.add(model);
@@ -148,10 +158,11 @@ export function usagePriceTableChanges(
 export function usagePriceTableErrors(
   targets: readonly UsagePriceTarget[],
   drafts: readonly UsagePriceDraft[],
+  t: Translate,
 ) {
   return new Map(
     targets
       .filter((target) => target.unavailable === null && target.prices !== null)
-      .flatMap((target) => [...usagePriceTableChanges(target, drafts).errors]),
+      .flatMap((target) => [...usagePriceTableChanges(target, drafts, t).errors]),
   );
 }

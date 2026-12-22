@@ -47,6 +47,7 @@ import {
   readCustomModelEntries,
   toCustomModelSetting,
 } from "@houston-app/shared/model";
+import { useT } from "../../i18n/useT";
 import { cn } from "../../lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { normalizeProviderAccentColor } from "../../providerInstances";
@@ -227,15 +228,16 @@ export function deriveProviderModelsForDisplay(input: {
 }
 
 function ProviderAuthEmail(props: { readonly email: string | undefined }) {
+  const t = useT();
   const email = props.email?.trim();
   if (!email) return null;
 
   return (
     <RedactedSensitiveText
       value={email}
-      ariaLabel="Toggle account email visibility"
-      revealTooltip="Click to reveal email"
-      hideTooltip="Click to hide email"
+      ariaLabel={t("Toggle account email visibility")}
+      revealTooltip={t("Click to reveal email")}
+      hideTooltip={t("Click to hide email")}
       className="max-w-full truncate"
     />
   );
@@ -314,13 +316,14 @@ function ProviderEnvironmentFieldRow(props: {
   readonly managedReason?: string | undefined;
   readonly secretSources: ReadonlyArray<SecretSource>;
 }) {
+  const t = useT();
   const inputId = `${props.idPrefix}-environment-${props.field.name}`;
   const value = props.variable?.valueRedacted ? "" : (props.variable?.value ?? "");
 
   return (
     <SettingsRow
-      title={<label htmlFor={inputId}>{props.field.label}</label>}
-      description={props.field.description}
+      title={<label htmlFor={inputId}>{t(props.field.label)}</label>}
+      description={props.field.description && t(props.field.description)}
       managed={props.managedReason}
       control={
         <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
@@ -345,7 +348,7 @@ function ProviderEnvironmentFieldRow(props: {
               placeholder={props.field.placeholder}
               configured={props.variable?.valueRedacted === true}
               spellCheck={false}
-              aria-label={props.field.label}
+              aria-label={t(props.field.label)}
               sources={props.secretSources}
               onSecretChange={(secret) => props.onSecretChange(props.field, secret)}
             />
@@ -356,7 +359,7 @@ function ProviderEnvironmentFieldRow(props: {
               size="icon-sm"
               variant="ghost-destructive"
               onClick={() => props.onRemove(props.field)}
-              aria-label={`Clear ${props.field.label}`}
+              aria-label={t("Clear {label}", { label: t(props.field.label) })}
             >
               <XIcon className="size-3.5" />
             </Button>
@@ -374,6 +377,7 @@ export function ProviderEnvironmentSection(props: {
   readonly managed?: { readonly names: ReadonlySet<string>; readonly reason: string } | undefined;
   readonly secretSources?: ReadonlyArray<SecretSource>;
 }) {
+  const t = useT();
   const [storedDraft, setDraft] = useState(() =>
     seedRowsDraft(props.environment, toEnvironmentDraftRows),
   );
@@ -460,7 +464,7 @@ export function ProviderEnvironmentSection(props: {
       control={
         <Button type="button" size="sm" variant="outline" onClick={addVariable}>
           <PlusIcon className="size-3" />
-          Add variable
+          {t("Add variable")}
         </Button>
       }
     >
@@ -487,7 +491,7 @@ export function ProviderEnvironmentSection(props: {
                 disabled={variable.valueRedacted === true}
                 placeholder="VARIABLE_NAME"
                 spellCheck={false}
-                aria-label={`Environment variable name ${index + 1}`}
+                aria-label={t("Environment variable name {index}", { index: index + 1 })}
               />
             );
             const removeButton = (
@@ -496,7 +500,9 @@ export function ProviderEnvironmentSection(props: {
                 size="icon-micro"
                 variant="ghost-destructive"
                 onClick={() => removeVariable(variable.id)}
-                aria-label={`Remove environment variable ${variable.name || index + 1}`}
+                aria-label={t("Remove environment variable {name}", {
+                  name: variable.name || index + 1,
+                })}
               >
                 <XIcon className="size-3" />
               </Button>
@@ -521,7 +527,9 @@ export function ProviderEnvironmentSection(props: {
                           });
                         }}
                         aria-pressed={variable.sensitive}
-                        aria-label={`Mark environment variable ${variable.name || index + 1} as sensitive`}
+                        aria-label={t("Mark environment variable {name} as sensitive", {
+                          name: variable.name || index + 1,
+                        })}
                       >
                         <MorphIcon
                           className="size-3"
@@ -531,7 +539,7 @@ export function ProviderEnvironmentSection(props: {
                     }
                   />
                   <TooltipPopup side="top">
-                    {variable.sensitive ? "Sensitive, stored separately" : "Plain text"}
+                    {variable.sensitive ? t("Sensitive, stored separately") : t("Plain text")}
                   </TooltipPopup>
                 </Tooltip>
               ) : null;
@@ -557,10 +565,10 @@ export function ProviderEnvironmentSection(props: {
                     className="min-w-0 flex-1"
                     value={variable.valueRedacted ? "" : variable.value}
                     onCommit={(value) => updateVariable(variable.id, { value })}
-                    placeholder="value"
+                    placeholder={t("value")}
                     configured={variable.valueRedacted === true}
                     spellCheck={false}
-                    aria-label={`Environment variable value ${index + 1}`}
+                    aria-label={t("Environment variable value {index}", { index: index + 1 })}
                     sources={props.secretSources ?? []}
                     onSecretChange={(secret) => setVariableSecret(variable.id, secret)}
                   >
@@ -580,9 +588,9 @@ export function ProviderEnvironmentSection(props: {
                       }
                       onCommit={(value) => updateVariable(variable.id, { value })}
                       autoComplete="off"
-                      placeholder="value"
+                      placeholder={t("value")}
                       spellCheck={false}
-                      aria-label={`Environment variable value ${index + 1}`}
+                      aria-label={t("Environment variable value {index}", { index: index + 1 })}
                     />,
                   )
                 )}
@@ -590,9 +598,9 @@ export function ProviderEnvironmentSection(props: {
             );
           })}
           <p className="text-xs text-muted-foreground">
-            Sensitive values are stored separately and never returned to the app.
+            {t("Sensitive values are stored separately and never returned to the app.")}
             {rows.some((row) => row.valueRedacted === true)
-              ? " Enter a new value to rename a saved one or make it plain text."
+              ? ` ${t("Enter a new value to rename a saved one or make it plain text.")}`
               : null}
           </p>
         </div>
@@ -608,6 +616,7 @@ function ProjectOverrideInheritance({
   readonly projectEnabled: boolean;
   readonly deviceEnabled: boolean;
 }) {
+  const t = useT();
   const layers = [
     { key: "project", label: "Project", enabled: projectEnabled, effective: true },
     { key: "device", label: "Device", enabled: deviceEnabled, effective: false },
@@ -622,7 +631,7 @@ function ProjectOverrideInheritance({
                 <Button
                   size="icon-micro"
                   variant="ghost-muted"
-                  aria-label="Overridden for this project. Show where this value comes from"
+                  aria-label={t("Overridden for this project. Show where this value comes from")}
                 />
               }
             />
@@ -630,7 +639,7 @@ function ProjectOverrideInheritance({
         >
           <LayersIcon className="size-3 text-(--accent-ink)" />
         </TooltipTrigger>
-        <TooltipPopup side="top">Overridden for this project</TooltipPopup>
+        <TooltipPopup side="top">{t("Overridden for this project")}</TooltipPopup>
       </Tooltip>
       <PopoverPopup align="end" width="md" padding="none">
         <ol role="list" className="px-3 py-2.5 text-sm">
@@ -648,7 +657,7 @@ function ProjectOverrideInheritance({
                   layer.effective ? "font-medium text-foreground" : "text-muted-foreground",
                 )}
               >
-                {layer.label}
+                {t(layer.label)}
               </span>
               <span
                 className={cn(
@@ -656,7 +665,7 @@ function ProjectOverrideInheritance({
                   layer.effective ? "text-foreground" : "text-muted-foreground",
                 )}
               >
-                {layer.enabled ? "On" : "Off"}
+                {layer.enabled ? t("On") : t("Off")}
                 {layer.effective ? (
                   <CheckIcon aria-hidden className="size-3.5 shrink-0 text-(--accent-ink)" />
                 ) : (
@@ -683,6 +692,7 @@ function ModelServerRow({
   readonly readOnly: boolean;
   readonly onUpdate: (next: ProviderInstanceConfig) => void;
 }) {
+  const t = useT();
   const query = useEnvironmentQuery(
     environmentId === undefined
       ? null
@@ -706,7 +716,9 @@ function ModelServerRow({
       title="Model server"
       status={
         missing
-          ? "The linked server is no longer registered, so this instance waits until you pick another."
+          ? t(
+              "The linked server is no longer registered, so this instance waits until you pick another.",
+            )
           : null
       }
       control={
@@ -715,13 +727,13 @@ function ModelServerRow({
           onValueChange={(value) => setLink(String(value))}
           disabled={readOnly}
         >
-          <SelectTrigger aria-label="Model server">
+          <SelectTrigger aria-label={t("Model server")}>
             <SelectValue>
-              {current?.displayName ?? instance.inferenceServerId ?? "No model server"}
+              {current?.displayName ?? instance.inferenceServerId ?? t("No model server")}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup>
-            <SelectItem value={NO_INFERENCE_SERVER}>No model server</SelectItem>
+            <SelectItem value={NO_INFERENCE_SERVER}>{t("No model server")}</SelectItem>
             {selectable.map((server) => (
               <SelectItem key={server.id} value={server.id}>
                 {server.displayName}
@@ -729,7 +741,7 @@ function ModelServerRow({
             ))}
             {missing && instance.inferenceServerId !== undefined ? (
               <SelectItem value={instance.inferenceServerId}>
-                {instance.inferenceServerId} (not registered)
+                {t("{id} (not registered)", { id: instance.inferenceServerId })}
               </SelectItem>
             ) : null}
           </SelectPopup>
@@ -840,6 +852,7 @@ export function ProviderInstanceCard({
   secretSources = NO_SECRET_SOURCES,
   projectOverride,
 }: ProviderInstanceCardProps) {
+  const t = useT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const enabled = projectOverride?.effectiveEnabled ?? resolveProviderInstanceEnabled(instance);
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
@@ -847,8 +860,8 @@ export function ProviderInstanceCard({
   const statusKey = enabled ? getProviderStatusKey(effectiveProvider) : "disabled";
   const statusStyle = PROVIDER_STATUS_STYLES[statusKey];
   const summary = enabled
-    ? getProviderSummary(effectiveProvider, timestampFormat)
-    : { headline: "Disabled", detail: null };
+    ? getProviderSummary(effectiveProvider, timestampFormat, t)
+    : { headline: t("Disabled"), detail: null };
   const authEmail = liveProvider?.auth.email?.trim();
   const isAuthenticated = enabled && liveProvider?.auth.status === "authenticated";
   const authLabel =
@@ -860,13 +873,14 @@ export function ProviderInstanceCard({
     liveProvider?.versionAdvisory,
     liveProvider?.compatibilityAdvisory,
     enabled,
+    t,
   );
   const updateCommand = versionAdvisory?.updateCommand ?? null;
   const updateState = liveProvider?.updateState;
   const updateProgress = isUpdating
     ? ((updateState?.status === "queued" || updateState?.status === "running"
         ? updateState.message
-        : null) ?? "Starting update")
+        : null) ?? t("Starting update"))
     : null;
   const updateProblem =
     !isUpdating && (updateState?.status === "failed" || updateState?.status === "unchanged")
@@ -1010,10 +1024,10 @@ export function ProviderInstanceCard({
   const statusDiagnostic = hasCompatibilityWarning && needsAttention ? summary.detail : null;
   const inlineStatusDetail = hasCompatibilityWarning
     ? compatibility?.status === "broken"
-      ? "Incompatible"
+      ? t("Incompatible")
       : compatibility?.status === "unsupported"
-        ? "Unsupported"
-        : "Limited support"
+        ? t("Unsupported")
+        : t("Limited support")
     : summary.detail;
   const inlineStatusDotNode = statusDotNode ? (
     <span className="me-1.5 inline-flex align-middle">{statusDotNode}</span>
@@ -1022,7 +1036,9 @@ export function ProviderInstanceCard({
     isAuthenticated && authEmail ? (
       <>
         {inlineStatusDotNode}
-        Authenticated as <ProviderAuthEmail email={authEmail} />
+        {t("Authenticated as {email}").split("{email}")[0]}
+        <ProviderAuthEmail email={authEmail} />
+        {t("Authenticated as {email}").split("{email}")[1]}
         {authLabel ? ` · ${authLabel}` : null}
         {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
       </>
@@ -1044,7 +1060,9 @@ export function ProviderInstanceCard({
                   type="button"
                   size="icon-xs"
                   variant="ghost-muted"
-                  aria-label={`${updateProgress ? "Updating" : versionAdvisory.title}, view details`}
+                  aria-label={t("{title}, view details", {
+                    title: updateProgress ? t("Updating") : versionAdvisory.title,
+                  })}
                 >
                   {updateProgress ? (
                     <Spinner tone="muted" />
@@ -1059,7 +1077,7 @@ export function ProviderInstanceCard({
           }
         />
         <TooltipPopup side="top">
-          {updateProgress ? "Updating" : versionAdvisory.title}
+          {updateProgress ? t("Updating") : versionAdvisory.title}
         </TooltipPopup>
       </Tooltip>
       <PopoverPopup side="bottom" align="end" width="md" aria-label={versionAdvisory.title}>
@@ -1088,10 +1106,12 @@ export function ProviderInstanceCard({
             >
               {isUpdating ? <Spinner /> : <DownloadIcon />}
               {isUpdating
-                ? "Updating"
+                ? t("Updating")
                 : versionAdvisory.targetVersion
-                  ? `Install ${getProviderVersionLabel(versionAdvisory.targetVersion)}`
-                  : "Update now"}
+                  ? t("Install {version}", {
+                      version: getProviderVersionLabel(versionAdvisory.targetVersion) ?? "",
+                    })
+                  : t("Update now")}
             </Button>
           ) : null}
           {updateProgress || updateProblem ? (
@@ -1108,7 +1128,7 @@ export function ProviderInstanceCard({
           {onRunVersionAction && updateCommand ? (
             <div className="flex items-center gap-2 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
               <span aria-hidden className="h-px flex-1 bg-border" />
-              or, update manually using
+              {t("or, update manually using")}
               <span aria-hidden className="h-px flex-1 bg-border" />
             </div>
           ) : null}
@@ -1118,21 +1138,21 @@ export function ProviderInstanceCard({
                 {updateCommand}
               </code>
               <CopyButton
-                ariaLabel="Copy update command"
+                ariaLabel={t("Copy update command")}
                 className="shrink-0"
                 iconClassName="size-3"
-                label="Copy command"
+                label={t("Copy command")}
                 onError={(error) =>
                   toastManager.add(
                     stackedThreadToast({
                       type: "error",
-                      title: `Could not copy ${displayName} update command`,
+                      title: t("Could not copy {name} update command", { name: displayName }),
                       description: error.message,
                     }),
                   )
                 }
                 size="icon-xs"
-                target={`${displayName} update command`}
+                target={t("{name} update command", { name: displayName })}
                 value={updateCommand}
                 variant="ghost-muted"
               />
@@ -1152,8 +1172,8 @@ export function ProviderInstanceCard({
             deviceEnabled={resolveProviderInstanceEnabled(instance)}
           />
           <SettingResetButton
-            label={`${displayName} enablement`}
-            tooltip="Reset to the device setting"
+            label={t("{name} enablement", { name: displayName })}
+            tooltip={t("Reset to the device setting")}
             disabled={readOnly || !canWriteSettings}
             onClick={projectOverride.onReset}
           />
@@ -1165,7 +1185,7 @@ export function ProviderInstanceCard({
           checked={enabled}
           disabled={readOnly || (projectOverride !== undefined && !canWriteSettings)}
           onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
-          aria-label={`Enable ${displayName}`}
+          aria-label={t("Enable {name}", { name: displayName })}
         />
       </ManagedControl>
     </span>
@@ -1186,10 +1206,10 @@ export function ProviderInstanceCard({
             variant="ghost-destructive"
             disabled={readOnly}
             onClick={onDelete}
-            aria-label={`Delete instance ${instanceId}`}
+            aria-label={t("Delete instance {id}", { id: instanceId })}
           >
             <Trash2Icon />
-            Delete
+            {t("Delete")}
           </Button>
         ) : null}
       </span>
@@ -1225,7 +1245,7 @@ export function ProviderInstanceCard({
             disabled={readOnly}
           >
             <ExternalLinkIcon />
-            Continue authentication
+            {t("Continue authentication")}
           </Button>
         </div>
       ) : null}
@@ -1252,6 +1272,9 @@ export function ProviderInstanceCard({
       environmentId={environmentId}
     />
   );
+  const driverSentence = t(
+    "This instance uses {driver}, which is not available in this build. Its configuration is preserved.",
+  ).split("{driver}");
   const runtimeFields = driverOption ? (
     settingsForm(installationKeys)
   ) : (
@@ -1259,8 +1282,9 @@ export function ProviderInstanceCard({
       title="Driver"
       status={
         <span>
-          This instance uses <code className="text-foreground">{String(instance.driver)}</code>,
-          which is not available in this build. Its configuration is preserved.
+          {driverSentence[0]}
+          <code className="text-foreground">{String(instance.driver)}</code>
+          {driverSentence[1]}
         </span>
       }
     />
@@ -1300,14 +1324,19 @@ export function ProviderInstanceCard({
         <Alert variant="stateWarning">
           <AlertTriangleIcon />
           <AlertTitle>
-            {displayName} is signed out{environmentLabel ? ` on ${environmentLabel}` : ""}
+            {environmentLabel
+              ? t("{name} is signed out on {machine}", {
+                  name: displayName,
+                  machine: environmentLabel,
+                })
+              : t("{name} is signed out", { name: displayName })}
           </AlertTitle>
           <AlertDescription>
-            Threads that run there cannot start until you sign in.
+            {t("Threads that run there cannot start until you sign in.")}
           </AlertDescription>
           <AlertAction>
             <Button size="sm" onClick={() => focusAccount(instanceId)}>
-              Sign in
+              {t("Sign in")}
             </Button>
           </AlertAction>
         </Alert>
@@ -1321,7 +1350,7 @@ export function ProviderInstanceCard({
           onAddAccount ? (
             <Button size="xs" variant="outline" onClick={onAddAccount}>
               <PlusIcon className="size-3" />
-              Add account
+              {t("Add account")}
             </Button>
           ) : null
         }
@@ -1336,8 +1365,9 @@ export function ProviderInstanceCard({
           icon={<SparklesIcon className={SECTION_ICON_CLASS} />}
           footer={
             <Text as="p" variant="callout" tone="muted" className="mx-1 max-phone:mx-0">
-              Model preferences and custom models are saved on the selected environment and shared
-              across connected devices.
+              {t(
+                "Model preferences and custom models are saved on the selected environment and shared across connected devices.",
+              )}
             </Text>
           }
         >
@@ -1367,8 +1397,10 @@ export function ProviderInstanceCard({
           title="Version"
           control={
             <span className="flex items-center gap-2 text-muted-foreground">
-              {versionLabel ? <code className="text-xs">{versionLabel}</code> : "Unknown"}
-              {liveProvider?.versionAdvisory?.status === "current" ? <span>Up to date</span> : null}
+              {versionLabel ? <code className="text-xs">{versionLabel}</code> : t("Unknown")}
+              {liveProvider?.versionAdvisory?.status === "current" ? (
+                <span>{t("Up to date")}</span>
+              ) : null}
               {versionAdvisoryNode}
             </span>
           }
@@ -1422,7 +1454,7 @@ export function ProviderInstanceCard({
           <FoldedSettingsSection
             key={instanceId}
             id={`provider-instance-${instanceId}-runtime`}
-            title="Configuration"
+            title={t("Configuration")}
             headerPlacement="outside"
           >
             {runtime ?? runtimeFields}
@@ -1506,7 +1538,7 @@ export function ProviderInstanceCard({
                 className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
                 value={instance.displayName ?? ""}
                 onCommit={updateDisplayName}
-                placeholder={driverOption?.label ?? "Instance label"}
+                placeholder={driverOption?.label ?? t("Instance label")}
                 spellCheck={false}
               />
             </div>
@@ -1536,7 +1568,7 @@ export function ProviderInstanceCard({
               checked={instance.inference === "local"}
               disabled={readOnly}
               onCheckedChange={(checked) => updateInference(Boolean(checked))}
-              aria-label="Runs local models"
+              aria-label={t("Runs local models")}
             />
           }
         />

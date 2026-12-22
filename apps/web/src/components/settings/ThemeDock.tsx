@@ -85,7 +85,7 @@ function ThemeDockPanel() {
     openThemeEditor({
       editingThemeId: chosen.own ? chosen.id : null,
       seedThemeId: chosen.own ? null : chosen.id,
-      seedName: chosen.own ? null : `${chosen.name} copy`,
+      seedName: chosen.own ? null : t("{name} copy", { name: chosen.name }),
       initialAppearance: appearance,
     });
   };
@@ -118,7 +118,7 @@ function ThemeDockPanel() {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <ThemeRadioGroup
-          label={appearance === "light" ? "Light theme" : "Dark theme"}
+          label={appearance === "light" ? t("Light theme") : t("Dark theme")}
           className="space-y-0.5"
         >
           {list.map((choice) => {
@@ -151,7 +151,9 @@ function ThemeDockPanel() {
         <Button
           variant="ghost-muted"
           size="icon-sm"
-          aria-label={chosen.own ? `${t("Edit")} ${chosen.name}` : t("Duplicate and edit")}
+          aria-label={
+            chosen.own ? t("Edit {name}", { name: chosen.name }) : t("Duplicate and edit")
+          }
           onClick={edit}
         >
           {chosen.own ? <PenLineIcon /> : <CopyIcon />}
@@ -160,9 +162,7 @@ function ThemeDockPanel() {
           {t("Cancel")}
         </Button>
         <Button className="min-w-0" onClick={keep}>
-          <span className="truncate">
-            {t("Keep")} {chosen.name}
-          </span>
+          <span className="truncate">{t("Keep {name}", { name: chosen.name })}</span>
         </Button>
       </div>
     </aside>

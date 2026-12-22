@@ -22,6 +22,7 @@ function EnableButton({
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "enable Cursor account usage",
   });
+  const t = useT();
   const [pending, setPending] = useState(false);
   const enable = async () => {
     setPending(true);
@@ -38,7 +39,7 @@ function EnableButton({
       variant="outline"
       disabled={pending}
       aria-busy={pending}
-      aria-label={`Enable Cursor usage from ${label}`}
+      aria-label={t("Enable Cursor usage from {machine}", { machine: label })}
       onClick={() => void enable()}
     >
       {text}

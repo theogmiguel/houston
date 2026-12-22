@@ -66,7 +66,7 @@ function ConnectionCell({
       )}
       {cell.error === undefined ? null : (
         <span role="alert" className="text-xs break-words text-destructive">
-          {cell.error}
+          {t(cell.error, cell.errorParams)}
         </span>
       )}
     </span>
@@ -151,7 +151,7 @@ export function ConnectionRow({
           <ConnectionCell
             key={machine.environmentId}
             cell={value}
-            label={`${name} on ${machine.label}`}
+            label={t("{name} on {machine}", { name, machine: machine.label })}
             onPress={() => onPress(machine, value)}
           />
         );

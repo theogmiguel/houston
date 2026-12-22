@@ -7,13 +7,14 @@ import {
   NumberFieldIncrement,
   NumberFieldInput,
 } from "../../../ui/number-field";
+import { useT, type Translate } from "../../../../i18n/useT";
 import { ValueSelect } from "./ValueSelect";
 
 // The waits people pick; anything else is typed under "Custom".
 const PRESET_DAYS = [1, 3, 7, 14, 30] as const;
 
-function daysLabel(days: number) {
-  return `${days} ${days === 1 ? "day" : "days"}`;
+function daysLabel(days: number, t: Translate) {
+  return days === 1 ? t("1 day") : t("{count} days", { count: days });
 }
 
 function DaysStepper({
@@ -29,6 +30,7 @@ function DaysStepper({
   readonly max: number;
   readonly onCommit: (days: number) => void;
 }) {
+  const t = useT();
   const [draft, setDraft] = useState(value);
   const [savedValue, setSavedValue] = useState(value);
   if (savedValue !== value) {
@@ -58,16 +60,16 @@ function DaysStepper({
       }}
     >
       <NumberFieldGroup>
-        <NumberFieldDecrement aria-label={`Decrease ${label}`} />
+        <NumberFieldDecrement aria-label={t("Decrease {label}", { label: t(label) })} />
         <NumberFieldInput
-          aria-label={`${label} in days`}
+          aria-label={t("{label} in days", { label: t(label) })}
           size={String(draft).length}
           className="field-sizing-content w-auto min-w-[1ch] grow-0 text-center"
         />
         <span aria-hidden="true" className="self-center pr-2 text-xs">
-          days
+          {t("days")}
         </span>
-        <NumberFieldIncrement aria-label={`Increase ${label}`} />
+        <NumberFieldIncrement aria-label={t("Increase {label}", { label: t(label) })} />
       </NumberFieldGroup>
     </NumberField>
   );
@@ -89,6 +91,7 @@ export function DaysSelect({
   readonly max: number;
   readonly mixed?: boolean;
 }) {
+  const t = useT();
   const [custom, setCustom] = useState(false);
   const days: number[] = min === 0 ? [0, ...PRESET_DAYS] : [...PRESET_DAYS];
   if (value !== null && !days.includes(value)) days.push(value);
@@ -102,7 +105,7 @@ export function DaysSelect({
         label={label}
         value={mixed ? null : value === null ? "never" : String(value)}
         options={[
-          ...days.map((entry) => ({ value: String(entry), label: daysLabel(entry) })),
+          ...days.map((entry) => ({ value: String(entry), label: daysLabel(entry, t) })),
           { value: "never", label: "Never" },
           { value: "custom", label: "Custom…" },
         ]}

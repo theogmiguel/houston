@@ -37,6 +37,7 @@ import {
   useUpdateEnvironmentModelPreferences,
   useToggleEnvironmentModelFavorite,
 } from "../../hooks/useSettings";
+import { useT } from "../../i18n/useT";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { ensureLocalApi } from "../../localApi";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -94,9 +95,9 @@ function providerInstanceName(instance: ProviderInstanceConfig): string {
 
 async function confirmProviderInstanceRemoval(
   question: string,
-  consequence = "",
+  consequence: string,
 ): Promise<boolean> {
-  const message = `${question}\nIts saved settings, including any custom binary path, will be removed.${consequence}`;
+  const message = `${question}\n${consequence}`;
   const confirmed = await settlePromise(() =>
     ensureLocalApi().dialogs.confirm(message, { variant: "destructive" }),
   );
@@ -159,16 +160,17 @@ function EnvironmentUnavailablePlaceholder({
   readonly environment: EnvironmentPresentation;
   readonly access: Exclude<ProviderEnvironmentAccess, { kind: "editable" | "read-only" }>;
 }) {
+  const t = useT();
   const isLoading = access.kind === "loading";
   const title = isLoading
-    ? "Loading provider settings"
+    ? t("Loading provider settings")
     : access.kind === "error"
-      ? "Could not connect to this device"
-      : "Provider settings are unavailable";
+      ? t("Could not connect to this device")
+      : t("Provider settings are unavailable");
   const description = isLoading
     ? access.reason === "permissions"
-      ? "Checking what this session is allowed to change."
-      : `Waiting for ${environment.label}'s configuration.`
+      ? t("Checking what this session is allowed to change.")
+      : t("Waiting for {machine}'s configuration.", { machine: environment.label })
     : connectionStatusTitle(environment.connection);
   const error = isLoading ? null : environment.connection.error;
   // Wedged devices can remain here indefinitely; a spinner would continuously repaint.
@@ -201,6 +203,7 @@ export function ProviderSettingsPanel({
   readonly instanceId: ProviderInstanceId;
   readonly projectIds?: readonly ProjectId[];
 }) {
+  const t = useT();
   const { environments } = useEnvironments();
   const environment = environments.find((entry) => entry.environmentId === environmentId);
   return (
@@ -215,8 +218,8 @@ export function ProviderSettingsPanel({
       ) : (
         <ProviderSettingsPlaceholder
           icon={<EnvironmentMachineIcon kind={resolveEnvironmentMachineKind(null)} />}
-          title="Device unavailable"
-          description="Reconnect this device to set up its provider, or select another device."
+          title={t("Device unavailable")}
+          description={t("Reconnect this device to set up its provider, or select another device.")}
         />
       )}
     </SettingsPageContainer>
@@ -304,6 +307,7 @@ export function EnvironmentProviderSettings({
   readonly projectIds?: readonly ProjectId[];
   readonly readOnly?: boolean;
 }) {
+  const t = useT();
   const settings = useEnvironmentSettings(environmentId);
   const managedPolicy = useManagedPolicy(environmentId);
   // A policy that allows no provider leaves nothing to add.
@@ -362,8 +366,8 @@ export function EnvironmentProviderSettings({
         if (result._tag === "Success" && !result.value.accepted) {
           toastManager.add({
             type: "warning",
-            title: "Authentication request expired",
-            description: "Refresh the provider and start the authentication flow again.",
+            title: t("Authentication request expired"),
+            description: t("Refresh the provider and start the authentication flow again."),
           });
           return;
         }
@@ -371,9 +375,9 @@ export function EnvironmentProviderSettings({
           const error = squashAtomCommandFailure(result);
           toastManager.add({
             type: "error",
-            title: "Could not continue authentication",
+            title: t("Could not continue authentication"),
             description:
-              error instanceof Error ? error.message : "The authentication request expired.",
+              error instanceof Error ? error.message : t("The authentication request expired."),
           });
         }
       });
@@ -414,11 +418,13 @@ export function EnvironmentProviderSettings({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: `Could not update ${PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver}`,
+            title: t("Could not update {name}", {
+              name: PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
+            }),
             description:
               error instanceof Error
                 ? error.message
-                : "The provider update command could not be started.",
+                : t("The provider update command could not be started."),
           }),
         );
       }
@@ -532,8 +538,8 @@ export function EnvironmentProviderSettings({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: "Could not update provider instance",
-        description: error instanceof Error ? error.message : "The settings update failed.",
+        title: t("Could not update provider instance"),
+        description: error instanceof Error ? error.message : t("The settings update failed."),
       });
     }
   };
@@ -565,7 +571,8 @@ export function EnvironmentProviderSettings({
   const deleteInstance = useStableCallback(
     async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
       const confirmed = await confirmProviderInstanceRemoval(
-        `Remove the ${providerInstanceName(instance)} provider instance?`,
+        t("Remove the {name} provider instance?", { name: providerInstanceName(instance) }),
+        t("Its saved settings, including any custom binary path, will be removed."),
       );
       if (!confirmed) return;
       const updateResult = await persistProviderInstance({
@@ -576,8 +583,8 @@ export function EnvironmentProviderSettings({
         const error = squashAtomCommandFailure(updateResult);
         toastManager.add({
           type: "error",
-          title: "Could not delete provider instance",
-          description: error instanceof Error ? error.message : "The settings update failed.",
+          title: t("Could not delete provider instance"),
+          description: error instanceof Error ? error.message : t("The settings update failed."),
         });
         return;
       }
@@ -597,8 +604,8 @@ export function EnvironmentProviderSettings({
         const error = squashAtomCommandFailure(uninstallResult);
         toastManager.add({
           type: "warning",
-          title: "Provider deleted, but managed files remain",
-          description: error instanceof Error ? error.message : "Managed binary cleanup failed.",
+          title: t("Provider deleted, but managed files remain"),
+          description: error instanceof Error ? error.message : t("Managed binary cleanup failed."),
         });
       }
     },
@@ -611,8 +618,12 @@ export function EnvironmentProviderSettings({
       resolveProviderInstanceEnabled(instance) &&
       !resolveProviderInstanceEnabled({ driver: driverKind });
     const confirmed = await confirmProviderInstanceRemoval(
-      `Reset the ${providerInstanceName(instance)} provider to its defaults?`,
-      turnsOff ? " It will also be turned off." : "",
+      t("Reset the {name} provider to its defaults?", { name: providerInstanceName(instance) }),
+      turnsOff
+        ? t(
+            "Its saved settings, including any custom binary path, will be removed. It will also be turned off.",
+          )
+        : t("Its saved settings, including any custom binary path, will be removed."),
     );
     if (!confirmed) return;
     const result = await persistProviderInstance({ operation: "remove", instanceId });
@@ -620,8 +631,8 @@ export function EnvironmentProviderSettings({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: "Could not reset provider instance",
-        description: error instanceof Error ? error.message : "The settings update failed.",
+        title: t("Could not reset provider instance"),
+        description: error instanceof Error ? error.message : t("The settings update failed."),
       });
     }
   });
@@ -731,7 +742,10 @@ export function EnvironmentProviderSettings({
         <SettingsGroup divided={false} className="overflow-hidden">
           <SettingsRow
             title="Limited permissions"
-            description={`This session can view ${environmentLabel}'s providers but can't change their settings.`}
+            description={t(
+              "This session can view {machine}'s providers but can't change their settings.",
+              { machine: environmentLabel },
+            )}
           />
         </SettingsGroup>
       ) : null}
@@ -741,10 +755,10 @@ export function EnvironmentProviderSettings({
         <SettingsGroup divided={false}>
           <div className="flex items-center justify-between gap-4 px-4 py-3">
             <p className="text-sm text-muted-foreground">
-              This provider instance is no longer available on this device.
+              {t("This provider instance is no longer available on this device.")}
             </p>
             <Button size="xs" variant="outline" onClick={leaveScreen}>
-              Back to Connections
+              {t("Back to Connections")}
             </Button>
           </div>
         </SettingsGroup>
@@ -844,6 +858,7 @@ function ProviderInstanceRow({
   readonly providerUpdateChecks: boolean;
   readonly actions: ProviderInstanceRowActions;
 }) {
+  const t = useT();
   const allProjects = useProjects();
   const secretSources = useSecretSources(environmentId);
   const acpProjects =
@@ -969,11 +984,11 @@ function ProviderInstanceRow({
           <Button
             size="xs"
             variant="ghost-muted"
-            aria-label={`Reset ${resetLabel} provider settings to default`}
+            aria-label={t("Reset {name} provider settings to default", { name: resetLabel })}
             onClick={() => void actions.resetDefaultInstance(driver)}
           >
             <Undo2Icon />
-            Reset
+            {t("Reset")}
           </Button>
         ) : null
       }

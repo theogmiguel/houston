@@ -7,6 +7,8 @@ import {
   type LimitAccount,
 } from "@houston-app/shared/usageLimits";
 
+import { getActiveLocale } from "../../i18n/locale";
+import type { Translate } from "../../i18n/useT";
 import { providerClients } from "../settings/providerDriverMeta";
 import { projectWindow, type Projection } from "./usageProjection";
 import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "./usageProviders";
@@ -23,7 +25,8 @@ export interface LimitRow {
   readonly driver: LimitAccount["driver"];
   readonly provider: UsageProviderKind | undefined;
   readonly agent: string;
-  readonly name: string;
+  /** The provider's own name for the window, such as "Weekly". */
+  readonly label: string;
   readonly kind: ServerProviderUsageWindow["kind"];
   readonly durationMins: number | undefined;
   readonly leftPercent: number;
@@ -103,7 +106,7 @@ export function buildLimitRows(accounts: readonly LimitAccount[], now: number): 
           driver: pool.driver,
           provider: providerOfDriver(pool.driver),
           agent,
-          name: `${agent} ${label.charAt(0).toLowerCase()}${label.slice(1)}`,
+          label,
           kind: pooled.kind,
           durationMins: best.window.windowDurationMins,
           leftPercent: pooled.remainingPercent,
@@ -119,50 +122,77 @@ export function mostUrgentRow(rows: readonly LimitRow[]): LimitRow | null {
   return rows.toSorted(byPair(urgency))[0] ?? null;
 }
 
+export function rowName(row: Pick<LimitRow, "agent" | "label">, t: Translate): string {
+  const { agent, label } = row;
+  if (label === "Session") return t("{agent} session", { agent });
+  if (label === "Weekly") return t("{agent} weekly", { agent });
+  if (label === "Monthly") return t("{agent} monthly", { agent });
+  const weekly = "Weekly · ";
+  if (label.startsWith(weekly)) {
+    return t("{agent} weekly · {model}", { agent, model: label.slice(weekly.length) });
+  }
+  const translated = t(label);
+  return t("{agent} {label}", {
+    agent,
+    label: `${translated.charAt(0).toLowerCase()}${translated.slice(1)}`,
+  });
+}
+
 export function formatMoment(
   at: number,
   now: number,
   hour12: boolean,
   weekday: "short" | "long" = "short",
 ): string {
-  const time = new Intl.DateTimeFormat("en-US", {
+  const locale = getActiveLocale();
+  const time = new Intl.DateTimeFormat(locale, {
     hour: "numeric",
     minute: "2-digit",
     hour12,
   }).format(at);
   if (new Date(at).toDateString() === new Date(now).toDateString()) return time;
-  return `${new Intl.DateTimeFormat("en-US", { weekday }).format(at)} ${time}`;
+  return `${new Intl.DateTimeFormat(locale, { weekday }).format(at)} ${time}`;
 }
 
-export function windowLength(durationMins: number | undefined): string | null {
+export function windowLength(durationMins: number | undefined, t: Translate): string | null {
   if (!durationMins) return null;
-  if (durationMins % 1440 === 0) return `${durationMins / 1440} day window`;
-  if (durationMins % 60 === 0) return `${durationMins / 60} hour window`;
-  return `${durationMins} minute window`;
+  if (durationMins % 1440 === 0) {
+    const count = durationMins / 1440;
+    return count === 1 ? t("1 day window") : t("{count} day window", { count });
+  }
+  if (durationMins % 60 === 0) {
+    const count = durationMins / 60;
+    return count === 1 ? t("1 hour window") : t("{count} hour window", { count });
+  }
+  return durationMins === 1
+    ? t("1 minute window")
+    : t("{count} minute window", { count: durationMins });
 }
 
-export function rowVerdict(row: LimitRow, now: number, hour12: boolean): string {
+export function rowVerdict(row: LimitRow, now: number, hour12: boolean, t: Translate): string {
   const { projection } = row.best;
   const pooled = row.accounts.length > 1;
   switch (projection.status) {
     case "limit":
       return projection.resetsAt === null
-        ? "At the limit"
-        : `Back in ${formatDuration(projection.resetsAt - now)}`;
+        ? t("At the limit")
+        : t("Back in {duration}", { duration: formatDuration(projection.resetsAt - now) });
     case "runsOut":
       return pooled
-        ? "All accounts running out"
-        : `Runs out ${formatMoment(projection.runsOutAt!, now, hour12)}`;
+        ? t("All accounts running out")
+        : t("Runs out {moment}", {
+            moment: formatMoment(projection.runsOutAt!, now, hour12),
+          });
     case "tight":
-      return "Barely lasts until reset";
+      return t("Barely lasts until reset");
     case "lasts":
-      return "Lasts until reset";
+      return t("Lasts until reset");
     case "fresh":
-      return "Too soon to tell";
+      return t("Too soon to tell");
     case "stale":
-      return "Not read recently";
+      return t("Not read recently");
     case "unknown":
-      return "No reset time reported";
+      return t("No reset time reported");
   }
 }
 
@@ -175,6 +205,7 @@ export function longerOutage(
   rows: readonly LimitRow[],
   now: number,
   hour12: boolean,
+  t: Translate,
 ): string | null {
   const gap = ({ best: { projection }, accounts }: LimitRow) =>
     accounts.length > 1 || projection.runsOutAt === null || projection.resetsAt === null
@@ -184,43 +215,89 @@ export function longerOutage(
   const longest = rows.toSorted((left, right) => gap(right) - gap(left))[0];
   if (!focus || !longest || longest === focus || gap(longest) <= gap(focus)) return null;
   const at = formatMoment(longest.best.projection.runsOutAt!, now, hour12, "long");
-  return `${longest.name} runs out ${at}, ${formatDuration(gap(longest))} before it resets.`;
+  return t("{name} runs out {moment}, {duration} before it resets.", {
+    name: rowName(longest, t),
+    moment: at,
+    duration: formatDuration(gap(longest)),
+  });
 }
 
-export function headline(rows: readonly LimitRow[], now: number, hour12: boolean): string {
+export function headline(
+  rows: readonly LimitRow[],
+  now: number,
+  hour12: boolean,
+  t: Translate,
+): string {
   const focus = mostUrgentRow(rows);
-  if (focus === null) return "No plan limit is reported.";
+  if (focus === null) return t("No plan limit is reported.");
   const { projection } = focus.best;
   const pooled = focus.accounts.length > 1;
   // A session limit is the agent's plain limit; longer windows say which one.
-  const subject = focus.kind === "session" ? focus.agent : focus.name;
+  const subject = focus.kind === "session" ? focus.agent : rowName(focus, t);
 
   if (projection.status === "limit") {
     const until =
       projection.resetsAt === null
-        ? ""
-        : ` until ${formatMoment(projection.resetsAt, now, hour12, "long")}, ${formatDuration(projection.resetsAt - now)} from now`;
+        ? null
+        : {
+            moment: formatMoment(projection.resetsAt, now, hour12, "long"),
+            duration: formatDuration(projection.resetsAt - now),
+          };
     const other = rows.find((row) => row.driver !== focus.driver);
     const left = other
       ? Math.min(...rows.filter((row) => row.driver === other.driver).map((row) => row.leftPercent))
       : 0;
-    const room = other && left > 0 ? ` ${other.agent} still has ${left}% left.` : "";
-    const who = pooled
-      ? `Every account is at the ${focus.name} limit`
-      : `${subject} is at its limit`;
-    return `${who}${until}.${room}`;
+    const name = rowName(focus, t);
+    const sentence = pooled
+      ? until === null
+        ? t("Every account is at the {name} limit.", { name })
+        : t("Every account is at the {name} limit until {moment}, {duration} from now.", {
+            name,
+            ...until,
+          })
+      : until === null
+        ? t("{subject} is at its limit.", { subject })
+        : t("{subject} is at its limit until {moment}, {duration} from now.", {
+            subject,
+            ...until,
+          });
+    if (!other || left <= 0) return sentence;
+    return `${sentence} ${t("{agent} still has {percent}% left.", { agent: other.agent, percent: left })}`;
   }
   if (projection.status === "runsOut") {
     if (pooled) {
-      return `Every ${focus.agent} account is on pace to run out of its ${focus.kind} limit before it resets.`;
+      const agent = focus.agent;
+      if (focus.kind === "session") {
+        return t(
+          "Every {agent} account is on pace to run out of its session limit before it resets.",
+          { agent },
+        );
+      }
+      if (focus.kind === "weekly") {
+        return t(
+          "Every {agent} account is on pace to run out of its weekly limit before it resets.",
+          { agent },
+        );
+      }
+      return t(
+        "Every {agent} account is on pace to run out of its {kind} limit before it resets.",
+        {
+          agent,
+          kind: t(focus.kind),
+        },
+      );
     }
-    const at = formatMoment(projection.runsOutAt!, now, hour12, "long");
-    return `${subject} runs out around ${at}, ${formatDuration(projection.resetsAt! - projection.runsOutAt!)} before it resets.`;
+    return t("{subject} runs out around {moment}, {duration} before it resets.", {
+      subject,
+      moment: formatMoment(projection.runsOutAt!, now, hour12, "long"),
+      duration: formatDuration(projection.resetsAt! - projection.runsOutAt!),
+    });
   }
   const statuses = rows.map((row) => row.best.projection.status);
   const tight = rows.find((row) => row.best.projection.status === "tight");
-  if (tight) return `${tight.name} barely lasts until it resets.`;
-  if (statuses.every((status) => status === "lasts")) return "Every limit lasts until it resets.";
-  if (statuses.includes("lasts")) return "No limit is on pace to run out so far.";
-  return "Too soon to tell how long your limits will last.";
+  if (tight) return t("{name} barely lasts until it resets.", { name: rowName(tight, t) });
+  if (statuses.every((status) => status === "lasts"))
+    return t("Every limit lasts until it resets.");
+  if (statuses.includes("lasts")) return t("No limit is on pace to run out so far.");
+  return t("Too soon to tell how long your limits will last.");
 }

@@ -1,3 +1,5 @@
+import { getActiveLocale } from "../../i18n/locale";
+import { translate } from "../../i18n/translate";
 import { BUILT_IN_THEMES } from "@houston-app/shared/themePalettes";
 
 import { useCustomThemes } from "../../hooks/useCustomThemes";
@@ -107,8 +109,11 @@ export function notifyThemeSaveFailure(): void {
   toastManager.add(
     stackedThreadToast({
       type: "error",
-      title: "Couldn’t save theme selection",
-      description: "Browser storage refused the change. Free some space and try again.",
+      title: translate(getActiveLocale(), "Couldn’t save theme selection"),
+      description: translate(
+        getActiveLocale(),
+        "Browser storage refused the change. Free some space and try again.",
+      ),
     }),
   );
 }

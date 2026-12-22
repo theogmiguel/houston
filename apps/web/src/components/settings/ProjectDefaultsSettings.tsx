@@ -4,6 +4,7 @@ import {
   type ProviderInstanceId,
   managedRuntimeModeDenial,
 } from "@houston-app/contracts";
+import { useT } from "../../i18n/useT";
 import { createModelSelection } from "@houston-app/shared/model";
 import { resolveProjectSettings } from "@houston-app/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
@@ -46,6 +47,7 @@ import {
 const WORKTREE_SUBMODULES_OPTIONS = ["recursive", "top-level", "none"] as const;
 /** What every new-thread and pull-request default row reads. */
 function useProjectDefaults() {
+  const t = useT();
   const { scope, target, targets, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
   const clientSettings = useClientSettings();
@@ -115,7 +117,7 @@ function useProjectDefaults() {
   const setModel = (value: ModelSelection | null) => {
     const reason = value ? modelDisabledReason(value.instanceId, value.model) : null;
     if (reason) {
-      toastManager.add({ type: "error", title: "Default model not saved", description: reason });
+      toastManager.add({ type: "error", title: t("Default model not saved"), description: reason });
       return;
     }
     updateSettings({ defaultModelSelection: value });
@@ -161,6 +163,7 @@ function useProjectDefaults() {
 }
 
 export function DefaultModelRow() {
+  const t = useT();
   const {
     settings,
     navigate,
@@ -193,7 +196,11 @@ export function DefaultModelRow() {
       }
       status={
         mixedModel
-          ? `${automaticModel ? "Automatic defaults differ." : "Defaults differ."} Select one environment or choose a shared model to edit effort.`
+          ? automaticModel
+            ? t(
+                "Automatic defaults differ. Select one environment or choose a shared model to edit effort.",
+              )
+            : t("Defaults differ. Select one environment or choose a shared model to edit effort.")
           : effortDisabledReason
       }
       resetAction={
@@ -213,7 +220,7 @@ export function DefaultModelRow() {
               modelOptionsByInstance={modelOptions}
               triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
               {...(mixedModel
-                ? { triggerLabel: automaticModel ? "Automatic (mixed)" : "Mixed" }
+                ? { triggerLabel: automaticModel ? t("Automatic (mixed)") : t("Mixed") }
                 : {})}
               getModelDisabledReason={modelDisabledReason}
               onOpenProviderSetup={(instanceId) => {
@@ -244,7 +251,7 @@ export function DefaultModelRow() {
           </div>
         ) : (
           <span className="text-sm text-muted-foreground">
-            {mixedModel ? "Mixed" : "No providers available"}
+            {mixedModel ? t("Mixed") : t("No providers available")}
           </span>
         )
       }
@@ -253,6 +260,7 @@ export function DefaultModelRow() {
 }
 
 export function FallbackModelRow() {
+  const t = useT();
   const {
     settings,
     updateSettings,
@@ -296,22 +304,22 @@ export function FallbackModelRow() {
               instanceEntries={entries}
               modelOptionsByInstance={fallbackModelOptions}
               triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
-              triggerAriaLabel="Fallback model"
+              triggerAriaLabel={t("Fallback model")}
               {...(!mixedFallback && settings.fallbackModelSelection === null
                 ? { hideProviderIcon: true }
                 : {})}
               {...(mixedFallback
-                ? { triggerLabel: "Mixed" }
+                ? { triggerLabel: t("Mixed") }
                 : settings.fallbackModelSelection === null
-                  ? { triggerLabel: "Stop" }
-                  : { triggerLabel: `Use ${fallbackModelName}` })}
+                  ? { triggerLabel: t("Stop") }
+                  : { triggerLabel: t("Use {name}", { name: fallbackModelName ?? "" }) })}
               getModelDisabledReason={modelDisabledReason}
               onInstanceModelChange={(instanceId, model) => {
                 const reason = modelDisabledReason(instanceId, model);
                 if (reason) {
                   toastManager.add({
                     type: "error",
-                    title: "Fallback model not saved",
+                    title: t("Fallback model not saved"),
                     description: reason,
                   });
                   return;
@@ -341,7 +349,7 @@ export function FallbackModelRow() {
             ) : null}
           </div>
         ) : (
-          <span className="text-sm text-muted-foreground">No providers available</span>
+          <span className="text-sm text-muted-foreground">{t("No providers available")}</span>
         )
       }
     />

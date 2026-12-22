@@ -1,3 +1,4 @@
+import { useT } from "../../../../i18n/useT";
 import { searchableSetting } from "../../settingsSearch";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -46,6 +47,7 @@ const TEXT_GENERATION_FALLBACK_LABELS: Record<TextGenerationFallback, string> = 
 };
 
 function TextGenerationModelRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const navigate = useNavigate();
@@ -117,11 +119,11 @@ function TextGenerationModelRow() {
       control={
         !hasServerTargets ? (
           <span className="text-sm text-muted-foreground">
-            Connect an environment to choose its text generation model.
+            {t("Connect an environment to choose its text generation model.")}
           </span>
         ) : !hasTextGenerationProvider ? (
           <span className="text-sm text-muted-foreground">
-            No text generation providers available.
+            {t("No text generation providers available.")}
           </span>
         ) : (
           <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -133,7 +135,7 @@ function TextGenerationModelRow() {
               instanceEntries={textGenerationModelInstanceEntries}
               modelOptionsByInstance={textGenerationModelOptionsByInstance}
               triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
-              {...(mixedTextGenerationModel ? { triggerLabel: "Mixed" } : {})}
+              {...(mixedTextGenerationModel ? { triggerLabel: t("Mixed") } : {})}
               getModelDisabledReason={textGenerationModelDisabledReason}
               {...(environmentId
                 ? {
@@ -150,7 +152,7 @@ function TextGenerationModelRow() {
                 if (reason) {
                   toastManager.add({
                     type: "error",
-                    title: "Text generation model not saved",
+                    title: t("Text generation model not saved"),
                     description: reason,
                   });
                   return;

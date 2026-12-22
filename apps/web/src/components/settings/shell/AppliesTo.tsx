@@ -2,6 +2,7 @@ import { useLocation } from "@tanstack/react-router";
 import { FolderIcon, LaptopIcon, LayersIcon, MonitorIcon, ServerIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { useT, type Translate } from "../../../i18n/useT";
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping";
 import {
   useEnvironments,
@@ -73,6 +74,7 @@ interface SettingsScopeMenuProps {
 }
 
 export function AppliesTo() {
+  const t = useT();
   const scope = useOptionalSettingsScope();
   const pathname = useLocation({
     select: (location) => normalizeSettingsPathname(location.pathname),
@@ -94,7 +96,7 @@ export function AppliesTo() {
   };
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-body text-muted-foreground">
-      <span className="shrink-0">Applies to</span>
+      <span className="shrink-0">{t("Applies to")}</span>
       {machineOnly ? null : <ProjectScopeMenu {...props} />}
       {agentScreen ? null : <EnvironmentScopeMenu {...props} />}
     </div>
@@ -123,6 +125,7 @@ function ScopeTrigger({
   offline?: boolean | undefined;
   detail?: string | undefined;
 }) {
+  const t = useT();
   return (
     <MenuTrigger
       aria-label={`${ariaLabel}: ${label}`}
@@ -131,7 +134,7 @@ function ScopeTrigger({
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
-      {offline ? <span className={SCOPE_OFFLINE_CLS}>Offline</span> : null}
+      {offline ? <span className={SCOPE_OFFLINE_CLS}>{t("Offline")}</span> : null}
       {detail ? <span className={SCOPE_SECONDARY_CLS}>{detail}</span> : null}
     </MenuTrigger>
   );
@@ -173,6 +176,7 @@ function ScopeMenu({
   offline?: boolean | undefined;
   detail?: string | undefined;
 }) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const choices = allOption ? [allOption, ...options] : options;
   const searchable = choices.length > 8;
@@ -212,7 +216,7 @@ function ScopeMenu({
               if (typeof next === "string") onChange(next);
             }}
           >
-            {visible.length === 0 ? <MenuItem disabled>No matches found.</MenuItem> : null}
+            {visible.length === 0 ? <MenuItem disabled>{t("No matches found.")}</MenuItem> : null}
             {visible.map((option) => (
               <MenuRadioItem key={option.value} value={option.value} closeOnClick>
                 <span className="flex min-w-0 items-center gap-2">
@@ -220,7 +224,9 @@ function ScopeMenu({
                   {option.detail ? (
                     <span className={SCOPE_SECONDARY_CLS}>{option.detail}</span>
                   ) : null}
-                  {option.offline ? <span className={SCOPE_OFFLINE_CLS}>Offline</span> : null}
+                  {option.offline ? (
+                    <span className={SCOPE_OFFLINE_CLS}>{t("Offline")}</span>
+                  ) : null}
                   <MenuRadioItemIndicator />
                 </span>
               </MenuRadioItem>
@@ -239,6 +245,7 @@ function EnvironmentScopeMenu({
   onChange,
   singleEnvironment,
 }: SettingsScopeMenuProps) {
+  const t = useT();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const resolved = resolveSettingsScope(value, groups, environments);
   const environmentValue = environmentAxisValue(
@@ -258,7 +265,7 @@ function EnvironmentScopeMenu({
     : environments;
   return (
     <ScopeMenu
-      ariaLabel="Environment scope"
+      ariaLabel={t("Environment scope")}
       icon={
         selected === undefined ? (
           <MonitorIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
@@ -272,22 +279,22 @@ function EnvironmentScopeMenu({
         selected
           ? settingsScopeEnvironmentLabel(selected, environments)
           : environmentValue !== ALL_ENVIRONMENTS_VALUE
-            ? "Unavailable environment"
+            ? t("Unavailable environment")
             : singleEnvironment
-              ? "No environments"
-              : "Every machine"
+              ? t("No environments")
+              : t("Every machine")
       }
       value={environmentValue}
       onChange={(next) => onChange(selectEnvironmentAxis(value, next))}
-      searchLabel="Search environments"
+      searchLabel={t("Search environments")}
       offline={selected !== undefined && selected.connection.phase !== "connected"}
       allOption={
         singleEnvironment
           ? null
           : {
               value: ALL_ENVIRONMENTS_VALUE,
-              label: "Every machine",
-              secondary: "Every connected machine",
+              label: t("Every machine"),
+              secondary: t("Every connected machine"),
             }
       }
       options={options.map((environment) => {
@@ -297,7 +304,7 @@ function EnvironmentScopeMenu({
           value: environment.environmentId,
           label,
           secondary: isPrimary
-            ? "This machine"
+            ? t("This machine")
             : settingsScopeEnvironmentLabels(environment, environments).secondary ||
               settingsScopeEnvironmentAddress(environment),
           offline: environment.connection.phase !== "connected",
@@ -326,11 +333,13 @@ function changedSettingCount(
   return keys.size;
 }
 
-function changedDetail(count: number): string | undefined {
-  return count > 0 ? `${count} changed` : undefined;
+function changedDetail(count: number, t: Translate): string | undefined {
+  if (count === 0) return undefined;
+  return count === 1 ? t("1 changed") : t("{count} changed", { count });
 }
 
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
+  const t = useT();
   const selected = groups.find((group) => group.projectKey === value.project);
   const projects = projectScopeMenuGroups(groups, value).map((group) => ({
     group,
@@ -338,7 +347,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
   }));
   return (
     <ScopeMenu
-      ariaLabel="Project scope"
+      ariaLabel={t("Project scope")}
       icon={
         selected === undefined ? (
           <LayersIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
@@ -346,12 +355,14 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
           <FolderIcon aria-hidden className={SCOPE_TRIGGER_ICON_CLS} />
         )
       }
-      label={selected?.displayName ?? (value.project ? "Unavailable project" : "Every project")}
+      label={
+        selected?.displayName ?? (value.project ? t("Unavailable project") : t("Every project"))
+      }
       value={projectAxisValue(value)}
       onChange={(next) => onChange(selectProjectAxis(value, next))}
-      searchLabel="Search projects"
-      detail={selected ? changedDetail(changedSettingCount(selected, environments)) : undefined}
-      allOption={{ value: ALL_PROJECTS_VALUE, label: "Every project" }}
+      searchLabel={t("Search projects")}
+      detail={selected ? changedDetail(changedSettingCount(selected, environments), t) : undefined}
+      allOption={{ value: ALL_PROJECTS_VALUE, label: t("Every project") }}
       options={projects.map(({ group, machines }) => {
         const sameName = projects.filter(
           (other) =>
@@ -367,9 +378,9 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
         return {
           value: group.projectKey,
           label: group.displayName,
-          detail: changedDetail(changedSettingCount(group, environments)),
+          detail: changedDetail(changedSettingCount(group, environments), t),
           secondary: group.archived
-            ? ["Archived", secondary].filter(Boolean).join(" · ")
+            ? [t("Archived"), secondary].filter(Boolean).join(" · ")
             : secondary,
           secondaryMono: secondary?.includes(group.workspaceRoot) ?? false,
         };
