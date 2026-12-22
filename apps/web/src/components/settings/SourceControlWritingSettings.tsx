@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import { useT } from "../../i18n/useT";
 import { useRef, useState } from "react";
 import type {
   ProviderInstanceId,
@@ -64,6 +65,7 @@ const MODE_OPTIONS: Record<SourceControlWritingStyleMode, { label: string; descr
  * switch and the review guide settings.
  */
 export function SourceControlWritingRows({ part }: { readonly part: "primary" | "more" }) {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixedReviewGuidesEnabled = useScopedSettingsMixed(["reviewGuidesEnabled"]);
@@ -226,8 +228,10 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                     value={allInstructions ?? ""}
                     onChange={(event) => setAllInstructions(event.target.value)}
                     rows={4}
-                    aria-label="Custom source control instructions for all selected environments"
-                    placeholder="Write the instructions each selected environment should use."
+                    aria-label={t(
+                      "Custom source control instructions for all selected environments",
+                    )}
+                    placeholder={t("Write the instructions each selected environment should use.")}
                   />
                   <Button
                     size="sm"
@@ -244,7 +248,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                       setEditingAllInstructions(false);
                     }}
                   >
-                    Apply instructions to all
+                    {t("Apply instructions to all")}
                   </Button>
                 </>
               ) : (
@@ -256,7 +260,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                     setEditingAllInstructions(true);
                   }}
                 >
-                  Write custom instructions for all
+                  {t("Write custom instructions for all")}
                 </Button>
               )}
             </div>
@@ -273,8 +277,8 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                   }
                 }}
                 rows={4}
-                placeholder="Keep titles concise. Use short bullet points in descriptions."
-                aria-label="Custom source control writing instructions"
+                placeholder={t("Keep titles concise. Use short bullet points in descriptions.")}
+                aria-label={t("Custom source control writing instructions")}
               />
             </div>
           ) : null}
@@ -288,7 +292,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
           control={
             !hasServerTargets ? (
               <span className="text-sm text-muted-foreground">
-                Connect an environment to choose its source control writer model.
+                {t("Connect an environment to choose its source control writer model.")}
               </span>
             ) : (
               <div className="flex flex-wrap items-center justify-end gap-2">
@@ -318,7 +322,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                 />
                 {usesDedicatedModel && !canEnableDedicatedModel ? (
                   <span className="text-sm text-muted-foreground">
-                    No text generation providers available.
+                    {t("No text generation providers available.")}
                   </span>
                 ) : null}
                 {usesDedicatedModel && canEnableDedicatedModel ? (
@@ -330,8 +334,8 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                     instanceEntries={instanceEntries}
                     modelOptionsByInstance={modelOptionsByInstance}
                     triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
-                    triggerAriaLabel="Source control writer model"
-                    {...(mixedWriterModel ? { triggerLabel: "Mixed" } : {})}
+                    triggerAriaLabel={t("Source control writer model")}
+                    {...(mixedWriterModel ? { triggerLabel: t("Mixed") } : {})}
                     {...(environmentId
                       ? {
                           onOpenProviderSetup: (instanceId: ProviderInstanceId) => {
@@ -348,7 +352,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                       if (reason) {
                         toastManager.add({
                           type: "error",
-                          title: "Source control writer model not saved",
+                          title: t("Source control writer model not saved"),
                           description: reason,
                         });
                         return;
@@ -454,7 +458,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
             control={
               !hasServerTargets ? (
                 <span className="text-sm text-muted-foreground">
-                  Connect an environment to choose its review guide model.
+                  {t("Connect an environment to choose its review guide model.")}
                 </span>
               ) : (
                 <div className="flex flex-wrap items-center justify-end gap-2">
@@ -481,7 +485,7 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                       if (reason) {
                         toastManager.add({
                           type: "error",
-                          title: "Review guide model not saved",
+                          title: t("Review guide model not saved"),
                           description: reason,
                         });
                         return;
@@ -504,15 +508,15 @@ export function SourceControlWritingRows({ part }: { readonly part: "primary" | 
                       instanceEntries={instanceEntries}
                       modelOptionsByInstance={reviewGuideModelOptionsByInstance}
                       triggerClassName={QUIET_PICKER_TRIGGER_CLASSNAME}
-                      triggerAriaLabel="Review guide model"
-                      {...(mixedReviewGuideModel ? { triggerLabel: "Mixed" } : {})}
+                      triggerAriaLabel={t("Review guide model")}
+                      {...(mixedReviewGuideModel ? { triggerLabel: t("Mixed") } : {})}
                       getModelDisabledReason={writerModelDisabledReason}
                       onInstanceModelChange={(instanceId, model) => {
                         const reason = writerModelDisabledReason(instanceId, model);
                         if (reason) {
                           toastManager.add({
                             type: "error",
-                            title: "Review guide model not saved",
+                            title: t("Review guide model not saved"),
                             description: reason,
                           });
                           return;

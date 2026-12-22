@@ -16,6 +16,7 @@ import {
   MIN_CONCURRENT_RUNS,
 } from "@houston-app/contracts/settings";
 import * as Duration from "effect/Duration";
+import { useT } from "../../../../i18n/useT";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -106,6 +107,7 @@ function ResponseStreamingRow() {
 }
 
 function ReleaseIdleRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const releaseIdleMinutes = Math.round(
@@ -141,7 +143,7 @@ function ReleaseIdleRow() {
           value={String(releaseIdleMinutes)}
           options={releaseIdleMinuteOptions.map((minutes) => ({
             value: String(minutes),
-            label: `${minutes} ${minutes === 1 ? "minute" : "minutes"}`,
+            label: minutes === 1 ? t("1 minute") : t("{count} minutes", { count: minutes }),
           }))}
           onChange={(value) =>
             updateSettings({ releaseIdleAgentSessionsAfter: Duration.minutes(Number(value)) })
@@ -188,6 +190,7 @@ function HoldSubagentsRow() {
 }
 
 function ConcurrentRunsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["concurrentRuns"]);
@@ -218,7 +221,7 @@ function ConcurrentRunsRow() {
               (_, index) => MIN_CONCURRENT_RUNS + index,
             ).map((runs) => ({
               value: String(runs),
-              label: `${runs} ${runs === 1 ? "run" : "runs"}`,
+              label: runs === 1 ? t("1 run") : t("{count} runs", { count: runs }),
             })),
           ]}
           onChange={(value) =>
@@ -231,6 +234,7 @@ function ConcurrentRunsRow() {
 }
 
 function ContinueThreadsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["continueThreadsAfterServerUpdate"]);
@@ -243,7 +247,7 @@ function ContinueThreadsRow() {
       settingKeys={["continueThreadsAfterServerUpdate"]}
       status={
         !hasServerTargets
-          ? "All selected connected environments must support restart continuation."
+          ? t("All selected connected environments must support restart continuation.")
           : undefined
       }
       resetAction={
@@ -275,6 +279,7 @@ function ContinueThreadsRow() {
 }
 
 function KeepAwakeRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["keepAwakeWhileAgentsWork"]);
@@ -285,7 +290,7 @@ function KeepAwakeRow() {
       {...searchableSetting("keep-awake-while-agents-work")}
       serverScoped
       settingKeys={["keepAwakeWhileAgentsWork"]}
-      status={!hasServerTargets ? "Needs a connected environment." : undefined}
+      status={!hasServerTargets ? t("Needs a connected environment.") : undefined}
       resetAction={
         hasServerTargets &&
         settings.keepAwakeWhileAgentsWork !== DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork ? (
@@ -447,6 +452,7 @@ export function agentMemoryLimitLabel(limit: AgentMemoryLimit): string {
 }
 
 export function AgentMemoryLimitRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { environment } = useSettingsScope();
@@ -463,7 +469,7 @@ export function AgentMemoryLimitRow() {
     <OptionRow
       serverScoped
       {...searchableSetting("agent-memory-limit")}
-      status={statusText}
+      status={statusText && t(statusText)}
       settingKeys={["agentMemoryLimit"]}
       control={
         <ValueSelect
@@ -471,7 +477,10 @@ export function AgentMemoryLimitRow() {
           value={String(value)}
           options={["auto" as const, "off" as const, ...options].map((limit) => ({
             value: String(limit),
-            label: agentMemoryLimitLabel(limit),
+            label:
+              limit === "auto"
+                ? t("Auto ({gib} GiB)", { gib: AGENT_MEMORY_LIMIT_AUTO_GIB })
+                : agentMemoryLimitLabel(limit),
           }))}
           onChange={(next) => {
             if (next === "auto" || next === "off") {
@@ -511,6 +520,7 @@ export function agentMemoryPressureStopLabel(value: AgentMemoryPressureStop): st
 }
 
 export function AgentMemoryPressureRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { environment } = useSettingsScope();
@@ -521,7 +531,7 @@ export function AgentMemoryPressureRow() {
     <OptionRow
       serverScoped
       {...searchableSetting("agent-memory-pressure-stop")}
-      status={statusText}
+      status={statusText && t(statusText)}
       settingKeys={["agentMemoryPressureStop"]}
       control={
         <ValueSelect

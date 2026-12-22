@@ -1,3 +1,4 @@
+import { useT } from "../../../../i18n/useT";
 import { searchableSetting } from "../../settingsSearch";
 import { DEFAULT_SERVER_SETTINGS } from "@houston-app/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@houston-app/contracts/settings";
@@ -30,6 +31,7 @@ import { LinkRow } from "../../shell/LinkRow";
 import { MoreRows } from "../../shell/MoreRows";
 
 function AddProjectDirectoryRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
@@ -57,9 +59,9 @@ function AddProjectDirectoryRow() {
           value={mixedAddProjectBaseDirectory ? "" : settings.addProjectBaseDirectory}
           onCommit={(next) => updateSettings({ addProjectBaseDirectory: next })}
           normalizeDraft={resolvePastedPath}
-          placeholder={mixedAddProjectBaseDirectory ? "Mixed" : "~/"}
+          placeholder={mixedAddProjectBaseDirectory ? t("Mixed") : "~/"}
           spellCheck={false}
-          aria-label="Add project base directory"
+          aria-label={t("Add project base directory")}
         />
       }
     />
@@ -153,18 +155,19 @@ function ToolToggle({
   readonly disabled?: boolean;
   readonly onPressedChange: (pressed: boolean) => void;
 }) {
+  const t = useT();
   return (
     <Toggle
       variant="outline"
       size="compact"
-      aria-label={name}
-      {...(mixed ? { "aria-description": "Mixed across selected machines" } : {})}
+      aria-label={t(name)}
+      {...(mixed ? { "aria-description": t("Mixed across selected machines") } : {})}
       pressed={!mixed && pressed}
       disabled={disabled}
       onPressedChange={onPressedChange}
     >
       {mixed ? <MinusIcon /> : pressed ? <CheckIcon /> : null}
-      {label}
+      {t(label)}
     </Toggle>
   );
 }

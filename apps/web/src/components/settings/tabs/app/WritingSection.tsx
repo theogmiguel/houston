@@ -1,3 +1,4 @@
+import { useT } from "../../../../i18n/useT";
 import { searchableSetting } from "../../settingsSearch";
 import { CheckIcon } from "lucide-react";
 import { DEFAULT_UNIFIED_SETTINGS } from "@houston-app/contracts/settings";
@@ -12,12 +13,16 @@ import { MoreRows } from "../../shell/MoreRows";
 import { LinkRow } from "../../shell/LinkRow";
 
 function SendShortcutRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const modifierLabel = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
   const sendShortcutOptions = [
     { value: "enter", label: "Enter" },
-    { value: "mod-enter-multiline", label: `${modifierLabel}+Enter for multiline` },
+    {
+      value: "mod-enter-multiline",
+      label: t("{keys} for multiline", { keys: `${modifierLabel}+Enter` }),
+    },
     { value: "mod-enter", label: `${modifierLabel}+Enter` },
   ] as const;
   return (
@@ -39,7 +44,11 @@ function SendShortcutRow() {
             if (option) updateSettings({ sendShortcut: option.value });
           }}
         >
-          <SelectTrigger size="sm" className="w-auto min-w-0 max-w-full" aria-label="Send shortcut">
+          <SelectTrigger
+            size="sm"
+            className="w-auto min-w-0 max-w-full"
+            aria-label={t("Send shortcut")}
+          >
             <SelectValue>
               {sendShortcutOptions.find((option) => option.value === settings.sendShortcut)?.label}
             </SelectValue>
@@ -61,6 +70,7 @@ function SendShortcutRow() {
 }
 
 function RichTextRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -85,7 +95,7 @@ function RichTextRow() {
           onCheckedChange={(checked) =>
             updateSettings({ composerRichTextEnabled: Boolean(checked) })
           }
-          aria-label="Rich text composer"
+          aria-label={t("Rich text composer")}
         />
       }
     />
@@ -93,6 +103,7 @@ function RichTextRow() {
 }
 
 function CommentButtonRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -117,7 +128,7 @@ function CommentButtonRow() {
           onCheckedChange={(checked) =>
             updateSettings({ showCommentButtonOnSelection: Boolean(checked) })
           }
-          aria-label="Comment button on selection"
+          aria-label={t("Comment button on selection")}
         />
       }
     />
@@ -125,6 +136,7 @@ function CommentButtonRow() {
 }
 
 function SkillsInSlashMenuRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -146,7 +158,7 @@ function SkillsInSlashMenuRow() {
         <Switch
           checked={settings.showSkillsInSlashMenu}
           onCheckedChange={(checked) => updateSettings({ showSkillsInSlashMenu: Boolean(checked) })}
-          aria-label="Show skills in slash menu"
+          aria-label={t("Show skills in slash menu")}
         />
       }
     />

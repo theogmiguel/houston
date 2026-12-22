@@ -79,7 +79,11 @@ function PrimaryValues({ environmentId }: { readonly environmentId: EnvironmentI
       ? access.data.payload.clientSessions.filter((session) => !session.current).length
       : null;
   const accessValue = [
-    paired === null ? null : `${paired} ${paired === 1 ? t("paired device") : t("paired devices")}`,
+    paired === null
+      ? null
+      : paired === 1
+        ? t("1 paired device")
+        : t("{count} paired devices", { count: paired }),
     exposure?.serverExposureState?.tailscaleServeEnabled ? t("Tailscale HTTPS on") : null,
   ]
     .filter(Boolean)

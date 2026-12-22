@@ -10,6 +10,7 @@ import {
 } from "@houston-app/shared/backgroundActivitySettings";
 import * as Duration from "effect/Duration";
 
+import { useT } from "../../../../i18n/useT";
 import {
   useEnvironmentSettings,
   usePersistEnvironmentProviderInstanceMutation,
@@ -40,6 +41,7 @@ export function AgentMachineRows({
   readonly named: boolean;
   readonly anchor: boolean;
 }) {
+  const t = useT();
   const { environmentId, label } = machine;
   const settings = useEnvironmentSettings(environmentId);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
@@ -50,8 +52,11 @@ export function AgentMachineRows({
   const defaultSeconds = durationToSeconds(
     getBackgroundActivityPresetSettings(resolved.profile).providerHealthRefreshInterval,
   );
-  const suffix = named ? ` on ${label}` : "";
-  const fieldLabel = `provider health check interval${suffix}`;
+  const title = t(searchableSetting("provider-health-check-interval").title);
+  const namedTitle = named ? t("{title} on {machine}", { title, machine: label }) : title;
+  const fieldLabel = named
+    ? t("provider health check interval on {machine}", { machine: label })
+    : t("provider health check interval");
 
   return (
     <>
@@ -59,12 +64,11 @@ export function AgentMachineRows({
         {...(anchor ? { id: searchableSetting("provider-health-check-interval").id } : {})}
         title={
           <span className="inline-flex items-center gap-1.5">
-            {searchableSetting("provider-health-check-interval").title}
-            {suffix}
-            <PolicyTooltip>
-              How often provider status, versions and models are refreshed in the background. Set to
-              0 to disable. The shared Background activity policy still decides whether a probe may
-              run.
+            {namedTitle}
+            <PolicyTooltip label={t("Background policy details")}>
+              {t(
+                "How often provider status, versions and models are refreshed in the background. Set to 0 to disable. The shared Background activity policy still decides whether a probe may run.",
+              )}
             </PolicyTooltip>
           </span>
         }
@@ -102,7 +106,7 @@ export function AgentMachineRows({
                 )
               }
             />
-            <span className="text-xs text-muted-foreground">seconds</span>
+            <span className="text-xs text-muted-foreground">{t("seconds")}</span>
           </div>
         }
       />
@@ -121,6 +125,7 @@ export function AgentMachineRows({
 
 /** A provider found installed on a machine that Houston has left off. */
 export function AgentSuggestions({ machine }: { readonly machine: Machine }) {
+  const t = useT();
   const { environmentId, label: machineName } = machine;
   const settings = useEnvironmentSettings(environmentId);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
@@ -141,7 +146,10 @@ export function AgentSuggestions({ machine }: { readonly machine: Machine }) {
     return (
       <SettingsRow
         key={`${environmentId}:${suggestion.driver}`}
-        title={`${label} was found on ${machineName}. Turn it on?`}
+        title={t("{agent} was found on {machine}. Turn it on?", {
+          agent: label,
+          machine: machineName,
+        })}
         control={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
@@ -163,7 +171,7 @@ export function AgentSuggestions({ machine }: { readonly machine: Machine }) {
                 )
               }
             >
-              Turn on
+              {t("Turn on")}
             </Button>
             <Button
               size="xs"
@@ -177,7 +185,7 @@ export function AgentSuggestions({ machine }: { readonly machine: Machine }) {
                 })
               }
             >
-              Dismiss
+              {t("Dismiss")}
             </Button>
           </div>
         }

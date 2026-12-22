@@ -50,7 +50,7 @@ export function MoreRows({
           aria-expanded={open}
           onClick={() => setOpen((current) => !current)}
         >
-          {open ? t("Show less") : `${count} ${t("more")}`}
+          {open ? t("Show less") : count === 1 ? t("1 more") : t("{count} more", { count })}
           <ChevronDownIcon aria-hidden className={cn("size-3.5", open && "rotate-180")} />
         </Button>
       </div>

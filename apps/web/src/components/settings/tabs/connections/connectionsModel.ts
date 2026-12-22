@@ -37,6 +37,7 @@ export interface Cell {
   readonly action?: CellAction | undefined;
   /** Why it failed, shown under the cell. */
   readonly error?: string | undefined;
+  readonly errorParams?: Readonly<Record<string, string>> | undefined;
 }
 
 const ready = (action: CellAction = "screen"): Cell => ({ tone: "ready", text: "Ready", action });
@@ -209,13 +210,13 @@ export function mcpCell(machine: MachineSnapshot, name: string): Cell {
     case "needs-sign-in":
       return attention("Sign in");
     default:
-      return {
-        ...attention("Error"),
-        error:
-          status.variable === undefined
-            ? status.message
-            : `Needs ${status.variable}, which is not set.`,
-      };
+      return status.variable === undefined
+        ? { ...attention("Error"), error: status.message }
+        : {
+            ...attention("Error"),
+            error: "Needs {variable}, which is not set.",
+            errorParams: { variable: status.variable },
+          };
   }
 }
 

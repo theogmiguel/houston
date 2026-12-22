@@ -90,6 +90,7 @@ function LanguageRow() {
 }
 
 function TimeFormatRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -116,18 +117,18 @@ function TimeFormatRow() {
             }
           }}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label="Timestamp format">
-            <SelectValue>{TIMESTAMP_FORMAT_LABELS[settings.timestampFormat]}</SelectValue>
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={t("Timestamp format")}>
+            <SelectValue>{t(TIMESTAMP_FORMAT_LABELS[settings.timestampFormat])}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
             <SelectItem hideIndicator value="locale">
-              {TIMESTAMP_FORMAT_LABELS.locale}
+              {t(TIMESTAMP_FORMAT_LABELS.locale)}
             </SelectItem>
             <SelectItem hideIndicator value="12-hour">
-              {TIMESTAMP_FORMAT_LABELS["12-hour"]}
+              {t(TIMESTAMP_FORMAT_LABELS["12-hour"])}
             </SelectItem>
             <SelectItem hideIndicator value="24-hour">
-              {TIMESTAMP_FORMAT_LABELS["24-hour"]}
+              {t(TIMESTAMP_FORMAT_LABELS["24-hour"])}
             </SelectItem>
           </SelectPopup>
         </Select>
@@ -137,6 +138,7 @@ function TimeFormatRow() {
 }
 
 export function ProjectOrderRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -163,15 +165,15 @@ export function ProjectOrderRow() {
             }
           }}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Project order">
+          <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={t("Project order")}>
             <SelectValue>
-              {SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder]}
+              {t(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
             {SidebarProjectSortOrder.literals.map((sortOrder) => (
               <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
-                {SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder]}
+                {t(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
               </SelectItem>
             ))}
           </SelectPopup>
@@ -238,6 +240,7 @@ function AskBeforeRow() {
 }
 
 export function ProjectGroupingRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
@@ -274,7 +277,7 @@ export function ProjectGroupingRow() {
               ),
             });
           }}
-          aria-label="Project grouping"
+          aria-label={t("Project grouping")}
         />
       }
     />
@@ -282,6 +285,7 @@ export function ProjectGroupingRow() {
 }
 
 function PrivacyModeRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -303,7 +307,7 @@ function PrivacyModeRow() {
         <Switch
           checked={settings.privacyModeEnabled}
           onCheckedChange={(checked) => updateSettings({ privacyModeEnabled: checked })}
-          aria-label="Privacy mode"
+          aria-label={t("Privacy mode")}
         />
       }
     />
@@ -311,6 +315,7 @@ function PrivacyModeRow() {
 }
 
 export function EnvironmentIdentificationRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -334,7 +339,7 @@ export function EnvironmentIdentificationRow() {
           onCheckedChange={(checked) =>
             updateSettings({ environmentIdentificationMode: checked ? "pill" : "none" })
           }
-          aria-label="Environment identification"
+          aria-label={t("Environment identification")}
         />
       }
     />
@@ -342,6 +347,7 @@ export function EnvironmentIdentificationRow() {
 }
 
 export function CustomFrontendRow() {
+  const t = useT();
   // Switching frontends reloads the window, so one read per mount cannot go stale.
   const [isCustom] = useState(() => window.hostBridge?.isCustomFrontend?.() === true);
   const bridge = window.hostBridge;
@@ -359,7 +365,7 @@ export function CustomFrontendRow() {
               size="sm"
               onClick={() => void restoreBundledFrontend()}
             >
-              Use bundled
+              {t("Use bundled")}
             </Button>
           ) : null}
           <Button
@@ -368,7 +374,7 @@ export function CustomFrontendRow() {
             size="sm"
             onClick={() => void chooseCustomFrontend()}
           >
-            Choose…
+            {t("Choose…")}
           </Button>
         </div>
       }
@@ -378,6 +384,7 @@ export function CustomFrontendRow() {
 
 /** Restores every device preference at once; the confirmation names what will change. */
 function RestoreDefaultsRow() {
+  const t = useT();
   const { changedSettingLabels, restoreDefaults } = useSettingsRestore();
   return (
     <OptionRow
@@ -386,11 +393,11 @@ function RestoreDefaultsRow() {
         <Button
           size="xs"
           variant="outline"
-          aria-label="Restore defaults"
+          aria-label={t("Restore defaults")}
           disabled={changedSettingLabels.length === 0}
           onClick={() => void restoreDefaults()}
         >
-          Restore
+          {t("Restore")}
         </Button>
       }
     />

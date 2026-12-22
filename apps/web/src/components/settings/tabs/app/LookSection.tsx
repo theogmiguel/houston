@@ -16,6 +16,7 @@ import { LinkRow } from "../../shell/LinkRow";
 
 /** Names the theme in use, both of them when light and dark differ. */
 export function ThemeLinkRow() {
+  const t = useT();
   const selected = useSelectedThemes();
   const light = themeChoiceName(selected.light);
   const dark = themeChoiceName(selected.dark);
@@ -23,13 +24,14 @@ export function ThemeLinkRow() {
     <LinkRow
       id={searchableSetting("theme").id}
       label="Theme"
-      value={light === dark ? light : `${light} light, ${dark} dark`}
+      value={light === dark ? light : t("{light} light, {dark} dark", { light, dark })}
       to="/settings/theme"
     />
   );
 }
 
 export function AnimationsRow() {
+  const t = useT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
@@ -39,7 +41,7 @@ export function AnimationsRow() {
         <Switch
           checked={settings.animationsEnabled}
           onCheckedChange={(animationsEnabled) => updateSettings({ animationsEnabled })}
-          aria-label="Animations"
+          aria-label={t("Animations")}
         />
       }
       resetAction={
@@ -71,6 +73,7 @@ export function EditOnScreenButton() {
 }
 
 export function LookSection() {
+  const t = useT();
   return (
     <TabSection id="look" headerAction={<EditOnScreenButton />}>
       <ThemeAppearanceTiles />
@@ -78,7 +81,7 @@ export function LookSection() {
       <InterfaceFontRow />
       <CodeFontRow />
       <AnimationsRow />
-      <LinkRow label="More" value="Fonts, chat, sidebar" to="/settings/appearance" />
+      <LinkRow label="More" value={t("Fonts, chat, sidebar")} to="/settings/appearance" />
     </TabSection>
   );
 }

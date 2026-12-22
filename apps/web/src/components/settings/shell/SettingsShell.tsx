@@ -102,7 +102,7 @@ export function SettingsShell({ children }: { readonly children: ReactNode }) {
   };
 
   return (
-    <AppRouteModal label="Settings" fullscreen>
+    <AppRouteModal label={t("Settings")} fullscreen>
       <div className="flex min-h-0 flex-1 flex-col">
         <WorkspacePageHeader
           desktop

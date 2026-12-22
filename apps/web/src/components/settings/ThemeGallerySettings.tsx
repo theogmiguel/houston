@@ -79,7 +79,11 @@ function ThemeActions({
           <Button
             variant="ghost-muted"
             size="icon-micro"
-            aria-label={`More for ${choice.name}, ${appearance}`}
+            aria-label={
+              appearance === "light"
+                ? t("More for {name}, light", { name: choice.name })
+                : t("More for {name}, dark", { name: choice.name })
+            }
           />
         }
       >
@@ -105,7 +109,7 @@ function ThemeActions({
             openThemeEditor({
               editingThemeId: null,
               seedThemeId: choice.id,
-              seedName: `${choice.name} copy`,
+              seedName: t("{name} copy", { name: choice.name }),
               initialAppearance: appearance,
             })
           }
@@ -142,6 +146,13 @@ function DeleteThemeDialog({
   const [ids, setIds] = useState<ReadonlyArray<string>>([theme.id]);
   const collection = siblings.length > 1;
   const falling = [...new Set(ids.flatMap(inUse))];
+  const name = STANDARD_THEME_NAME;
+  const fallbackSentence =
+    falling.length > 1
+      ? t("{name} takes its place for light and dark.", { name })
+      : falling[0] === "light"
+        ? t("{name} takes its place for light.", { name })
+        : t("{name} takes its place for dark.", { name });
   return (
     <AlertDialog
       open
@@ -153,16 +164,16 @@ function DeleteThemeDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>
             {collection
-              ? `Delete themes from “${theme.collection?.label ?? theme.label}”?`
-              : `Delete “${theme.label}”?`}
+              ? t("Delete themes from “{name}”?", {
+                  name: theme.collection?.label ?? theme.label,
+                })
+              : t("Delete “{name}”?", { name: theme.label })}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {collection
-              ? "You can restore them by adding the extension again."
-              : "You can bring it back by importing its exported file."}
-            {falling.length > 0
-              ? ` ${STANDARD_THEME_NAME} takes its place for ${falling.join(" and ")}.`
-              : ""}
+              ? t("You can restore them by adding the extension again.")
+              : t("You can bring it back by importing its exported file.")}
+            {falling.length > 0 ? ` ${fallbackSentence}` : ""}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {collection ? (
@@ -199,8 +210,10 @@ function DeleteThemeDialog({
               toastManager.add(
                 stackedThreadToast({
                   type: "error",
-                  title: "Couldn’t delete theme",
-                  description: "Browser storage refused the change. Free some space and try again.",
+                  title: t("Couldn’t delete theme"),
+                  description: t(
+                    "Browser storage refused the change. Free some space and try again.",
+                  ),
                 }),
               );
             }}
@@ -239,12 +252,17 @@ export function ThemeGallerySettings() {
     }
   };
   const notifyAdded = (themes: ReadonlyArray<ThemeDefinition>, updated: boolean) => {
-    const verb = updated ? "updated" : "added";
     toastManager.add(
       stackedThreadToast({
         type: "success",
         title:
-          themes.length === 1 ? `${themes[0]!.label} ${verb}` : `${themes.length} themes ${verb}`,
+          themes.length === 1
+            ? updated
+              ? t("{name} updated", { name: themes[0]!.label })
+              : t("{name} added", { name: themes[0]!.label })
+            : updated
+              ? t("{count} themes updated", { count: themes.length })
+              : t("{count} themes added", { count: themes.length }),
         description: themes.map((imported) => imported.label).join(", "),
       }),
     );
@@ -308,7 +326,7 @@ export function ThemeGallerySettings() {
 
       {needle !== "" && matching.length === 0 ? (
         <p className="text-body text-muted-foreground">
-          No themes of yours match “{query.trim()}”.
+          {t("No themes of yours match “{query}”.", { query: query.trim() })}
         </p>
       ) : null}
 
@@ -325,7 +343,7 @@ export function ThemeGallerySettings() {
               {t(title)}
             </h3>
             <ThemeRadioGroup
-              label={appearance === "light" ? "Light theme" : "Dark theme"}
+              label={appearance === "light" ? t("Light theme") : t("Dark theme")}
               className="grid grid-cols-4 gap-x-4 gap-y-3 max-phone:grid-cols-2"
             >
               {themes.map((choice) => {
