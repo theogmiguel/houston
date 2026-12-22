@@ -20,7 +20,10 @@ import {
   ModelPickerContent,
   resolveModelPickerSelectedModel,
 } from "../components/chat/ModelPickerContent";
-import { getDisplayModelName } from "../components/chat/providerIconUtils";
+import {
+  getDisplayModelName,
+  getTriggerDisplayModelName,
+} from "../components/chat/providerIconUtils";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import {
   getTraitsSectionVisibility,
@@ -76,8 +79,9 @@ export const ModelSheet = memo(function ModelSheet(props: {
     model: props.model,
     options: props.modelOptionsByInstance.get(props.activeInstanceId) ?? [],
   });
+  const unavailable = selectedModel?.isUnavailable ? " (Unavailable)" : "";
   const modelLabel = selectedModel
-    ? `${getDisplayModelName(selectedModel)}${selectedModel.isUnavailable ? " (Unavailable)" : ""}`
+    ? `${getDisplayModelName(selectedModel)}${unavailable}`
     : props.model || "Choose model";
   const effort = describeComposerEffort(props.traits, props.effortDisplay, "sm");
   const showEffortPanel =
@@ -111,7 +115,9 @@ export const ModelSheet = memo(function ModelSheet(props: {
             )}
           </span>
           <span className="truncate" data-composer-control-label>
-            {modelLabel}
+            {selectedModel
+              ? `${getTriggerDisplayModelName(selectedModel, activeEntry?.driverKind)}${unavailable}`
+              : modelLabel}
           </span>
           {/* The model name outranks the effort word: a narrow composer drops the word first. */}
           <span className="contents @max-[22rem]/composer-surface:hidden">{effort.suffix}</span>

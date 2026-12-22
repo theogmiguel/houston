@@ -71,9 +71,6 @@ function vcsOf(cwd: string) {
   };
 }
 
-// Boots the whole app; on a loaded machine that has exceeded the default 15 s budget.
-vi.setConfig({ testTimeout: 45_000 });
-
 it("reads a second repository's branch pull request from that repository", async () => {
   const requested: Array<unknown> = [];
   const thread = threadWithHistory("two-repositories", 1);

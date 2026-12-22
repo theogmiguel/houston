@@ -110,7 +110,7 @@ it("caps the composer's model trigger so a long model name truncates", async () 
   expect(trigger.element().getBoundingClientRect().width).toBeLessThanOrEqual(224);
 });
 
-it("names the model in full in the trigger and without the provider prefix in its tab", async () => {
+it("drops the provider prefix the mark already says, and keeps the full name accessible", async () => {
   await using _screen = await render(
     <TooltipProvider delay={0}>
       <ProviderModelPicker
@@ -128,10 +128,10 @@ it("names the model in full in the trigger and without the provider prefix in it
     { router: false },
   );
 
-  const trigger = page.getByRole("button", { name: /Opus 5\.5/ });
+  const trigger = page.getByRole("button", { name: /Claude Opus 5\.5/ });
   await expect.element(trigger).toBeVisible();
   const label = trigger.element().querySelector("[data-chat-provider-model-picker-label]");
-  expect(label?.textContent).toBe("Claude Opus 5.5");
+  expect(label?.textContent).toBe("Opus 5.5");
 
   await trigger.click();
   await expect.element(page.getByRole("option", { name: /Opus 5\.5/ })).toBeVisible();

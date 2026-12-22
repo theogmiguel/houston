@@ -97,10 +97,6 @@ installFakeEnvironment(
   { vcsStatus, workspaceFiles: true },
 );
 
-// Boots the whole app; on a loaded machine that has exceeded the default 15 s budget, and a test
-// that runs out of it leaves its app mounted for the ones after it.
-vi.setConfig({ testTimeout: 45_000 });
-
 async function mountApp(width: number) {
   loadEmptyLayout();
   useRightPanelStore.setState({

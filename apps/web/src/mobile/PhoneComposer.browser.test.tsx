@@ -776,6 +776,20 @@ it.each([390, 320])(
   },
 );
 
+it("stops the running turn from the resting composer, and sends once there is text", async () => {
+  const { screen } = await openThread(390, "phone-queue");
+  await using _screen = screen;
+  const stop = page.getByRole("button", { name: /^Stop generation/u });
+  await expect.element(stop).toBeEnabled();
+  expect(document.querySelector("[data-chat-composer-transition-actions]")).toBeNull();
+
+  await expandComposer();
+  await userEvent.click(editor());
+  await userEvent.keyboard("One more thing");
+  await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
+  await expect.element(stop).not.toBeInTheDocument();
+});
+
 it("puts the running status row on the message gutter", async () => {
   const { screen } = await openThread(390, "phone-queue");
   await using _screen = screen;

@@ -224,7 +224,7 @@ import {
   ComposerQueuedAttachmentRow,
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
-import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
+import { ComposerPrimaryActions, ComposerStopButton } from "./ComposerPrimaryActions";
 import {
   ComposerSpeechMicButton,
   ComposerSpeechPreview,
@@ -1604,6 +1604,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectSelectionRequired ||
     environmentUnavailable !== null ||
     (!composerSendState.hasSendableContent && !showResumeAction);
+  // A resting phone composer has nothing to send while a turn runs, so its button stops the turn.
+  const collapsedComposerStops =
+    canInterrupt && !composerSendState.hasSendableContent && !showResumeAction;
   const collapsedComposerPrimaryActionLabel = showResumeAction
     ? t("Resume thread")
     : props.resumeCompactionTokens !== null && !props.keepFullHistory
@@ -4219,32 +4222,43 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   onToggleMenu={toggleStashMenuStable}
                 />
                 {speechMicAction}
-                <button
-                  type="button"
-                  data-chat-composer-transition-actions="true"
-                  className={cn(
-                    "flex size-8 shrink-0 items-center justify-center rounded-full disabled:opacity-64",
-                    showResumeAction || prompt.trim() || composerSendState.hasSendableContent
-                      ? "bg-(--accent) text-(--primary-foreground) hover:bg-(--accent-hover)"
-                      : "bg-(--sel) text-muted-foreground",
-                  )}
-                  disabled={collapsedComposerPrimaryActionDisabled}
-                  aria-label={collapsedComposerPrimaryActionLabel}
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (showResumeAction) onResume();
-                    else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
-                      expandMobileComposer();
-                    else submitComposer();
-                  }}
-                >
-                  {showResumeAction ? (
-                    <PlayIcon className="size-4 fill-current" aria-hidden="true" />
-                  ) : (
-                    <ArrowUpIcon aria-hidden="true" className="size-4" />
-                  )}
-                </button>
+                {collapsedComposerStops ? (
+                  <ComposerStopButton
+                    runningStartedAt={activeTurnStartedAt ?? null}
+                    runningStateLabel={threadStatusPill?.label ?? null}
+                    pending={interruptPending}
+                    disabled={!canOperateThread}
+                    onInterrupt={handleInterruptPrimaryActionStable}
+                    onPointerDown={(event) => event.preventDefault()}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    data-chat-composer-transition-actions="true"
+                    className={cn(
+                      "flex size-8 shrink-0 items-center justify-center rounded-full disabled:opacity-64",
+                      showResumeAction || prompt.trim() || composerSendState.hasSendableContent
+                        ? "bg-(--accent) text-(--primary-foreground) hover:bg-(--accent-hover)"
+                        : "bg-(--sel) text-muted-foreground",
+                    )}
+                    disabled={collapsedComposerPrimaryActionDisabled}
+                    aria-label={collapsedComposerPrimaryActionLabel}
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (showResumeAction) onResume();
+                      else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
+                        expandMobileComposer();
+                      else submitComposer();
+                    }}
+                  >
+                    {showResumeAction ? (
+                      <PlayIcon className="size-4 fill-current" aria-hidden="true" />
+                    ) : (
+                      <ArrowUpIcon aria-hidden="true" className="size-4" />
+                    )}
+                  </button>
+                )}
               </div>
             ) : null}
 

@@ -87,6 +87,12 @@ import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { RpcSchema } from "effect/rpc";
+import { vi } from "vite-plus/test";
+
+// Every suite that installs this environment boots the whole app, which on a loaded machine has
+// exceeded the default 15 s, and a test that runs out leaves its app mounted for the next ones.
+// 60 s is the budget the render scenarios already give the same boot.
+vi.setConfig({ testTimeout: 60_000 });
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");

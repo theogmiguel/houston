@@ -96,6 +96,88 @@ const preventPointerFocus: PointerEventHandler<HTMLElement> = (event) => {
   event.preventDefault();
 };
 
+/** Stops the running turn; its tooltip counts how long the turn has run. */
+export function ComposerStopButton({
+  runningStartedAt,
+  runningStateLabel,
+  pending,
+  disabled,
+  onInterrupt,
+  onPointerDown,
+}: {
+  runningStartedAt: string | null;
+  runningStateLabel: string | null;
+  /** A Stop request is on its way, or the server is already stopping. */
+  pending: boolean;
+  disabled: boolean;
+  onInterrupt: () => void;
+  onPointerDown?: PointerEventHandler<HTMLElement>;
+}) {
+  const t = useT();
+  const running = runningStartedAt !== null;
+  const runningWord = t(runningStateLabel ?? "Running");
+  const runningStartedMs = runningStartedAt === null ? null : Date.parse(runningStartedAt);
+  const stopping = t("Stopping…");
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-composer-running={running ? "true" : undefined}
+            data-composer-stopping={pending ? "true" : undefined}
+            className={cn(
+              "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-(--sel) text-(--t1) outline-none transition-colors duration-150 hover:bg-(--hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:size-3.5",
+            )}
+            {...(onPointerDown ? { onPointerDown } : {})}
+            disabled={disabled || pending}
+            onClick={() => {
+              if (!disabled && !pending) onInterrupt();
+            }}
+            aria-label={
+              pending
+                ? stopping
+                : running
+                  ? `${t("Stop generation")} · ${runningWord}`
+                  : t("Stop generation")
+            }
+          />
+        }
+      >
+        {pending ? (
+          <Spinner size="sm" aria-hidden="true" />
+        ) : (
+          <SquareIcon aria-hidden="true" fill="currentColor" stroke="none" />
+        )}
+      </TooltipTrigger>
+      <TooltipPopup>
+        {pending ? (
+          <div>{stopping}</div>
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5">
+              <span>{runningWord}</span>
+              {running ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <span
+                    ref={tickTextContent(
+                      (nowMs) =>
+                        formatDuration(Math.max(1_000, nowMs - (runningStartedMs ?? nowMs))),
+                      true,
+                    )}
+                  />
+                </>
+              ) : null}
+            </div>
+            <div>{t("Esc to interrupt")}</div>
+          </>
+        )}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   compact,
   canOperateThread,
@@ -146,67 +228,16 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const alternateAction = alternateComposerDispatchAction(followUpBehavior);
   const isSendDisabled = !canOperateThread || sendDisabledReason !== null;
 
-  const running = runningStartedAt !== null;
-  const runningWord = t(runningStateLabel ?? "Running");
-  const runningStartedMs = runningStartedAt === null ? null : Date.parse(runningStartedAt);
-  const stopping = t("Stopping…");
   const renderStopGenerationButton = () => (
-    <Tooltip key="interrupt">
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            data-composer-running={running ? "true" : undefined}
-            data-composer-stopping={interruptPending ? "true" : undefined}
-            className={cn(
-              "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-(--sel) text-(--t1) outline-none transition-colors duration-150 hover:bg-(--hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:size-3.5",
-            )}
-            {...pointerFocusProps}
-            disabled={!canOperateThread || interruptPending}
-            onClick={() => {
-              if (canOperateThread && !interruptPending) onInterrupt();
-            }}
-            aria-label={
-              interruptPending
-                ? stopping
-                : running
-                  ? `${t("Stop generation")} · ${runningWord}`
-                  : t("Stop generation")
-            }
-          />
-        }
-      >
-        {interruptPending ? (
-          <Spinner size="sm" aria-hidden="true" />
-        ) : (
-          <SquareIcon aria-hidden="true" fill="currentColor" stroke="none" />
-        )}
-      </TooltipTrigger>
-      <TooltipPopup>
-        {interruptPending ? (
-          <div>{stopping}</div>
-        ) : (
-          <>
-            <div className="flex items-center gap-1.5">
-              <span>{runningWord}</span>
-              {running ? (
-                <>
-                  <span aria-hidden>·</span>
-                  <span
-                    ref={tickTextContent(
-                      (nowMs) =>
-                        formatDuration(Math.max(1_000, nowMs - (runningStartedMs ?? nowMs))),
-                      true,
-                    )}
-                  />
-                </>
-              ) : null}
-            </div>
-            <div>{t("Esc to interrupt")}</div>
-          </>
-        )}
-      </TooltipPopup>
-    </Tooltip>
+    <ComposerStopButton
+      key="interrupt"
+      runningStartedAt={runningStartedAt}
+      runningStateLabel={runningStateLabel}
+      pending={interruptPending}
+      disabled={!canOperateThread}
+      onInterrupt={onInterrupt}
+      {...pointerFocusProps}
+    />
   );
 
   if (onFinishVoice) {

@@ -26,7 +26,11 @@ import { cn } from "~/lib/utils";
 import { ModelPickerContent, resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
-import { ModelEsque, getDisplayModelName } from "./providerIconUtils";
+import {
+  type ModelEsque,
+  getDisplayModelName,
+  getTriggerDisplayModelName,
+} from "./providerIconUtils";
 import { type ProviderInstanceEntry } from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
 import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
@@ -292,7 +296,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     (activeEntry?.driverKind === "opencode" || activeEntry?.driverKind === "antigravity"
       ? undefined
       : selectedInstanceOptions[0]);
-  // The trigger names the model exactly as its row in the list does.
   const triggerModelName = selectedModel ? getDisplayModelName(selectedModel) : null;
   const triggerTitle = triggerModelName
     ? triggerModelName
@@ -360,7 +363,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     return {
       ...selection,
       entry,
-      label: model ? `${getDisplayModelName(model)}${unavailable}` : selection.model,
+      label: model
+        ? `${getTriggerDisplayModelName(model, entry?.driverKind)}${unavailable}`
+        : selection.model,
       fullLabel: model ? `${getDisplayModelName(model)}${unavailable}` : selection.model,
     };
   });
@@ -378,12 +383,17 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       ? activeEntry.snapshot.inferenceServerId
       : undefined;
   const localPlace = activeEntry?.snapshot.inference === "local" ? "local" : null;
+  // The provider's mark beside it already says whose model it is.
+  const visibleTitle =
+    selectedModel && !props.hideProviderIcon
+      ? getTriggerDisplayModelName(selectedModel, activeEntry?.driverKind)
+      : triggerTitle;
   const triggerText =
     props.triggerLabel ??
     multipleLabel ??
-    (localServerId !== undefined && triggerTitle.endsWith(` (${localServerId})`)
-      ? triggerTitle.slice(0, -` (${localServerId})`.length)
-      : triggerTitle);
+    (localServerId !== undefined && visibleTitle.endsWith(` (${localServerId})`)
+      ? visibleTitle.slice(0, -` (${localServerId})`.length)
+      : visibleTitle);
   const allModelNames = selectedEntries
     ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || "Choose models"
     : undefined;
