@@ -652,24 +652,26 @@ export function BrowserLinkTargetSetting({ disabled }: { readonly disabled: bool
         ) : null
       }
       control={
-        <ToggleGroup
-          aria-label="Open links in"
-          variant="segmented"
-          value={[linkTarget]}
+        <Select
+          value={linkTarget}
           disabled={disabled}
-          onValueChange={(next) => {
-            const value = next[0];
+          onValueChange={(value) => {
             if (value === "system" || value === "app") {
               updateSettings({ browserLinkTarget: value });
             }
           }}
         >
-          {(Object.keys(LINK_TARGET_LABELS) as ReadonlyArray<BrowserLinkTarget>).map((target) => (
-            <Toggle key={target} value={target}>
-              {LINK_TARGET_LABELS[target]}
-            </Toggle>
-          ))}
-        </ToggleGroup>
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label="Open links in">
+            <SelectValue>{LINK_TARGET_LABELS[linkTarget]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {(Object.keys(LINK_TARGET_LABELS) as ReadonlyArray<BrowserLinkTarget>).map((target) => (
+              <SelectItem hideIndicator key={target} value={target}>
+                {LINK_TARGET_LABELS[target]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
       }
     />
   );

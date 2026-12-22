@@ -9,15 +9,16 @@ import { SettingResetButton } from "../../settingsLayout";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { MoreRows } from "../../shell/MoreRows";
+import { LinkRow } from "../../shell/LinkRow";
 
 function SendShortcutRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const modifierLabel = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
   const sendShortcutOptions = [
-    { value: "enter", label: "Enter sends" },
-    { value: "mod-enter-multiline", label: `${modifierLabel} + Enter for multiline prompts` },
-    { value: "mod-enter", label: `${modifierLabel} + Enter always` },
+    { value: "enter", label: "Enter" },
+    { value: "mod-enter-multiline", label: `${modifierLabel}+Enter for multiline` },
+    { value: "mod-enter", label: `${modifierLabel}+Enter` },
   ] as const;
   return (
     <OptionRow
@@ -157,6 +158,7 @@ export function WritingSection() {
     <TabSection id="writing">
       <SendShortcutRow />
       <RichTextRow />
+      <LinkRow label="Dictation" to="/settings/voice" />
       <MoreRows targetIds={["skills-in-slash-menu", "comment-button-selection"]}>
         <SkillsInSlashMenuRow />
         <CommentButtonRow />

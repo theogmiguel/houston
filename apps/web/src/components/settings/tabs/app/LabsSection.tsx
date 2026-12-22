@@ -154,12 +154,12 @@ function ContextWindowRow() {
 export function LabsSection() {
   return (
     <TabSection id="labs">
-      <LinkedEnvironmentsRow />
-      <SimlockHostsRow />
-      <PromptSuggestionsRow />
-      <ToolCallVisibilityRow />
       <PlanModeRow />
       <ContextWindowRow />
+      <ToolCallVisibilityRow />
+      <PromptSuggestionsRow />
+      <LinkedEnvironmentsRow />
+      <SimlockHostsRow />
     </TabSection>
   );
 }

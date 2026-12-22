@@ -1,11 +1,13 @@
 import type { DesktopTrayState } from "@houston-app/contracts";
 import { useEffect, useState } from "react";
 
-import { Switch } from "../ui/switch";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SettingsRow } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 
 /** Only shown when the desktop has a working tray; without one it cannot hide anything. */
+const TRAY_LABELS = { tray: "Keeps Houston in the tray", quit: "Quits Houston" } as const;
+
 export function KeepInTraySetting() {
   const bridge = window.hostBridge;
   const [state, setState] = useState<DesktopTrayState | null | undefined>(() =>
@@ -39,11 +41,12 @@ export function KeepInTraySetting() {
       description="Closing the window hides Houston instead of quitting. Agents keep running, and the tray icon shows what they are doing."
       status={error}
       control={
-        <Switch
-          checked={state.keepInTray}
+        <Select
+          value={state.keepInTray ? "tray" : "quit"}
           disabled={updating}
-          onCheckedChange={async (checked) => {
-            if (!bridge?.setKeepInTray) return;
+          onValueChange={async (value) => {
+            if (!bridge?.setKeepInTray || (value !== "tray" && value !== "quit")) return;
+            const checked = value === "tray";
             setError(null);
             setUpdating(true);
             try {
@@ -54,8 +57,19 @@ export function KeepInTraySetting() {
             }
             setUpdating(false);
           }}
-          aria-label="Keep Houston in the tray"
-        />
+        >
+          <SelectTrigger size="sm" aria-label="Closing the window">
+            <SelectValue>{state.keepInTray ? TRAY_LABELS.tray : TRAY_LABELS.quit}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value="tray">
+              {TRAY_LABELS.tray}
+            </SelectItem>
+            <SelectItem hideIndicator value="quit">
+              {TRAY_LABELS.quit}
+            </SelectItem>
+          </SelectPopup>
+        </Select>
       }
     />
   );
