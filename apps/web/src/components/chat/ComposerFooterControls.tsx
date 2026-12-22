@@ -5,7 +5,7 @@ import type {
   RuntimeMode,
 } from "@houston-app/contracts";
 import { createModelSelection } from "@houston-app/shared/model";
-import { BotIcon, CheckIcon, PencilRulerIcon } from "lucide-react";
+import { BotIcon, CheckIcon, ListTodoIcon, XIcon } from "lucide-react";
 import { type ComponentProps, type KeyboardEvent, memo, useId, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -23,7 +23,7 @@ import { PERMISSION_SEGMENT_CLS } from "../ui/composer-picker-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
-import { ComposerCompactBeforeSendChip, ComposerPrimaryActions } from "./ComposerPrimaryActions";
+import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { runtimeModeConfig } from "./runtimeModeConfig";
@@ -77,7 +77,11 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
           render={
             <ComposerControl
               size={size}
-              className={cn("shrink-0 whitespace-nowrap", boardControlClassName)}
+              className={cn(
+                "shrink-0 whitespace-nowrap",
+                boardControlClassName,
+                planActive && "bg-(--sel)! text-foreground!",
+              )}
               aria-pressed={planActive}
               type="button"
               onClick={props.onToggleInteractionMode}
@@ -85,26 +89,25 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
             />
           }
         >
-          {planActive ? (
-            <ComposerControlIcon
-              icon={PencilRulerIcon}
-              size={size}
-              className="text-current opacity-100"
-            />
-          ) : (
-            <ComposerControlIcon
-              icon={BotIcon}
-              size={size}
-              opticalSize={size === "xs" ? "default" : "large"}
-            />
-          )}
-          {/* The compacted row (xs) keeps this icon-only, like the other controls there. */}
+          <ComposerControlIcon
+            icon={planActive ? ListTodoIcon : BotIcon}
+            size={size}
+            {...(planActive
+              ? { className: "text-current opacity-100" }
+              : { opticalSize: size === "xs" ? ("default" as const) : ("large" as const) })}
+          />
+          {/* The compacted row (xs) keeps the default mode icon-only, like its neighbours. */}
           <span
             data-composer-control-label
-            className={size === "xs" ? "sr-only" : "sr-only sm:not-sr-only"}
+            className={
+              planActive ? undefined : size === "xs" ? "sr-only" : "sr-only sm:not-sr-only"
+            }
           >
             {planActive ? t("Plan") : t("Build")}
           </span>
+          {planActive ? (
+            <XIcon aria-hidden="true" className="size-3 text-muted-foreground" />
+          ) : null}
         </TooltipTrigger>
         <TooltipPopup side="top">{interactionModeTooltip}</TooltipPopup>
       </Tooltip>
@@ -366,31 +369,12 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
   onSubmitWithMode?: ((mode: "queue" | "steer" | "restart") => void) | undefined;
+  onFinishVoice?: (() => void) | undefined;
   compactBeforeSendTokens: number | null;
   keepFullHistory: boolean;
-  onToggleKeepFullHistory: () => void;
 }) {
-  const showResume = props.canResume && !props.hasSendableContent && !props.isEditingQueuedMessage;
-  const takesPrimaryActionSlot =
-    props.pendingAction !== null ||
-    (props.showPlanFollowUpPrompt && (props.promptHasText || !props.canResume)) ||
-    (props.canInterrupt && !props.hasSendableContent && !props.isEditingQueuedMessage);
-  const showCompactChip =
-    !takesPrimaryActionSlot &&
-    props.compactBeforeSendTokens !== null &&
-    !showResume &&
-    !props.isEditingQueuedMessage;
   return (
     <>
-      {showCompactChip ? (
-        <ComposerCompactBeforeSendChip
-          tokens={props.compactBeforeSendTokens ?? 0}
-          keepFullHistory={props.keepFullHistory}
-          onToggleKeepFullHistory={props.onToggleKeepFullHistory}
-          disabled={!props.canOperateThread}
-          preserveComposerFocusOnPointerDown={props.preserveComposerFocusOnPointerDown ?? false}
-        />
-      ) : null}
       <ComposerPrimaryActions
         compact={props.compact}
         canOperateThread={props.canOperateThread}
@@ -406,6 +390,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         showPlanFollowUpPrompt={props.showPlanFollowUpPrompt}
         promptHasText={props.promptHasText}
         voiceInputActive={props.voiceInputActive ?? false}
+        onFinishVoice={props.onFinishVoice}
         isSendBusy={props.isSendBusy}
         sendDisabledReason={props.sendDisabledReason}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}
@@ -422,7 +407,6 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         onSubmitWithMode={props.onSubmitWithMode}
         compactBeforeSendTokens={props.compactBeforeSendTokens}
         keepFullHistory={props.keepFullHistory}
-        onToggleKeepFullHistory={props.onToggleKeepFullHistory}
       />
     </>
   );

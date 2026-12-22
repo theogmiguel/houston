@@ -487,7 +487,7 @@ it("keeps the desktop composer at 1024px", async () => {
   await vi.waitFor(() =>
     expect(document.querySelector("[data-chat-provider-model-picker]")).not.toBeNull(),
   );
-  await expect.element(page.getByRole("button", { name: "Attach files" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Add to the message" })).toBeVisible();
 });
 
 const GUTTER = 16;
@@ -641,9 +641,7 @@ it.each([390, 320])(
       return found!;
     });
     const form = document.querySelector<HTMLElement>('[data-chat-composer-form="true"]')!;
-    const headerText = toggle.querySelector<HTMLElement>(
-      '[data-slot="composer-banner-content"] > span',
-    )!;
+    const headerText = toggle.closest("section")!.querySelector<HTMLElement>("p")!;
     const radio = document.querySelector<HTMLElement>("button[aria-pressed] > div > span")!;
     expect(rect(headerText).left).toBeCloseTo(rect(radio).left, 0);
     expect(rect(radio).left - rect(form).left).toBeGreaterThanOrEqual(GUTTER);

@@ -4,16 +4,13 @@ import { TriangleAlertIcon } from "lucide-react";
 
 import { formatElapsedDurationLabel } from "../../timestampFormat";
 import { useNowSecond } from "~/hooks/useNowSecond";
-import { Button } from "../ui/button";
+import { ComposerActionPill } from "../ui/composer-action-pill";
 import {
   COMPOSER_BACKGROUND_WORK_ELAPSED_CLS,
   COMPOSER_BACKGROUND_WORK_KIND_CLS,
   COMPOSER_BACKGROUND_WORK_ROW_CLS,
-  COMPOSER_STATUS_CARD_CLS,
-  COMPOSER_STATUS_CARD_ICON_CLS,
-  COMPOSER_STATUS_CARD_TITLE_CLS,
 } from "../ui/composer-anatomy-recipes";
-import { SURFACE_LIFT_CLASS } from "../ui/surface-recipes";
+import { ComposerRequestCard } from "../ui/composer-request-card";
 
 export interface ComposerBackgroundWorkCardProps {
   readonly items: ReadonlyArray<HoustonBlockingBackgroundWork>;
@@ -57,17 +54,27 @@ export function ComposerBackgroundWorkCard({
     return { item, key: `${base}:${occurrence}` };
   });
   return (
-    <section
+    <ComposerRequestCard
       aria-label="Switching provider ends running work"
       data-composer-background-work-card="true"
-      className={`flex min-w-0 flex-col gap-2 ${COMPOSER_STATUS_CARD_CLS} px-3 py-3 ${SURFACE_LIFT_CLASS}`}
+      lifted
+      wrapTitle
+      icon={<TriangleAlertIcon aria-hidden className="text-warning" />}
+      title={`Switching to ${target} ends ${count} running item${count === 1 ? "" : "s"}`}
+      actions={
+        <>
+          <ComposerActionPill tone="quiet" disabled={isSending} onClick={onCancel}>
+            Cancel
+          </ComposerActionPill>
+          <ComposerActionPill tone="quiet" disabled={isSending} onClick={onEnd}>
+            End them and switch
+          </ComposerActionPill>
+          <ComposerActionPill disabled={isSending} onClick={onWait}>
+            Wait, then switch
+          </ComposerActionPill>
+        </>
+      }
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <TriangleAlertIcon aria-hidden className={COMPOSER_STATUS_CARD_ICON_CLS} />
-        <span className={COMPOSER_STATUS_CARD_TITLE_CLS}>
-          {`Switching to ${target} ends ${count} running item${count === 1 ? "" : "s"}`}
-        </span>
-      </div>
       <ul className="flex min-w-0 flex-col gap-1">
         {keyedItems.map(({ item, key }) => (
           <li key={key} className={COMPOSER_BACKGROUND_WORK_ROW_CLS}>
@@ -79,17 +86,6 @@ export function ComposerBackgroundWorkCard({
           </li>
         ))}
       </ul>
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <Button size="xs" variant="ghost-muted" disabled={isSending} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button size="xs" variant="outline" disabled={isSending} onClick={onEnd}>
-          End them and switch
-        </Button>
-        <Button size="xs" variant="default" disabled={isSending} onClick={onWait}>
-          Wait, then switch
-        </Button>
-      </div>
-    </section>
+    </ComposerRequestCard>
   );
 }

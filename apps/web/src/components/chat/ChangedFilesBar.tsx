@@ -14,7 +14,6 @@ import {
   CHANGED_FILES_ROW_ICON_CLS,
   CHANGED_FILES_ROW_NAME_CLS,
   CHANGED_FILES_ROW_STAT_CLS,
-  CHANGED_FILES_SEPARATOR_CLS,
   CHANGED_FILES_TOGGLE_CLS,
 } from "../ui/composer-anatomy-recipes";
 import { filePillDragHandlers } from "~/lib/filePillDrag";
@@ -29,8 +28,6 @@ export interface ChangedFilesBarProps {
   readonly onKeep?: (() => void) | undefined;
   /** Blocks Undo all and Keep all (a turn is still writing, or a revert is running). Review stays. */
   readonly disabled?: boolean | undefined;
-  /** A narrow composer: the count without the word, additions only, bulk actions in a menu. */
-  readonly compact?: boolean | undefined;
   readonly expanded?: boolean | undefined;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
 }
@@ -39,14 +36,13 @@ function fileLabel(count: number): string {
   return `${count.toLocaleString()} file${count === 1 ? "" : "s"}`;
 }
 
-/** The composer tab's changes: count and totals (they expand the list), Undo all, Keep all, Review. */
+/** The tray's changes line: count and totals (they open the list), Undo all, Keep all, Review. */
 export const ChangedFilesBar = memo(function ChangedFilesBar({
   summary,
   onReview,
   onUndo,
   onKeep,
   disabled = false,
-  compact = false,
   expanded = false,
   onExpandedChange,
 }: ChangedFilesBarProps) {
@@ -57,11 +53,7 @@ export const ChangedFilesBar = memo(function ChangedFilesBar({
   const undoDisabled = disabled || onUndo === undefined;
   const keepDisabled = disabled || onKeep === undefined;
   return (
-    <div
-      data-changed-files-bar="true"
-      data-compact={compact ? "" : undefined}
-      className={CHANGED_FILES_BAR_CLS}
-    >
+    <div data-changed-files-bar="true" className={CHANGED_FILES_BAR_CLS}>
       <button
         type="button"
         onClick={() => onExpandedChange?.(!expanded)}
@@ -69,70 +61,43 @@ export const ChangedFilesBar = memo(function ChangedFilesBar({
         aria-expanded={expanded}
         aria-label={expanded ? `Hide ${label}` : `Show ${label}`}
       >
-        {compact ? null : <Chevron aria-hidden className={CHANGED_FILES_CHEVRON_CLS} />}
-        <span>{compact ? totals.count.toLocaleString() : fileLabel(totals.count)}</span>
+        <Chevron aria-hidden className={CHANGED_FILES_CHEVRON_CLS} />
+        <span className="truncate">{label}</span>
         {hasNonZeroStat(totals) ? (
           <DiffStatLabel
             additions={totals.additions}
-            deletions={compact ? 0 : totals.deletions}
+            deletions={totals.deletions}
             layout="inline"
             className="text-xs"
           />
         ) : null}
       </button>
-      {compact ? null : (
-        <>
-          <span aria-hidden className={CHANGED_FILES_SEPARATOR_CLS} />
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            onClick={onUndo}
-            disabled={undoDisabled}
-          >
+      <span className="flex-1" />
+      <Menu>
+        <MenuTrigger
+          render={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label="More change actions"
+            />
+          }
+        >
+          <EllipsisIcon />
+        </MenuTrigger>
+        <MenuPopup {...composerFloatingLayerProps} side="top" align="end" width="content">
+          <MenuItem disabled={undoDisabled} onClick={() => onUndo?.()}>
             Undo all
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            onClick={onKeep}
-            disabled={keepDisabled}
-          >
+          </MenuItem>
+          <MenuItem disabled={keepDisabled} onClick={() => onKeep?.()}>
             Keep all
-          </Button>
-        </>
-      )}
-      <Button type="button" size="xs" variant="default" onClick={onReview}>
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+      <Button type="button" size="xs" variant="ghost" onClick={onReview}>
         Review
       </Button>
-      {compact ? (
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost-muted"
-                aria-label="More change actions"
-              />
-            }
-          >
-            <EllipsisIcon />
-          </MenuTrigger>
-          <MenuPopup {...composerFloatingLayerProps} side="top" align="end" width="content">
-            <MenuItem disabled={undoDisabled} onClick={() => onUndo?.()}>
-              Undo all
-            </MenuItem>
-            <MenuItem disabled={keepDisabled} onClick={() => onKeep?.()}>
-              Keep all
-            </MenuItem>
-            <MenuItem onClick={() => onExpandedChange?.(!expanded)}>
-              {expanded ? "Hide files" : "Show files"}
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
-      ) : null}
     </div>
   );
 });

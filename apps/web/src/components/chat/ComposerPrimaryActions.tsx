@@ -1,13 +1,5 @@
 import { memo, type MouseEventHandler, type PointerEventHandler } from "react";
-import {
-  ArrowUpIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronLeftIcon,
-  Minimize2Icon,
-  PlayIcon,
-  SquareIcon,
-} from "lucide-react";
+import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, SquareIcon } from "lucide-react";
 import { CornerUpRight, ListPlus } from "lucide";
 import { MorphIcon } from "~/components/MorphIcon";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
@@ -16,6 +8,7 @@ import { tickTextContent } from "~/lib/tickTextContent";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { useT } from "~/i18n/useT";
 import { useShortcutModifierSelector } from "../../shortcutModifierState";
+import { ComposerActionPill } from "../ui/composer-action-pill";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -53,6 +46,8 @@ interface ComposerPrimaryActionsProps {
   promptHasText: boolean;
   /** Dictation is running; Send finishes it and submits once the transcript lands. */
   voiceInputActive?: boolean;
+  /** Set while the microphone is listening; the corner ends the recording. */
+  onFinishVoice?: (() => void) | undefined;
   isSendBusy: boolean;
   sendDisabledReason: string | null;
   isEnvironmentUnavailable: boolean;
@@ -69,7 +64,6 @@ interface ComposerPrimaryActionsProps {
   onSubmitWithMode?: ((mode: ActiveTurnComposerAction) => void) | undefined;
   compactBeforeSendTokens?: number | null;
   keepFullHistory?: boolean;
-  onToggleKeepFullHistory?: () => void;
 }
 
 const formatPendingPrimaryActionLabel = (input: {
@@ -90,84 +84,17 @@ const formatPendingPrimaryActionLabel = (input: {
   return input.questionIndex > 0 ? "Submit answers" : "Submit answer";
 };
 
-const boardFocusRing =
-  "outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
-
-const messageActionPillClassName = cn(
-  "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-(--send) px-3 font-medium text-(--send-ink) text-xs transition-colors hover:bg-(--send)/90 disabled:pointer-events-none disabled:opacity-64 max-phone:rounded-(--r-ctl) max-phone:disabled:bg-(--sel) max-phone:disabled:text-muted-foreground max-phone:disabled:opacity-100",
-  boardFocusRing,
-);
-
-/** The two halves of a split pill: a label segment and a chevron segment that opens its menu. */
-const splitPillLabelClassName = cn(messageActionPillClassName, "rounded-r-none pr-3 pl-3.5");
-const splitPillChevronClassName = cn(
-  messageActionPillClassName,
-  "rounded-l-none border-(--send-ink)/25 border-l bg-(--send) px-2",
-);
-
-const messageActionGhostPillClassName = cn(
-  "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-(--line-strong) bg-transparent px-3 font-medium text-(--t2) text-xs transition-colors hover:bg-(--hover) disabled:pointer-events-none disabled:opacity-64 max-phone:rounded-(--r-ctl)",
-  boardFocusRing,
-);
+const roundSendClassName = (busy: boolean) =>
+  cn(
+    "relative isolate flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-(--accent) text-(--primary-foreground) outline-none transition-colors duration-(--motion-feedback) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring enabled:cursor-pointer enabled:hover:bg-(--accent-hover) disabled:pointer-events-none [&_svg]:size-4 [&_svg]:pointer-events-none",
+    // Idle-disabled reads as inert (neutral fill, muted glyph at full opacity); a busy send
+    // keeps the accent so the spinner still reads as work in progress.
+    busy ? "disabled:opacity-60" : "disabled:bg-(--sel) disabled:text-(--houston)",
+  );
 
 const preventPointerFocus: PointerEventHandler<HTMLElement> = (event) => {
   event.preventDefault();
 };
-
-export function ComposerCompactBeforeSendChip({
-  tokens,
-  keepFullHistory,
-  onToggleKeepFullHistory,
-  disabled,
-  preserveComposerFocusOnPointerDown = false,
-}: {
-  tokens: number;
-  keepFullHistory: boolean;
-  onToggleKeepFullHistory: () => void;
-  disabled: boolean;
-  preserveComposerFocusOnPointerDown?: boolean;
-}) {
-  const t = useT();
-  const pointerFocusProps = preserveComposerFocusOnPointerDown
-    ? { onPointerDown: preventPointerFocus }
-    : undefined;
-  const compactTokens = formatContextWindowTokens(tokens);
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            data-chat-composer-compact-send="true"
-            className={cn(
-              "flex h-5.5 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-(--sel) px-1.75 font-medium text-(--t2) text-xs tabular-nums transition-colors hover:bg-(--hover) aria-pressed:text-(--t1) disabled:pointer-events-none disabled:opacity-64 [&_svg]:pointer-events-none [&_svg]:size-3 [&_svg]:text-(--houston)",
-              boardFocusRing,
-            )}
-            {...pointerFocusProps}
-            aria-pressed={!keepFullHistory}
-            aria-label={t("Compact {tokens} tokens of history before sending", {
-              tokens: compactTokens,
-            })}
-            disabled={disabled}
-            onClick={onToggleKeepFullHistory}
-          />
-        }
-      >
-        <Minimize2Icon aria-hidden="true" />
-        {keepFullHistory ? t("Keep") : t("Compact")}
-        <span className="text-muted-foreground">{compactTokens}</span>
-      </TooltipTrigger>
-      <TooltipPopup>
-        <div>
-          {keepFullHistory
-            ? t("Next send keeps all {tokens} tokens.", { tokens: compactTokens })
-            : t("Next send compacts {tokens} tokens first.", { tokens: compactTokens })}
-        </div>
-        <div>{keepFullHistory ? t("Click to compact first") : t("Click to keep full history")}</div>
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
 
 export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   compact,
@@ -184,6 +111,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   showPlanFollowUpPrompt,
   promptHasText,
   voiceInputActive = false,
+  onFinishVoice,
   isSendBusy,
   sendDisabledReason,
   isEnvironmentUnavailable,
@@ -231,8 +159,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             data-composer-running={running ? "true" : undefined}
             data-composer-stopping={interruptPending ? "true" : undefined}
             className={cn(
-              "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-(--sel) text-(--t1) transition-colors duration-150 hover:bg-(--hover) disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:size-3.5",
-              boardFocusRing,
+              "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-(--sel) text-(--t1) outline-none transition-colors duration-150 hover:bg-(--hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:size-3.5",
             )}
             {...pointerFocusProps}
             disabled={!canOperateThread || interruptPending}
@@ -282,40 +209,32 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     </Tooltip>
   );
 
+  if (onFinishVoice) {
+    return (
+      <ComposerActionPill {...pointerFocusProps} onClick={onFinishVoice}>
+        {t("Done")}
+      </ComposerActionPill>
+    );
+  }
+
   if (pendingAction) {
     return (
-      <div className="flex items-center justify-end gap-0.5">
+      <div className="flex items-center justify-end gap-1">
         {canInterrupt ? renderStopGenerationButton() : null}
         {pendingAction.questionIndex > 0 ? (
-          compact ? (
-            <button
-              type="button"
-              className={cn(
-                messageActionGhostPillClassName,
-                "w-7 px-0 max-phone:h-11 max-phone:w-11",
-              )}
-              {...pointerFocusProps}
-              onClick={onPreviousPendingQuestion}
-              disabled={pendingAction.isResponding}
-              aria-label={t("Previous question")}
-            >
-              <ChevronLeftIcon className="size-3.5" aria-hidden="true" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={cn(messageActionGhostPillClassName, "max-phone:h-11 max-phone:px-4")}
-              {...pointerFocusProps}
-              onClick={onPreviousPendingQuestion}
-              disabled={pendingAction.isResponding}
-            >
-              {t("Previous")}
-            </button>
-          )
+          <ComposerActionPill
+            tone="quiet"
+            {...pointerFocusProps}
+            {...(compact ? { className: "w-8 px-0 max-phone:w-11 max-phone:px-0" } : {})}
+            onClick={onPreviousPendingQuestion}
+            disabled={pendingAction.isResponding}
+            aria-label={compact ? t("Previous question") : undefined}
+          >
+            {compact ? <ChevronLeftIcon aria-hidden="true" /> : t("Previous")}
+          </ComposerActionPill>
         ) : null}
-        <button
+        <ComposerActionPill
           type="submit"
-          className={cn(messageActionPillClassName, "max-phone:h-11 max-phone:px-4")}
           {...pointerFocusProps}
           disabled={
             !canOperateThread ||
@@ -335,7 +254,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               questionIndex: pendingAction.questionIndex,
             }),
           )}
-        </button>
+        </ComposerActionPill>
       </div>
     );
   }
@@ -345,31 +264,35 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       return (
         <button
           type="submit"
-          className={messageActionPillClassName}
+          className={roundSendClassName(isSendBusy)}
           {...pointerFocusProps}
           disabled={isSendBusy || isSendDisabled || isEnvironmentUnavailable}
+          aria-label={isSendBusy ? t("Sending…") : t("Refine")}
         >
-          {isSendBusy ? t("Sending…") : t("Refine")}
+          {isSendBusy ? (
+            <Spinner size="sm" aria-hidden="true" />
+          ) : (
+            <ArrowUpIcon aria-hidden="true" strokeWidth="1.8" />
+          )}
         </button>
       );
     }
 
     return (
       <div data-chat-composer-implement-actions="true" className="flex items-center justify-end">
-        <button
+        <ComposerActionPill
           type="submit"
-          className={splitPillLabelClassName}
+          segment="label"
           {...pointerFocusProps}
           disabled={isSendBusy || isSendDisabled || isEnvironmentUnavailable}
         >
           {isSendBusy ? t("Sending…") : t("Implement")}
-        </button>
+        </ComposerActionPill>
         <Menu>
           <MenuTrigger
             render={
-              <button
-                type="button"
-                className={splitPillChevronClassName}
+              <ComposerActionPill
+                segment="chevron"
                 aria-label={t("Implementation actions")}
                 onMouseDown={
                   preserveComposerFocusOnPointerDown ? (event) => event.preventDefault() : undefined
@@ -378,7 +301,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               />
             }
           >
-            <ChevronDownIcon className="size-3.5" />
+            <ChevronDownIcon />
           </MenuTrigger>
           <MenuPopup align="end" side="top" {...composerFloatingLayerProps}>
             <MenuItem
@@ -457,27 +380,33 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const showDispatchMenu =
     isRunning && hasSendableContent && !isEditingQueuedMessage && onSubmitWithMode !== undefined;
 
+  // Resume, update and the steer pair say what they do; a plain send is the arrow.
+  const namedAction = showResume ? t("Resume") : isEditingQueuedMessage ? t("Update") : null;
   const sendButton = showDispatchMenu ? (
-    <button
+    <ComposerActionPill
       type="submit"
-      className={splitPillLabelClassName}
+      segment="label"
       {...pointerFocusProps}
       onClick={onSubmitMessage}
       disabled={isSendButtonDisabled}
       aria-label={submitStatus ?? submitLabel}
     >
       {isQueuing ? t("Queue") : t("Steer")}
-    </button>
+    </ComposerActionPill>
+  ) : namedAction !== null && !isSendBusy ? (
+    <ComposerActionPill
+      type={showResume ? "button" : "submit"}
+      {...pointerFocusProps}
+      onClick={showResume ? onResume : onSubmitMessage}
+      disabled={isSendButtonDisabled}
+      aria-label={submitStatus ?? submitLabel}
+    >
+      {namedAction}
+    </ComposerActionPill>
   ) : (
     <button
       type={showResume ? "button" : "submit"}
-      className={cn(
-        "relative isolate flex size-8 items-center justify-center overflow-hidden rounded-full bg-(--accent) text-(--primary-foreground) transition-colors duration-(--motion-feedback) enabled:cursor-pointer enabled:hover:bg-(--accent-hover) disabled:pointer-events-none [&_svg]:size-4 [&_svg]:pointer-events-none",
-        // Idle-disabled reads as inert (neutral fill, muted glyph at full opacity); a busy send
-        // keeps the accent so the spinner still reads as work in progress.
-        isSendBusy ? "disabled:opacity-60" : "disabled:bg-(--sel) disabled:text-(--houston)",
-        boardFocusRing,
-      )}
+      className={roundSendClassName(isSendBusy)}
       {...pointerFocusProps}
       onClick={showResume ? onResume : onSubmitMessage}
       disabled={isSendButtonDisabled}
@@ -485,10 +414,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     >
       {isSendBusy ? (
         <Spinner size="sm" aria-hidden="true" />
-      ) : showResume ? (
-        <PlayIcon className="size-4 fill-current" aria-hidden="true" />
-      ) : isEditingQueuedMessage ? (
-        <CheckIcon className="size-4" aria-hidden="true" />
       ) : isRunning ? (
         <MorphIcon className="size-4" icon={isQueuing ? ListPlus : CornerUpRight} />
       ) : (
@@ -517,9 +442,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         <Menu>
           <MenuTrigger
             render={
-              <button
-                type="button"
-                className={splitPillChevronClassName}
+              <ComposerActionPill
+                segment="chevron"
                 aria-label={t("Send options")}
                 onMouseDown={
                   preserveComposerFocusOnPointerDown ? (event) => event.preventDefault() : undefined

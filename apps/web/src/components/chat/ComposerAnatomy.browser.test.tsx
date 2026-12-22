@@ -21,8 +21,6 @@ import {
 } from "../../../test/fakeEnvironment";
 import { loadEmptyLayout } from "../../../test/loadedLayout";
 import { render } from "../../../test/render";
-import { TooltipProvider } from "../ui/tooltip";
-import { ComposerAttachButton } from "./ComposerAttachmentStrip";
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock(
@@ -133,15 +131,13 @@ it(
     expect(pickers).not.toBeNull();
     const trayBox = tray.getBoundingClientRect();
     const cardWithTray = card.getBoundingClientRect();
-    // The tab tucks under the card's bottom edge and hangs below it, inset from the card's sides.
-    expect(trayBox.top).toBeLessThanOrEqual(cardWithTray.bottom);
-    expect(trayBox.bottom).toBeGreaterThan(cardWithTray.bottom + 16);
-    expect(trayBox.left).toBeGreaterThan(cardWithTray.left);
-    expect(trayBox.right).toBeLessThan(cardWithTray.right);
+    // The context controls sit unframed under the card, within the card's sides.
+    expect(trayBox.top).toBeGreaterThanOrEqual(cardWithTray.bottom);
+    expect(trayBox.height).toBeGreaterThanOrEqual(28);
+    expect(trayBox.left).toBeGreaterThanOrEqual(cardWithTray.left);
+    expect(trayBox.right).toBeLessThanOrEqual(cardWithTray.right);
     expect(getComputedStyle(tray).borderTopWidth).toBe("0px");
-    // Opaque, in the card's own fill, so the thread never shows through the labels.
-    expect(getComputedStyle(tray).backgroundColor).toBe(getComputedStyle(card).backgroundColor);
-    expect(getComputedStyle(tray).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(tray).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(tray).flexWrap).not.toBe("wrap");
     const controls = [...tray.querySelectorAll<HTMLElement>("[data-composer-context-control]")];
     for (const control of controls) {
@@ -234,12 +230,12 @@ it(
         expect(placeholderBox.getBoundingClientRect().height).toBeLessThanOrEqual(24);
       }
 
-      // The empty composer rests at one input line plus the 40px toolbar, grows while typing and
+      // The empty composer rests at one input line plus the 42px toolbar, grows while typing and
       // shrinks back when the text is gone.
       const restingHeight = surface.getBoundingClientRect().height;
       const inputRowHeight = restingHeight - footer.getBoundingClientRect().height;
       expect(inputRowHeight, `resting input row height at ${width}px`).toBeLessThanOrEqual(64);
-      expect(restingHeight, `resting composer height at ${width}px`).toBeLessThanOrEqual(80);
+      expect(restingHeight, `resting composer height at ${width}px`).toBeLessThanOrEqual(88);
       await userEvent.click(page.getByTestId("composer-editor"));
       await userEvent.keyboard("one{Shift>}{Enter}{/Shift}two{Shift>}{Enter}{/Shift}three");
       await userEvent.keyboard("{Shift>}{Enter}{/Shift}four{Shift>}{Enter}{/Shift}five");
@@ -260,7 +256,7 @@ it(
       // The row stays one line: no control wraps below another or leaves the row.
       expect(
         trayNow.getBoundingClientRect().bottom - card.getBoundingClientRect().bottom,
-      ).toBeLessThanOrEqual(32);
+      ).toBeLessThanOrEqual(34);
       const trayBoxNow = trayNow.getBoundingClientRect();
       for (const control of trayNow.querySelectorAll<HTMLElement>("button")) {
         if (control.getClientRects().length === 0) continue;
@@ -626,15 +622,3 @@ it(
   },
   APP_BOOT_TEST_TIMEOUT_MS,
 );
-
-it("labels the attach button 'Attach files' and draws it as a paperclip", async () => {
-  await using _screen = await render(
-    <TooltipProvider delay={0}>
-      <ComposerAttachButton addComposerAttachments={async () => true} focusComposer={() => {}} />
-    </TooltipProvider>,
-    { router: false },
-  );
-  const button = page.getByRole("button", { name: "Attach files" }).element();
-  expect(button.querySelector("svg.lucide-paperclip")).not.toBeNull();
-  expect(button.querySelector("svg.lucide-plus")).toBeNull();
-});

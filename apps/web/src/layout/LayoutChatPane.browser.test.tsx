@@ -194,7 +194,7 @@ it(
       expect(footer.getBoundingClientRect().top).toBeGreaterThanOrEqual(
         editor.getBoundingClientRect().bottom - 1,
       );
-      // The pickers live in the card's toolbar; the checkout lives in the tab under the card.
+      // The pickers live in the card's toolbar; the checkout lives in the row under the card.
       expect(footer.querySelector('[aria-label^="Workspace:"]')).toBeNull();
       const row = tab.querySelector<HTMLElement>('[data-composer-context-tray="true"]')!;
       expect(row).not.toBeNull();
@@ -204,7 +204,7 @@ it(
       );
       expect(
         row.getBoundingClientRect().bottom - card.getBoundingClientRect().bottom,
-      ).toBeLessThanOrEqual(32);
+      ).toBeLessThanOrEqual(34);
       expect(row.querySelector("[data-chat-provider-model-picker]")).toBeNull();
 
       // The model chip never shows a clipped name: it is whole, or it dropped to the provider

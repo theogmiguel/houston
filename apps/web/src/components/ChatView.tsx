@@ -130,6 +130,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   lazy,
   type RefObject,
+  type ReactNode,
   type SetStateAction,
   Suspense,
   use,
@@ -343,7 +344,6 @@ import {
   getThreadErrorBannerKey,
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
-  ThreadErrorBanner,
   ThreadErrorCardProvider,
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
@@ -351,7 +351,10 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
-import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { bannerTrayLines, threadErrorTrayLine } from "./chat/composerTrayLines";
+import { ComposerTaskStatus } from "./ui/composer-task-status";
+import type { TrayLine } from "./ui/composer-tray";
 import { useInferenceStopBannerItem } from "./chat/useInferenceStopBannerItem";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerStack } from "./chat/ComposerStack";
@@ -1420,12 +1423,6 @@ export default function ChatView(props: ChatViewProps) {
     automaticEnvironment,
     autoUpdateEnvironments,
   });
-  const environmentBannerItems = systemComposerBannerItems.filter(
-    (item) => item.group === "environment",
-  );
-  const composerSystemBannerItems = systemComposerBannerItems.filter(
-    (item) => item.group !== "environment",
-  );
   const providerInstanceEntries = providerInstanceEntriesFor(
     providerStatuses,
     settings,
@@ -2524,7 +2521,7 @@ export default function ChatView(props: ChatViewProps) {
             button: button.getBoundingClientRect(),
             attachments: Array.from(
               composerOverlayElement.querySelectorAll<HTMLElement>(
-                '[data-composer-banner-surface="attached"]',
+                '[data-composer-banner-surface="attached"], [data-composer-tray="attached"]',
               ),
               (element) => element.getBoundingClientRect(),
             ),
@@ -2930,7 +2927,7 @@ export default function ChatView(props: ChatViewProps) {
         ...usageLimitsItems,
         ...projectCloneItems,
         ...freshSessionItems,
-        ...composerSystemBannerItems,
+        ...systemComposerBannerItems,
       ];
     }
     return [
@@ -2941,7 +2938,7 @@ export default function ChatView(props: ChatViewProps) {
       ...usageLimitsItems,
       ...projectCloneItems,
       ...freshSessionItems,
-      ...composerSystemBannerItems,
+      ...systemComposerBannerItems,
       branchMismatchBannerItem({
         translate: t,
         mismatchKey: activeBranchMismatchKey,
@@ -2956,13 +2953,6 @@ export default function ChatView(props: ChatViewProps) {
       }),
     ];
   })() as ComposerBannerStackItem[];
-  const environmentComposerBanners = composerBannerItems.filter(
-    (item) => (item.group ?? "attention") === "environment",
-  );
-  const inlineComposerBanners = composerBannerItems.filter(
-    (item) => (item.group ?? "attention") !== "environment",
-  );
-
   if (
     terminalUiLaunchContext !== null &&
     (terminalUiLaunchContext.threadId !== activeThreadId ||
@@ -3533,37 +3523,79 @@ export default function ChatView(props: ChatViewProps) {
     inferenceStopBanner === null
       ? composerBannerItems
       : [...composerBannerItems, inferenceStopBanner];
-  const shownInlineComposerBanners =
-    inferenceStopBanner === null
-      ? inlineComposerBanners
-      : [...inlineComposerBanners, inferenceStopBanner];
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
-  const queuedRunsControl =
-    isServerThread && activeThread ? (
-      <>
-        <QueuedRunsControl
-          ref={queuedRunsControlRef}
-          steerShortcutLabel={shortcutLabelForCommand(keybindings, "thread.steerQueuedMessage", {
-            context: { terminalFocus: false },
-          })}
-          editShortcutLabel={shortcutLabelForCommand(keybindings, "thread.editQueuedMessage", {
-            context: { composerFocus: true },
-          })}
-          environmentId={activeThread.environmentId}
-          threadId={activeThread.id}
-          optimisticMessages={optimisticUserMessages}
-          editingRunId={queuedRunEdit.editingRunId}
-          editBlockedReason={queuedRunEditBlockedReason({
-            openQuestionCount: pendingUserInputs.length,
-          })}
-          onEditQueuedRun={queuedRunEdit.beginEdit}
-          onCancelEdit={queuedRunEdit.cancelEdit}
-          timestampFormat={timestampFormat}
-          onOpenThread={onOpenRelatedThreadStable}
-          detached={activePendingApproval !== null}
-        />
-      </>
-    ) : null;
+  const renderQueue =
+    isServerThread && activeThread
+      ? (render: (lines: ReadonlyArray<TrayLine>) => ReactNode) => (
+          <QueuedRunsControl
+            ref={queuedRunsControlRef}
+            steerShortcutLabel={shortcutLabelForCommand(keybindings, "thread.steerQueuedMessage", {
+              context: { terminalFocus: false },
+            })}
+            editShortcutLabel={shortcutLabelForCommand(keybindings, "thread.editQueuedMessage", {
+              context: { composerFocus: true },
+            })}
+            environmentId={activeThread.environmentId}
+            threadId={activeThread.id}
+            optimisticMessages={optimisticUserMessages}
+            editingRunId={queuedRunEdit.editingRunId}
+            editBlockedReason={queuedRunEditBlockedReason({
+              openQuestionCount: pendingUserInputs.length,
+            })}
+            onEditQueuedRun={queuedRunEdit.beginEdit}
+            onCancelEdit={queuedRunEdit.cancelEdit}
+            timestampFormat={timestampFormat}
+            onOpenThread={onOpenRelatedThreadStable}
+          >
+            {render}
+          </QueuedRunsControl>
+        )
+      : null;
+  // A pane with room keeps the composer under the request, so a reply can redirect the agent.
+  const approvalInComposer =
+    activePendingApproval !== null &&
+    !phoneShell &&
+    paneDensity !== "compact" &&
+    paneDensity !== "glance";
+  const trayTasks =
+    composerTasks?.type === "todo_list" &&
+    composerTasks.steps.length > 0 &&
+    (isWorking || composerTasks.steps.some((step) => step.status !== "completed"))
+      ? composerTasks
+      : null;
+  const stackTrayLines: TrayLine[] = [
+    ...(timelineThreadError && activeThread
+      ? [
+          threadErrorTrayLine(
+            {
+              error: timelineThreadError,
+              errorClass: threadErrorIsServerRuntimeError
+                ? (serverRuntime?.lastErrorClass ?? null)
+                : null,
+              errorCode: threadErrorIsServerRuntimeError
+                ? (serverRuntime?.lastErrorCode ?? null)
+                : null,
+              onRetry: resumableRunId !== null ? onComposerResumeStable : undefined,
+              onDismiss: () => {
+                setThreadError(activeThread.id, null);
+                dismissThreadErrorBannerForSession(threadErrorBannerKey);
+                setThreadErrorBannerDismissTick((tick) => tick + 1);
+              },
+            },
+            t,
+          ),
+        ]
+      : []),
+    ...(trayTasks
+      ? [
+          {
+            key: `tasks:${trayTasks.planId}`,
+            kind: "task" as const,
+            row: <ComposerTaskStatus key={trayTasks.planId} steps={trayTasks.steps} />,
+          },
+        ]
+      : []),
+  ];
   const resendAfterWorkLocally = () => {
     setWorkLocallyResendDraftId(null);
     void onComposerSendStable();
@@ -3616,13 +3648,6 @@ export default function ChatView(props: ChatViewProps) {
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
-  const hasQueuedTurns =
-    queuedRunCount > 0 ||
-    optimisticUserMessages.some(
-      (message) =>
-        message.inputIntent === "queued_turn" &&
-        !serverProjection?.messages.some((committed) => committed.id === message.id),
-    );
   const scrollToEndSummary =
     [
       childInputNow?.waitingLabel ?? null,
@@ -3821,15 +3846,6 @@ export default function ChatView(props: ChatViewProps) {
           }}
           panelControls={panelToggleControlProps}
         />
-
-        {environmentBannerItems.length > 0 ? (
-          <div
-            className="flex shrink-0 flex-col gap-1 px-1.5 pt-1.5"
-            data-environment-banner-lane=""
-          >
-            <ComposerBannerStack items={environmentBannerItems} detached />
-          </div>
-        ) : null}
 
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-pane">
           <ThreadFindCanvas
@@ -4079,41 +4095,21 @@ export default function ChatView(props: ChatViewProps) {
                     }
                     threadRef={activeThreadRef}
                     phoneShell={phoneShell}
-                    errorBanner={
-                      timelineThreadError ? (
-                        <ThreadErrorBanner
-                          error={timelineThreadError}
-                          errorClass={
-                            threadErrorIsServerRuntimeError
-                              ? (serverRuntime?.lastErrorClass ?? null)
-                              : null
-                          }
-                          errorCode={
-                            threadErrorIsServerRuntimeError
-                              ? (serverRuntime?.lastErrorCode ?? null)
-                              : null
-                          }
-                          onRetry={resumableRunId !== null ? onComposerResumeStable : undefined}
-                          onDismiss={() => {
-                            setThreadError(activeThread.id, null);
-                            dismissThreadErrorBannerForSession(threadErrorBannerKey);
-                            setThreadErrorBannerDismissTick((tick) => tick + 1);
-                          }}
-                        />
-                      ) : null
+                    approvalCard={approvalInComposer ? null : composerApprovalCard}
+                    approvalRequestId={
+                      approvalInComposer ? null : (activePendingApproval?.requestId ?? null)
                     }
-                    approvalCard={composerApprovalCard}
-                    approvalRequestId={activePendingApproval?.requestId ?? null}
-                    approvalQueue={
-                      activePendingApproval !== null && hasQueuedTurns ? queuedRunsControl : null
-                    }
-                    environmentBanners={isDraftHeroState ? [] : environmentComposerBanners}
-                    draftBanners={isDraftHeroState ? shownComposerBannerItems : []}
-                    tasks={
-                      composerTasks?.type === "todo_list" &&
-                      (isWorking || composerTasks.steps.some((step) => step.status !== "completed"))
-                        ? composerTasks
-                        : null
+                    trayLines={[
+                      ...stackTrayLines,
+                      ...bannerTrayLines(
+                        shownComposerBannerItems.filter((item) => item.group === "environment"),
+                      ),
+                    ]}
+                    renderQueue={renderQueue}
+                    draftLines={
+                      isDraftHeroState
+                        ? [...stackTrayLines, ...bannerTrayLines(shownComposerBannerItems)]
+                        : []
                     }
                     backgroundWorkCard={composerBackgroundWorkCard}
                     subagentBar={
@@ -4159,11 +4155,12 @@ export default function ChatView(props: ChatViewProps) {
                         threadStatusPill={activeThreadStatusPill}
                         paneDensity={paneDensity}
                         changedFiles={changedFilesBar}
-                        queueTray={
-                          activePendingApproval === null && hasQueuedTurns
-                            ? queuedRunsControl
-                            : null
+                        renderQueue={
+                          activePendingApproval === null || approvalInComposer ? renderQueue : null
                         }
+                        trayLines={isDraftHeroState ? [] : stackTrayLines}
+                        approvalShownInComposer={approvalInComposer}
+                        onRespondToApproval={onRespondToApprovalStable}
                         {...(showComposerContextStrip
                           ? {
                               contextControls: (
@@ -4260,7 +4257,7 @@ export default function ChatView(props: ChatViewProps) {
                                         : projectCloneSendBlockReason
                         }
                         isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
-                        bannerItems={isDraftHeroState ? [] : shownInlineComposerBanners}
+                        bannerItems={isDraftHeroState ? [] : shownComposerBannerItems}
                         resumeCompactionTokens={resumeCompactionTokens}
                         keepFullHistory={keepFullHistory}
                         onToggleKeepFullHistory={toggleKeepFullHistoryStable}

@@ -949,13 +949,13 @@ export const BranchToolbar = memo(function BranchToolbar({
       <div
         ref={attachStrip}
         data-composer-context-tray-content
-        className="flex min-w-0 shrink items-center gap-1"
+        className="flex min-w-0 flex-1 items-center gap-1"
       >
         {projectChip}
         {runContextNode}
         {uploadsNode}
         {showGitControls ? branchSelector("all", "min-w-0") : null}
-        {trailing}
+        {trailing ? <div className="ms-auto flex shrink-0">{trailing}</div> : null}
       </div>
     );
   }

@@ -6,6 +6,7 @@ import {
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
+import { ComposerActionPill } from "../ui/composer-action-pill";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { composerFloatingLayerProps } from "./composerEventScope";
@@ -29,7 +30,7 @@ interface ComposerPendingApprovalActionsProps {
 const DEFAULT_APPROVAL_OPTIONS = [
   { decision: "cancel", label: "Cancel" },
   { decision: "decline", label: "Decline" },
-  { decision: "acceptForSession", label: "Always allow this session" },
+  { decision: "acceptForSession", label: "Allow this session" },
   { decision: "accept", label: "Approve" },
 ] satisfies ReadonlyArray<ProviderApprovalOption>;
 
@@ -44,12 +45,13 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
   const t = useT();
-  const primaryOptions = options.filter(
-    (option) => option.decision === "decline" || option.decision === "accept",
-  );
-  const moreOptions = options.filter(
-    (option) => option.decision !== "decline" && option.decision !== "accept",
-  );
+  // The named decisions sit in the row, in the offered order; the rest wait in the menu.
+  const isPrimary = (option: ProviderApprovalOption) =>
+    option.decision === "decline" ||
+    option.decision === "accept" ||
+    (presentation === "composer" && !phone && option.decision === "acceptForSession");
+  const primaryOptions = options.filter(isPrimary);
+  const moreOptions = options.filter((option) => !isPrimary(option));
 
   return (
     <>
@@ -89,15 +91,14 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
               {content}
             </InlineButton>
           ) : (
-            <Button
+            <ComposerActionPill
               key={option.decision}
               {...buttonProps}
-              size="xs"
-              variant={option.decision === "accept" ? "default" : "outline"}
-              {...(phone ? { className: "h-11 min-w-0 flex-1 text-sm" } : {})}
+              tone={option.decision === "accept" ? "primary" : "quiet"}
+              {...(phone ? { className: "min-w-0 flex-1 text-sm" } : {})}
             >
               {content}
-            </Button>
+            </ComposerActionPill>
           );
         return option.warning ? (
           <Tooltip key={option.decision}>
@@ -117,8 +118,8 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                 <InlineButton tone="muted" aria-label={t("More approval options")} />
               ) : (
                 <Button
-                  size="icon-xs"
-                  variant="outline"
+                  size="icon-sm"
+                  variant="ghost-muted"
                   aria-label={t("More approval options")}
                   {...(phone ? { className: "size-11 shrink-0" } : {})}
                 />
