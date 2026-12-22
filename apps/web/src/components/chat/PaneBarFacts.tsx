@@ -13,6 +13,7 @@ import {
 import { describePullRequest, useOpenRowPullRequest } from "../sidebar/ThreadRowPullRequestBadge";
 import { useThreadBranch } from "../sidebar/useThreadBranch";
 import { Button } from "../ui/button";
+import { LayoutBarFactNumber } from "../ui/layout-pane";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -142,7 +143,7 @@ function PullRequestFact({
         }
       >
         <tone.Icon aria-hidden className={tone.toneClassName} />
-        <span className="text-secondary-foreground tabular-nums">{pullRequest.number}</span>
+        <LayoutBarFactNumber>{pullRequest.number}</LayoutBarFactNumber>
         {checks === null ? null : <checks.Icon aria-hidden className={checks.toneClassName} />}
       </TooltipTrigger>
       <TooltipPopup side="bottom">{presentation.label}</TooltipPopup>

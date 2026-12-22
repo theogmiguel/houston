@@ -348,6 +348,11 @@ export function LayoutTabBarActions({
   );
 }
 
+/** A number among the bar's facts, such as a pull request's. */
+export function LayoutBarFactNumber({ children }: { children: ReactNode }) {
+  return <span className="text-secondary-foreground tabular-nums">{children}</span>;
+}
+
 /** An empty pane's body: what it holds, and where a tab would go. */
 export function LayoutEmptyBody({ className, children, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
