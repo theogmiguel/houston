@@ -39,7 +39,7 @@ vi.mock("node:perf_hooks", async (importOriginal) => ({
 
 // Node reports a stall of S as a gap of up to S plus the histogram resolution.
 const stalled: EventLoopMonitor.EventLoopReadings = {
-  delayMaxNs: ms(5_050),
+  delayMaxNs: ms(5_200),
   activeMs: 6_200,
   utilization: 0.176,
   usage: {
@@ -64,7 +64,7 @@ describe("EventLoopMonitor", () => {
       activeMs: 900,
     };
     assert.isUndefined(EventLoopMonitor.stallMs(asleep));
-    assert.strictEqual(EventLoopMonitor.stallMs({ ...asleep, activeMs: 600_000 }), 599_900);
+    assert.strictEqual(EventLoopMonitor.stallMs({ ...asleep, activeMs: 600_000 }), 599_750);
   });
 
   // Starts the monitor with readings it is given, runs its warm-up and one tick, and returns the
@@ -157,7 +157,18 @@ describe("EventLoopMonitor", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("logs a block just over the threshold at its own length, whatever its phase", () =>
+  it.effect("leaves out a block well under the threshold, whatever its phase", () =>
+    Effect.gen(function* () {
+      const sample = yield* EventLoopMonitor.makeNodeSampler;
+      for (const phase of [0.05, 0.95]) {
+        const gapMs = phase * histogram.resolution + 1_700;
+        histogram.max = ms(gapMs);
+        assert.isUndefined(EventLoopMonitor.stallMs({ ...(yield* sample), activeMs: gapMs }));
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("logs a block just over the threshold near its own length, whatever its phase", () =>
     Effect.gen(function* () {
       const sample = yield* EventLoopMonitor.makeNodeSampler;
       for (const blockMs of [2_100, 2_480, 2_900]) {
@@ -166,7 +177,7 @@ describe("EventLoopMonitor", () => {
           histogram.max = ms(gapMs);
           const logged = EventLoopMonitor.stallMs({ ...(yield* sample), activeMs: gapMs });
           assert.isDefined(logged, `${blockMs} ms at phase ${phase}`);
-          assert.approximately(logged!, blockMs, 100, `${blockMs} ms at phase ${phase}`);
+          assert.approximately(logged!, blockMs, 250, `${blockMs} ms at phase ${phase}`);
         }
       }
     }).pipe(Effect.scoped),

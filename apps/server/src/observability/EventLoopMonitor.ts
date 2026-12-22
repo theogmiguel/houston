@@ -24,8 +24,8 @@ import * as ServerConfig from "../config.ts";
 import * as Metrics from "./Metrics.ts";
 
 // Subtract the histogram's timer resolution; this can undercount stalls by up to RESOLUTION_MS.
-// It is also how often the histogram wakes an idle process: 100 ms is ten times a second.
-const RESOLUTION_MS = 100;
+// The histogram also wakes an idle process this often, so finer costs every install.
+const RESOLUTION_MS = 250;
 const STALL_THRESHOLD_MS = 2000;
 const SAMPLE_INTERVAL = "30 seconds";
 const STALL_LOG_MAX_BYTES = 256 * 1024;
@@ -220,7 +220,8 @@ export const makeNodeSampler = Effect.gen(function* () {
 export const stallMs = ({ delayMaxNs, activeMs }: EventLoopReadings) => {
   const delayMs = Math.round(delayMaxNs / 1e6) - RESOLUTION_MS;
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.
-  if (delayMs <= STALL_THRESHOLD_MS || activeMs < delayMs) return undefined;
+  // Allow for the undercount, so no stall over the threshold is missed.
+  if (delayMs + RESOLUTION_MS <= STALL_THRESHOLD_MS || activeMs < delayMs) return undefined;
   return delayMs;
 };
 
