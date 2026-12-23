@@ -248,7 +248,7 @@ export function pullRequestHandoffLabels(inThisThread: boolean) {
         fixFindings: "Fix findings in this thread",
       }
     : {
-        fixFinding: "Fix in a thread",
+        fixFinding: "Fix in thread",
         fixCheck: "Fix",
         fixFindings: "Fix findings in a thread",
       };

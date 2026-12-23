@@ -1386,7 +1386,7 @@ export function PullRequestDetailPanel({
       );
     }
     const size = inCard ? "sm" : "xs";
-    const fill = inCard ? "w-full" : undefined;
+    const fill = inCard ? "w-full max-phone:h-11" : "max-phone:h-11";
     if (fixLeads) {
       return (
         <Button size={size} className={fill} disabled={handoff !== null} onClick={startFixFindings}>

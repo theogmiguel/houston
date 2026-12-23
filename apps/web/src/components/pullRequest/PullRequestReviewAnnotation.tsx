@@ -129,7 +129,7 @@ export function ReviewThreadCard({
   completionScope,
   pending,
   fixPending,
-  fixLabel = "Fix in a thread",
+  fixLabel = "Fix in thread",
   onFix,
   onAddToChat,
   onReply,

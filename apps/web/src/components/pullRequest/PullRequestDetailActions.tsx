@@ -190,7 +190,7 @@ export function PullRequestResolveConflictsButton({
             <Button
               size={wide ? "sm" : "xs"}
               variant={wide ? "default" : "destructive-outline"}
-              className={wide ? "w-full max-phone:h-11" : undefined}
+              className={wide ? "w-full max-phone:h-11" : "max-phone:h-11"}
               disabled={handoff !== null || unavailable}
               onClick={onResolve}
               aria-label={handoff === "conflicts" ? "Preparing..." : "Resolve conflicts"}
@@ -267,7 +267,7 @@ export function PullRequestPrimaryAction({
               <span className={cn("flex", wide && "min-w-0 flex-1", !wide && "shrink-0")}>
                 <Button
                   size={size}
-                  className={wide ? "w-full max-phone:h-11" : undefined}
+                  className={wide ? "w-full max-phone:h-11" : "max-phone:h-11"}
                   variant="default"
                   disabled={actionPending}
                   onClick={() => void perform("ready")}
@@ -287,7 +287,7 @@ export function PullRequestPrimaryAction({
               <span className={cn("flex", wide && "min-w-0 flex-1", !wide && "shrink-0")}>
                 <Button
                   size={size}
-                  className={wide ? "w-full max-phone:h-11" : undefined}
+                  className={wide ? "w-full max-phone:h-11" : "max-phone:h-11"}
                   variant="default"
                   disabled={actionPending}
                   aria-disabled={mergeBlockedReason !== null || undefined}
@@ -357,7 +357,7 @@ export function PullRequestPrimaryAction({
               <span className={cn("flex", wide && "min-w-0 flex-1", !wide && "shrink-0")}>
                 <Button
                   size={size}
-                  className={wide ? "w-full max-phone:h-11" : undefined}
+                  className={wide ? "w-full max-phone:h-11" : "max-phone:h-11"}
                   variant="default"
                   disabled={actionPending}
                   aria-disabled={mergeBlockedReason !== null || undefined}
@@ -437,7 +437,7 @@ export function PullRequestApproveWorkflowsButton({
             <Button
               size={wide ? "sm" : "xs"}
               variant="warning-outline"
-              className={wide ? "w-full max-phone:h-11" : undefined}
+              className={wide ? "w-full max-phone:h-11" : "max-phone:h-11"}
               disabled={actionPending}
               {...inlineConfirm.props("approve-workflows", () => void perform("approve-workflows"))}
               aria-label={

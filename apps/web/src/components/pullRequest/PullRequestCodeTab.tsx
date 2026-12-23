@@ -269,7 +269,7 @@ function PullRequestCodeTab({
   selectedCommitOid,
   onSelectedCommitChange,
   pendingFinding,
-  fixFindingLabel = "Fix in a thread",
+  fixFindingLabel = "Fix in thread",
   onFixFinding,
   onAddToChat,
   onAddToAgentSelection,

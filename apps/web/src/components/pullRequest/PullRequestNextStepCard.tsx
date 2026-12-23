@@ -299,6 +299,7 @@ export function PullRequestNextStepCard({
   readiness: PullRequestReadiness;
   kind: PullRequestNextStepKind;
   approvalsRequired: number;
+  /** Null when nothing is left to do; the menu then sits beside the headline. */
   primary: ReactNode;
   menu: ReactNode;
   onOpenComments: () => void;
@@ -318,16 +319,23 @@ export function PullRequestNextStepCard({
       )}
     >
       <div className="flex flex-col gap-2.5 px-2">
-        <PullRequestNextStepStatus
-          kind={kind}
-          detail={detail}
-          readiness={readiness}
-          approvalsRequired={approvalsRequired}
-        />
-        <div className="flex items-center gap-1.5">
-          <div className="flex min-w-0 flex-1 gap-1.5">{primary}</div>
-          {menu}
+        <div className="flex items-start gap-1.5">
+          <div className="min-w-0 flex-1">
+            <PullRequestNextStepStatus
+              kind={kind}
+              detail={detail}
+              readiness={readiness}
+              approvalsRequired={approvalsRequired}
+            />
+          </div>
+          {primary === null ? menu : null}
         </div>
+        {primary === null ? null : (
+          <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 gap-1.5">{primary}</div>
+            {menu}
+          </div>
+        )}
       </div>
       <ThreadDetailsGroup>
         {openComments > 0 ? (
