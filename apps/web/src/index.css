@@ -743,10 +743,18 @@ body {
     var(--app-scrollbar-width) 100%;
 }
 
+/* A spinner holds each angle for 1/30 s: half the frames of a linear turn on a 60 Hz display,
+   with steps small enough to read as continuous at icon size. A spinner that turns at another
+   speed keeps --spin-steps at duration × 30 so that every spinner changes on the same frames. */
 @utility visible-animate-spin {
-  animation: var(--animate-spin);
+  animation: spin 1s steps(var(--spin-steps, 30)) infinite;
   animation-play-state: var(--visible-animation-state, paused);
   will-change: var(--visible-animation-will-change, auto);
+}
+
+/* The working ring turns once in 1.1 s. */
+[data-streaming-glyph] {
+  --spin-steps: 33;
 }
 
 @keyframes voice-bar {
