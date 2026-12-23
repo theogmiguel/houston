@@ -144,6 +144,9 @@ export const UNLOADED_FILE_GLOBS = [
   // koffi's runtime entry lives in src/koffi; vendor holds headers for a source build.
   "**/node_modules/koffi/{vendor,doc}/**/*",
   "**/node_modules/undici/docs/**/*",
+  // Web apps for Playwright's own CLI commands (show-trace, show, the HTML report), which Houston
+  // never runs. vite/recorder stays: PWDEBUG makes the server's browser open it.
+  "**/node_modules/playwright-core/lib/vite/{dashboard,htmlReport,traceViewer}/**/*",
 ] as const;
 
 const EXTERNAL_FILE_PATTERNS = [
@@ -159,6 +162,8 @@ const LINUX_FILE_EXCLUSIONS = [
   "!**/node_modules/node-pty/third_party/conpty/**/*",
   // Electron links glibc; this package declares glibc in its manifest, so the installer keeps it.
   "!**/node_modules/@yuuang/ffi-rs-linux-*-musl/**/*",
+  // One koffi package holds both libcs; its only user, speech, is refused on musl.
+  "!**/node_modules/@koromix/koffi-linux-*/musl_*/**/*",
 ] as const;
 
 // Native packages (node-pty, objc-js) ship prebuilds for both Darwin architectures; only a

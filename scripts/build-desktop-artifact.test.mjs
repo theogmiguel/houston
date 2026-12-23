@@ -962,6 +962,9 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/vendor/node-api-headers/include/node_api.h",
       "node_modules/koffi/doc/start.md",
       "node_modules/undici/docs/docs/api/Client.md",
+      "node_modules/playwright-core/lib/vite/traceViewer/index.html",
+      "node_modules/playwright-core/lib/vite/dashboard/index.html",
+      "node_modules/playwright-core/lib/vite/htmlReport/report.js",
       "apps/server/dist/bin.mjs.map",
     ]) {
       NodeAssert.equal(isExcludedPath(file, globs), true, `${platform}: ${file}`);
@@ -975,6 +978,8 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/src/koffi/index.cjs",
       "node_modules/koffi/LICENSE.txt",
       "node_modules/undici/index.js",
+      "node_modules/playwright-core/lib/coreBundle.js",
+      "node_modules/playwright-core/lib/vite/recorder/index.html",
       "apps/desktop/dist-electron/main.cjs",
       "apps/desktop/dist-electron/main-AbC123xyz.cjs",
       "apps/desktop/dist-electron/Schema-B1OZltS-.cjs",
@@ -1260,4 +1265,10 @@ NodeTest.test("a Linux build drops the musl binaries a glibc Electron never load
     isExcludedPath("node_modules/@yuuang/ffi-rs-linux-x64-gnu/ffi-rs.linux-x64-gnu.node", globs),
     false,
   );
+  for (const arch of ["x64", "arm64"]) {
+    const koffi = `node_modules/@koromix/koffi-linux-${arch}`;
+    NodeAssert.equal(isExcludedPath(`${koffi}/musl_${arch}/koffi.node`, globs), true);
+    NodeAssert.equal(isExcludedPath(`${koffi}/linux_${arch}/koffi.node`, globs), false);
+    NodeAssert.equal(isExcludedPath(`${koffi}/index.js`, globs), false);
+  }
 });
