@@ -50,3 +50,8 @@ export function FirstRunFolderRow({
     </button>
   );
 }
+
+/** The small print inside the first-run popover. */
+export function FirstRunNote({ children }: { children: React.ReactNode }) {
+  return <p className="text-xs leading-4 text-secondary-label">{children}</p>;
+}

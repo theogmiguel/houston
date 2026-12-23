@@ -41,12 +41,14 @@ import { useEnvironmentsWithScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { useHouston1Import } from "./settings/useHouston1Import";
+import { Glyph } from "./ui/glyph";
 import { Button } from "./ui/button";
 import {
   FirstRunColumn,
   FirstRunFolderList,
   FirstRunFolderPlaceholder,
   FirstRunFolderRow,
+  FirstRunNote,
 } from "./ui/first-run";
 import { SidebarInset } from "./ui/sidebar";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
@@ -307,7 +309,7 @@ export function NoProjectsHero() {
           <div className="-ms-2.5 flex items-center gap-1">
             <Button variant="ghost" size="sm" onClick={openProviderSetup}>
               {providersOk ? (
-                <CheckIcon className="size-4 text-success-foreground" />
+                <Glyph icon={CheckIcon} tone="success" className="size-4" />
               ) : (
                 <CircleAlertIcon className="size-4 text-(--warn)" />
               )}
@@ -323,11 +325,11 @@ export function NoProjectsHero() {
                 <InfoIcon className="size-4" />
               </PopoverTrigger>
               <PopoverPopup side="top" className="w-72">
-                <p className="text-xs leading-4 text-secondary-label">
+                <FirstRunNote>
                   The server listens on {serverAddress ?? "this machine"} only. Each agent sends
                   your prompts and the files it reads to its own provider; Houston sends nothing
                   else.
-                </p>
+                </FirstRunNote>
                 <Button
                   variant="ghost"
                   size="sm"

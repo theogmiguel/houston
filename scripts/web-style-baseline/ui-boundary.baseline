@@ -52,8 +52,6 @@
 10 apps/web/src/components/chat/ComposerUsageLimits.tsx
 38 apps/web/src/components/chat/ContextWindowMeter.tsx
 10 apps/web/src/components/chat/DiffStatLabel.tsx
-16 apps/web/src/components/chat/DraftHeroHeadline.tsx
-5 apps/web/src/components/chat/DraftHeroProjectHeading.tsx
 1 apps/web/src/components/chat/DraftProjectName.tsx
 4 apps/web/src/components/chat/EffortGlyph.tsx
 20 apps/web/src/components/chat/ExpandedImageDialog.tsx
@@ -210,7 +208,7 @@
 9 apps/web/src/components/ManagedPolicy.tsx
 18 apps/web/src/components/media/MediaVideoPlayer.tsx
 3 apps/web/src/components/NoActiveThreadState.tsx
-5 apps/web/src/components/NoProjectsHero.tsx
+2 apps/web/src/components/NoProjectsHero.tsx
 9 apps/web/src/components/onboarding/FirstRunGate.tsx
 150 apps/web/src/components/onboarding/WelcomeWizard.tsx
 7 apps/web/src/components/permissions/PermissionChecklist.tsx

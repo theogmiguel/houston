@@ -17,6 +17,7 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { DETACHED_DRAFT_KEY_PREFIX } from "../lib/detachedDraft";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { openAsNewThreadTab } from "../threads/openDraftInLayout";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
@@ -70,9 +71,6 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
     ...(options?.startFromOrigin !== undefined ? { startFromOrigin: options.startFromOrigin } : {}),
   };
 }
-
-/** The store key of a draft that belongs to one tab, so no other New thread picks it up. */
-export const DETACHED_DRAFT_KEY_PREFIX = "launcher:";
 
 export function useNewThreadHandler() {
   return createNewThreadHandler(useRouter());

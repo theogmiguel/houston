@@ -1,7 +1,7 @@
 import { createContext } from "react";
 
 import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { DETACHED_DRAFT_KEY_PREFIX } from "../hooks/useHandleNewThread";
+import { DETACHED_DRAFT_KEY_PREFIX } from "../lib/detachedDraft";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import { layoutDraftIds, type LayoutState } from "./layoutModel";
 
