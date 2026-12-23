@@ -470,6 +470,26 @@ it.each([false, true])(
   },
 );
 
+it("opens the first file unfolded and keeps the others folded with default collapse on", async () => {
+  const patch = (path: string) =>
+    `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`;
+  using context = setup("origin/orphan");
+  state.diffFilesCollapsed = true;
+  const metadata = preview(patch("first.txt") + patch("second.txt"));
+  const source = { ...metadata.sources[0]!, patchesDeferred: false };
+  state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await renderEmbedded(context.registry, context.threadRef);
+  const collapseFirst = screen.getByRole("button", { name: "Collapse first.txt", exact: true });
+  await expect.element(collapseFirst).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(collapseFirst);
+  await expect
+    .element(screen.getByRole("button", { name: "Expand first.txt", exact: true }))
+    .toHaveAttribute("aria-expanded", "false");
+  const [folded] = Object.values(useDiffPanelSessionStore.getState().collapsedFileKeysByScopeKey);
+  expect(folded?.size).toBe(2);
+});
+
 function repositoryPreview(
   cwd: string,
   files: ReadonlyArray<{ path: string; additions: number; deletions: number }>,

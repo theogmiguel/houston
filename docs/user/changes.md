@@ -10,9 +10,10 @@ Changes lists modified, staged, added, deleted, renamed and untracked files and 
 far the branch is ahead of or behind its upstream. A repository with no upstream, or a
 detached HEAD, says so rather than showing an empty state.
 
-Choose a file to see its diff. Diffs are capped in size and truncate rather than growing
-without bound. Paths that look like secrets are excluded or redacted, for you and for an
-agent asked to review the diff.
+Changes opens on the first file's diff; choose another file to see its own. **Settings ▸ App ▸
+Diffs ▸ Default diff file state** says whether the other files start folded. Diffs are capped in
+size and truncate rather than growing without bound. Paths that look like secrets are excluded or
+redacted, for you and for an agent asked to review the diff.
 
 **Split view** in the diff menu switches between stacked and side-by-side layout; the default
 is set in **Settings ▸ App ▸ Diffs**. Press `/` to focus the filename filter,

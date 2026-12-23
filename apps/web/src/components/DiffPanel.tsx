@@ -801,8 +801,9 @@ export default function DiffPanel({
   };
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
   const shownFileKeys = shownFileEntries.map((file) => file.fileKey);
+  // The panel shows one file at a time and starts on the first, so that one opens unfolded.
   const defaultCollapsedDiffFileKeys = settings.diffFilesCollapsed
-    ? new Set(diffFileKeys)
+    ? new Set(diffFileKeys.filter((fileKey) => fileKey !== shownFileKeys[0]))
     : EMPTY_COLLAPSED_DIFF_FILE_KEYS;
   const storedCollapsedDiffFileKeys = useDiffPanelSessionStore((state) =>
     collapseScopeKey ? state.collapsedFileKeysByScopeKey[collapseScopeKey] : undefined,
@@ -1115,23 +1116,6 @@ export default function DiffPanel({
     if (repositoryRevealRef.current === revealKey) return;
     if (revealDiffFile(activeDiffPath.path)) repositoryRevealRef.current = revealKey;
   }, [activeDiffPath, diffSelectionKey, revealDiffFile]);
-
-  // A phone hides a one-file list, so nothing taps the file to load it: load it once it is listed.
-  const soleFilePath =
-    isPhone && !fileTreeOpen && filteredFileListEntries.length === 1
-      ? (filteredFileListEntries[0]?.path ?? null)
-      : null;
-  const soleFileRevealRef = useRef<string | null>(null);
-  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- loads and reveals the only changed file on a phone, retrying as the diff DOM loads
-  useEffect(() => {
-    if (soleFilePath === null) {
-      soleFileRevealRef.current = null;
-      return;
-    }
-    const key = JSON.stringify([collapseScopeKey, soleFilePath]);
-    if (soleFileRevealRef.current === key) return;
-    if (revealDiffFile(soleFilePath)) soleFileRevealRef.current = key;
-  }, [collapseScopeKey, soleFilePath, revealDiffFile]);
 
   const openDiffFile = (filePath: string) => {
     openDiffFilePrimaryAction({
