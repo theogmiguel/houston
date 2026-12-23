@@ -10,6 +10,7 @@ import { cancelLayoutDrag, moveLayoutDrag } from "./layoutDrag";
 import { setThreadMemberships } from "./threadMembership";
 import { buildLayout } from "./layoutFixtures";
 import { LayoutHost } from "./LayoutHost";
+import { useComposerDraftStore } from "../composerDraftStore";
 import { useLayoutStore } from "./layoutStore";
 
 /** How many times each thread's chat mounted, so a test can tell a kept chat from a rebuilt one. */
@@ -43,6 +44,8 @@ vi.mock(import("../state/shell"), async (original) => ({
 
 function openLayout(shape: string[][][][]): Disposable {
   useLayoutStore.getState().reset();
+  // Test files share this origin's storage, where another file may hold a draft for this workspace.
+  useComposerDraftStore.setState({ draftThreadsByThreadKey: {} });
   chatMounts.clear();
   useLayoutStore.getState().setLayoutFromServer(buildLayout(shape));
   return { [Symbol.dispose]: () => useLayoutStore.getState().reset() };
