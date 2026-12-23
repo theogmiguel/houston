@@ -239,7 +239,7 @@ export function LayoutTabShell({
       data-ghost={ghost ? "" : undefined}
       data-selected-tab={selected ? "" : undefined}
       className={cn(
-        "relative flex h-7.5 w-full min-w-0 items-center gap-2 rounded-(--r-ctl) px-2.5 text-xs outline-none transition-colors duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
+        "relative flex h-7.5 w-full min-w-0 items-center gap-2 rounded-(--r-ctl) px-2.5 text-xs outline-none transition-[color] duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
         active
           ? "bg-(--pane) pe-7 font-medium text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground"
           : "text-muted-foreground hover:bg-hover hover:text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground/70 group-data-[pane-dimmed]/pane:hover:text-foreground",
