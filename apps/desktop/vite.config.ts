@@ -14,12 +14,12 @@ const shouldLaunchElectronAfterPack = process.env.HOUSTON_DESKTOP_DEV === "1";
 const compactBundle = {
   plugins: [keepLicenceComments()],
   outputOptions: {
-    charset: "ascii",
+    charset: "ascii" as const,
     // Licence notices stay with the code they cover.
     comments: { legal: true, annotation: false, jsdoc: false },
     minify: { compress: false, mangle: false, codegen: { removeWhitespace: true } },
   },
-} as const;
+};
 
 export default defineConfig({
   run: {
