@@ -410,6 +410,16 @@ export function PullRequestConversation({
       : outcome === "approved"
         ? PR_APPROVED_CLS
         : PR_CHANGES_CLS;
+    const reactionBar = (
+      <PullRequestReactionBar
+        reactions={event.reactions}
+        canReact={detail.capabilities.reactions === true}
+        subjectId={event.id}
+        environmentId={environmentId}
+        reference={reference}
+        onRefresh={onRefresh}
+      />
+    );
     return (
       <article className={cn("flex min-w-0 gap-2.5 py-1.5", PR_GROUP_CLS)}>
         <PullRequestActorAvatar actor={event.actor} className={PR_WHO_CLS} />
@@ -479,6 +489,7 @@ export function PullRequestConversation({
                   onClick={() => setEditing({ url: detail.url, id: comment.id })}
                 />
               ) : null}
+              {!event.thread && event.reactions.length === 0 ? reactionBar : null}
               {comment.url ? (
                 <Button
                   size="icon-xs"
@@ -514,17 +525,7 @@ export function PullRequestConversation({
               threadRef={threadRef}
             />
           ) : null}
-          {!event.thread &&
-          (detail.capabilities.reactions === true || event.reactions.length > 0) ? (
-            <PullRequestReactionBar
-              reactions={event.reactions}
-              canReact={detail.capabilities.reactions === true}
-              subjectId={event.id}
-              environmentId={environmentId}
-              reference={reference}
-              onRefresh={onRefresh}
-            />
-          ) : null}
+          {!event.thread && event.reactions.length > 0 ? reactionBar : null}
           {row.threads.map((nested) => threadBlock(nested, true))}
           {thread?.isOutdated && !event.thread ? (
             <span className={PR_MUTED_CLS}>Outdated</span>
