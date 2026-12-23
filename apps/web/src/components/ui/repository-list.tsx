@@ -102,11 +102,7 @@ export function RepositorySelectTrigger({
   ...props
 }: ComponentProps<typeof SelectTrigger>) {
   return (
-    <SelectTrigger
-      {...props}
-      size="xs"
-      className={cn("w-auto min-w-0 max-w-48 shrink-0", className)}
-    />
+    <SelectTrigger {...props} size="xs" className={cn("w-auto min-w-0 max-w-48", className)} />
   );
 }
 

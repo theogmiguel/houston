@@ -152,6 +152,10 @@ vi.mock("./diffs/AnnotatableCodeView", async () => {
 vi.mock("./diffs/DiffCommentAnnotation", () => ({ DiffCommentAnnotation: () => null }));
 vi.mock("./diffs/DiffFileTree", () => ({ DiffFileTree: () => null }));
 vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null }));
+vi.mock("./GitActionsControl", () => ({
+  default: (props: { commitButtonOnly?: boolean; gitCwd: string }) =>
+    props.commitButtonOnly ? <button type="button">Commit in {props.gitCwd}</button> : null,
+}));
 
 import DiffPanel from "./DiffPanel";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -331,17 +335,22 @@ function panel(
   );
 }
 
-it("keeps the view controls in the header and folds them into a menu when narrow", async () => {
-  using context = setup("origin/orphan", samplePatch);
+it("offers Commit for the checkout beside the scope", async () => {
+  using context = setup(null, samplePatch);
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(panel(context.registry, context.threadRef, "embedded"));
+  await expect.element(screen.getByRole("button", { name: /^Commit in / })).toBeVisible();
+});
+
+it("keeps one overflow menu in the header and folds the tree toggle into it when narrow", async () => {
+  using context = setup(null, samplePatch);
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
   const wide = document.createElement("div");
   wide.style.width = "700px";
   await using wideScreen = await render(panel(context.registry, context.threadRef, "sheet"), {
     container: wide,
   });
-  await expect
-    .element(wideScreen.getByRole("button", { name: "Enable diff line wrapping" }))
-    .toBeVisible();
-  // Wrapping is off by default and the header carries one overflow menu, not two.
+  await expect.element(wideScreen.getByRole("button", { name: "Show file tree" })).toBeVisible();
   expect(wideScreen.getByRole("button", { name: "Diff options" }).elements()).toHaveLength(1);
 
   const narrow = document.createElement("div");
@@ -350,9 +359,7 @@ it("keeps the view controls in the header and folds them into a menu when narrow
     container: narrow,
   });
   await expect.element(narrowScreen.getByRole("button", { name: "Diff options" })).toBeVisible();
-  expect(
-    narrowScreen.getByRole("button", { name: "Enable diff line wrapping" }).elements(),
-  ).toHaveLength(0);
+  expect(narrowScreen.getByRole("button", { name: "Show file tree" }).elements()).toHaveLength(0);
   expect(narrowScreen.getByRole("button", { name: "Diff options" }).elements()).toHaveLength(1);
 });
 
@@ -406,16 +413,9 @@ it("labels the comparison target so the 400px header reads on its own", async ()
   await expect
     .element(screen.getByRole("button", { name: "Add diff comment" }))
     .toBeInTheDocument();
-  const label = [...root.querySelectorAll<HTMLElement>("span[aria-hidden]")].find(
-    (span) => span.textContent === "Against",
-  );
-  expect(label).toBeDefined();
-  expect(getComputedStyle(label!).display).not.toBe("none");
-  expect(root.textContent).not.toMatch(/\bvs\b/);
   const trigger = root.querySelector<HTMLElement>('[aria-label^="Change comparison target"]')!;
-  expect(label!.getBoundingClientRect().right).toBeLessThanOrEqual(
-    trigger.getBoundingClientRect().left,
-  );
+  expect(trigger.textContent).toBe("Against main");
+  expect(root.textContent).not.toMatch(/\bvs\b/);
 });
 
 it("offers undo for the comments it added to the composer", async () => {
@@ -901,3 +901,38 @@ describe.skipIf(!captureDir)("changes captures", () => {
     state.theme = "dark";
   });
 });
+
+it.each(["commits-needs-repository", "long-repository-and-branch"] as const)(
+  "draws nothing over anything else in the bar of a narrow panel: %s",
+  async (name) => {
+    for (const width of [390, 420]) {
+      using context = changesCaptureContext(name);
+      const container = document.createElement("div");
+      container.style.width = `${width}px`;
+      await using screen = await renderScreen(
+        panel(context.registry, context.threadRef, "embedded"),
+        { container },
+      );
+      await page.viewport(width === 390 ? 390 : 1280, 800);
+      await expect.element(screen.getByRole("button", { name: "Diff options" })).toBeVisible();
+      const bar = screen.container.querySelector<HTMLElement>("[data-surface-bar]")!;
+      const items = [...bar.querySelectorAll<HTMLElement>("button, a, span")].filter(
+        (item) =>
+          item.getBoundingClientRect().width > 1 &&
+          (item.matches("button, a") || item.childElementCount === 0),
+      );
+      const overlaps = items.flatMap((item, index) =>
+        items.slice(index + 1).flatMap((other) => {
+          if (item.contains(other) || other.contains(item)) return [];
+          const a = item.getBoundingClientRect();
+          const b = other.getBoundingClientRect();
+          return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1
+            ? [`${width}: ${item.textContent} / ${other.textContent}`]
+            : [];
+        }),
+      );
+      expect(overlaps).toEqual([]);
+      expect(items.every((item) => item.getBoundingClientRect().right <= width + 1)).toBe(true);
+    }
+  },
+);

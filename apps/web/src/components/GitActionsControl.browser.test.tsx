@@ -521,3 +521,21 @@ describe.skipIf(!captureDir)("git actions captures", () => {
     document.documentElement.classList.remove("dark");
   });
 });
+
+it("renders only Commit for the given checkout and opens its dialog", async () => {
+  using context = setup([apiRepository, webRepository], {
+    "/project": statusFor("/project", [{ path: "app.ts", insertions: 1, deletions: 0 }]),
+  });
+  await using screen = await renderScreen(
+    <RegistryContext.Provider value={context.registry}>
+      <LayoutPaneContext.Provider value={LONE_PANE}>
+        <GitActionsControl commitButtonOnly gitCwd="/project" activeThreadRef={context.threadRef} />
+      </LayoutPaneContext.Provider>
+    </RegistryContext.Provider>,
+  );
+
+  expect(screen.getByRole("group", { name: "Repositories" }).elements()).toHaveLength(0);
+  await userEvent.click(screen.getByRole("button", { name: "Commit", exact: true }));
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await expect.element(page.getByText("app.ts", { exact: false })).toBeVisible();
+});
