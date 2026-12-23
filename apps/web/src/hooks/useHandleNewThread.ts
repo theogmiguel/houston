@@ -71,6 +71,9 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
   };
 }
 
+/** The store key of a draft that belongs to one tab, so no other New thread picks it up. */
+export const DETACHED_DRAFT_KEY_PREFIX = "launcher:";
+
 export function useNewThreadHandler() {
   return createNewThreadHandler(useRouter());
 }
@@ -95,6 +98,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       navigate?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
+      /** Create or retarget this draft alone, apart from the project's shared one; no navigation. */
+      detachedDraftId?: DraftId;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
@@ -222,6 +227,40 @@ export function createNewThreadHandler(router: AnyRouter) {
     const logicalProjectKey = project
       ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
       : scopedProjectKey(projectRef);
+    const detachedDraftId = options?.detachedDraftId;
+    if (detachedDraftId !== undefined) {
+      return (async () => {
+        const envMode = await resolveDefaultEnvMode();
+        if (project !== undefined && readProject(projectRef) === null) return null;
+        const threadId = getDraftSession(detachedDraftId)?.threadId ?? newThreadId();
+        // Branch and worktree belong to the project the draft leaves behind.
+        setLogicalProjectDraftThreadId(
+          `${DETACHED_DRAFT_KEY_PREFIX}${detachedDraftId}`,
+          projectRef,
+          detachedDraftId,
+          {
+            threadId,
+            branch: null,
+            worktreePath: null,
+            envMode,
+            startFromOrigin: resolveNewDraftStartFromOrigin({
+              envMode,
+              newWorktreesStartFromOrigin: projectSettings.settings.newWorktreesStartFromOrigin,
+            }),
+            runtimeMode: defaultRuntimeMode,
+            ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
+          },
+        );
+        if (!hasExplicitComposerModelSelection(getComposerDraft(detachedDraftId))) {
+          applyStickyState(detachedDraftId);
+          const override = resolveModelSelectionOverride(detachedDraftId);
+          if (override) {
+            setModelSelection(detachedDraftId, override, { replaceOptions: true });
+          }
+        }
+        return { draftId: detachedDraftId, threadId };
+      })();
+    }
     const hasBranchOption = options?.branch !== undefined;
     const hasWorktreePathOption = options?.worktreePath !== undefined;
     const hasEnvModeOption = options?.envMode !== undefined;

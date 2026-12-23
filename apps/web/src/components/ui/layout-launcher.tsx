@@ -1,10 +1,10 @@
-import type { HTMLAttributes, ReactNode } from "react";
+import type { ComponentPropsWithRef, HTMLAttributes, ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
 import { Kbd } from "./kbd";
 
 /**
- * The paint of the new-tab launcher: a narrow column of grouped rows. Feature components in
+ * The paint of the new-tab launcher: project chips, the composer and two lists of rows. Feature components in
  * `layout/` place these and own no visual recipe of their own.
  */
 
@@ -24,21 +24,60 @@ export function LayoutLauncherFrame({ className, ...props }: HTMLAttributes<HTML
 export function LayoutLauncherList({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      role="list"
-      className={cn("@container flex w-full max-w-110 flex-col gap-0.5 py-6 text-left", className)}
+      className={cn("@container flex w-full max-w-168 flex-col py-6 text-left", className)}
       {...props}
     />
   );
 }
 
-export function LayoutLauncherGroup({ children }: { children: ReactNode }) {
+/** Holds the composer's height while its draft is being made, so the rows do not move. */
+export function LayoutLauncherComposerSpace() {
+  return <div aria-hidden className="h-26 shrink-0" />;
+}
+
+/** The two lists under the composer: side by side, one under the other when the pane is narrow. */
+export function LayoutLauncherColumns({ children }: { children: ReactNode }) {
   return (
-    <div
-      role="presentation"
-      className="truncate px-2.5 pt-4 pb-1.5 text-caption text-muted-foreground"
-    >
+    <div className="@container w-full">
+      <div className="mt-7 grid grid-cols-1 gap-x-6 gap-y-5 @lg:grid-cols-2">{children}</div>
+    </div>
+  );
+}
+
+export function LayoutLauncherColumn({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div role="list" aria-label={title} className="@container flex min-w-0 flex-col self-start">
+      <div role="presentation" className="truncate px-2.5 pb-1 text-caption text-muted-foreground">
+        {title}
+      </div>
       {children}
     </div>
+  );
+}
+
+export function LayoutLauncherChips(props: HTMLAttributes<HTMLDivElement>) {
+  return <div className="flex min-w-0 flex-wrap items-center gap-0.5 px-1 pb-2.5" {...props} />;
+}
+
+export function LayoutLauncherChip({
+  active = false,
+  className,
+  ...props
+}: ComponentPropsWithRef<"button"> & { active?: boolean }) {
+  const disabled = props["aria-disabled"] === true;
+  return (
+    <button
+      type="button"
+      data-layout-launcher-chip=""
+      className={cn(
+        "flex h-7 max-w-56 shrink-0 items-center gap-1.5 rounded-(--r-ctl) px-2.5 text-body outline-none transition-colors duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
+        active ? "bg-(--sel) text-foreground" : "text-muted-foreground",
+        disabled ? "cursor-default opacity-60" : "cursor-pointer",
+        !active && !disabled && "hover:bg-hover",
+        className,
+      )}
+      {...props}
+    />
   );
 }
 
