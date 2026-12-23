@@ -1051,13 +1051,17 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadValue = activeThread
     ? `thread:${activeThread.environmentId}:${activeThread.id}`
     : null;
-  const recentThreadItems = allThreadItems
+  const otherThreadItems = allThreadItems
     .filter((item) => item.value !== activeThreadValue)
     .toSorted(
       (left, right) =>
         (right.threadSearch ? threadRecentUse(right.threadSearch) : 0) -
         (left.threadSearch ? threadRecentUse(left.threadSearch) : 0),
-    )
+    );
+  // Every thread that waits is listed; the recent ones follow, without repeating them.
+  const needsYouItems = otherThreadItems.filter((item) => item.rowMeta?.needsYou);
+  const recentThreadItems = otherThreadItems
+    .filter((item) => !item.rowMeta?.needsYou)
     .slice(0, RECENT_THREAD_LIMIT);
 
   const pushPaletteView = useStableCallback((view: CommandPaletteView): void => {
@@ -1936,6 +1940,7 @@ function OpenCommandPaletteDialog(props: {
     actionItems: availableActions,
     projectItems: projectSearchItems,
     recentThreadItems,
+    needsYouItems,
   });
   // Every setting goes to the palette's own matcher, so settings get the same
   // word starts and typo tolerance as threads.

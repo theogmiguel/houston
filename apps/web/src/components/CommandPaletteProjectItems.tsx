@@ -8,7 +8,12 @@ import {
   type CommandPaletteProject,
 } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
-import { COMMAND_PALETTE_META_ICON_CLASS, CommandPaletteMetaDot } from "./ThreadCommandSubtitle";
+
+const COMMAND_PALETTE_META_ICON_CLASS = "size-3 shrink-0 text-muted-foreground/70";
+
+function CommandPaletteMetaDot() {
+  return <span className="shrink-0 text-muted-foreground/50">·</span>;
+}
 
 export interface CommandPaletteProjectLocation {
   readonly kind: "local" | "remote";
