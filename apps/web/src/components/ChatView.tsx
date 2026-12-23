@@ -4092,7 +4092,7 @@ export default function ChatView(props: ChatViewProps) {
                 isDraftHeroState
                   ? // The chips, the composer and what else can open are one group, centred on the
                     // page as a block; a short pane scrolls it.
-                    "absolute inset-0 z-20 flex items-center-safe justify-center overflow-y-auto py-6"
+                    "absolute inset-0 z-20 flex items-center-safe justify-center overflow-y-auto pt-6 pb-20"
                   : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
               )}
             >
@@ -4195,6 +4195,7 @@ export default function ChatView(props: ChatViewProps) {
                               contextControls: (
                                 <BranchToolbar
                                   variant="inline"
+                                  hideProjectLabel={isDraftHeroState && !hideDraftHeroHeadline}
                                   forceNewWorktree={multipleModelSelections !== null}
                                   ref={branchToolbarRef}
                                   environmentId={activeThread.environmentId}

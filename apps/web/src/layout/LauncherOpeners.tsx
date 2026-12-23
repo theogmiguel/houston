@@ -39,7 +39,6 @@ const SURFACES: ReadonlyArray<{
   kind: LauncherSurfaceKind;
   label: string;
   icon: typeof GitCompareIcon;
-  detail?: string;
 }> = [
   { kind: "diff", label: "Changes", icon: GitCompareIcon },
   { kind: "files", label: "Files", icon: FolderTreeIcon },
@@ -47,12 +46,7 @@ const SURFACES: ReadonlyArray<{
   { kind: "browser", label: "Browser", icon: GlobeIcon },
   { kind: "pull-request", label: "Pull request", icon: PullRequestGlyph.pullRequest },
   { kind: "pull-requests", label: "Linked pull requests", icon: PullRequestGlyph.link },
-  {
-    kind: "device",
-    label: "Device",
-    icon: TabletSmartphoneIcon,
-    detail: "iOS Simulators and Android emulators.",
-  },
+  { kind: "device", label: "Device", icon: TabletSmartphoneIcon },
   { kind: "side-chat", label: "Side chat", icon: MessageSquareTextIcon },
 ];
 
@@ -162,13 +156,12 @@ function LauncherSurfaces({
     }
   };
 
-  const rows = SURFACES.flatMap(({ kind, label, icon: Icon, detail }) => {
+  const rows = SURFACES.flatMap(({ kind, label, icon: Icon }) => {
     if (!openers.surfaces[kind].available) return [];
     const row = {
       key: kind as string,
       icon: <Icon aria-hidden className="size-4" />,
       label: kind === "pull-request" && pullRequest !== null ? `#${pullRequest.number}` : t(label),
-      detail: detail === undefined ? undefined : t(detail),
       shortcut: shortcutLabelForCommand(keybindings, SURFACE_COMMANDS[kind] ?? null),
       onSelect: () => show(kind),
     };

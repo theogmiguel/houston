@@ -92,7 +92,11 @@ const row = (label: string) =>
 it(
   "shows the composer with its chips and rows, and gives every new tab its own draft",
   async () => {
-    using _environment = installFakeEnvironment(THREADS, { workspaceFiles: true });
+    using _environment = installFakeEnvironment(THREADS, {
+      workspaceFiles: true,
+      projectTitle: "only-project",
+      scratchWorkspaceRoot: "/workspace/scratch",
+    });
     await using _app = await openApp();
     await expect.element(page.getByTestId("composer-editor")).toBeVisible();
 
@@ -102,6 +106,13 @@ it(
     );
     expect(row("Changes")).toBeTruthy();
     expect(row("Tasks")).toBeTruthy();
+    const noProject = [...launcherChat()!.querySelectorAll("[data-layout-launcher-chip]")].find(
+      (chip) => chip.textContent === "No project",
+    )!;
+    expect(noProject.getAttribute("aria-disabled")).toBeNull();
+    // The chips name the project; the row under the composer does not repeat it.
+    await vi.waitFor(() => expect(launcherChat()!.textContent).toContain("Local checkout"));
+    expect(launcherChat()!.textContent!.split("only-project")).toHaveLength(2);
     await userEvent.click(editor());
     await userEvent.keyboard("first tab text");
     await vi.waitFor(() => expect(storedDraftText(first.draftId)).toBe("first tab text"));

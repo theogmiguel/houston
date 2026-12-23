@@ -1,6 +1,7 @@
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@houston-app/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -24,6 +25,11 @@ const harness = vi.hoisted(() => ({
   unavailable: new Set<string>(),
 }));
 
+vi.mock(import("../keybindings"), async (original) => ({
+  ...(await original()),
+  shortcutLabelForCommand: ((_: unknown, command: string | null) =>
+    command === null ? null : "Ctrl+K") as never,
+}));
 vi.mock(import("../browser/browserDefaults"), async (original) => ({
   ...(await original()),
   useBrowserDefaults: () => ({ profiles: harness.profiles }) as never,
@@ -157,12 +163,20 @@ describe("LauncherOpeners", () => {
     expect(screen.container.textContent).not.toContain("Open beside this thread");
   });
 
-  it("says what Device opens", async () => {
+  it("hides shortcuts at phone width", async () => {
+    resetHarness();
+    await page.viewport(390, 844);
+    await using screen = await openers();
+    const shortcuts = [...screen.container.querySelectorAll('[data-slot="kbd"]')];
+    expect(shortcuts.length).toBeGreaterThan(0);
+    for (const kbd of shortcuts) expect(getComputedStyle(kbd).display).toBe("none");
+    await page.viewport(1280, 900);
+  });
+
+  it("names Device without describing it", async () => {
     resetHarness();
     await using screen = await openers();
-    expect(row(screen.container, "Device")?.textContent).toContain(
-      "iOS Simulators and Android emulators.",
-    );
+    expect(row(screen.container, "Device")?.textContent).toBe("Device");
   });
 
   it("opens the chosen surface of its thread, in a browser profile when one is chosen", async () => {

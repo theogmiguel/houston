@@ -49,6 +49,7 @@ import {
   FirstRunFolderPlaceholder,
   FirstRunFolderRow,
   FirstRunNote,
+  FirstRunTitle,
 } from "./ui/first-run";
 import { SidebarInset } from "./ui/sidebar";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
@@ -200,6 +201,12 @@ export function NoProjectsHero() {
       ? (houston1.statuses.tasks.workspaceCount ?? 0)
       : 0;
   const canImportHouston1 = houston1Projects > 0;
+  const houston1Tasks =
+    houston1.statuses.tasks?.state === "available" ? (houston1.statuses.tasks.taskCount ?? 0) : 0;
+  const houston1ImportLabel = `Import ${[
+    `${houston1Projects} ${houston1Projects === 1 ? "project" : "projects"}`,
+    ...(houston1Tasks > 0 ? [`${houston1Tasks} ${houston1Tasks === 1 ? "task" : "tasks"}`] : []),
+  ].join(" and ")} from Houston 1`;
   const providers =
     (primaryEnvironmentId === null
       ? undefined
@@ -233,9 +240,7 @@ export function NoProjectsHero() {
         <FirstRunColumn>
           <div className="flex flex-col gap-1.5">
             <HoustonMark className="mb-2 size-9" />
-            <Text as="h1" variant="display">
-              Pick a folder to work in
-            </Text>
+            <FirstRunTitle>Pick a folder to work in</FirstRunTitle>
             <Text as="p" tone="muted">
               Agents run in it on this machine, and keep running when you close the window.
             </Text>
@@ -268,17 +273,7 @@ export function NoProjectsHero() {
             </Text>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            {canImportHouston1 ? (
-              <Button disabled={houston1.busy} onClick={() => void houston1.run()}>
-                {houston1.busy
-                  ? "Importing…"
-                  : `Import ${houston1Projects} ${houston1Projects === 1 ? "project" : "projects"} from Houston 1`}
-              </Button>
-            ) : null}
-            <Button
-              variant={canImportHouston1 ? "outline" : "default"}
-              onClick={() => openAddProjectDialog({ action: "open-folder" })}
-            >
+            <Button onClick={() => openAddProjectDialog({ action: "open-folder" })}>
               <FolderPlusIcon className="size-4" />
               Choose a folder
             </Button>
@@ -296,15 +291,20 @@ export function NoProjectsHero() {
             )}
           </div>
           {canImportHouston1 ? (
-            houston1.failure !== null ? (
-              <Text as="p" variant="caption" tone="danger" role="alert">
-                {houston1.failure}
-              </Text>
-            ) : (
-              <Text as="p" variant="caption" tone="muted">
-                {houston1.description}
-              </Text>
-            )
+            <div className="flex flex-col items-start gap-1.5">
+              <Button
+                variant="outline"
+                disabled={houston1.busy}
+                onClick={() => void houston1.run()}
+              >
+                {houston1.busy ? "Importing…" : houston1ImportLabel}
+              </Button>
+              {houston1.failure === null ? null : (
+                <Text as="p" variant="caption" tone="danger" role="alert">
+                  {houston1.failure}
+                </Text>
+              )}
+            </div>
           ) : null}
           <div className="-ms-2.5 flex items-center gap-1">
             <Button variant="ghost" size="sm" onClick={openProviderSetup}>

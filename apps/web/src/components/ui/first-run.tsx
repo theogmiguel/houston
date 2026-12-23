@@ -2,6 +2,7 @@ import { FolderIcon } from "lucide-react";
 import type { ComponentPropsWithoutRef, HTMLAttributes } from "react";
 
 import { cn } from "../../lib/utils";
+import { Skeleton } from "./skeleton";
 
 /** The first-run screen: one left-aligned column, centred in the page and scrolling when short. */
 export function FirstRunColumn({ children }: { children: React.ReactNode }) {
@@ -21,9 +22,27 @@ export function FirstRunFolderList({ className, ...props }: HTMLAttributes<HTMLD
   );
 }
 
+export function FirstRunTitle({ children }: { children: React.ReactNode }) {
+  return <h1 className="text-large-title font-medium text-foreground">{children}</h1>;
+}
+
 /** Holds the place of the list while the folders are being read. */
 export function FirstRunFolderPlaceholder() {
-  return <FirstRunFolderList aria-busy="true" aria-label="Looking for folders" className="h-43" />;
+  return (
+    <FirstRunFolderList role="status" aria-busy="true" aria-label="Looking for folders">
+      {["w-20", "w-28", "w-24", "w-16"].map((width) => (
+        <div
+          key={width}
+          data-first-run-skeleton=""
+          className="flex h-10 items-center gap-2.5 px-2.5"
+        >
+          <Skeleton className="size-4 shrink-0" />
+          <Skeleton className={cn("h-3", width)} />
+          <Skeleton className="ms-auto h-3 w-10" />
+        </div>
+      ))}
+    </FirstRunFolderList>
+  );
 }
 
 export function FirstRunFolderRow({

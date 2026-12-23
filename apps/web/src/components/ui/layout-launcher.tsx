@@ -39,7 +39,7 @@ export function LayoutLauncherComposerSpace() {
 export function LayoutLauncherColumns({ children }: { children: ReactNode }) {
   return (
     <div className="@container w-full">
-      <div className="mt-7 grid grid-cols-1 gap-x-6 gap-y-5 @lg:grid-cols-2">{children}</div>
+      <div className="mt-7 grid grid-cols-1 gap-x-6 gap-y-5 @xl:grid-cols-2">{children}</div>
     </div>
   );
 }
@@ -84,41 +84,26 @@ export function LayoutLauncherChip({
 export function LayoutLauncherRow({
   icon,
   label,
-  detail,
   shortcut,
-  disabledReason,
   onSelect,
 }: {
   icon: ReactNode;
   label: string;
-  detail?: string | undefined;
-  /** The app-wide shortcut that does the same, when one is bound; it hides in a narrow pane. */
+  /** The app-wide shortcut that does the same, when one is bound; hidden on phones and narrow panes. */
   shortcut?: string | null | undefined;
-  /** Says why the row cannot be used; the row stays visible and does nothing. */
-  disabledReason?: string | undefined;
   onSelect: () => void;
 }) {
-  const disabled = disabledReason !== undefined;
   return (
     <button
       type="button"
       role="listitem"
       data-layout-launcher-row=""
-      aria-disabled={disabled || undefined}
-      onClick={disabled ? undefined : onSelect}
-      className={cn(
-        "flex h-8 w-full items-center gap-2.5 rounded-(--r-selection) px-2.5 text-left text-body outline-none transition-colors duration-(--motion-feedback) ease-standard hover:bg-hover focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
-        disabled ? "cursor-default text-muted-foreground opacity-60" : "cursor-pointer",
-      )}
+      onClick={onSelect}
+      className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--r-selection) px-2.5 text-left text-body outline-none transition-colors duration-(--motion-feedback) ease-standard hover:bg-hover focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none"
     >
       <span className="grid size-4 shrink-0 place-items-center text-muted-foreground">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {(disabledReason ?? detail) ? (
-        <span className="sr-only min-w-0 max-w-1/2 truncate text-caption text-muted-foreground @xs:not-sr-only">
-          {disabledReason ?? detail}
-        </span>
-      ) : null}
-      {shortcut && !disabled ? <Kbd className="hidden @xs:inline-flex">{shortcut}</Kbd> : null}
+      {shortcut ? <Kbd className="hidden phone:@xs:inline-flex">{shortcut}</Kbd> : null}
     </button>
   );
 }

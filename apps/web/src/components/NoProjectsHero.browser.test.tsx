@@ -268,9 +268,27 @@ it("says which folder could not be added", async () => {
 it("holds the list's place while scanning, and drops it on nothing found or an error", async () => {
   resetHeroState();
   folders.pending = true;
+  let placeholderHeight = 0;
   {
     await using _screen = await renderHero();
-    await expect.element(page.getByLabelText("Looking for folders")).toBeVisible();
+    const placeholder = page.getByLabelText("Looking for folders");
+    await expect.element(placeholder).toBeVisible();
+    expect(document.querySelectorAll("[data-first-run-skeleton]")).toHaveLength(4);
+    placeholderHeight = placeholder.element().getBoundingClientRect().height;
+  }
+  {
+    folders.pending = false;
+    folders.candidates = [1, 2, 3, 4].map((n) => ({
+      path: `/work/p${n}`,
+      title: `p${n}`,
+      lastActiveAt: null,
+    }));
+    await using _screen = await renderHero();
+    const list = page.getByRole("group", { name: "Folders on this machine" });
+    await expect.element(list).toBeVisible();
+    // Nothing moves when the folders arrive.
+    expect(list.element().getBoundingClientRect().height).toBe(placeholderHeight);
+    folders.candidates = [];
   }
   for (const error of [null, "The scan failed."]) {
     folders.pending = false;
@@ -360,15 +378,19 @@ it("offers to import Houston 1 projects from the first screen", async () => {
   state.providers = [provider("claudeAgent")];
   await using _screen = await renderHero();
 
-  const button = page.getByRole("button", { name: "Import 2 projects from Houston 1" });
+  const button = page.getByRole("button", { name: "Import 2 projects and 3 tasks from Houston 1" });
   await expect.element(button).toBeVisible();
-  await expect.element(page.getByText(/Houston can copy 2 projects and 3 tasks/)).toBeVisible();
+  // The button says what is copied; no sentence repeats it.
+  expect(page.getByText(/Houston can copy/).elements()).toHaveLength(0);
 
   const importButton = button.element();
   const addFolder = page.getByRole("button", { name: "Choose a folder" }).element();
-  expect(getComputedStyle(importButton).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   expect(getComputedStyle(addFolder).backgroundColor).not.toBe(
     getComputedStyle(importButton).backgroundColor,
+  );
+  // Its own row, under the folder actions.
+  expect(importButton.getBoundingClientRect().top).toBeGreaterThan(
+    addFolder.getBoundingClientRect().bottom,
   );
 
   await userEvent.click(button);
@@ -382,7 +404,7 @@ it("says project in the singular for one Houston 1 project", async () => {
   await using _screen = await renderHero();
 
   await expect
-    .element(page.getByRole("button", { name: "Import 1 project from Houston 1" }))
+    .element(page.getByRole("button", { name: "Import 1 project and 3 tasks from Houston 1" }))
     .toBeVisible();
 });
 
