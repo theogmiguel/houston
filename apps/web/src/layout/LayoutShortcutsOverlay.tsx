@@ -38,6 +38,7 @@ import {
 import { ScrollArea } from "../components/ui/scroll-area";
 import {
   ShortcutSheetEmpty,
+  ShortcutSheetFrame,
   ShortcutSheetGroup,
   ShortcutSheetRow,
   ShortcutSheetSearch,
@@ -649,7 +650,7 @@ function LayoutShortcutSheet() {
     );
 
   return (
-    <div className="flex max-h-[min(33rem,80dvh)] min-h-0 flex-col gap-4 p-5">
+    <ShortcutSheetFrame>
       <ShortcutSheetSearch
         ref={searchRef}
         aria-label={t("Search shortcuts")}
@@ -665,7 +666,7 @@ function LayoutShortcutSheet() {
           <ShortcutSheetEmpty>{t("No shortcuts match.")}</ShortcutSheetEmpty>
         ) : (
           <div className="flex flex-col gap-5">
-            <div className="grid grid-cols-1 gap-x-10 gap-y-5 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-3">
               {columns.map((groups, index) => (
                 // oxlint-disable-next-line react/no-array-index-key -- the columns are a fixed list
                 <div key={index} className="flex min-w-0 flex-col gap-5">
@@ -674,14 +675,14 @@ function LayoutShortcutSheet() {
               ))}
             </div>
             {rest.length > 0 ? (
-              <div className="grid grid-cols-1 items-start gap-x-10 gap-y-5 sm:grid-cols-3">
+              <div className="grid grid-cols-1 items-start gap-x-10 gap-y-5 md:grid-cols-3">
                 {rest.map(group)}
               </div>
             ) : null}
           </div>
         )}
       </ScrollArea>
-    </div>
+    </ShortcutSheetFrame>
   );
 }
 
@@ -694,7 +695,7 @@ function ShortcutGrid({
   }>;
 }) {
   return (
-    <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+    <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
       {groups.map((group) => (
         <div key={group.label} className="flex min-w-0 flex-col gap-2">
           <Text as="div" variant="caption" tone="muted">

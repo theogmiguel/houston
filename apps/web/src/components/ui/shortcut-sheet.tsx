@@ -5,6 +5,11 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "./input-group";
 import { type InputProps } from "./input";
 import { Kbd } from "./kbd";
 
+/** The sheet's column: the field stays put and the groups under it scroll. */
+export function ShortcutSheetFrame({ children }: { children: ReactNode }) {
+  return <div className="flex max-h-[min(33rem,80dvh)] min-h-0 flex-col gap-4 p-5">{children}</div>;
+}
+
 /** The sheet's one field: it filters by text, and shows the keys last pressed in it. */
 export function ShortcutSheetSearch(props: InputProps) {
   return (

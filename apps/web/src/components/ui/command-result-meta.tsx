@@ -17,6 +17,11 @@ export function CommandResultMachine({ label }: { readonly label: string }) {
   );
 }
 
+/** Separates two facts on one meta line. */
+export function CommandResultDot() {
+  return <span className="shrink-0 text-muted-foreground/50">·</span>;
+}
+
 /** Where a thread row's thread lives, before its age. */
 export function CommandResultContext({ children }: { readonly children: ReactNode }) {
   return (

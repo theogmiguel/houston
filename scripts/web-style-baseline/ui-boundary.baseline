@@ -424,7 +424,6 @@
 9 apps/web/src/components/SlowRpcRequestToastCoordinator.tsx
 4 apps/web/src/components/SourceControlAppAccessNotice.tsx
 3 apps/web/src/components/StartTruncatedPath.tsx
-3 apps/web/src/components/ThreadCommandSubtitle.tsx
 1 apps/web/src/components/ThreadContextChip.tsx
 8 apps/web/src/components/ThreadHoverCard.tsx
 5 apps/web/src/components/ThreadNotificationCoordinator.tsx

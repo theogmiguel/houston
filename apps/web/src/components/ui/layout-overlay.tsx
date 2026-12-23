@@ -369,7 +369,10 @@ export function LayoutOverviewRoot({
   ...props
 }: HTMLAttributes<HTMLDivElement> & { open: boolean }) {
   return (
-    <div className={cn("absolute inset-0", !open && "pointer-events-none", className)} {...props} />
+    <div
+      className={cn("absolute inset-0 z-30", !open && "pointer-events-none", className)}
+      {...props}
+    />
   );
 }
 
@@ -406,18 +409,21 @@ const OVERVIEW_RING_CLASS: Record<LayoutOverviewRingTone, string> = {
  */
 export function LayoutOverviewRing({
   tone,
+  mask,
   className,
+  style,
   ...props
-}: HTMLAttributes<HTMLDivElement> & { tone: LayoutOverviewRingTone }) {
+}: HTMLAttributes<HTMLDivElement> & { tone: LayoutOverviewRingTone; mask: string }) {
   return (
     <div
       aria-hidden
       data-overview-ring={tone}
       className={cn(
-        "pointer-events-none absolute rounded-(--r-group)",
+        "pointer-events-none absolute text-(--app-chrome-background)",
         OVERVIEW_RING_CLASS[tone],
         className,
       )}
+      style={{ ...style, outline: `${mask} solid currentColor` }}
       {...props}
     />
   );
@@ -455,22 +461,26 @@ export function LayoutOverviewPaneLabel({
   over?: boolean;
 }) {
   return (
-    <div
-      className={cn(
-        "flex h-7 min-w-0 items-center gap-1.5 px-1 text-body text-foreground",
-        over && "rounded-b-(--r-ctl) bg-(--app-chrome-background)",
-      )}
-    >
-      {mark}
-      <span className="min-w-0 truncate">{title}</span>
-      {more > 0 ? (
-        <span className="shrink-0 text-caption text-muted-foreground">+{more}</span>
-      ) : null}
-      {note ? (
-        <span className="ms-auto max-w-[60%] shrink-0 truncate ps-2 text-caption text-muted-foreground">
-          {note}
+    <div className="@container">
+      <div
+        className={cn(
+          "flex min-w-0 flex-wrap items-center gap-x-1.5 px-2 text-body text-foreground",
+          over && "rounded-b-(--r-ctl) bg-(--app-chrome-background)",
+        )}
+      >
+        <span className="flex h-6 min-w-0 flex-1 basis-full items-center gap-1.5 @3xs:basis-0">
+          {mark}
+          <span className="min-w-0 truncate">{title}</span>
+          {more > 0 ? (
+            <span className="shrink-0 text-caption text-muted-foreground">+{more}</span>
+          ) : null}
         </span>
-      ) : null}
+        {note ? (
+          <span className="min-w-0 truncate text-caption text-muted-foreground @3xs:max-w-1/2">
+            {note}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }

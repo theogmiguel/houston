@@ -154,12 +154,16 @@ export function OverviewStageOverlay({
   const t = useT();
   const threadOf = useOverviewThreads();
   const nowMs = nowMinuteMs(useNowMinute());
+  // Drawn inside the pane, with the chrome colour outside it: neighbors sit too close to tell
+  // apart once scaled, and moving the live panes apart would reflow them.
   const ring = (tone: LayoutOverviewRingTone) => (
     <LayoutOverviewRing
       tone={tone}
+      mask={px(8)}
       style={{
-        inset: px(-1),
+        inset: px(4),
         borderWidth: px(tone === "plain" ? 1 : tone === "focused" ? 2 : 1.5),
+        borderRadius: px(8),
       }}
     />
   );

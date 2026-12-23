@@ -19,8 +19,8 @@ import {
 const OVERVIEW_SCALE = 0.3625;
 /** Widest share of the window a zoomed-out row may take, so its edges stay on screen. */
 const OVERVIEW_MAX_ROW_SHARE = 0.92;
-/** On-screen px between workspace rows: a pane's label line and the air under it. */
-export const OVERVIEW_ROW_GAP = 44;
+/** On-screen px between workspace rows: a pane's two label lines and the air under them. */
+export const OVERVIEW_ROW_GAP = 56;
 /** Below this a pane is under 140px tall on a 1000px window and cannot be told from another. */
 const OVERVIEW_MIN_SCALE = 0.14;
 /** On-screen px of the column that names each workspace, with the space to its row. */

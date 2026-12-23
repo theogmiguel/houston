@@ -8,12 +8,9 @@ import {
   type CommandPaletteProject,
 } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import { CommandResultDot } from "./ui/command-result-meta";
 
 const COMMAND_PALETTE_META_ICON_CLASS = "size-3 shrink-0 text-muted-foreground/70";
-
-function CommandPaletteMetaDot() {
-  return <span className="shrink-0 text-muted-foreground/50">·</span>;
-}
 
 export interface CommandPaletteProjectLocation {
   readonly kind: "local" | "remote";
@@ -118,7 +115,7 @@ function ProjectLocationDescription(props: {
         ) : null}
         <span className="truncate">{location.label}</span>
       </span>
-      <CommandPaletteMetaDot />
+      <CommandResultDot />
       <span className="truncate">{props.workspaceRoot}</span>
     </span>
   );
