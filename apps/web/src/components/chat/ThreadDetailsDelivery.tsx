@@ -203,7 +203,7 @@ export function ThreadDetailsNoPrDelivery({
   );
 }
 
-function checksLine(checks: ReadonlyArray<PullRequestCheck>, t: ReturnType<typeof useT>) {
+export function checksLine(checks: ReadonlyArray<PullRequestCheck>, t: ReturnType<typeof useT>) {
   if (checks.length === 0) return { text: t("No checks reported"), state: null } as const;
   const failed = checks.filter((c) => c.status === "failure" || c.status === "cancelled");
   if (failed.length > 0) {
