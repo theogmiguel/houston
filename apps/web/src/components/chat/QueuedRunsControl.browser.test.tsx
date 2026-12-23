@@ -18,7 +18,7 @@ vi.mock(import("@houston-app/client-runtime/state/thread-workflows"), async (imp
 
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useThreadProjection: (() => state.projection) as never,
+  useQuietThreadProjection: (() => state.projection) as never,
   useQuietThreadShell: ((target: unknown) =>
     target === null ? null : { title: "Release lead" }) as never,
 }));
