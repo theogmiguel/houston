@@ -156,8 +156,12 @@ describe("columns", () => {
   it("stays in one column when a second would show them no larger", () => {
     expect(columnsOf(1)).toEqual([0]);
     expect(columnsOf(2)).toEqual([0, 1]);
-    expect(new Set(columnsOf(30))).toEqual(new Set([0]));
     expect(new Set(columnsOf(4, 700))).toEqual(new Set([0]));
+  });
+
+  it("spreads over the most columns once the workspaces no longer all fit", () => {
+    expect(columnsOf(12)).toEqual([0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]);
+    expect(new Set(columnsOf(30))).toEqual(new Set([0, 1]));
   });
 
   it("only takes a third column on a very wide window", () => {

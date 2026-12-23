@@ -108,7 +108,7 @@ export function overviewSlotDepth(slots: readonly LayoutPaneSlot[], slot: Layout
 /**
  * `windowWidth` and `windowHeight` are the window's px size; `viewport.width` the strip's, the
  * unit rows are laid out in. Workspaces take the number of columns that shows them largest,
- * down to the readable minimum.
+ * and once not all of them fit at the readable minimum, the one that shows the most.
  */
 export function selectOverviewStage(
   layout: LayoutState,
@@ -156,13 +156,14 @@ export function selectOverviewStage(
       ? (windowHeight - OVERVIEW_CHROME_HEIGHT - labels) / (lineDepths.length * windowHeight)
       : largest;
     const scale = Math.min(largest, Math.max(fitting, OVERVIEW_MIN_SCALE * toWindow));
-    return { cells, widths, lineDepths, scale };
+    return { cells, widths, lineDepths, scale, fits: fitting >= scale };
   };
 
   let best = arrange(1);
   for (let columns = 2; columns <= maxColumns; columns += 1) {
     const next = arrange(columns);
-    if (next.scale > best.scale + 1e-9) best = next;
+    const larger = next.scale > best.scale + 1e-9;
+    if (larger || (!best.fits && next.scale > best.scale - 1e-9)) best = next;
   }
   const { cells, widths, lineDepths, scale } = best;
   const columnGap = OVERVIEW_COLUMN_GAP / scale / stripPx;
