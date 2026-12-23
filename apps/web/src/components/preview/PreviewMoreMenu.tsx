@@ -1,5 +1,5 @@
 import type { DesktopPreviewColorScheme } from "@houston-app/contracts";
-import { Minus, MoreVertical, Plus as PlusIcon, RotateCcw } from "lucide-react";
+import { Ellipsis, Minus, Plus as PlusIcon, RotateCcw } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -58,11 +58,19 @@ const MenuTriggerButton = () => (
     <TooltipTrigger
       render={
         <MenuTrigger
-          render={<Button variant="ghost" size="icon-xs" type="button" aria-label="Preview menu" />}
+          render={
+            <Button
+              variant="ghost"
+              size="icon"
+              type="button"
+              className="text-muted-foreground"
+              aria-label="Preview menu"
+            />
+          }
         />
       }
     >
-      <MoreVertical />
+      <Ellipsis />
     </TooltipTrigger>
     <TooltipPopup>More</TooltipPopup>
   </Tooltip>

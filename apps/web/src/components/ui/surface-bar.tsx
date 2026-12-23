@@ -1,0 +1,84 @@
+import type { ComponentProps, ReactNode } from "react";
+
+import { cn } from "~/lib/utils";
+
+import { Button } from "./button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
+
+/**
+ * The one bar of a tool tab: where you are at the start, at most two actions and the overflow
+ * menu at the end. On a phone it is 44px on the 16px gutter and every button has a 44px hit area.
+ */
+export function SurfaceBar({
+  start,
+  children,
+  actions,
+  className,
+  ...props
+}: ComponentProps<"div"> & {
+  readonly start?: ReactNode;
+  readonly actions?: ReactNode;
+}) {
+  return (
+    <div
+      {...props}
+      data-surface-bar
+      data-surface-subheader
+      className={cn(
+        "flex h-10 min-h-10 shrink-0 items-center gap-1 px-2 max-phone:h-11 max-phone:min-h-11 max-phone:px-3 max-phone:[&_button:not([role=tab])]:min-h-11 max-phone:[&_button:not([role=tab])]:min-w-11",
+        className,
+      )}
+    >
+      {start ? <div className="flex shrink-0 items-center gap-0.5">{start}</div> : null}
+      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-1">{children}</div>
+      {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
+    </div>
+  );
+}
+
+/** A bar's icon button, named by its tooltip. `disabledReason` replaces the tooltip text. */
+export function SurfaceBarButton({
+  label,
+  tooltip,
+  pressed,
+  disabled,
+  disabledReason,
+  className,
+  onClick,
+  children,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "aria-label"> & {
+  readonly label: string;
+  readonly tooltip?: ReactNode;
+  readonly pressed?: boolean;
+  readonly disabledReason?: string | undefined;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            {...props}
+            className={cn(
+              "shrink-0",
+              pressed ? "bg-(--sel) text-foreground" : "text-muted-foreground",
+              className,
+            )}
+            aria-label={label}
+            aria-pressed={pressed}
+            aria-disabled={disabled || undefined}
+            onClick={disabled ? undefined : onClick}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipPopup>
+        {disabled && disabledReason ? disabledReason : (tooltip ?? label)}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
