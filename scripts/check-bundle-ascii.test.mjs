@@ -2,7 +2,7 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { test } from "node:test";
+import * as NodeTest from "node:test";
 
 import { describeNonAsciiScript, findNonAsciiScripts } from "./check-bundle-ascii.mjs";
 
@@ -19,7 +19,7 @@ function withDist(files, run) {
   }
 }
 
-test("accepts escaped characters and ignores source maps", () => {
+NodeTest.test("accepts escaped characters and ignores source maps", () => {
   const files = {
     "main.cjs": 'const a="\\u2019";',
     "main.cjs.map": "\u2019",
@@ -29,7 +29,7 @@ test("accepts escaped characters and ignores source maps", () => {
   });
 });
 
-test("names the file, position and character of each offending script", () => {
+NodeTest.test("names the file, position and character of each offending script", () => {
   const files = { "assets/a.js": "x\n// \u00e9", "b.cjs": "\u{1F916}", "c.mjs": "ok" };
   withDist(files, (directory) => {
     NodeAssert.deepEqual(findNonAsciiScripts(directory).map(describeNonAsciiScript), [
@@ -39,7 +39,7 @@ test("names the file, position and character of each offending script", () => {
   });
 });
 
-test("refuses a directory without scripts", () => {
+NodeTest.test("refuses a directory without scripts", () => {
   withDist({ "index.html": "" }, (directory) => {
     NodeAssert.throws(() => findNonAsciiScripts(directory), /found 0 \.js/);
   });
