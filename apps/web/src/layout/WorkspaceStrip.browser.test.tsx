@@ -57,6 +57,17 @@ const frames = (container: HTMLElement) =>
 const frameOf = (container: HTMLElement, paneId: string) =>
   container.querySelector<HTMLElement>(`[data-layout-pane-id='${paneId}']`)!;
 const rect = (element: Element) => element.getBoundingClientRect();
+/** How much of `element`'s height no clipping ancestor hides. */
+function visibleHeight(element: Element): number {
+  let { top, bottom } = element.getBoundingClientRect();
+  for (let node = element.parentElement; node !== null; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY === "visible") continue;
+    const clip = node.getBoundingClientRect();
+    top = Math.max(top, clip.top);
+    bottom = Math.min(bottom, clip.bottom);
+  }
+  return Math.max(0, bottom - top);
+}
 const separators = (container: HTMLElement, orientation: "vertical" | "horizontal") =>
   container.querySelectorAll<HTMLElement>(`[role='separator'][aria-orientation='${orientation}']`);
 
@@ -344,6 +355,48 @@ describe("workspaces", () => {
     await act(() => useLayoutStore.getState().focusWorkspace("w1"));
     expect(screen.container.querySelector("[data-body='a']")).not.toBeNull();
     expect(screen.container.querySelector("[data-body='b']")).not.toBeNull();
+  });
+
+  it.each([
+    ["an empty workspace", "w1", "[data-launcher]"],
+    ["a workspace with panes", "w0", "[data-body='a']"],
+  ])("paints %s while it moves in", async (_name, target, content) => {
+    using _layout = openLayout([[[["a"]]], []]);
+    if (target === "w0") useLayoutStore.getState().focusWorkspace("w1");
+    await using screen = await render(<Harness empty={<p data-launcher="">Start</p>} />, {
+      router: false,
+    });
+    // The strip treats a route restore in its first frames as not worth animating.
+    let polls = 0;
+    await vi.waitFor(() => expect(++polls).toBeGreaterThan(12));
+    await act(() => useLayoutStore.getState().focusWorkspace(target));
+    const stage = screen.container.querySelector<HTMLElement>("[data-layout-stage]")!;
+    const [slide] = stage.getAnimations();
+    slide!.pause();
+    slide!.currentTime = 80;
+    expect(visibleHeight(screen.container.querySelector(content)!)).toBeGreaterThan(0);
+  });
+
+  it("takes a click on the workspace that is still moving in", async () => {
+    using _layout = openLayout([[[["a"]]], []]);
+    useLayoutStore.getState().focusWorkspace("w1");
+    await using screen = await render(<Harness empty={<p data-launcher="">Start</p>} />, {
+      router: false,
+    });
+    let polls = 0;
+    await vi.waitFor(() => expect(++polls).toBeGreaterThan(12));
+    await act(() => useLayoutStore.getState().focusWorkspace("w0"));
+    const stage = screen.container.querySelector<HTMLElement>("[data-layout-stage]")!;
+    const [slide] = stage.getAnimations();
+    slide!.pause();
+    slide!.currentTime = 80;
+    const body = screen.container.querySelector("[data-body='a']")!;
+    const strip = screen.container.querySelector("[data-layout-strip]")!;
+    const { left, top } = rect(body);
+    // Halfway down the part of the incoming pane that is on screen.
+    const y = (top + Math.min(rect(strip).bottom, window.innerHeight)) / 2;
+    expect(y).toBeGreaterThan(top);
+    expect(body.contains(document.elementFromPoint(left + 20, y))).toBe(true);
   });
 
   it("switches without a transition when motion is off", async () => {
