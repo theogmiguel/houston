@@ -29,6 +29,7 @@ import type {
 import type { ThreadCheckpointSummary } from "@houston-app/client-runtime/state/thread-checkpoints";
 import type { RunStopPresentation } from "@houston-app/client-runtime/state/thread-execution";
 import { Atom } from "effect/reactivity";
+import { useAtomValueWhileShown } from "../hooks/useWhileShown";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";
 import { environmentPresentations } from "./presentation";
@@ -237,6 +238,13 @@ export function useThreadProjection(ref: ScopedThreadRef | null): EnvironmentThr
   );
 }
 
+/** `useThreadProjection` for readers that only draw: held while the chat is not shown. */
+export function useDrawnThreadProjection(ref: ScopedThreadRef | null): EnvironmentThread | null {
+  return useAtomValueWhileShown(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.threadAtom(ref),
+  );
+}
+
 /** The thread's structure, held through streamed assistant and reasoning text; see ThreadStructure. */
 export function useQuietThreadProjection(
   ref: ScopedThreadRef | null,
@@ -299,23 +307,29 @@ export function useThreadVisibleTurnItems(
   );
 }
 
-/** Visible turn items held through streamed assistant text; see useAssistantMessageText. */
+/**
+ * Visible turn items held through streamed assistant text (see useAssistantMessageText), and
+ * while the chat is not shown.
+ */
 export function useTimelineVisibleTurnItems(
   ref: ScopedThreadRef | null,
 ): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
-  return useAtomValue(
+  return useAtomValueWhileShown(
     ref === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.timelineVisibleTurnItemsAtom(ref),
   );
 }
 
-/** One assistant message's live text, or null when the thread does not hold the item. */
+/**
+ * One assistant message's text, live while the chat is shown, or null when the thread does
+ * not hold the item.
+ */
 export function useAssistantMessageText(
   ref: ScopedThreadRef | null,
   itemId: string | undefined,
 ): string | null {
-  return useAtomValue(
+  return useAtomValueWhileShown(
     ref === null || itemId === undefined
       ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
       : environmentThreadDetails.assistantMessageTextAtom(ref, itemId),
