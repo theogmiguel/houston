@@ -21,6 +21,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
+import { ThreadDetailsRowButton, ThreadDetailsRowContent } from "../ui/thread-details-row";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { resolvePullRequestPrimaryControl } from "./pullRequestDetail.logic";
 import { useIsPhone } from "~/mobile/usePhone";
@@ -83,6 +84,7 @@ export function PullRequestCheckoutMenu({
   actingEnvironmentId,
   onActingEnvironmentChange,
   term,
+  row = false,
 }: {
   handoff: string | null;
   checkoutRoot: string | null;
@@ -94,6 +96,8 @@ export function PullRequestCheckoutMenu({
   onActingEnvironmentChange: (environmentId: EnvironmentId) => void;
   /** The host's word for a change request, as in "pull request". */
   term: string;
+  /** A card row in place of the compact button. */
+  row?: boolean;
 }) {
   const phone = useIsPhone();
   const checkoutLabel = handoff?.startsWith("checkout") ? "Checking out..." : "Check out";
@@ -105,7 +109,15 @@ export function PullRequestCheckoutMenu({
             <MenuTrigger
               disabled={handoff !== null || checkoutRoot === null}
               render={
-                phone ? (
+                row ? (
+                  <ThreadDetailsRowButton aria-label={checkoutLabel}>
+                    <ThreadDetailsRowContent
+                      icon={<FolderGit2Icon aria-hidden />}
+                      label={checkoutLabel}
+                      right={<ChevronDownIcon aria-hidden className="size-3.5" />}
+                    />
+                  </ThreadDetailsRowButton>
+                ) : phone ? (
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
@@ -117,9 +129,7 @@ export function PullRequestCheckoutMenu({
                 ) : (
                   <Button size="xs" variant="outline" aria-label={checkoutLabel}>
                     <GitBranchIcon aria-hidden className="size-3.5" />
-                    <span className="@max-[35rem]/pr-header:hidden">
-                      {handoff?.startsWith("checkout") ? "Checking out..." : "Check out"}
-                    </span>
+                    {checkoutLabel}
                     <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
                   </Button>
                 )
@@ -165,27 +175,27 @@ export function PullRequestResolveConflictsButton({
   handoff,
   unavailable,
   onResolve,
+  wide = false,
 }: {
   handoff: string | null;
   unavailable: boolean;
   onResolve: () => void;
+  wide?: boolean;
 }) {
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="inline-flex shrink-0">
+          <span className={wide ? "flex min-w-0 flex-1" : "inline-flex shrink-0"}>
             <Button
-              size="xs"
-              variant="destructive-outline"
+              size={wide ? "sm" : "xs"}
+              variant={wide ? "default" : "destructive-outline"}
+              className={wide ? "w-full max-phone:h-11" : undefined}
               disabled={handoff !== null || unavailable}
               onClick={onResolve}
               aria-label={handoff === "conflicts" ? "Preparing..." : "Resolve conflicts"}
             >
-              <PullRequestGlyph.conflicting aria-hidden className="size-3.5" />
-              <span className="@max-[30rem]/pr-header:hidden">
-                {handoff === "conflicts" ? "Preparing..." : "Resolve conflicts"}
-              </span>
+              {handoff === "conflicts" ? "Preparing..." : "Resolve conflicts"}
             </Button>
           </span>
         }
@@ -197,7 +207,7 @@ export function PullRequestResolveConflictsButton({
   );
 }
 
-/** The header's one prominent control, which depends on where the pull request stands. */
+/** The one prominent control, which depends on where the pull request stands. */
 export function PullRequestPrimaryAction({
   pullRequestKey,
   primaryAction,
@@ -211,6 +221,7 @@ export function PullRequestPrimaryAction({
   pendingAction,
   perform,
   resolveConflicts,
+  wide = false,
 }: {
   pullRequestKey: string;
   primaryAction: ReturnType<typeof resolvePullRequestPrimaryControl> | null;
@@ -224,7 +235,10 @@ export function PullRequestPrimaryAction({
   pendingAction: PullRequestAction | null;
   perform: PerformPullRequestAction;
   resolveConflicts: ReactNode;
+  /** Fills the card's button row. */
+  wide?: boolean;
 }) {
+  const size = wide ? "sm" : "xs";
   const inlineConfirm = useInlineActionConfirm(pullRequestKey);
   const actionPending = pendingAction !== null;
   return (
@@ -235,7 +249,7 @@ export function PullRequestPrimaryAction({
             render={
               <Badge size="control" variant="info" role="img" aria-label={armedAutoMergeLabel}>
                 <PullRequestGlyph.merged aria-hidden className="size-3.5" />
-                <span className="@max-[30rem]/pr-header:hidden">{armedAutoMergeLabel}</span>
+                {armedAutoMergeLabel}
               </Badge>
             }
           />
@@ -250,16 +264,16 @@ export function PullRequestPrimaryAction({
         <Tooltip>
           <TooltipTrigger
             render={
-              <span className="inline-flex shrink-0">
+              <span className={cn("flex", wide && "min-w-0 flex-1", !wide && "shrink-0")}>
                 <Button
-                  size="xs"
+                  size={size}
+                  className={wide ? "w-full max-phone:h-11" : undefined}
                   variant="default"
                   disabled={actionPending}
                   onClick={() => void perform("ready")}
                   aria-label="Ready for review"
                 >
-                  <PullRequestGlyph.pullRequest aria-hidden className="size-3.5" />
-                  <span className="@max-[30rem]/pr-header:hidden">Ready for review</span>
+                  Ready for review
                 </Button>
               </span>
             }
@@ -270,9 +284,10 @@ export function PullRequestPrimaryAction({
         <Tooltip>
           <TooltipTrigger
             render={
-              <span className="inline-flex shrink-0">
+              <span className={cn("flex", wide && "min-w-0 flex-1", !wide && "shrink-0")}>
                 <Button
-                  size="xs"
+                  size={size}
+                  className={wide ? "w-full max-phone:h-11" : undefined}
                   variant="default"
                   disabled={actionPending}
                   aria-disabled={mergeBlockedReason !== null || undefined}
@@ -293,10 +308,8 @@ export function PullRequestPrimaryAction({
                 >
                   {inlineConfirm.isArmed("enable-auto-merge") ? (
                     <CheckIcon aria-hidden className="size-3.5" />
-                  ) : (
-                    <PullRequestGlyph.merged aria-hidden className="size-3.5" />
-                  )}
-                  <AnimatedWidth className="@max-[30rem]/pr-header:hidden">
+                  ) : null}
+                  <AnimatedWidth>
                     <span className="grid">
                       <span aria-hidden className="invisible col-start-1 row-start-1">
                         {pendingAutoMergeLabel}
@@ -329,7 +342,7 @@ export function PullRequestPrimaryAction({
             render={
               <Badge size="control" variant="info" role="img" aria-label={armedAutoMergeLabel}>
                 <PullRequestGlyph.merged aria-hidden className="size-3.5" />
-                <span className="@max-[30rem]/pr-header:hidden">{armedAutoMergeLabel}</span>
+                {armedAutoMergeLabel}
               </Badge>
             }
           />
@@ -341,9 +354,10 @@ export function PullRequestPrimaryAction({
         <Tooltip>
           <TooltipTrigger
             render={
-              <span className="inline-flex shrink-0">
+              <span className={cn("flex", wide && "min-w-0 flex-1", !wide && "shrink-0")}>
                 <Button
-                  size="xs"
+                  size={size}
+                  className={wide ? "w-full max-phone:h-11" : undefined}
                   variant="default"
                   disabled={actionPending}
                   aria-disabled={mergeBlockedReason !== null || undefined}
@@ -361,10 +375,8 @@ export function PullRequestPrimaryAction({
                 >
                   {inlineConfirm.isArmed("merge") ? (
                     <CheckIcon aria-hidden className="size-3.5" />
-                  ) : (
-                    <PullRequestGlyph.merged aria-hidden className="size-3.5" />
-                  )}
-                  <AnimatedWidth className="@max-[30rem]/pr-header:hidden">
+                  ) : null}
+                  <AnimatedWidth>
                     <span className="grid">
                       <span aria-hidden className="invisible col-start-1 row-start-1">
                         {selectedMergeMethodLabel}
@@ -408,10 +420,12 @@ export function PullRequestApproveWorkflowsButton({
   pullRequestKey,
   pendingAction,
   perform,
+  wide = false,
 }: {
   pullRequestKey: string;
   pendingAction: PullRequestAction | null;
   perform: PerformPullRequestAction;
+  wide?: boolean;
 }) {
   const inlineConfirm = useInlineActionConfirm(pullRequestKey);
   const actionPending = pendingAction !== null;
@@ -419,10 +433,11 @@ export function PullRequestApproveWorkflowsButton({
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="ml-auto inline-flex shrink-0">
+          <span className={wide ? "flex min-w-0 flex-1" : "ml-auto inline-flex shrink-0"}>
             <Button
-              size="xs"
+              size={wide ? "sm" : "xs"}
               variant="warning-outline"
+              className={wide ? "w-full max-phone:h-11" : undefined}
               disabled={actionPending}
               {...inlineConfirm.props("approve-workflows", () => void perform("approve-workflows"))}
               aria-label={

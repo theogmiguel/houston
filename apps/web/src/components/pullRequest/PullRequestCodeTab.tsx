@@ -13,23 +13,16 @@ import type {
   PullRequestRef,
   PullRequestReviewPosition,
   PullRequestReviewThread,
-  PullRequestThreadCommentsResult,
 } from "@houston-app/contracts";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
-  Columns2Icon,
-  FlaskConicalOffIcon,
-  FolderTreeIcon,
   InfoIcon,
   MessageSquareOffIcon,
-  PilcrowIcon,
-  Rows3Icon,
-  Settings2Icon,
-  TextWrapIcon,
+  EllipsisIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown } from "lucide";
+import { ChevronDown, ChevronRight } from "lucide";
 import { useAtomRefresh } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import {
@@ -47,15 +40,7 @@ import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useClientSettings, updateClientSettings } from "~/hooks/useSettings";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { areAllDiffFilesCollapsed } from "~/lib/diffCollapse";
-import {
-  pullRequestFindingKey,
-  type PullRequestChatSubject,
-  type PullRequestFinding,
-} from "./pullRequestDetail.logic";
-import {
-  canEditPullRequestComment,
-  canResolvePullRequestThread,
-} from "@houston-app/client-runtime/pull-request-editing";
+import { type PullRequestChatSubject, type PullRequestFinding } from "./pullRequestDetail.logic";
 import { isTestChangedFile } from "@houston-app/shared/changedFileKind";
 import { orderDiffFiles } from "./pullRequestFileOrder.logic";
 import {
@@ -104,21 +89,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/menu";
-import { toastManager } from "../ui/toast";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   getReviewPositionAnchor,
   PendingReviewCommentCard,
-  ReviewThreadCard,
   toViewerSide,
 } from "./PullRequestReviewAnnotation";
+import { useReviewThreadCard } from "./useReviewThreadCard";
+import { PR_MUTED_CLS } from "../ui/pull-request-page-recipes";
 import { pullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
 import {
   getFileViewedRange,
   isFileDiffCollapsed,
+  isFileDiffFoldedByDefault,
   isLineInFileDiff,
-  toggleFileDiffFoldForViewed,
+  setFileDiffFold,
   type DiffFoldOverride,
 } from "./pullRequestDiff.logic";
 import { PullRequestDiffStat, PullRequestMetaLine } from "./pullRequestPresentation";
@@ -159,6 +144,21 @@ const REPLACE_FILE_COUNTS_CSS = `
 [data-diffs-header] [data-deletions-count] {
   display: none !important;
 }`;
+
+// Each file reads as its own card; drawn outside the box so the virtualizer's measures hold.
+const FILE_CARD_CSS = `
+:host {
+  overflow: clip !important;
+  border-radius: var(--r-group) !important;
+  box-shadow: 0 0 0 1px var(--card-edge);
+}
+[data-diffs-header],
+[data-diffs-header]:hover {
+  background-color: var(--pane-head) !important;
+}`;
+
+// Room between file cards, matching the page's own block spacing.
+const FILE_CARD_GAP_PX = 12;
 
 const NO_SLICES: ReadonlyArray<DiffSlice> = [];
 
@@ -263,7 +263,6 @@ export interface PullRequestAgentSelectionInput {
 }
 
 function PullRequestCodeTab({
-  scrollerRef,
   environmentId,
   reference,
   detail,
@@ -279,7 +278,6 @@ function PullRequestCodeTab({
   backgroundRefreshToken = 0,
   revealRequest = null,
 }: {
-  scrollerRef: (node: HTMLDivElement | null) => void;
   environmentId: EnvironmentId;
   reference: PullRequestRef;
   detail: PullRequestDetailView;
@@ -300,17 +298,14 @@ function PullRequestCodeTab({
   // Initialize the shared tokenizer and workers while the diff request is still pending.
   useDiffWorkerPool();
   const settings = useClientSettings((settings) => ({
-    diffFilesCollapsed: settings.diffFilesCollapsed,
     diffIgnoreWhitespace: settings.diffIgnoreWhitespace,
     diffLayout: settings.diffLayout,
     wordWrap: settings.wordWrap,
   }));
-  const [toggledFiles, setToggledFiles] = useState<ReadonlySet<string>>(() => new Set());
+  const [foldChoices, setFoldChoices] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [lastViewedFileKey, setLastViewedFileKey] = useState<string | null>(null);
   const [visibleCommitCount, setVisibleCommitCount] = useState(COMMIT_PAGE_SIZE);
   const [foldOverride, setFoldOverride] = useState<DiffFoldOverride>(null);
-  const effectiveFoldOverride =
-    foldOverride ?? (settings.diffFilesCollapsed ? "folded" : "expanded");
   const diffLayout = settings.diffLayout;
   const [wordWrap, setWordWrap] = useState(settings.wordWrap);
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(settings.diffIgnoreWhitespace);
@@ -325,7 +320,6 @@ function PullRequestCodeTab({
     range: SelectedLineRange;
   } | null>(null);
   const [draft, setDraft] = useState<DraftAnchor | null>(null);
-  const [threadPending, setThreadPending] = useState(false);
   const [orphansOpen, setOrphansOpen] = useState(false);
   // Scope slices before reset to prevent using a previous pull request's data or cursor.
   const [sliceState, setSliceState] = useState<{
@@ -350,7 +344,7 @@ function PullRequestCodeTab({
     setLastViewedFileKey(null);
     setDraft(null);
     setSelectedLines(null);
-    setToggledFiles(new Set());
+    setFoldChoices(new Map());
     setFoldOverride(null);
     setVisibleCommitCount(COMMIT_PAGE_SIZE);
     setOrphansOpen(false);
@@ -429,17 +423,15 @@ function PullRequestCodeTab({
   const pendingComments = usePendingReviewComments(reference);
   const addComment = usePullRequestReviewStore((store) => store.addComment);
   const removeComment = usePullRequestReviewStore((store) => store.removeComment);
-  const replyToThread = useAtomCommand(pullRequestEnvironment.replyToThread, {
-    reportFailure: false,
-  });
-  const setThreadResolution = useAtomCommand(pullRequestEnvironment.setThreadResolution, {
-    reportFailure: false,
-  });
-  const updateComment = useAtomCommand(pullRequestEnvironment.updateComment, {
-    reportFailure: false,
-  });
-  const loadThreadComments = useAtomCommand(pullRequestEnvironment.threadComments, {
-    reportFailure: false,
+  const renderThreadCard = useReviewThreadCard({
+    environmentId,
+    reference,
+    detail,
+    pendingFinding,
+    fixFindingLabel,
+    onFixFinding,
+    onAddToChat,
+    onRefresh,
   });
   const getDiffFileContents = useAtomCommand(pullRequestEnvironment.diffFileContents);
 
@@ -676,7 +668,17 @@ function PullRequestCodeTab({
 
   const items: CodeViewDiffItem<ReviewAnnotationGroup>[] = annotatedFiles.map(
     ({ fileKey, path, fileDiff, annotations, annotationsVersion }) => {
-      const collapsed = isFileDiffCollapsed(fileKey, effectiveFoldOverride, toggledFiles);
+      const stats = sourceFileStats.get(fileKey) ?? getDiffLineStat([fileDiff]);
+      const collapsed = isFileDiffCollapsed(
+        fileKey,
+        foldOverride,
+        foldChoices,
+        isFileDiffFoldedByDefault(
+          path,
+          stats.additions + stats.deletions,
+          filesViewedEnabled && isFileViewed(path),
+        ),
+      );
       const viewedMark = filesViewedEnabled
         ? `e${isFileViewed(path) ? "v" : ""}${isFileViewedStale(path) ? "s" : ""}`
         : "";
@@ -717,13 +719,8 @@ function PullRequestCodeTab({
     );
   };
 
-  const toggleFile = (fileKey: string) =>
-    setToggledFiles((current) => {
-      const next = new Set(current);
-      if (next.has(fileKey)) next.delete(fileKey);
-      else next.add(fileKey);
-      return next;
-    });
+  const unfold = (fileKey: string) =>
+    setFoldChoices((current) => setFileDiffFold(fileKey, false, current));
 
   const setFileViewed = (fileKey: string, viewed: boolean, extendRange: boolean) => {
     const range = getFileViewedRange(
@@ -733,12 +730,8 @@ function PullRequestCodeTab({
     );
     setLastViewedFileKey(fileKey);
     for (const file of range) setViewed(file.path, viewed);
-    setToggledFiles((current) =>
-      range.reduce(
-        (next, file) =>
-          toggleFileDiffFoldForViewed(file.fileKey, viewed, effectiveFoldOverride, next),
-        current,
-      ),
+    setFoldChoices((current) =>
+      range.reduce((next, file) => setFileDiffFold(file.fileKey, viewed, next), current),
     );
   };
   const fileViewedToggle = {
@@ -752,17 +745,13 @@ function PullRequestCodeTab({
     const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path);
     if (item === undefined) return;
     // Unfold only: a second reveal before the unfold renders must not fold the file again.
-    if (item.collapsed === true) {
-      setToggledFiles((current) =>
-        toggleFileDiffFoldForViewed(item.id, false, effectiveFoldOverride, current),
-      );
-    }
+    if (item.collapsed === true) unfold(item.id);
     codeViewReveal.request(item.id);
   };
 
   const toggleAllFiles = () => {
     setFoldOverride(areAllDiffFilesCollapsed(fileKeys, collapsedFileKeys) ? "expanded" : "folded");
-    setToggledFiles(new Set());
+    setFoldChoices(new Map());
   };
 
   const orderedCommits = // GitLab preserves UTC offsets, so compare instants.
@@ -853,7 +842,7 @@ function PullRequestCodeTab({
         className="mr-1"
         onClick={(event) => {
           event.stopPropagation();
-          toggleFile(item.id);
+          setFoldChoices((current) => setFileDiffFold(item.id, !collapsed, current));
         }}
       >
         <MorphIcon className="size-4" icon={collapsed ? ChevronRight : ChevronDown} />
@@ -900,93 +889,11 @@ function PullRequestCodeTab({
     onPostRender: codeViewReveal.flush,
   };
 
-  const runThreadCommand = async (
-    label: string,
-    run: () => Promise<{ readonly _tag: string }>,
-  ): Promise<boolean> => {
-    if (threadPending) return false;
-    setThreadPending(true);
-    const result = await run();
-    setThreadPending(false);
-    if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: label });
-      return false;
-    }
-    onRefresh();
-    return true;
-  };
-
-  const renderThreadCard = (thread: PullRequestReviewThread) => (
-    <ReviewThreadCard
-      // Host thread ids can collide across pull requests.
-      key={`${reference.projectId}#${reference.number}:${thread.id}`}
-      thread={thread}
-      workspaceRoot={detail.workspaceRoot}
-      canReply={review.reply}
-      canResolve={review.resolve && canResolvePullRequestThread(detail, thread)}
-      canReact={detail.capabilities.reactions === true}
-      environmentId={environmentId}
-      reference={reference}
-      completionScope={completionScope}
-      pending={threadPending}
-      fixPending={pendingFinding === pullRequestFindingKey({ kind: "thread", thread })}
-      fixLabel={fixFindingLabel}
-      {...(onFixFinding ? { onFix: () => onFixFinding({ kind: "thread", thread }) } : {})}
-      {...(onAddToChat
-        ? { onAddToChat: (loaded) => onAddToChat({ kind: "thread", thread: loaded }) }
-        : {})}
-      onLoadMore={async (cursor): Promise<PullRequestThreadCommentsResult | null> => {
-        const result = await loadThreadComments({
-          environmentId,
-          input: { ...reference, threadId: thread.id, cursor },
-        });
-        if (result._tag === "Failure") {
-          toastManager.add({
-            type: "error",
-            title: "More comments could not be loaded",
-          });
-          return null;
-        }
-        return result.value;
-      }}
-      onReply={(body) =>
-        runThreadCommand("Reply could not be posted", () =>
-          replyToThread({
-            environmentId,
-            input: { ...reference, threadId: thread.id, body },
-          }),
-        )
-      }
-      canEditComment={(comment) =>
-        canEditPullRequestComment(detail, {
-          author: comment.author,
-          kind: "review-comment",
-          canEdit: comment.canEdit,
-        })
-      }
-      onEditComment={(commentId, body) =>
-        runThreadCommand("The comment could not be saved", () =>
-          updateComment({
-            environmentId,
-            input: { ...reference, commentId, kind: "review-comment", body },
-          }),
-        )
-      }
-      onToggleResolved={() =>
-        void runThreadCommand("The conversation could not be updated", () =>
-          setThreadResolution({
-            environmentId,
-            input: { ...reference, threadId: thread.id, resolved: !thread.isResolved },
-          }),
-        )
-      }
-      onReacted={onRefresh}
-    />
-  );
-
   const renderAnnotation = (...[annotation]: CodeViewAnnotationArgs<ReviewAnnotationGroup>) => (
     <div className="py-1 font-sans text-foreground">
-      {annotation.metadata.threads.map(renderThreadCard)}
+      {annotation.metadata.threads.map((thread) =>
+        renderThreadCard(thread, { className: "mx-3 my-2" }),
+      )}
       {annotation.metadata.pending.map((comment) => (
         <PendingReviewCommentCard
           key={comment.id}
@@ -1052,13 +959,18 @@ function PullRequestCodeTab({
     setSelectedLines(null);
   };
   const toolbar = (
-    <div className="@container flex h-10 min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background px-4 text-xs text-muted-foreground">
+    <div
+      className={cn(
+        "@container mb-3 flex min-h-7 shrink-0 items-center justify-between gap-2",
+        PR_MUTED_CLS,
+      )}
+    >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         {orderedCommits.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger
-              render={<Button size="xs" variant="secondary" />}
-              className="min-w-0 max-w-64"
+              render={<Button size="xs" variant="ghost" />}
+              className="-ms-2 min-w-0 max-w-64"
               aria-label={`Diff scope: ${scopeLabel}`}
             >
               <span className="truncate">{scopeLabel}</span>
@@ -1102,10 +1014,6 @@ function PullRequestCodeTab({
           </DropdownMenu>
         ) : null}
         <PullRequestMetaLine>
-          <span className="shrink-0 tabular-nums">
-            {files.length} {files.length === 1 ? "file" : "files"}
-            {nextCursor === null ? "" : "+"}
-          </span>
           {hiddenTestFileCount > 0 ? (
             <Button type="button" size="xs" variant="link" onClick={() => setHideTestFiles(false)}>
               {hiddenTestFileCount} test {hiddenTestFileCount === 1 ? "file" : "files"} hidden
@@ -1114,7 +1022,8 @@ function PullRequestCodeTab({
           {filesViewed.enabled && files.length > 0 ? (
             <span className="flex min-w-0 items-center gap-1 tabular-nums">
               <span className="shrink-0">
-                {filePaths.filter(isFileViewed).length} / {files.length}
+                {filePaths.filter(isFileViewed).length} of {files.length}
+                {nextCursor === null ? "" : "+"}
               </span>
               <span className="truncate">
                 {viewedFilesStore === "environment" ? `viewed in ${APP_BASE_NAME}` : "viewed"}
@@ -1199,12 +1108,11 @@ function PullRequestCodeTab({
               render={
                 <DropdownMenuTrigger
                   render={<Button size="icon-sm" variant="ghost" />}
-                  className="@lg:hidden"
                   aria-label="Diff options"
                 />
               }
             >
-              <Settings2Icon className="size-3.5" />
+              <EllipsisIcon className="size-4" />
             </TooltipTrigger>
             <TooltipPopup side="top">Diff options</TooltipPopup>
           </Tooltip>
@@ -1221,6 +1129,22 @@ function PullRequestCodeTab({
             >
               Wrap lines
             </DropdownMenuCheckboxItem>
+            {testFileCount > 0 ? (
+              <DropdownMenuCheckboxItem
+                checked={hideTestFiles}
+                onCheckedChange={(checked) => setHideTestFiles(checked)}
+              >
+                Hide test files
+              </DropdownMenuCheckboxItem>
+            ) : null}
+            {fileKeys.length > 0 ? (
+              <DropdownMenuCheckboxItem
+                checked={fileTreeOpen}
+                onCheckedChange={(checked) => setFileTreeOpen(checked)}
+              >
+                Show file tree
+              </DropdownMenuCheckboxItem>
+            ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuRadioGroup
               value={diffLayout}
@@ -1237,132 +1161,16 @@ function PullRequestCodeTab({
                 Split
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
+            {fileKeys.length > 0 ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={toggleAllFiles}>
+                  {allFilesCollapsed ? "Expand all files" : "Collapse all files"}
+                </DropdownMenuItem>
+              </>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
-        <div className="hidden items-center gap-1 @lg:flex">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Toggle
-                  aria-label={
-                    ignoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"
-                  }
-                  variant="ghost"
-                  size="sm"
-                  pressed={ignoreWhitespace}
-                  onPressedChange={(pressed) => changeIgnoreWhitespace(Boolean(pressed))}
-                />
-              }
-            >
-              <PilcrowIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {ignoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"}
-            </TooltipPopup>
-          </Tooltip>
-          <ToggleGroup
-            aria-label="Diff layout"
-            className="shrink-0"
-            variant="segmented"
-            value={[diffLayout]}
-            onValueChange={(value) => {
-              const next = value[0];
-              if (next === "stacked" || next === "split") {
-                updateClientSettings({ diffLayout: next });
-              }
-            }}
-          >
-            <Toggle aria-label="Stacked diff view" value="stacked">
-              <Rows3Icon className="size-3.5" />
-            </Toggle>
-            <Toggle aria-label="Split diff view" value="split">
-              <Columns2Icon className="size-3.5" />
-            </Toggle>
-          </ToggleGroup>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Toggle
-                  aria-label={wordWrap ? "Disable diff line wrapping" : "Enable diff line wrapping"}
-                  variant="ghost"
-                  size="sm"
-                  pressed={wordWrap}
-                  onPressedChange={(pressed) => {
-                    setWordWrap(Boolean(pressed));
-                  }}
-                />
-              }
-            >
-              <TextWrapIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {wordWrap ? "Disable line wrapping" : "Enable line wrapping"}
-            </TooltipPopup>
-          </Tooltip>
-        </div>
-        {fileKeys.length > 0 ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={allFilesCollapsed ? "Expand all files" : "Collapse all files"}
-                  onClick={toggleAllFiles}
-                />
-              }
-            >
-              <MorphIcon
-                className="size-3.5"
-                icon={allFilesCollapsed ? ChevronsUpDown : ChevronsDownUp}
-              />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {allFilesCollapsed ? "Expand all files" : "Collapse all files"}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-        {testFileCount > 0 ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Toggle
-                  aria-label="Hide test files"
-                  variant="ghost"
-                  size="sm"
-                  pressed={hideTestFiles}
-                  onPressedChange={(pressed) => setHideTestFiles(Boolean(pressed))}
-                />
-              }
-            >
-              <FlaskConicalOffIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {hideTestFiles ? "Show test files" : "Hide test files"}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-        {fileKeys.length > 0 ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Toggle
-                  aria-label={fileTreeOpen ? "Hide file tree" : "Show file tree"}
-                  variant="ghost"
-                  size="sm"
-                  pressed={fileTreeOpen}
-                  onPressedChange={(pressed) => setFileTreeOpen(Boolean(pressed))}
-                />
-              }
-            >
-              <FolderTreeIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {fileTreeOpen ? "Hide file tree" : "Show file tree"}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
       </div>
     </div>
   );
@@ -1386,9 +1194,7 @@ function PullRequestCodeTab({
   const withToolbar = (body: ReactNode) => (
     <div className="flex h-full min-h-0 flex-col">
       {toolbar}
-      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-auto">
-        {body}
-      </div>
+      <div className="min-h-0 flex-1 overflow-auto">{body}</div>
     </div>
   );
 
@@ -1473,7 +1279,7 @@ function PullRequestCodeTab({
                           {thread.line === null ? null : (
                             <p className="px-3 text-xs text-muted-foreground">Line {thread.line}</p>
                           )}
-                          {renderThreadCard(thread)}
+                          {renderThreadCard(thread, { className: "mx-3 my-2" })}
                         </div>
                       ))}
                     </div>
@@ -1502,7 +1308,11 @@ function PullRequestCodeTab({
                 const item = items.find(
                   (candidate) => resolveFileDiffPath(candidate.fileDiff) === filePath,
                 );
-                if (item !== undefined) toggleFile(item.id);
+                if (item !== undefined) {
+                  setFoldChoices((current) =>
+                    setFileDiffFold(item.id, item.collapsed !== true, current),
+                  );
+                }
                 return;
               }
             }
@@ -1511,8 +1321,7 @@ function PullRequestCodeTab({
           {/* The viewer must own its scroll element to position virtual rows within it. */}
           <FileViewedToggleContext value={fileViewedToggle}>
             <StyledDiffCodeView<ReviewAnnotationGroup>
-              className="@container h-full overflow-auto [scrollbar-gutter:stable]"
-              containerRef={scrollerRef}
+              className="@container h-full overflow-auto px-px [scrollbar-gutter:stable]"
               viewerRef={codeViewReveal.attach}
               items={items}
               selectedLines={selectedLines}
@@ -1523,12 +1332,9 @@ function PullRequestCodeTab({
               renderHeaderMetadata={renderHeaderMetadata}
               renderAnnotation={renderAnnotation}
               // Find may repeat requests before render; only unfold, never toggle.
-              onRevealSearchMatch={(item) =>
-                setToggledFiles((current) =>
-                  toggleFileDiffFoldForViewed(item.id, false, effectiveFoldOverride, current),
-                )
-              }
-              unsafeCSSExtra={REPLACE_FILE_COUNTS_CSS}
+              onRevealSearchMatch={(item) => unfold(item.id)}
+              unsafeCSSExtra={`${REPLACE_FILE_COUNTS_CSS}\n${FILE_CARD_CSS}`}
+              fileGap={FILE_CARD_GAP_PX}
             />
           </FileViewedToggleContext>
         </div>

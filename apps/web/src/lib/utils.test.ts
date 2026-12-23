@@ -15,6 +15,10 @@ vi.mock(import("tailwind-merge"), async (original) => {
 });
 
 describe("cn", () => {
+  it("keeps the title size beside a text colour", () => {
+    expect(cn("text-title", "text-foreground")).toBe("text-title text-foreground");
+  });
+
   it("keeps a background color next to a composer seam background image", () => {
     expect(cn("dark:before:bg-transparent dark:before:bg-composer-seam-below")).toBe(
       "dark:before:bg-transparent dark:before:bg-composer-seam-below",

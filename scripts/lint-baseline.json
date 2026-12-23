@@ -45,8 +45,6 @@
   "apps/web/src/components/files/ProjectFileTree.tsx": 7,
   "apps/web/src/components/HoustonWordmark.tsx": 1,
   "apps/web/src/components/preview/PreviewChromeRow.tsx": 17,
-  "apps/web/src/components/pullRequest/PullRequestChecksTab.tsx": 10,
-  "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx": 1,
   "apps/web/src/components/RightPanelTabs.tsx": 3,
   "apps/web/src/components/settings/AuthorizedClientsSettings.browser.test.tsx": 2,
   "apps/web/src/components/settings/FoldedSettingsSection.tsx": 2,
