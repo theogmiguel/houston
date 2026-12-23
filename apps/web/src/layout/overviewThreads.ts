@@ -40,9 +40,10 @@ export function overviewTone(kind: ThreadStatusKind): OverviewTone | null {
 }
 
 /** The thread a tab shows, or null for a draft, a surface or a page. */
-export function useOverviewThreads(): (tab: LayoutTab) => OverviewThread | null {
-  const shells = useQuietThreadShells();
-  const nowIso = new Date(nowMinuteMs(useNowMinute())).toISOString();
+export function overviewThreadsOf(
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  nowIso: string,
+): (tab: LayoutTab) => OverviewThread | null {
   const byKey = new Map(
     shells.map(
       (shell) => [scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id)), shell] as const,
@@ -56,6 +57,12 @@ export function useOverviewThreads(): (tab: LayoutTab) => OverviewThread | null 
     const kind = threadStatusKind(shell, resolveThreadRowState(shell, nowIso));
     return { shell, kind, tone: overviewTone(kind) };
   };
+}
+
+export function useOverviewThreads(): (tab: LayoutTab) => OverviewThread | null {
+  const shells = useQuietThreadShells();
+  const nowIso = new Date(nowMinuteMs(useNowMinute())).toISOString();
+  return overviewThreadsOf(shells, nowIso);
 }
 
 /** The next tab waiting for the person after the focused one, in the map's order; it wraps. */

@@ -17,7 +17,9 @@ import { finishWorkspaceSwitch } from "../motion/workspaceSwitch";
 import { isMacPlatform } from "../lib/utils";
 import { registerCommands } from "../shortcuts/dispatcher";
 import { useStableCallback } from "../hooks/useStableCallback";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../state/server";
+import { environmentThreadShells } from "../state/threads";
 import {
   findInOpenLayers,
   inPopoverAbove,
@@ -37,7 +39,7 @@ import {
   useOverviewPhase,
 } from "./overviewPhase";
 import { overviewZoomTransition, pinOverviewFrame } from "./overviewZoom";
-import { nextNeedingTab, useOverviewThreads } from "./overviewThreads";
+import { nextNeedingTab, overviewThreadsOf } from "./overviewThreads";
 
 /** Resting in the hot corner this long opens the overview. */
 export const HOT_CORNER_DWELL_MS = 250;
@@ -125,9 +127,13 @@ export function chooseOverviewTab(
  */
 function useOverviewKeys(onPick?: (tab: LayoutTab | null) => void): void {
   const pick = useStableCallback((tabId: string | null) => chooseOverviewTab(tabId, onPick));
-  const threadOf = useOverviewThreads();
   const focusNextNeeding = useStableCallback(() => {
     const { layout, focusTab } = useLayoutStore.getState();
+    // Read at the key press: subscribing would re-render the host on every shell change.
+    const threadOf = overviewThreadsOf(
+      appAtomRegistry.get(environmentThreadShells.quietThreadShellsAtom),
+      new Date().toISOString(),
+    );
     const tabId = nextNeedingTab(layout, (tab) => Boolean(threadOf(tab)?.tone));
     if (tabId !== null) focusTab(tabId);
   });

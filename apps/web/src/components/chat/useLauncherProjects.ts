@@ -14,14 +14,20 @@ import {
   buildSidebarProjectSnapshots,
   projectGroupsSpanEnvironments,
 } from "~/sidebarProjectGrouping";
-import { useProjects, useVisibleThreadShells } from "~/state/entities";
+import { useProjects, useQuietThreadShells } from "~/state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { sortLogicalProjectsForSidebar } from "../Sidebar.logic";
 
-/** The projects a new thread can start in, in the sidebar's order, the scratch one left out. */
-export function useLauncherProjects(preferredProjectRef: ScopedProjectRef | null) {
+/**
+ * The projects a new thread can start in, in the sidebar's order, the scratch one left out.
+ * `ordered: false` leaves thread activity unread, for a caller that lists no projects.
+ */
+export function useLauncherProjects(
+  preferredProjectRef: ScopedProjectRef | null,
+  { ordered = true }: { readonly ordered?: boolean } = {},
+) {
   const projects = useProjects();
-  const threads = useVisibleThreadShells();
+  const threads = useQuietThreadShells(ordered);
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settings = useClientSettings(selectProjectGroupingSettings);

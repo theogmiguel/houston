@@ -128,6 +128,7 @@ function useLauncherDraft(draftId: DraftId | null, contextRef: ScopedThreadRef |
   const context = contextShell ?? contextDraft;
   const { entries } = useLauncherProjects(
     context === null ? null : scopeProjectRef(context.environmentId, context.projectId),
+    { ordered: draftId !== null },
   );
   const { scratchEnvironmentId, openScratchProject } = useScratchProject();
   const openThread = useNewThreadHandler();
