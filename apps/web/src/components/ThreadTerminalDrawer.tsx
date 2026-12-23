@@ -1269,7 +1269,7 @@ function TerminalSplitPanes({
               }
             }}
           >
-            <div className="h-full">
+            <div className="h-full px-2 pt-1">
               <TerminalViewport
                 advancedTypography={advancedTypography}
                 threadRef={threadRef}
