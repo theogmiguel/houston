@@ -1,8 +1,9 @@
 import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
-import { useQuietThreadShells } from "../state/entities";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentThreadShells } from "../state/threads";
 import { closeLayoutThread } from "./layoutActions";
 
 type WatchedShell = Pick<EnvironmentThreadShell, "environmentId" | "id" | "settledOverride">;
@@ -28,11 +29,16 @@ export function createClosedThreadTabWatcher(): (shells: ReadonlyArray<WatchedSh
   };
 }
 
+/** Subscribed outside render, so a shell update does not re-render the host. */
 export function useCloseTabsOfClosedThreads(): void {
-  const shells = useQuietThreadShells();
-  const [watch] = useState(createClosedThreadTabWatcher);
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- Closes layout tabs, an external store, when a thread shell turns closed.
-  useEffect(() => {
-    watch(shells);
-  }, [shells, watch]);
+  useEffect(
+    () =>
+      appAtomRegistry.subscribe(
+        environmentThreadShells.quietThreadShellsAtom,
+        createClosedThreadTabWatcher(),
+        { immediate: true },
+      ),
+    [],
+  );
 }

@@ -5,13 +5,13 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@houston-app/client-runtime/state/runtime";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 
 import { detectAutoClosedOnMerge, locallySettledThreadKeys } from "../autoCloseOnMerge";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useAllEnvironmentShellsBootstrapped, useQuietThreadShells } from "../state/entities";
-import { threadEnvironment } from "../state/threads";
+import { allEnvironmentShellsBootstrappedAtom } from "../state/shell";
+import { environmentThreadShells, threadEnvironment } from "../state/threads";
 
 function reopenThread(thread: EnvironmentThreadShell): void {
   void runAtomCommand(
@@ -51,30 +51,34 @@ function showAutoClosedOnMergeToast(thread: EnvironmentThreadShell): void {
 /**
  * Says when auto-close closed a thread on merge, with a Reopen action. It compares live shell
  * updates after the first snapshot, so a thread that arrives already closed stays quiet.
+ * Subscribed outside render, so a shell update does not re-render the root.
  */
 export function useAutoCloseOnMergeToast(): void {
-  const shells = useQuietThreadShells();
-  const bootstrapped = useAllEnvironmentShellsBootstrapped();
-  const previous = useRef<ReadonlyArray<EnvironmentThreadShell> | null>(null);
-
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- keeps an imperative toast in step with shell updates that close a thread on merge
   useEffect(() => {
-    const before = previous.current;
-    previous.current = shells;
-    if (before === null || !bootstrapped) return;
-    const byKey = new Map(
-      before.map((thread) => [
-        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-        thread,
-      ]),
+    let previous: ReadonlyArray<EnvironmentThreadShell> | null = null;
+    return appAtomRegistry.subscribe(
+      environmentThreadShells.quietThreadShellsAtom,
+      (shells) => {
+        const before = previous;
+        previous = shells;
+        if (before === null || !appAtomRegistry.get(allEnvironmentShellsBootstrappedAtom)) return;
+        const byKey = new Map(
+          before.map((thread) => [
+            scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+            thread,
+          ]),
+        );
+        for (const next of shells) {
+          const key = scopedThreadKey(scopeThreadRef(next.environmentId, next.id));
+          const previousShell = byKey.get(key);
+          if (previousShell === undefined) continue;
+          if (detectAutoClosedOnMerge(previousShell, next, locallySettledThreadKeys())) {
+            showAutoClosedOnMergeToast(next);
+          }
+        }
+      },
+      { immediate: true },
     );
-    for (const next of shells) {
-      const key = scopedThreadKey(scopeThreadRef(next.environmentId, next.id));
-      const previousShell = byKey.get(key);
-      if (previousShell === undefined) continue;
-      if (detectAutoClosedOnMerge(previousShell, next, locallySettledThreadKeys())) {
-        showAutoClosedOnMergeToast(next);
-      }
-    }
-  }, [shells, bootstrapped]);
+  }, []);
 }
