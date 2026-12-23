@@ -23,7 +23,7 @@
   {
     "platform": "mac",
     "arch": "arm64",
-    "runner": "macos-latest",
+    "runner": "macos-15",
     "target": "dmg",
     "why": "one native runner per arch: the Node server and its native packages are not portable across arches"
   },
