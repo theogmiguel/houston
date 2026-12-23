@@ -21,6 +21,12 @@ import { TooltipPopup } from "./tooltip";
 
 export type LayoutBarPlacement = "pane" | "window";
 
+/** The window bar shares its row with the window buttons and the sidebar's header. */
+const BAR_HEIGHT_CLS: Record<LayoutBarPlacement, string> = {
+  window: "h-(--workspace-topbar-height)",
+  pane: "h-8",
+};
+
 /**
  * A pane's frame: its rect in the strip, the tab bar and the surface. The surface is a card on
  * the window background and the bar sits above it. A `window` bar is the top pane of a column,
@@ -92,7 +98,7 @@ export function LayoutPaneBody({
       inert={hidden || inert}
       {...props}
     >
-      <div aria-hidden className={placement === "window" ? "h-10 shrink-0" : "h-8 shrink-0"} />
+      <div aria-hidden className={cn("shrink-0", BAR_HEIGHT_CLS[placement])} />
       <div
         data-layout-pane-content=""
         className="pointer-events-auto relative flex min-h-0 flex-1 flex-col overflow-clip rounded-b-(--r-group)"
@@ -124,7 +130,7 @@ export function LayoutStandIn({ className, ...props }: HTMLAttributes<HTMLDivEle
 
 /**
  * The tab bar, on the window background above its pane's card. The window bar is the window
- * chrome's 40px row; the pane bar is 32px. `leadingInset` and `trailingInset` keep tabs clear of the window controls.
+ * chrome's row; the pane bar is 32px. `leadingInset` and `trailingInset` keep tabs clear of the window controls.
  */
 export function LayoutTabBar({
   placement,
@@ -148,7 +154,7 @@ export function LayoutTabBar({
       style={style}
       className={cn(
         "@container/tabbar flex shrink-0 items-center [-webkit-app-region:drag]",
-        placement === "window" ? "h-10" : "h-8",
+        BAR_HEIGHT_CLS[placement],
         className,
       )}
       {...props}

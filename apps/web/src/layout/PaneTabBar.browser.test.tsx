@@ -313,14 +313,19 @@ describe("long titles and overflow", () => {
 });
 
 describe("placements", () => {
-  it("draws the top pane's bar as a 40px window bar with a filled 30px tab", async () => {
+  it("draws the top pane's bar as tall as the title bar, with a filled 30px tab centred in it", async () => {
     using _layout = openLayout([[[["a", "b", "c"]]]]);
     await using screen = await render(<BarOf placement="window" />, { router: false });
     const bar = screen.container.querySelector<HTMLElement>("[data-layout-tab-bar='window']")!;
-    expect(bar.getBoundingClientRect().height).toBe(40);
+    // The window buttons are centred in this height; a shorter bar sets the tabs above them.
+    const titleBar = getComputedStyle(bar).getPropertyValue("--workspace-topbar-height");
+    const barBox = bar.getBoundingClientRect();
+    expect(`${barBox.height}px`).toBe(titleBar);
     const [active, resting] =
       screen.container.querySelectorAll<HTMLElement>("[data-layout-pane-tab]");
-    expect(active!.getBoundingClientRect().height).toBe(30);
+    const tabBox = active!.getBoundingClientRect();
+    expect(tabBox.height).toBe(30);
+    expect(tabBox.top - barBox.top).toBe(barBox.bottom - tabBox.bottom);
     expect(getComputedStyle(active!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(resting!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
   });
