@@ -13,14 +13,12 @@ an agent makes to a workspace appears in the open window.
 
 ## Adding a project
 
-Houston starts with **Add a project to start**. Choose **Add folder** for an existing
-folder, or **Clone a repository** to clone a Git URL to a chosen machine and location. When
-Houston 1 has projects to bring, the first screen also offers **Import N projects from Houston
-1**, which runs the import described in [Updating Houston](updating.md#coming-from-houston-1).
-`Start without a project` opens a thread with no project; a thread without a folder can be
+Houston starts with **Pick a folder to work in**. Pick one of the folders found on this machine,
+**Choose a folder** for another, or **Clone a repository** to clone a Git URL to a chosen machine
+and location. When
+Houston 1 has projects or tasks to bring, the first screen also offers to import them, which runs the import described in [Updating Houston](updating.md#coming-from-houston-1).
+**No project** opens a thread with no project; a thread without a folder can be
 turned into a project from its thread actions later.
-
-The first screen also defines project, thread and workspace in one line each.
 
 To clone into `<host>/<owner>/<repo>` folders, turn on **Clone into host folders** under
 **Settings ▸ Threads ▸ New threads ▸ Clone into host folders**. Clones then default to that path under the add-project base directory,
@@ -157,8 +155,14 @@ workspace to start a draft in that workspace: the project picker asks which proj
 unless there is only one. From the command palette or with `Ctrl+N`, the draft belongs to the
 project of the thread in focus, else to the most recently active project; with no project yet,
 the project picker opens instead. With a chat already on screen,
-a new thread opens in a new tab of that pane, and a draft's tab names its project. The new-tab
-launcher lists projects in the project picker's order and can also add a project.
+a new thread opens in a new tab of that pane, and a draft's tab names its project.
+
+A new tab is a composer: type and send, and the tab becomes the thread. The names above the
+composer choose its project, in the project picker's order, with **No project** and **+** to add
+one; past four projects the rest are in a search. Below it, **Open beside this thread** opens a
+surface of the thread that had focus and **Open a page** opens **Pull requests**, **Issues** or
+**Tasks**, both in place of the new tab. An empty workspace shows the same screen without a
+thread's surfaces. Text typed in a new tab is a draft like any other.
 
 Pick the provider and model in the composer, choose permissions, and send the first
 message. A new thread starts in a local checkout or in a new worktree, according to
@@ -218,7 +222,10 @@ the pane holds many tabs.
   **Column width** cycles ⅓, ½, ⅔ and full width; **Center column**, **Pull pane into the left
   column** and **Push pane out to its own column** rearrange the strip. Drag the edge between
   two columns or stacked panes to resize them, or double-click it to split their room evenly.
-  The workspaces overview zooms out to every workspace.
+- The workspaces overview (`Ctrl+Alt+O`) zooms out to every workspace, each as a small live copy of
+  its panes. A pane names its thread and says what it needs: a question, an approval, a failure.
+  Arrow keys move between panes, `N` goes to the next that needs you, `Enter` opens it, and
+  dragging moves a pane to another workspace.
 - Columns always fill at least the window's width. **Settings ▸ App ▸ Look ▸ More ▸ Behavior** sets
   what happens when a new pane has no room (**When it doesn't fit**): **Shrink, then scroll**
   (the default) narrows columns to 420px before the strip scrolls, **Always shrink** keeps every

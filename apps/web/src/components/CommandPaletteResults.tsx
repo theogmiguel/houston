@@ -28,7 +28,13 @@ import {
   CommandListVirtualized,
   CommandShortcut,
 } from "./ui/command";
-import { CommandResultAction, CommandResultMachine } from "./ui/command-result-meta";
+import {
+  CommandResultAction,
+  CommandResultContext,
+  CommandResultMachine,
+  CommandResultWord,
+} from "./ui/command-result-meta";
+import { compactSidebarTimeLabel } from "./sidebar/SidebarRowTime";
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
@@ -304,7 +310,9 @@ function CommandPaletteResultContent({
     !(descriptionBelow ?? item.descriptionBelow)
       ? item.description
       : null;
-  const hasSecondLine = Boolean(item.description || item.threadContentMatch);
+  const hasSecondLine = Boolean(
+    item.description || item.threadContentMatch || (item.rowMeta && item.matchHint),
+  );
   const below =
     !hasSecondLine || inlineDescription ? null : item.threadContentMatch ? (
       <ThreadSearchMatchExcerpt match={item.threadContentMatch} />
@@ -317,12 +325,13 @@ function CommandPaletteResultContent({
     <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
       {item.titleLeadingContent}
       <CommandPaletteTitle item={item} />
+      {item.rowMeta?.word ? <CommandResultWord {...item.rowMeta.word} /> : null}
       {inlineDescription ? (
         <span className="min-w-0 max-w-[45%] shrink-0 truncate text-muted-foreground/70 text-xs">
           {inlineDescription}
         </span>
       ) : null}
-      {below ? <ThreadRowContext item={item} /> : null}
+      {below && !item.rowMeta ? <ThreadRowContext item={item} /> : null}
     </span>
   );
   return below ? (
@@ -407,9 +416,14 @@ function CommandPaletteResultRow(props: {
           shortcutLabel={shortcutLabelForCommand(props.keybindings, "thread.pin")}
         />
       ) : null}
+      {props.item.rowMeta?.context ? (
+        <CommandResultContext>{props.item.rowMeta.context}</CommandResultContext>
+      ) : null}
       {props.item.timestamp ? (
         <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground/70">
-          {props.item.timestamp}
+          {props.item.rowMeta
+            ? compactSidebarTimeLabel(props.item.timestamp)
+            : props.item.timestamp}
         </span>
       ) : null}
       {shortcutLabel ? <CommandShortcut>{shortcutLabel}</CommandShortcut> : null}

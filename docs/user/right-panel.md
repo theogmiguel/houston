@@ -13,12 +13,13 @@ opens its surface where you drop it in the layout.
 
 ## Files and editing
 
-The **Files** surface shows a directory tree beside a tabbed viewer. The tree marks entries
-with their Git status: `M` modified, `A` added, `U` untracked, `D` deleted, `R` renamed and
+The **Files** surface shows the project's files: changed ones first, then the whole tree. An
+open file has a tab of its own, with its path in the bar and the tree one button away; a wide tab
+shows both. The tree marks entries with their Git status: `M` modified, `A` added, `U` untracked, `D` deleted, `R` renamed and
 `!` conflicted. A folder shows the most severe status among its descendants, and ignored
 entries are dimmed.
 
-- Filter by name; matching rows keep their visible ancestors. `Esc` clears the filter.
+- **Find a file** filters by name; matching rows keep their visible ancestors. `Esc` clears it.
 - Select a file to open it in its own tab.
 - Open a file from a terminal path at its line and column.
 - The context menu creates a file or folder, renames (`F2`), deletes, reveals in the file
@@ -44,9 +45,10 @@ A **Browser** tab is a preview browser driven by the thread's agent. The first t
 machine downloads Houston's headless Chromium build and shows its progress; a failed
 download, size or checksum check names the step that failed.
 
-- The address bar labels HTTPS pages **Secure**, loopback pages **Local**, and other pages
-  **Not secure**. The label describes the connection, not the page's trustworthiness.
-- On Linux the start page lists loopback servers started by threads in the project.
+- The address bar marks a page **Not secure** when it is neither HTTPS nor on this machine. The
+  mark describes the connection, not the page's trustworthiness.
+- On Linux the start page lists loopback servers started by threads in the project under
+  **Running in this thread**, then the pages you opened before under **Recent**.
 - The start page also lists **Forwarded ports** for remote environments, with the environment,
   remote and local port, state and a **Stop** control. Opening a loopback server that a thread
   in a remote environment started forwards its port and opens it at `http://127.0.0.1:<local

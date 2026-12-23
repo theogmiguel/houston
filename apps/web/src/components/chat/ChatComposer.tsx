@@ -354,6 +354,23 @@ function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
 
 const runtimeModeOptions = runtimeModes.map((mode) => ({ mode, ...runtimeModeConfig[mode] }));
 
+/**
+ * The administrator's policy and the modes the picker offers under it. A hook that calls a hook,
+ * so React Compiler compiles it and caches the list on its inputs alone; computed in
+ * ChatComposer's body the list is rebuilt on every keystroke.
+ */
+function useOfferedRuntimeModes(environmentId: EnvironmentId, modes: ReadonlyArray<string>) {
+  const managedPolicy = useManagedPolicy(environmentId);
+  // Modes above the ceiling stay listed, disabled with the reason.
+  const options = runtimeModeOptions
+    .filter((option) => modes.includes(option.mode))
+    .map((option) => {
+      const disabledReason = managedRuntimeModeDenial(managedPolicy, option.mode);
+      return disabledReason === undefined ? option : { ...option, disabledReason };
+    });
+  return { managedPolicy, options };
+}
+
 /** Terminal-command actions the chat view runs; the composer runs the rest itself. */
 export type ExternalTerminalCommandActions = Partial<
   Record<
@@ -1099,14 +1116,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       runtimeMode,
       selectedProviderEntry?.snapshot.supportedRuntimeModes,
     );
-  // Modes above an administrator's ceiling stay listed, disabled with the reason.
-  const managedPolicy = useManagedPolicy(environmentId);
-  const compatibleRuntimeModeOptions = runtimeModeOptions
-    .filter((option) => compatibleRuntimeModes.includes(option.mode))
-    .map((option) => {
-      const disabledReason = managedRuntimeModeDenial(managedPolicy, option.mode);
-      return disabledReason === undefined ? option : { ...option, disabledReason };
-    });
+  const { managedPolicy, options: compatibleRuntimeModeOptions } = useOfferedRuntimeModes(
+    environmentId,
+    compatibleRuntimeModes,
+  );
   // A thread or draft already above the ceiling would be refused; offer the broadest mode left.
   const runtimeModeCeilingDenial = managedRuntimeModeDenial(managedPolicy, compatibleRuntimeMode);
   const runtimeModeCeilingFallback =
@@ -1623,15 +1636,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setComposerDraftPrompt(composerDraftTarget, nextPrompt);
   };
 
+  // Declared above the attach callbacks: one that reads a later binding is rebuilt on every
+  // render, and that re-renders the add menu on each keystroke.
+  const { item: inferenceBannerItem, onImagesAttached } = useInferenceOutageBannerItem(
+    environmentId,
+    selectedProviderStatus,
+    selectedModel,
+    composerImages.length > 0,
+    () => setIsComposerModelPickerOpen(true),
+  );
   const addComposerImage = (image: ComposerImageAttachment) => {
     const accepted = addComposerDraftImages(attachmentDraftTarget, [image]);
-    if (accepted.length > 0) inferenceBanner.onImagesAttached();
+    if (accepted.length > 0) onImagesAttached();
     return accepted;
   };
 
   const addComposerImagesToDraft = (images: ComposerImageAttachment[]) => {
     const accepted = addComposerDraftImages(attachmentDraftTarget, images);
-    if (accepted.length > 0) inferenceBanner.onImagesAttached();
+    if (accepted.length > 0) onImagesAttached();
     return accepted;
   };
 
@@ -3029,17 +3051,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       getModelDisabledReason={getModelDisabledReason}
     />
   );
-  const inferenceBanner = useInferenceOutageBannerItem(
-    environmentId,
-    selectedProviderStatus,
-    selectedModel,
-    composerImages.length > 0,
-    () => setIsComposerModelPickerOpen(true),
-  );
   const baseBannerItems =
-    inferenceBanner.item === null
-      ? props.bannerItems
-      : [...props.bannerItems, inferenceBanner.item];
+    inferenceBannerItem === null ? props.bannerItems : [...props.bannerItems, inferenceBannerItem];
   // An open question owns the space above the composer. Only a machine problem,
   // which is why an answer could not go through, stays beside it.
   const bannerItems: readonly ComposerBannerStackItem[] =
@@ -3937,6 +3950,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const insertTrigger = (trigger: "@" | "$" | "/" | "!") => {
     insertComposerTextStable(trigger, "end", { ensureLeadingBoundary: true });
   };
+  // Read outside the element: React Compiler would otherwise key the menu on the prompt's length.
+  const promptIsEmpty = prompt.length === 0;
   const addMenu = isPhone ? null : (
     <ComposerAddMenu
       addComposerAttachments={addComposerAttachments}
@@ -3948,7 +3963,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       canUseSkills={!isLiteralPendingAnswer && selectedProviderSkills.length > 0}
       canRunTerminalCommand={
-        onRunShellCommand !== undefined && activePendingProgress === null && prompt.length === 0
+        onRunShellCommand !== undefined && activePendingProgress === null && promptIsEmpty
       }
       dictate={
         speechInput.available

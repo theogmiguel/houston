@@ -57,6 +57,7 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [40, "LayoutWorkspaceDeletedAt"],
   [41, "ScheduledTaskDelivery"],
   [42, "AttentionState"],
+  [43, "RedundantProjectionIndexes"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -1270,7 +1271,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 41 and ends without the table",
+    "a file database at the main track's head applies 18 to 43 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1303,6 +1304,7 @@ describe("the grids removal migration", () => {
               [40, "LayoutWorkspaceDeletedAt"],
               [41, "ScheduledTaskDelivery"],
               [42, "AttentionState"],
+              [43, "RedundantProjectionIndexes"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
@@ -2286,6 +2288,51 @@ describe("the workflows migration", () => {
       `;
       assert.deepEqual(hooks, []);
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the redundant projection index migration", () => {
+  it.effect("drops the indexes from a database that has them, and reads use the wider ones", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const indexes = sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (
+            'orchestration_v2_projection_turn_items_provider_turn_idx',
+            'orchestration_v2_projection_turn_items_thread_ordinal_idx',
+            'orchestration_v2_projection_nodes_provider_turn_idx',
+            'orchestration_v2_projection_nodes_parent_idx',
+            'orchestration_v2_projection_run_attempts_thread_idx'
+          )
+        `;
+        yield* runMigrations();
+        assert.lengthOf(yield* indexes, 5);
+
+        yield* runHoustonMigrations();
+        assert.deepEqual(yield* indexes, []);
+
+        const plan = (query: string) =>
+          sql
+            .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+            .pipe(Effect.map((rows) => rows.map((row) => row.detail)));
+        assert.deepEqual(
+          yield* plan(
+            "SELECT MAX(ordinal) FROM orchestration_v2_projection_turn_items WHERE thread_id = 't'",
+          ),
+          [
+            "SEARCH orchestration_v2_projection_turn_items USING COVERING INDEX houston_turn_items_timeline_idx (thread_id=?)",
+          ],
+        );
+        assert.deepEqual(
+          yield* plan(
+            "SELECT run_id FROM orchestration_v2_projection_run_attempts WHERE thread_id = 't' ORDER BY run_id",
+          ),
+          [
+            "SEARCH orchestration_v2_projection_run_attempts USING COVERING INDEX houston_run_attempts_thread_order_idx (thread_id=?)",
+          ],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
+    ),
   );
 });
 

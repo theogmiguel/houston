@@ -5,5 +5,9 @@
     "types": ["node"],
     "lib": ["ESNext", "esnext.disposable"]
   },
-  "include": ["**/*.ts"]
+  "include": [
+    "**/*.ts",
+    "../apps/server/scripts/db-load/stats.ts",
+    "../apps/server/scripts/db-load/random.ts"
+  ]
 }

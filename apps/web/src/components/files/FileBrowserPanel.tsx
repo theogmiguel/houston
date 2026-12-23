@@ -1,4 +1,3 @@
-import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   type EnvironmentId,
   type ProjectEntry,
@@ -9,16 +8,18 @@ import { settlePromise, squashAtomCommandFailure } from "@houston-app/client-run
 import { serializeComposerFileLink } from "@houston-app/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import { ChevronsDownUp, ChevronsUpDown } from "lucide";
 import { Search } from "lucide-react";
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type Ref,
+} from "react";
 
-import { Button } from "~/components/ui/button";
 import { requestConfirmDialog } from "~/confirmDialog";
-import { Kbd } from "~/components/ui/kbd";
-import { MorphIcon } from "~/components/MorphIcon";
 import { toastManager } from "~/components/ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useComposerHandleContext } from "~/composerHandleContext";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -44,7 +45,15 @@ import { useProjectPathSearch } from "~/state/queries";
 
 const isProjectFileMutationError = Schema.is(ProjectFileMutationError);
 
+/** What the surface bar's menu can do to the tree. */
+export interface FileBrowserControls {
+  readonly refresh: () => void;
+  readonly expandAll: () => void;
+  readonly collapseAll: () => void;
+}
+
 interface FileBrowserPanelProps {
+  controls?: Ref<FileBrowserControls>;
   environmentId: EnvironmentId;
   cwd: string;
   projectName: string;
@@ -56,27 +65,6 @@ interface FileBrowserPanelProps {
   hostFolder?: boolean;
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
-}
-
-function RefreshFilesButton(props: { isPending: boolean; onRefresh: () => void }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Refresh workspace files"
-            onClick={props.onRefresh}
-          />
-        }
-      >
-        <RefreshIcon refreshing={props.isPending} />
-      </TooltipTrigger>
-      <TooltipPopup>{props.isPending ? "Refreshing…" : "Refresh files"}</TooltipPopup>
-    </Tooltip>
-  );
 }
 
 function buildTreeEntries(
@@ -111,6 +99,7 @@ export default function FileBrowserPanel({
   onRefreshSelectedFile,
   workspaceMutationId,
   hostFolder = false,
+  controls,
 }: FileBrowserPanelProps) {
   const panelPath = (relativePath: string) =>
     hostFolder ? joinHostPath(cwd, relativePath) : relativePath;
@@ -122,7 +111,6 @@ export default function FileBrowserPanel({
     refresh,
     ready,
     error,
-    isPending,
   } = useDirectoryEntries(environmentId, cwd);
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
@@ -151,24 +139,28 @@ export default function FileBrowserPanel({
   );
   const directoryPaths = expandableDirectoryPaths(entries);
   const rows = projectFileTreeRows(entries, expandedPaths, query);
-  const allDirectoriesExpanded =
-    directoryPaths.length > 0 && directoryPaths.every((path) => expandedPaths.has(path));
+  const changedEntries: ReadonlyArray<ProjectEntry> =
+    hostFolder || query.trim() ? [] : gitFiles.map((file) => ({ path: file.path, kind: "file" }));
 
   const submittingRef = useRef(false);
   const parentPathOf = (path: string) => {
     const slash = path.lastIndexOf("/");
     return slash < 0 ? "" : path.slice(0, slash);
   };
-  const depthOfDirectory = (path: string) =>
-    path === "" ? 0 : (rows.find((row) => row.entry.path === path)?.depth ?? -1) + 1;
+  const depthOfDirectory = (path: string) => (path === "" ? 0 : path.split("/").length);
+  const revealDirectories = (paths: ReadonlyArray<string>) => {
+    const missing = paths.filter((path) => !expandedPaths.has(path));
+    if (missing.length === 0) return;
+    setExpandAll(false);
+    setExpandedPaths((current) => new Set([...current, ...missing]));
+    for (const path of missing) void load(path);
+  };
 
   const startCreate = (entry: ProjectEntry | null, kind: "file" | "directory") => {
     const parentPath =
       entry === null ? "" : entry.kind === "directory" ? entry.path : parentPathOf(entry.path);
-    if (parentPath !== "" && !expandedPaths.has(parentPath)) {
-      setExpandAll(false);
-      setExpandedPaths((current) => new Set(current).add(parentPath));
-      void load(parentPath);
+    if (parentPath !== "") {
+      revealDirectories([...ancestorDirectoryPaths(parentPath), parentPath]);
     }
     setEditingError(null);
     setEditing({
@@ -181,13 +173,14 @@ export default function FileBrowserPanel({
   };
 
   const startRename = (entry: ProjectEntry) => {
+    revealDirectories(ancestorDirectoryPaths(entry.path));
     setEditingError(null);
     setEditing({
       mode: "rename",
       path: entry.path,
       kind: entry.kind,
       initialValue: entry.path.slice(entry.path.lastIndexOf("/") + 1),
-      depth: rows.find((row) => row.entry.path === entry.path)?.depth ?? 0,
+      depth: depthOfDirectory(parentPathOf(entry.path)),
     });
   };
 
@@ -415,8 +408,8 @@ export default function FileBrowserPanel({
     void load(path);
   };
 
-  const toggleAllDirectories = () => {
-    const expanded = !(expandAll || allDirectoriesExpanded);
+  const setAllDirectories = (expanded: boolean) => {
+    if (hostFolder) return;
     setExpandAll(expanded);
     if (expanded) {
       setExpandedPaths(new Set(directoryPaths));
@@ -476,6 +469,11 @@ export default function FileBrowserPanel({
     if (query.trim()) pathSearch.refresh();
     onRefreshSelectedFile?.();
   };
+  useImperativeHandle(controls, () => ({
+    refresh: handleRefresh,
+    expandAll: () => setAllDirectories(true),
+    collapseAll: () => setAllDirectories(false),
+  }));
   useWorkspaceMutationRefresh({
     mutationId: workspaceMutationId,
     refresh: () => {
@@ -495,17 +493,17 @@ export default function FileBrowserPanel({
       onDragEnd={() => dragMention.handleDragEnd(() => {})}
     >
       <div
-        className="flex shrink-0 items-center gap-1 px-2 pb-1.5 pt-2 max-phone:px-4 max-phone:pb-2 max-phone:[&_button]:min-h-11 max-phone:[&_button]:min-w-11"
+        className="flex shrink-0 px-1.5 pb-1.5 max-phone:px-4 max-phone:pb-2"
         data-surface-subheader
       >
-        <div className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md bg-[var(--field)] px-2 text-[var(--houston)] max-phone:h-11 max-phone:px-3">
+        <div className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-(--r-ctl) bg-[var(--field)] px-2 text-[var(--houston)] max-phone:h-11 max-phone:px-3">
           <Search className="size-[13px] shrink-0" aria-hidden />
           <input
             type="search"
             name="project-files-search"
             value={query}
             aria-label={`Search ${projectName} files`}
-            placeholder="Filter files"
+            placeholder="Find a file"
             data-workspace-focus-default
             spellCheck={false}
             onChange={(event) => handleSearchValueChange(event.target.value)}
@@ -514,38 +512,9 @@ export default function FileBrowserPanel({
               closeSearch();
               event.currentTarget.blur();
             }}
-            className="min-w-0 flex-1 bg-transparent text-xs text-[var(--t1)] outline-none placeholder:text-[var(--houston)] [&::-webkit-search-cancel-button]:hidden"
+            className="min-w-0 flex-1 bg-transparent text-body text-[var(--t1)] outline-none placeholder:text-[var(--houston)] [&::-webkit-search-cancel-button]:hidden"
           />
-          {query.trim() ? null : <Kbd className="shrink-0">Ctrl P</Kbd>}
         </div>
-        <RefreshFilesButton isPending={isPending} onRefresh={handleRefresh} />
-        {directoryPaths.length > 0 && !hostFolder ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={
-                    expandAll || allDirectoriesExpanded
-                      ? "Collapse all folders"
-                      : "Expand all folders"
-                  }
-                  onClick={toggleAllDirectories}
-                />
-              }
-            >
-              <MorphIcon
-                className="size-3.5"
-                icon={allDirectoriesExpanded ? ChevronsDownUp : ChevronsUpDown}
-              />
-            </TooltipTrigger>
-            <TooltipPopup>
-              {expandAll || allDirectoriesExpanded ? "Collapse all folders" : "Expand all folders"}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
       </div>
       {error || pathSearch.error ? (
         <button
@@ -577,6 +546,7 @@ export default function FileBrowserPanel({
           selectedPath={selectedPath}
           ariaLabel={`${projectName} files`}
           gitFiles={gitFiles}
+          changed={changedEntries}
           editing={editing}
           editingError={editingError}
           onStartRename={hostFolder ? undefined : startRename}

@@ -297,7 +297,11 @@ import {
 } from "./chat/ChatComposer";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { resolveThreadStatusPill, useRetainedValue } from "./Sidebar.logic";
-import { DraftHeroHeadline, DraftHeroProjectContext } from "./chat/DraftHeroHeadline";
+import { DraftHeroProjects } from "./chat/DraftHeroProjects";
+import { LauncherOpeners, type LauncherShortcuts } from "../layout/LauncherOpeners";
+import { LauncherHostContext } from "../layout/launcherDraft";
+import { LauncherStarted } from "../layout/LauncherStarted";
+import { chatTargetThreadRef } from "../layout/layoutThreadRef";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
   BranchRestoreConfirmHost,
@@ -520,6 +524,20 @@ type ChatViewProps =
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
 
+/**
+ * The entries reach every timeline row through context, so their identity must survive renders
+ * that leave the inputs alone. React Compiler keeps it in a hook of its own, and compiles this one
+ * because it calls a hook.
+ */
+function useProviderInstanceEntries(
+  environmentId: EnvironmentId,
+  providers: ReadonlyArray<ServerProvider>,
+  projectId: Parameters<typeof providerInstanceEntriesFor>[2],
+) {
+  const settings = useEnvironmentSettings(environmentId);
+  return providerInstanceEntriesFor(providers, settings, projectId);
+}
+
 export default function ChatView(props: ChatViewProps) {
   const t = useT();
   const {
@@ -542,6 +560,8 @@ export default function ChatView(props: ChatViewProps) {
   const paneHeader = props.paneHeader === true;
   const paneTabId = props.paneTabId ?? null;
   const paneBarSlot = props.paneBarSlot ?? null;
+  const launcherHost = use(LauncherHostContext);
+  const launcherShortcutsRef = useRef<LauncherShortcuts>(null);
   const allowInlineDetails =
     paneDensity === undefined || paneDensity === "solo" || paneDensity === "comfortable";
   // A comfortable layout pane is too narrow for the chat lane and the card side by side, but
@@ -1444,9 +1464,9 @@ export default function ChatView(props: ChatViewProps) {
     automaticEnvironment,
     autoUpdateEnvironments,
   });
-  const providerInstanceEntries = providerInstanceEntriesFor(
+  const providerInstanceEntries = useProviderInstanceEntries(
+    environmentId,
     providerStatuses,
-    settings,
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
@@ -1796,7 +1816,10 @@ export default function ChatView(props: ChatViewProps) {
     backgroundSubmissionPending,
     hasWorktreeSetupCard: worktreeSetup !== null,
   });
-  const isDraftHeroState = centerDraftComposer || (draftHeroState && !embedded);
+  // A pane's or a phone's new thread is the hero; a side chat keeps its composer docked.
+  const isDraftHeroState =
+    centerDraftComposer ||
+    (draftHeroState && (!embedded || paneHeader || phoneShell || launcherHost !== null));
   const {
     transitionGroupRef: draftHeroTransitionGroupRef,
     composerAnchorRef: draftHeroComposerAnchorRef,
@@ -3067,6 +3090,13 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
+      // While the launcher rows are on screen, the chords they show act on the thread they name.
+      "diff.toggle": () =>
+        launcherShortcutsRef.current?.run("diff.toggle") === true ||
+        rightPanelShortcuts["diff.toggle"](),
+      "terminal.toggle": () =>
+        launcherShortcutsRef.current?.run("terminal.toggle") === true ||
+        terminalShortcuts["terminal.toggle"](),
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
       },
@@ -4078,45 +4108,33 @@ export default function ChatView(props: ChatViewProps) {
               inert={isRevertingCheckpoint}
               data-chat-composer-overlay="true"
               data-draft-hero={isDraftHeroState ? "true" : undefined}
-              className={
+              data-new-tab-launcher={launcherHost === null ? undefined : ""}
+              className={cn(
+                "scrollbar-gutter-both",
                 isDraftHeroState
-                  ? // The hero, the project context and the composer are one group, centred on the
-                    // page as a block; a short window drops it to the bottom.
-                    "pointer-events-none absolute inset-0 z-20 flex items-center justify-center [@media(max-height:34rem)]:items-end"
-                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
-              }
+                  ? // The chips, the composer and what else can open are one group, centred on the
+                    // page as a block; a short pane scrolls it.
+                    "absolute inset-0 z-20 flex items-center-safe justify-center overflow-y-auto pt-6 pb-20"
+                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2",
+              )}
             >
               <div ref={draftHeroTransitionGroupRef} className="chat-composer-lane w-full">
                 <div
                   data-chat-composer-stack="true"
-                  className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
+                  className={cn(
+                    "group/composer-stack pointer-events-auto relative z-10 mx-auto w-full",
+                    isDraftHeroState ? "max-w-168" : "max-w-(--chat-content-max-width)",
+                  )}
                 >
                   {isDraftHeroState && !hideDraftHeroHeadline ? (
-                    <div>
-                      <div
-                        className="pb-6"
-                        style={
-                          forceExpandedMobileComposer
-                            ? {
-                                viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
-                              }
-                            : undefined
-                        }
-                      >
-                        <DraftHeroHeadline
-                          draftId={draftId}
-                          activeProjectRef={activeProjectRef}
-                          activeProjectTitle={activeProject?.title ?? null}
-                        />
-                      </div>
-                      {activeProjectRef !== null && !activeProjectIsScratch ? (
-                        <div className="pb-2">
-                          <DraftHeroProjectContext
-                            activeProjectRef={activeProjectRef}
-                            onOpenThread={openThread}
-                          />
-                        </div>
-                      ) : null}
+                    <div
+                      style={
+                        forceExpandedMobileComposer
+                          ? { viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME }
+                          : undefined
+                      }
+                    >
+                      <DraftHeroProjects draftId={draftId} activeProjectRef={activeProjectRef} />
                     </div>
                   ) : null}
                   <ComposerStack
@@ -4199,6 +4217,7 @@ export default function ChatView(props: ChatViewProps) {
                               contextControls: (
                                 <BranchToolbar
                                   variant="inline"
+                                  hideProjectLabel={isDraftHeroState && !hideDraftHeroHeadline}
                                   forceNewWorktree={multipleModelSelections !== null}
                                   ref={branchToolbarRef}
                                   environmentId={activeThread.environmentId}
@@ -4402,9 +4421,25 @@ export default function ChatView(props: ChatViewProps) {
                       />
                     )}
                   </ComposerStack>
+                  {isDraftHeroState && !hideDraftHeroHeadline ? (
+                    <LauncherOpeners
+                      threadRef={
+                        launcherHost === null
+                          ? activeThreadRef
+                          : launcherHost.context === null
+                            ? null
+                            : chatTargetThreadRef(launcherHost.context)
+                      }
+                      tabId={launcherHost?.tabId ?? null}
+                      shortcutsRef={launcherShortcutsRef}
+                    />
+                  ) : null}
                 </div>
               </div>
             </div>
+            {launcherHost !== null && !isDraftHeroState && routeKind === "draft" ? (
+              <LauncherStarted onStart={launcherHost.start} />
+            ) : null}
 
             {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser && !embedded ? (
               <PreviewSessionSync threadRef={activeThreadRef} />

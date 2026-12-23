@@ -1146,6 +1146,8 @@ export function installFakeEnvironment(
   options: {
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
+    /** Where the server keeps scratch folders; without one, No project is unavailable. */
+    readonly scratchWorkspaceRoot?: string;
     /** The default provider's plan limits, for the usage bars. */
     readonly usageLimits?: ServerProvider["usageLimits"];
     /** Fields of the fixture project to replace, such as its scripts. */
@@ -1218,6 +1220,7 @@ export function installFakeEnvironment(
     }
   }
   Object.assign(serverConfig, {
+    scratchWorkspaceRoot: options.scratchWorkspaceRoot,
     providers:
       options.providers ??
       (options.usageLimits

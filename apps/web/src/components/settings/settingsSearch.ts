@@ -749,7 +749,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "Default diff file state",
     to: "/settings/app",
     section: "diffs",
-    searchTerms: ["collapsed expanded collapse expand files pull request pr code tab"],
+    searchTerms: ["collapsed expanded collapse expand files changes tab"],
   },
   {
     id: "diff-layout",

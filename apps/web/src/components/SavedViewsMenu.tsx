@@ -134,7 +134,7 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
           <TooltipTrigger
             render={
               <MenuTrigger
-                render={<Button variant="outline" />}
+                render={<Button variant="ghost" size="sm" className="max-phone:h-11" />}
                 aria-label={`Saved ${kind.noun} views`}
               />
             }

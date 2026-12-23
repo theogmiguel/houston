@@ -43,6 +43,8 @@ interface FileBreadcrumbsProps {
   /** Deepest visible path, including descendants retained after navigating up. */
   readonly trail: string;
   readonly workspaceMutationId: string | null;
+  /** Leaves out the project's own crumb while the path is below it. */
+  readonly hideRoot?: boolean;
 }
 
 function pathLabel(path: string, projectName: string): string {
@@ -60,8 +62,8 @@ function BreadcrumbLabel(props: {
         render={
           <span
             className={cn(
-              "block max-w-40 truncate rounded-sm px-0.5",
-              props.current ? "font-medium text-foreground" : "text-muted-foreground",
+              "block max-w-40 truncate rounded-sm",
+              props.current ? "text-foreground" : "text-muted-foreground",
             )}
           />
         }
@@ -241,7 +243,7 @@ function FolderContentsMenu(props: FileBreadcrumbsProps & { readonly crumb: File
             type="button"
             tone="muted"
             aria-label={`Browse ${props.crumb.label}`}
-            className="relative mx-1 flex h-5 shrink-0 cursor-pointer items-center justify-center rounded-sm !font-normal text-xs text-[var(--houston)] outline-none hover:bg-hover hover:text-foreground hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-hover data-popup-open:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-3"
+            className="relative flex h-5 shrink-0 cursor-pointer items-center justify-center rounded-sm !font-normal text-xs text-[var(--houston)] outline-none hover:bg-hover hover:text-foreground hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-hover data-popup-open:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-3"
           />
         }
       >
@@ -281,7 +283,7 @@ function FolderBreadcrumb(props: {
             tone="muted"
             onClick={() => props.onNavigate(props.crumb.path)}
             className={cn(
-              "relative block max-w-40 cursor-pointer rounded-sm px-0.5 text-left !font-normal outline-none hover:bg-hover hover:text-foreground hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3",
+              "relative block max-w-40 cursor-pointer rounded-sm text-left !font-normal outline-none hover:bg-hover hover:text-foreground hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3",
               props.descendant ? "text-muted-foreground/70" : "text-muted-foreground",
             )}
           />
@@ -305,6 +307,7 @@ export function FileBreadcrumbs(props: FileBreadcrumbsProps) {
     <nav aria-label="File path" className="flex h-full">
       <ol className="flex items-center">
         {breadcrumbs.map((crumb, index) => {
+          if (props.hideRoot && index === 0 && !hostPath && currentPath !== "") return null;
           const current = index === currentIndex;
           return (
             <li
@@ -332,7 +335,7 @@ export function FileBreadcrumbs(props: FileBreadcrumbsProps) {
                 />
               )}
               {index === breadcrumbs.length - 1 ? null : hostPath ? (
-                <span aria-hidden className="mx-1 shrink-0 text-xs text-[var(--houston)]">
+                <span aria-hidden className="shrink-0 text-xs text-[var(--houston)]">
                   /
                 </span>
               ) : (

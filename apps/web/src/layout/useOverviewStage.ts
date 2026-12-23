@@ -16,7 +16,6 @@ import {
   overviewRowShift,
   overviewZoomedIn,
   overviewZoomedOut,
-  type OverviewRow,
   type OverviewStageLayout,
   type StageTransform,
   type WindowSize,
@@ -39,6 +38,8 @@ import {
   panesBesideWindow,
   pinOverviewFrame,
   readStageTransform,
+  releaseStackedPanes,
+  stripFrame,
   zoomTiming,
 } from "./overviewZoom";
 
@@ -69,7 +70,7 @@ export function useOverviewStage(
   const manual = useRef<StageTransform | null>(null);
   const zoomShare = useRef(1);
   const selection = useRef("");
-  const shownRows = useRef<OverviewRow[]>([]);
+  const shownStage = useRef<OverviewStageLayout | null>(null);
   const frameSize = useRef("");
   const fades = useRef(new Map<HTMLElement, MotionRun | null>());
   const interactive = phaseNow === "opening" || phaseNow === "open";
@@ -81,12 +82,12 @@ export function useOverviewStage(
     const element = stageRef.current;
     if (!interactive || !scroller || !element) return;
     const overlay = element.querySelector<HTMLElement>("[data-layout-overview]");
-    let box = scroller.getBoundingClientRect();
+    let box = stripFrame(scroller);
     let footerHeight = closeHintHeight();
     const visible = () => {
       if (manual.current) return manual.current;
       // Read the visible transition once at handoff, never after our camera write.
-      box = scroller.getBoundingClientRect();
+      box = stripFrame(scroller);
       footerHeight = closeHintHeight();
       return readStageTransform(element);
     };
@@ -178,7 +179,7 @@ export function useOverviewStage(
       if (next === frameSize.current) return;
       const changed = frameSize.current !== "";
       frameSize.current = next;
-      box = scroller.getBoundingClientRect();
+      box = stripFrame(scroller);
       footerHeight = closeHintHeight();
       if (!changed) return;
       // The fixed stage must follow a resize even while its entry zoom is running.
@@ -207,14 +208,14 @@ export function useOverviewStage(
     const scroller = scrollerRef.current;
     const element = stageRef.current;
     if (!scroller || !element) return;
-    const box = scroller.getBoundingClientRect();
+    const box = stripFrame(scroller);
     // Navigation motion: the zoom always plays its spring; reduced motion makes it 0.
     const { durationMs } = zoomTiming();
     const nextSelection = `${stage.focusedRow.workspace.id}/${stage.focusedRow.workspace.focusedPaneId}`;
     const selectionChanged = selection.current !== nextSelection;
     selection.current = nextSelection;
-    const rowShift = overviewRowShift(shownRows.current, stage.rows);
-    shownRows.current = stage.rows;
+    const rowShift = overviewRowShift(shownStage.current, stage, box);
+    shownStage.current = stage;
     if (phaseNow === "closed") {
       manual.current = null;
       zoomShare.current = 1;
@@ -228,6 +229,7 @@ export function useOverviewStage(
       staged.current = false;
       element.style.transition = "";
       element.style.transform = "";
+      releaseStackedPanes(element);
       scroller.scrollLeft = exitScroll.current;
       // DOM focus comes back to the pane the overview landed on.
       if (!inPopoverAbove(document.activeElement)) {
@@ -252,11 +254,12 @@ export function useOverviewStage(
         zoomShare.current = manual.current.scale / stage.scale;
         applyStageTransform(element, manual.current, 0);
       } else {
-        if (rowShift !== 0 && durationMs > 0) {
+        if ((rowShift.x !== 0 || rowShift.y !== 0) && durationMs > 0) {
           const from = readStageTransform(element);
           jumpStageTo(element, {
             ...from,
-            y: from.y - rowShift * (box.height + stage.gap) * from.scale,
+            x: from.x - rowShift.x * from.scale,
+            y: from.y - rowShift.y * from.scale,
           });
         }
         manual.current = null;

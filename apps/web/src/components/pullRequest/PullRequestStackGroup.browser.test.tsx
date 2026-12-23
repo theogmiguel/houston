@@ -49,7 +49,6 @@ it("folds a stack and speaks for its worst layer", async () => {
       rowProps={(entry) => ({
         statsKey: String(entry.number),
         statsRef: () => {},
-        showProjectTitle: true,
         showProvider: false,
         matchedElsewhere: false,
         queuePosition: null,

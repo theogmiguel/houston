@@ -232,6 +232,7 @@ it.effect(
           getThreadVisibleTurnItems: () =>
             Effect.die("control effects must not load the visible transcript"),
           getTurnStartContext: () => Effect.die("unused"),
+          getTurnStartRunHistory: () => Effect.die("unused"),
           getTurnStartHistory: () => Effect.die("unused"),
           getRuntimeRecoveryProjection: () => Effect.die("unused getRuntimeRecoveryProjection"),
           getPlan: () => Effect.die("unused"),

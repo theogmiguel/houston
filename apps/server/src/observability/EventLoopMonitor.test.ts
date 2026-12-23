@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off - the monitor reads Node's spawn channels and thread CPU, which the tests drive.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
@@ -7,14 +11,35 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as EventLoopMonitor from "./EventLoopMonitor.ts";
 
 const ms = (value: number) => value * 1e6;
 
-// Node reports a stall of S as a gap of up to S + 1 s, the histogram resolution.
+// A histogram with libuv's arithmetic: its timer is due every `resolution` ms, so a block that
+// starts `phase` ms after a tick is recorded as a gap of phase + block.
+const histogram = vi.hoisted(() => ({ resolution: 0, max: 0 }));
+vi.mock("node:perf_hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:perf_hooks")>()),
+  monitorEventLoopDelay: ({ resolution }: { resolution: number }) => {
+    histogram.resolution = resolution;
+    return {
+      get max() {
+        return histogram.max;
+      },
+      enable: () => true,
+      disable: () => true,
+      reset: () => {
+        histogram.max = 0;
+      },
+    };
+  },
+}));
+
+// Node reports a stall of S as a gap of up to S plus the histogram resolution.
 const stalled: EventLoopMonitor.EventLoopReadings = {
-  delayMaxNs: ms(5_950),
+  delayMaxNs: ms(5_200),
   activeMs: 6_200,
   utilization: 0.176,
   usage: {
@@ -39,7 +64,15 @@ describe("EventLoopMonitor", () => {
       activeMs: 900,
     };
     assert.isUndefined(EventLoopMonitor.stallMs(asleep));
-    assert.strictEqual(EventLoopMonitor.stallMs({ ...asleep, activeMs: 600_000 }), 599_000);
+    assert.strictEqual(EventLoopMonitor.stallMs({ ...asleep, activeMs: 600_000 }), 599_750);
+  });
+
+  it("logs a block that follows a late wake-up, whose wait counts as idle", () => {
+    const late = { ...stalled, delayMaxNs: ms(3_674), activeMs: 3_311 };
+    assert.strictEqual(EventLoopMonitor.stallMs(late), 3_424);
+    assert.isUndefined(
+      EventLoopMonitor.stallMs({ ...stalled, delayMaxNs: ms(3_967), activeMs: 19 }),
+    );
   });
 
   // Starts the monitor with readings it is given, runs its warm-up and one tick, and returns the
@@ -130,5 +163,128 @@ describe("EventLoopMonitor", () => {
       assert.isAtLeast((yield* sample).sqlite?.statements ?? 0, 2);
       assert.equal((yield* sample).sqlite?.statements, 0);
     }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("leaves out a block well under the threshold, whatever its phase", () =>
+    Effect.gen(function* () {
+      const sample = yield* EventLoopMonitor.makeNodeSampler;
+      for (const phase of [0.05, 0.95]) {
+        const gapMs = phase * histogram.resolution + 1_700;
+        histogram.max = ms(gapMs);
+        assert.isUndefined(EventLoopMonitor.stallMs({ ...(yield* sample), activeMs: gapMs }));
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("logs a block just over the threshold near its own length, whatever its phase", () =>
+    Effect.gen(function* () {
+      const sample = yield* EventLoopMonitor.makeNodeSampler;
+      for (const blockMs of [2_100, 2_480, 2_900]) {
+        for (const phase of [0.05, 0.35, 0.65, 0.95]) {
+          const gapMs = phase * histogram.resolution + blockMs;
+          histogram.max = ms(gapMs);
+          const logged = EventLoopMonitor.stallMs({ ...(yield* sample), activeMs: gapMs });
+          assert.isDefined(logged, `${blockMs} ms at phase ${phase}`);
+          assert.approximately(logged!, blockMs, 250, `${blockMs} ms at phase ${phase}`);
+        }
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  const publishSpawn = (file: string, holdMs: number, done: "end" | "error" = "end") => {
+    const options = { file, args: [file, "--token=secret-value"], envPairs: ["KEY=secret-value"] };
+    NodeDiagnosticsChannel.channel("tracing:child_process.spawn:start").publish({ options });
+    // Holds the thread as a launch does.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, holdMs);
+    NodeDiagnosticsChannel.channel(`tracing:child_process.spawn:${done}`).publish({});
+  };
+
+  it("labels the launched executable with a fixed word", () => {
+    const labels = [
+      ["claude", "claude"],
+      ["C:\\Users\\a\\.local\\bin\\Claude.EXE", "claude"],
+      ["/home/a/.local/share/claude/versions/2.1.0", "claude"],
+      ["/usr/bin/git", "git"],
+      ["/usr/bin/env", "env"],
+      ["C:\\Windows\\system32\\cmd.exe", "shell"],
+      ["/bin/sh", "shell"],
+      ["/opt/private-tool", "other"],
+    ] as const;
+    for (const [file, label] of labels) {
+      assert.strictEqual(EventLoopMonitor.spawnLabel(file), label, file);
+    }
+  });
+
+  it.effect("keeps the window's slowest spawn, a failed one included", () =>
+    Effect.gen(function* () {
+      const sample = yield* EventLoopMonitor.makeNodeSampler;
+      publishSpawn("/usr/bin/git", 1);
+      publishSpawn("/usr/local/bin/claude", 30, "error");
+      publishSpawn("/bin/sh", 1);
+      const { slowestSpawn } = yield* sample;
+      assert.strictEqual(slowestSpawn?.label, "claude");
+      assert.isAtLeast(slowestSpawn!.durationMs, 25);
+      assert.isUndefined((yield* sample).slowestSpawn);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("sees the spawns Node makes and stops listening when its scope closes", () =>
+    Effect.gen(function* () {
+      const start = NodeDiagnosticsChannel.channel("tracing:child_process.spawn:start");
+      assert.isFalse(start.hasSubscribers);
+      yield* Effect.gen(function* () {
+        const sample = yield* EventLoopMonitor.makeNodeSampler;
+        const child = NodeChildProcess.spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+        yield* Effect.promise(() => new Promise((resolve) => child.once("exit", resolve)));
+        assert.strictEqual((yield* sample).slowestSpawn?.label, "other");
+      }).pipe(Effect.scoped);
+      for (const phase of ["start", "end", "error"]) {
+        assert.isFalse(
+          NodeDiagnosticsChannel.channel(`tracing:child_process.spawn:${phase}`).hasSubscribers,
+        );
+      }
+    }),
+  );
+
+  it.effect("writes main thread CPU and the spawn label, never the path or arguments", () =>
+    Effect.gen(function* () {
+      const [record] = yield* stallLogFor([
+        { ...stalled, delayMaxNs: 0 },
+        {
+          ...stalled,
+          threadUsage: { user: 41_600, system: 9_200 },
+          slowestSpawn: { label: "claude", durationMs: 4_812.6 },
+        },
+      ]);
+      assert.equal(record?.threadCpuUserMs, 42);
+      assert.equal(record?.threadCpuSystemMs, 9);
+      assert.equal(record?.spawnSlowestMs, 4_813);
+      assert.equal(record?.spawnSlowestLabel, "claude");
+    }),
+  );
+
+  it.effect("omits main thread CPU and the spawn where the runtime cannot read them", () =>
+    Effect.gen(function* () {
+      const threadCpuUsage = process.threadCpuUsage;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          process.threadCpuUsage = threadCpuUsage;
+        }),
+      );
+      for (const missing of [
+        undefined,
+        () => {
+          throw new Error("ENOTSUP");
+        },
+      ]) {
+        process.threadCpuUsage = missing as unknown as typeof threadCpuUsage;
+        const sample = yield* EventLoopMonitor.makeNodeSampler;
+        assert.isUndefined((yield* sample).threadUsage);
+      }
+      const [record] = yield* stallLogFor([{ ...stalled, delayMaxNs: 0 }, stalled]);
+      assert.isUndefined(
+        Object.keys(record!).find((key) => key.startsWith("thread") || key.startsWith("spawn")),
+      );
+    }).pipe(Effect.scoped),
   );
 });

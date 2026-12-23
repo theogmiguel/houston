@@ -1,6 +1,7 @@
 /**
  * Layout actions shared by the keyboard, the tab menu and the notch buttons.
  */
+import { launcherDraftId } from "./launcherDraft";
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { useClosedViewStore } from "../closedViewStore";
 import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../composerDraftStore";
@@ -165,6 +166,16 @@ export function splitLayoutTab(tabId: string, side: "right" | "down"): void {
   openLayoutNewTab(side === "right" ? "new-column" : "split-down");
 }
 
+/** The chat a closing tab leaves behind: a chat's own, or a launcher's draft that holds text. */
+function closedChatTarget(content: LayoutTabContent): ThreadRouteTarget | null {
+  if (content.kind === "chat") return content.target;
+  if (content.kind !== "launcher") return null;
+  const draftId = launcherDraftId(content.id);
+  return composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(draftId))
+    ? { kind: "draft", draftId }
+    : null;
+}
+
 /**
  * Remember a chat tab for the reopen shortcut. Closing an unsent draft keeps its text, so say
  * where it went and offer it back.
@@ -233,8 +244,9 @@ export function closeLayoutTabByUser(tabId: string, options: { bulk?: boolean } 
     else store.closeTab(tab.id);
     return;
   }
-  if (location && tab?.content.kind === "chat") {
-    const { threadRef } = rememberClosedChatTab(tab.content.target, location);
+  const closed = tab === undefined ? null : closedChatTarget(tab.content);
+  if (location && closed !== null) {
+    const { threadRef } = rememberClosedChatTab(closed, location);
     const lineage =
       threadRef && !options.bulk && selectFocusedTab(store.layout)?.id === tabId
         ? readThreadLineage(threadRef)
@@ -292,8 +304,9 @@ export async function closeLayoutTabsByUser(tabIds: readonly string[]): Promise<
       else plain.push(tab.id);
       continue;
     }
-    if (tab.content.kind === "chat") {
-      rememberClosedChatTab(tab.content.target, {
+    const closed = closedChatTarget(tab.content);
+    if (closed !== null) {
+      rememberClosedChatTab(closed, {
         pane: first.pane,
         tabIndex: first.pane.tabs.indexOf(tab),
       });
