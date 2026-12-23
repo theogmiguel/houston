@@ -639,7 +639,8 @@ function LayoutShortcutSheet() {
         .map((command): SheetRow => [commandLabel(command), [command]]),
     ),
   })).filter((area) => area.rows.length > 0);
-  const empty = rest.length === 0 && columns.flat().every((group) => group.rows.length === 0);
+  const found = [...columns.flat(), ...rest].filter((entry) => entry.rows.length > 0);
+  const filtering = needle !== "" || chord !== null;
   const group = (entry: { label: string; rows: ReturnType<typeof rowsOf> }) =>
     entry.rows.length === 0 ? null : (
       <ShortcutSheetGroup key={entry.label} label={t(entry.label)}>
@@ -662,8 +663,13 @@ function LayoutShortcutSheet() {
         }}
       />
       <ScrollArea scrollFade>
-        {empty ? (
+        {found.length === 0 ? (
           <ShortcutSheetEmpty>{t("No shortcuts match.")}</ShortcutSheetEmpty>
+        ) : filtering ? (
+          // What is left fills from the first column, not the columns it came from.
+          <div className="grid grid-cols-1 items-start gap-x-10 gap-y-5 md:grid-cols-3">
+            {found.map(group)}
+          </div>
         ) : (
           <div className="flex flex-col gap-5">
             <div className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-3">
@@ -695,7 +701,7 @@ function ShortcutGrid({
   }>;
 }) {
   return (
-    <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+    <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
       {groups.map((group) => (
         <div key={group.label} className="flex min-w-0 flex-col gap-2">
           <Text as="div" variant="caption" tone="muted">
