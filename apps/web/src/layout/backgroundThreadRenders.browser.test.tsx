@@ -14,6 +14,7 @@ import "~/index.css";
 
 import { act, render } from "../../test/render";
 import { useLauncherProjects } from "../components/chat/useLauncherProjects";
+import { toastManager } from "../components/ui/toast";
 import { useAutoCloseOnMergeToast } from "../hooks/useAutoCloseOnMergeToast";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useCloseTabsOfClosedThreads } from "./closedThreadTabs";
@@ -175,6 +176,31 @@ describe("updates to a thread that is not on screen", () => {
 
     update(openId, { settledOverride: "settled" });
     await vi.waitFor(() => expect(title()).toBe("closed"));
+  });
+
+  it("still announces a thread that auto-close closed on merge", async () => {
+    using _session = openSession();
+    using added = vi.spyOn(toastManager, "add");
+    const probe = await mountCounting(<LayoutHostSubscriptions />);
+    await using _screen = probe.screen;
+
+    await act(async () =>
+      update(otherId, {
+        settledOverride: "settled",
+        pullRequests: [
+          {
+            number: 7,
+            repository: "acme/notes",
+            host: "github.com",
+            snapshot: { state: "merged" },
+          },
+        ] as never,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(added).toHaveBeenCalledWith(expect.objectContaining({ title: `Closed “${otherId}”` })),
+    );
+    expect(probe.commits()).toBe(0);
   });
 
   it("do not re-render the layout tour or the overview", async () => {
