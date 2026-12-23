@@ -1618,10 +1618,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const nowMs = DateTime.toEpochMillis(input.now);
       const memory = yield* Effect.serviceOption(ThreadMemory.ThreadMemory);
       const machine = Option.isSome(memory)
-        ? yield* memory.value.read([]).pipe(
-            Effect.map((sample) => sample.machine),
-            Effect.catchCause(() => Effect.succeed(null)),
-          )
+        ? yield* memory.value.readMachine.pipe(Effect.catchCause(() => Effect.succeed(null)))
         : null;
       const activeRuns = yield* projectionStore
         .countActiveRuns()
