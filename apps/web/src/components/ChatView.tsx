@@ -298,7 +298,7 @@ import {
 import { useThreadActions } from "../hooks/useThreadActions";
 import { resolveThreadStatusPill, useRetainedValue } from "./Sidebar.logic";
 import { DraftHeroProjects } from "./chat/DraftHeroProjects";
-import { LauncherOpeners } from "../layout/LauncherOpeners";
+import { LauncherOpeners, type LauncherShortcuts } from "../layout/LauncherOpeners";
 import { LauncherHostContext } from "../layout/launcherDraft";
 import { LauncherStarted } from "../layout/LauncherStarted";
 import { chatTargetThreadRef } from "../layout/layoutThreadRef";
@@ -547,6 +547,7 @@ export default function ChatView(props: ChatViewProps) {
   const paneTabId = props.paneTabId ?? null;
   const paneBarSlot = props.paneBarSlot ?? null;
   const launcherHost = use(LauncherHostContext);
+  const launcherShortcutsRef = useRef<LauncherShortcuts>(null);
   const allowInlineDetails =
     paneDensity === undefined || paneDensity === "solo" || paneDensity === "comfortable";
   // A comfortable layout pane is too narrow for the chat lane and the card side by side, but
@@ -3075,6 +3076,13 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
+      // While the launcher rows are on screen, the chords they show act on the thread they name.
+      "diff.toggle": () =>
+        launcherShortcutsRef.current?.run("diff.toggle") === true ||
+        rightPanelShortcuts["diff.toggle"](),
+      "terminal.toggle": () =>
+        launcherShortcutsRef.current?.run("terminal.toggle") === true ||
+        terminalShortcuts["terminal.toggle"](),
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
       },
@@ -4409,6 +4417,7 @@ export default function ChatView(props: ChatViewProps) {
                             : chatTargetThreadRef(launcherHost.context)
                       }
                       tabId={launcherHost?.tabId ?? null}
+                      shortcutsRef={launcherShortcutsRef}
                     />
                   ) : null}
                 </div>

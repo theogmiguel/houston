@@ -158,6 +158,29 @@ it(
 );
 
 it(
+  "answers the shortcut a row shows for the thread that row belongs to",
+  async () => {
+    using _environment = installFakeEnvironment(THREADS, { workspaceFiles: true });
+    await using _app = await openApp();
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+
+    const tab = await newTab();
+    await vi.waitFor(() => expect(row("Changes")?.textContent).toContain("Ctrl+D"));
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}d{/Control}");
+
+    await vi.waitFor(() =>
+      expect(focused().content).toMatchObject({
+        kind: "surface",
+        threadRef: { threadId: THREAD_ID },
+      }),
+    );
+    expect(document.querySelector(`[data-layout-chat-tab="${tab.tabId}"]`)).toBeNull();
+  },
+  BOOT_TIMEOUT_MS,
+);
+
+it(
   "turns the launcher tab into the chat when its message is sent",
   async () => {
     using _environment = installFakeEnvironment(THREADS, { workspaceFiles: true });

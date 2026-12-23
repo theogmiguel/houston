@@ -10,6 +10,7 @@ import {
   SquareTerminalIcon,
   TabletSmartphoneIcon,
 } from "lucide-react";
+import { useImperativeHandle, type Ref } from "react";
 
 import { useBrowserDefaults } from "../browser/browserDefaults";
 import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
@@ -56,6 +57,11 @@ const SURFACE_COMMANDS: Partial<Record<LauncherSurfaceKind, "diff.toggle" | "ter
   terminal: "terminal.toggle",
 };
 
+/** Runs the command of a row on screen; false when no row shows it. */
+export interface LauncherShortcuts {
+  readonly run: (command: "diff.toggle" | "terminal.toggle") => boolean;
+}
+
 /** Kinds whose open is a store change the layout sync answers at once; the rest finish later. */
 const IMMEDIATE_SURFACES: ReadonlySet<LauncherSurfaceKind> = new Set([
   "diff",
@@ -70,11 +76,13 @@ const IMMEDIATE_SURFACES: ReadonlySet<LauncherSurfaceKind> = new Set([
 export function LauncherOpeners({
   threadRef,
   tabId,
+  shortcutsRef,
 }: {
   /** The thread the surfaces belong to; without one only the pages are offered. */
   readonly threadRef: ScopedThreadRef | null;
   /** A launcher tab to turn into what opens; null opens it beside. */
   readonly tabId: string | null;
+  readonly shortcutsRef?: Ref<LauncherShortcuts>;
 }) {
   const t = useT();
   const { paneId } = useLayoutPane();
@@ -93,7 +101,12 @@ export function LauncherOpeners({
   return (
     <LayoutLauncherColumns>
       {threadRef === null ? null : (
-        <LauncherSurfaces threadRef={threadRef} tabId={tabId} paneId={paneId} />
+        <LauncherSurfaces
+          threadRef={threadRef}
+          tabId={tabId}
+          paneId={paneId}
+          shortcutsRef={shortcutsRef}
+        />
       )}
       <LayoutLauncherColumn title={t("Open a page")}>
         <LayoutLauncherRow
@@ -120,10 +133,12 @@ function LauncherSurfaces({
   threadRef,
   tabId,
   paneId,
+  shortcutsRef,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly tabId: string | null;
   readonly paneId: string | null;
+  readonly shortcutsRef: Ref<LauncherShortcuts> | undefined;
 }) {
   const t = useT();
   const openers = useThreadSurfaceOpeners(threadRef);
@@ -156,8 +171,22 @@ function LauncherSurfaces({
     }
   };
 
+  useImperativeHandle(shortcutsRef, () => ({
+    run: (command) => {
+      const surface = SURFACES.find(({ kind }) => SURFACE_COMMANDS[kind] === command);
+      if (surface === undefined || !openers.surfaces[surface.kind].available) return false;
+      show(surface.kind);
+      return true;
+    },
+  }));
+
+  const linkedCount = shell?.pullRequests.length ?? 0;
   const rows = SURFACES.flatMap(({ kind, label, icon: Icon }) => {
     if (!openers.surfaces[kind].available) return [];
+    // One linked pull request already has its own row.
+    if (kind === "pull-requests" && linkedCount < 2 && openers.surfaces["pull-request"].available) {
+      return [];
+    }
     const row = {
       key: kind as string,
       icon: <Icon aria-hidden className="size-4" />,
