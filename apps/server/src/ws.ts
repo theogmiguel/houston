@@ -21,7 +21,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -3160,18 +3159,13 @@ export const layerWsRpc = (
           Stream.unwrap(
             Effect.gen(function* () {
               const threadMemory = yield* Effect.serviceOption(ThreadMemory.ThreadMemory);
-              const read: ThreadMemory.ThreadMemory["Service"]["read"] = Option.isSome(threadMemory)
-                ? threadMemory.value.read
-                : () => Effect.die("Thread memory service is unavailable.");
-              return Stream.fromEffectSchedule(
-                Effect.gen(function* () {
-                  const threadIds = yield* threadMemoryThreadIds(
-                    orchestrationEngine,
-                    input.threadId,
-                  ).pipe(Effect.catchCause(() => Effect.succeed([input.threadId])));
-                  return yield* read(threadIds);
-                }),
-                Schedule.spaced("5 seconds"),
+              if (Option.isNone(threadMemory)) {
+                return yield* Effect.die("Thread memory service is unavailable.");
+              }
+              return threadMemory.value.watch(
+                threadMemoryThreadIds(orchestrationEngine, input.threadId).pipe(
+                  Effect.catchCause(() => Effect.succeed([input.threadId])),
+                ),
               );
             }),
           ),
