@@ -2,11 +2,24 @@ import "vite-plus/test/config";
 import { defaultInclude, defineConfig } from "vite-plus";
 
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
+import { keepLicenceComments } from "../../scripts/lib/keep-licence-comments.ts";
 
 // Install only bundle externals; the server bundle already carries its dependency tree.
 const isMainProcessExternal = (id: string) =>
   id === "electron" || id.startsWith("electron/") || isDesktopRuntimeExternalDependency(id);
 const shouldLaunchElectronAfterPack = process.env.HOUSTON_DESKTOP_DEV === "1";
+
+// V8 keeps each loaded script's source in memory, at two bytes per character once a file
+// holds one outside Latin-1. Names stay as written so stack traces remain readable.
+const compactBundle = {
+  plugins: [keepLicenceComments()],
+  outputOptions: {
+    charset: "ascii",
+    // Licence notices stay with the code they cover.
+    comments: { legal: true, annotation: false, jsdoc: false },
+    minify: { compress: false, mangle: false, codegen: { removeWhitespace: true } },
+  },
+} as const;
 
 export default defineConfig({
   run: {
@@ -46,6 +59,7 @@ export default defineConfig({
       outDir: "dist-electron",
       dts: false,
       sourcemap: true,
+      ...compactBundle,
       outExtensions: () => ({ js: ".cjs" }),
       // Code splitting is on: the existing import() boundaries (updater, D-Bus,
       // public suffix, passkeys, platform capture) become chunks loaded on first
@@ -70,6 +84,7 @@ export default defineConfig({
       outDir: "dist-electron",
       dts: false,
       sourcemap: true,
+      ...compactBundle,
       outExtensions: () => ({ js: ".cjs" }),
       entry: [
         "src/electron/WindowsForegroundFocusWorker.ts",
@@ -90,6 +105,7 @@ export default defineConfig({
       outDir: "dist-electron",
       dts: false,
       sourcemap: true,
+      ...compactBundle,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/boot.ts", "src/compileCache.ts", "src/serverCompileCache.ts"],
       clean: false,
@@ -102,6 +118,7 @@ export default defineConfig({
       outDir: "dist-electron",
       dts: false,
       sourcemap: true,
+      ...compactBundle,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/preload.ts"],
     },
@@ -110,6 +127,7 @@ export default defineConfig({
       outDir: "dist-electron",
       dts: false,
       sourcemap: true,
+      ...compactBundle,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/preview-pick-preload.ts"],
       deps: {
@@ -124,6 +142,7 @@ export default defineConfig({
       outDir: "dist-electron",
       dts: false,
       sourcemap: true,
+      ...compactBundle,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/preview-pip-preload.ts"],
     },
@@ -133,6 +152,7 @@ export default defineConfig({
       outDir: "dist-electron",
       dts: false,
       sourcemap: true,
+      ...compactBundle,
       outExtensions: () => ({ js: ".cjs" }),
       entry: ["src/mac-permission-preload.ts"],
     },

@@ -257,6 +257,11 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Workspace package tests (web, server and scripts excluded)
         run: pnpm -r --no-bail --no-sort --filter "!@houston-app/web" --filter "!@houston-app/cli" --filter "!@houston-app/scripts" test
+      - name: Desktop scripts are ASCII-only
+        run: |
+          pnpm --filter @houston-app/desktop exec vp pack
+          node apps/desktop/scripts/verify-preload-bundle.mjs
+          node scripts/check-bundle-ascii.mjs apps/desktop/dist-electron
       - name: Script tests (every scripts/**/*.test.mjs)
         run: node --test "scripts/*.test.mjs" "scripts/ci/*.test.mjs"
       - name: Report job timing
