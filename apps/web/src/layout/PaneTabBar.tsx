@@ -81,9 +81,21 @@ function syncTabStripEdges(strip: HTMLElement, overflowing: boolean): void {
  */
 function useTabStripBehavior(
   activeTabId: string | null,
+  focused: boolean,
   onOverflow: (overflowing: boolean) => void,
 ) {
   const stripRef = useRef<HTMLDivElement>(null);
+  // What the last reveal looked at. The effect below runs on every render, and a render caused by
+  // another tab's title or status must not pull the strip back from where the user scrolled it.
+  // `visible` is whether the active tab was clear of the fades when the strip last moved or was
+  // revealed: a tab that was in view and is pushed out by a change before it is brought back.
+  const revealedRef = useRef<{
+    tabId: string | null;
+    focused: boolean;
+    strip: number;
+    tab: number;
+    visible: boolean;
+  } | null>(null);
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- Own the tab scroller's wheel routing and reveal its active tab after the bar resizes.
   useLayoutEffect(() => {
     const strip = stripRef.current;
@@ -103,11 +115,45 @@ function useTabStripBehavior(
       -TAB_GAP_PX,
     );
     strip.style.minWidth = `min(${Math.max(0, floor)}px, calc(100% - ${BAR_END_RESERVE}))`;
-    const syncEdges = () => syncTabStripEdges(strip, strip.scrollWidth > strip.clientWidth + 1);
+    const activeClear = () => {
+      if (!tab) return false;
+      const bounds = strip.getBoundingClientRect();
+      const rect = tab.getBoundingClientRect();
+      // Only an edge that hides tabs fades, so only there is the tab asked to stay clear of it.
+      const atStart = strip.scrollLeft <= 1;
+      const atEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+      const left = bounds.left + (atStart ? 0 : TAB_STRIP_FADE_PX);
+      const right = bounds.right - (atEnd ? 0 : TAB_STRIP_FADE_PX);
+      // A tab wider than the space between the fades cannot clear both; its start must be clear.
+      if (rect.width > bounds.width - 2 * TAB_STRIP_FADE_PX)
+        return rect.left >= left - 1 && rect.left <= bounds.left + TAB_STRIP_FADE_PX + 1;
+      return rect.left >= left - 1 && rect.right <= right + 1;
+    };
+    const syncEdges = () => {
+      syncTabStripEdges(strip, strip.scrollWidth > strip.clientWidth + 1);
+      if (revealedRef.current) revealedRef.current.visible = activeClear();
+    };
     const reveal = () => {
       const overflowing = strip.scrollWidth > strip.clientWidth + 1;
       onOverflow(overflowing);
-      if (overflowing && tab) {
+      const seen = {
+        tabId: activeTabId,
+        focused,
+        strip: strip.clientWidth,
+        tab: tab?.offsetWidth ?? 0,
+        visible: false,
+      };
+      const last = revealedRef.current;
+      const changed =
+        last === null ||
+        last.tabId !== seen.tabId ||
+        // A pane that regains focus, as when its thread is opened again, shows its active tab.
+        (seen.focused && !last.focused) ||
+        last.strip !== seen.strip ||
+        last.tab !== seen.tab ||
+        (last.visible && !activeClear());
+      revealedRef.current = seen;
+      if (overflowing && tab && changed) {
         const bounds = strip.getBoundingClientRect();
         const rect = tab.getBoundingClientRect();
         const innerLeft = bounds.left + TAB_STRIP_FADE_PX;
@@ -119,6 +165,7 @@ function useTabStripBehavior(
         else if (rect.right > innerRight) strip.scrollLeft += rect.right - innerRight;
       }
       syncTabStripEdges(strip, overflowing);
+      seen.visible = activeClear();
     };
     const wheel = (event: WheelEvent) => {
       if (
@@ -280,9 +327,9 @@ export function LayoutPaneTabBar({
   leadingInset?: string;
   trailingInset?: string;
 }) {
-  const { leadingEdge, trailingEdge, split } = useLayoutPane();
+  const { leadingEdge, trailingEdge, split, focused } = useLayoutPane();
   const [overflowing, setOverflowing] = useState(false);
-  const stripRef = useTabStripBehavior(activeTabId, setOverflowing);
+  const stripRef = useTabStripBehavior(activeTabId, focused, setOverflowing);
   const chrome = placement === "window" ? layoutChromeInsets({ leadingEdge, trailingEdge }) : null;
   const registerSlot = (element: HTMLElement | null) => registerPaneBarSlot(paneId, element);
   const leadingPad = leadingInset;
