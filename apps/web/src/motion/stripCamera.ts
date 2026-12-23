@@ -85,6 +85,11 @@ export function stripCameraPosition(scroller: HTMLElement): number {
   return current?.scroller === scroller ? current.run.value() : scroller.scrollLeft;
 }
 
+/** The move the camera is on, to tell a new one from the one already running; null at rest. */
+export function stripCameraMove(scroller: HTMLElement): object | null {
+  return current?.scroller === scroller ? current.run : null;
+}
+
 /**
  * Stop a camera move where it shows now: the scroll takes the in-between
  * position, so a wheel, a drag or the overview carries on from the eye.

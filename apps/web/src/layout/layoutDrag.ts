@@ -19,6 +19,7 @@ import {
   type LayoutTabDestination,
 } from "./layoutModel";
 import { reorderTabGroup } from "../lib/tabSelection";
+import { forgetPaneDrop, notePaneDrop, type PaneDrop } from "../motion/paneDrop";
 import { restingRect } from "../motion/slide";
 import { forgetTabDrop, noteTabDrop } from "../motion/tabDrop";
 import { useLayoutStore } from "./layoutStore";
@@ -412,6 +413,13 @@ function sameTarget(a: LayoutDropTarget | null, b: LayoutDropTarget | null): boo
   return a.kind === "side" && b.kind === "side" && a.paneId === b.paneId && a.side === b.side;
 }
 
+/** The side a drop makes a new pane on; none when it adds a tab or starts a workspace. */
+function paneDropOf(target: LayoutDropTarget): PaneDrop | null {
+  if (target.kind === "side") return { anchorId: target.paneId, side: target.side };
+  if (target.kind !== "extend" || target.edge === "bottom") return null;
+  return { anchorId: null, side: target.edge };
+}
+
 /** Commit the current target, if any. Returns true when the layout took the drop. */
 export function dropLayoutDrag(): boolean {
   const current = dragState;
@@ -423,8 +431,13 @@ export function dropLayoutDrag(): boolean {
   if (current.source.kind === "tab" && current.target.kind === "into" && chip) {
     noteTabDrop(current.source.tabId, chip);
   }
+  const paneDrop = paneDropOf(current.target);
+  if (paneDrop) notePaneDrop(paneDrop);
   const committed = commitLayoutDrop(current.source, current.target);
-  if (!committed || useLayoutStore.getState().layout === before) forgetTabDrop();
+  if (!committed || useLayoutStore.getState().layout === before) {
+    forgetTabDrop();
+    forgetPaneDrop();
+  }
   return committed;
 }
 

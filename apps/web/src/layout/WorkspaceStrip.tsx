@@ -21,11 +21,13 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { observeResize } from "../lib/observeResize";
 import { isMacPlatform } from "../lib/utils";
+import { usePaneSlide } from "../motion/paneSlide";
 import {
   endUserStripScroll,
   moveStripCamera,
   noteUserStripScroll,
   settleStripCamera,
+  stripCameraPosition,
   userStripScrollAge,
 } from "../motion/stripCamera";
 import { sidewaysWheelScrollsStrip, wheelDeltaPx } from "../motion/wheelGesture";
@@ -550,6 +552,8 @@ export function LayoutWorkspaceStrip({
   // reveal finds the focused pane in place.
   useOverviewStage(overviewPhase, stage, scrollerRef, stageRef);
 
+  const cameraFromRestRef = useRef(false);
+
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- Reveal the committed focused pane with an imperative camera move after measuring its DOM.
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
@@ -566,6 +570,7 @@ export function LayoutWorkspaceStrip({
     if (left < viewLeft - 1) target = left;
     else if (right > viewRight + 1) target = Math.min(left, right - scroller.clientWidth);
     if (target === null) return;
+    cameraFromRestRef.current = stripCameraPosition(scroller) === viewLeft;
     // The scroll lands at once and the stage springs there on the compositor.
     moveStripCamera(scroller, stage, target);
   }, [dragging, focusedLeft, focusedPaneId, focusedWidth, stacked, staged, viewportWidth]);
@@ -596,6 +601,20 @@ export function LayoutWorkspaceStrip({
     if (Math.abs(target - scroller.scrollLeft) < 1) return;
     moveStripCamera(scroller, stage, target);
   }, [centerRequest, focusedLeft, focusedWidth, stripPx]);
+
+  // After the camera moves above, so a pane is not carried twice.
+  usePaneSlide(stageRef, scrollerRef, {
+    view: `${workspace.id}|${viewportWidth}|${maximizedTabId}`,
+    shape: own.slots
+      .map(({ paneId, rect }) =>
+        [paneId, rect.left, rect.top, rect.width, rect.height].concat(own.stripWidth).join(),
+      )
+      .join(";"),
+    focusedPaneId,
+    dragging,
+    off: !active || narrow || stacked || staged,
+    cameraFromRestRef,
+  });
 
   // The first off-screen pane an agent opened on each side of the window.
   const [peeks, setPeeks] = useState<{ left: string | null; right: string | null }>({
@@ -947,6 +966,7 @@ export function LayoutWorkspaceStrip({
               <LayoutPaneBody
                 key={`empty:${entry.pane.id}`}
                 data-overview-spread={entry.spread}
+                data-layout-body-pane-id={entry.pane.id}
                 placement={entry.slot.hasAbove ? "pane" : "window"}
                 style={entry.style}
               >
