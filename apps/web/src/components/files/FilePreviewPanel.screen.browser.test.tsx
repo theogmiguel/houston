@@ -4,6 +4,8 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
+import { setAppearanceMode } from "~/hooks/useTheme";
+
 import { render } from "../../../test/render";
 
 const CODE = `import { useRef } from "react";
@@ -142,15 +144,24 @@ async function screen(
   );
 }
 
+function tokenColors() {
+  return [...document.querySelectorAll("diffs-container")]
+    .flatMap((host) => [...(host.shadowRoot?.querySelectorAll("span") ?? [])])
+    .map((span) => getComputedStyle(span).color)
+    .join();
+}
+
 async function capture(name: string) {
   if (!captureDir) return;
   await vi.waitFor(() => expect(document.body.textContent).not.toContain("Loading code"), 5000);
-  const root = document.documentElement;
-  for (const theme of ["dark", "light"]) {
-    root.classList.toggle("dark", theme === "dark");
+  // The diff workers colour code by the app's theme, which the class alone does not change.
+  for (const theme of ["dark", "light"] as const) {
+    const before = tokenColors();
+    setAppearanceMode(theme);
+    if (before) await vi.waitFor(() => expect(tokenColors()).not.toBe(before), 5000);
     await page.screenshot({ path: `${captureDir}/${name}-${theme}.png` });
   }
-  root.classList.remove("dark");
+  setAppearanceMode("system");
 }
 
 describe("file screen", () => {
