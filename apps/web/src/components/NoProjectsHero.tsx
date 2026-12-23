@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ServerProvider } from "@houston-app/contracts";
+import { scopeProjectRef } from "@houston-app/client-runtime/environment";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@houston-app/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope, type ServerProvider } from "@houston-app/contracts";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -7,15 +12,18 @@ import {
   FolderPlusIcon,
   GitForkIcon,
   InfoIcon,
-  MessageSquareDashedIcon,
   SettingsIcon,
 } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { openAddProjectDialog } from "./AddProjectDialog";
 import { isDesktopHost } from "../env";
+import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
+import { newProjectId } from "../lib/utils";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
+import { useProjectScans } from "../onboarding/useProjectScans";
 import {
   getOnboardingProviderState,
   selectOnboardingProvidersByDriver,
@@ -23,23 +31,28 @@ import {
 import {
   useEnvironmentHttpBaseUrl,
   useEnvironmentProviders,
+  useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import { waitForProject } from "../state/entities";
+import { projectEnvironment } from "../state/projects";
 import { primaryServerProvidersAtom } from "../state/server";
+import { useEnvironmentsWithScope } from "../state/session";
+import { useAtomCommand } from "../state/use-atom-command";
+import { formatRelativeTimeLabel } from "../timestampFormat";
 import { useHouston1Import } from "./settings/useHouston1Import";
 import { Button } from "./ui/button";
-import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "./ui/empty";
+import {
+  FirstRunColumn,
+  FirstRunFolderList,
+  FirstRunFolderPlaceholder,
+  FirstRunFolderRow,
+} from "./ui/first-run";
 import { SidebarInset } from "./ui/sidebar";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { Text } from "./ui/text";
 import { HoustonMark } from "./HoustonWordmark";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
-
-const INTRO_TERMS = [
-  { term: "Project", definition: "a folder on this machine." },
-  { term: "Thread", definition: "a conversation with one agent, in a project or not." },
-  { term: "Workspace", definition: "tabs side by side; any project's threads share one." },
-] as const;
 
 const PROVIDER_LABELS: Partial<Record<string, string>> = {
   claudeAgent: "Claude Code",
@@ -88,6 +101,87 @@ export function providerStatusLine(providers: ReadonlyArray<ServerProvider>): st
   return parts.length > 0 ? parts.join(" · ") : "Checking providers…";
 }
 
+/** Folders listed: enough to hold the ones in current use without pushing the buttons away. */
+const FOUND_FOLDER_LIMIT = 4;
+
+const HOME_DIRECTORY = /^(?:\/home|\/Users)\/[^/]+(?=\/|$)|^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/u;
+
+/** The home directory is noise in a list of the folders under it. */
+export function tildePath(path: string): string {
+  return path.replace(HOME_DIRECTORY, "~");
+}
+
+/** The folders agents have worked in, from the scan onboarding runs, newest first. */
+function useFoundFolders() {
+  const { environments } = useEnvironments();
+  const operable = useEnvironmentsWithScope(
+    environments.filter((environment) => environment.connection.phase === "connected"),
+    AuthOrchestrationOperateScope,
+  );
+  const writable = [...operable];
+  const scans = useProjectScans(writable);
+  const folders = scans
+    .flatMap((scan) =>
+      (scan.data?.candidates ?? []).map((candidate) => ({
+        ...candidate,
+        environmentId: scan.environmentId,
+      })),
+    )
+    .toSorted((a, b) => (b.lastActiveAt ?? "").localeCompare(a.lastActiveAt ?? ""))
+    .slice(0, FOUND_FOLDER_LIMIT);
+  const connecting = environments.some(
+    (environment) =>
+      environment.connection.phase !== "connected" && environment.connection.phase !== "offline",
+  );
+  const scanning =
+    folders.length === 0 &&
+    (scans.some((scan) => scan.isPending) || (writable.length === 0 && connecting));
+  const labels = new Map(
+    environments.map((environment) => [environment.environmentId, environment.label] as const),
+  );
+  return { folders, scanning, labels: writable.length > 1 ? labels : null };
+}
+
+type FoundFolder = ReturnType<typeof useFoundFolders>["folders"][number];
+
+/** Adds a found folder as a project and opens a new thread in it. */
+function useAddFoundFolder() {
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
+  const openThread = useNewThreadHandler();
+  const [adding, setAdding] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const add = async (folder: FoundFolder) => {
+    setAdding(folder.path);
+    setFailure(null);
+    const projectId = newProjectId();
+    const result = await createProject({
+      environmentId: folder.environmentId,
+      input: {
+        projectId,
+        title: folder.title,
+        workspaceRoot: folder.path,
+        createWorkspaceRootIfMissing: false,
+        defaultModelSelection: null,
+      },
+    });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        const reason = error instanceof Error ? error.message : "The server refused it.";
+        setFailure(`Could not add ${folder.path}. ${reason}`);
+      }
+      setAdding(null);
+      return;
+    }
+    const projectRef = scopeProjectRef(folder.environmentId, projectId);
+    await waitForProject(projectRef);
+    await openThread(projectRef);
+    setAdding(null);
+  };
+  return { add, adding, failure };
+}
+
 export function NoProjectsHero() {
   const contentArea = workspaceAreaProps("home", 1, "Home");
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -97,6 +191,8 @@ export function NoProjectsHero() {
   const providersByEnvironment = useEnvironmentProviders();
   const primaryProviders = useAtomValue(primaryServerProvidersAtom);
   const houston1 = useHouston1Import(primaryEnvironmentId);
+  const found = useFoundFolders();
+  const { add, adding, failure } = useAddFoundFolder();
   const houston1Projects =
     primaryEnvironmentId !== null && houston1.statuses.tasks?.state === "available"
       ? (houston1.statuses.tasks.workspaceCount ?? 0)
@@ -109,7 +205,8 @@ export function NoProjectsHero() {
   const byDriver = selectOnboardingProvidersByDriver(providers);
   const knownProviders = [...byDriver.values()];
   const statusLine = providerStatusLine(knownProviders);
-  const providersOk = summarizeProviders(knownProviders).needsAttention === 0;
+  const summary = summarizeProviders(knownProviders);
+  const providersOk = summary.needsAttention === 0 && summary.ready.length > 0;
   const scratchTargetEnvironmentId = scratchEnvironmentId(primaryEnvironmentId);
   const openProviderSetup = () => {
     void navigate({ to: "/settings/connections" });
@@ -131,111 +228,119 @@ export function NoProjectsHero() {
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
         <WorkspacePageHeader desktop={isDesktopHost} />
-        <Empty size="welcome" className="flex-1">
-          <div className="flex w-full max-w-[560px] flex-col items-center gap-3.5 py-12">
-            <EmptyMedia className="mb-0">
-              <HoustonMark className="size-14" />
-            </EmptyMedia>
-            <EmptyTitle variant="display">Add a project to start</EmptyTitle>
-            <EmptyDescription variant="welcome" className="max-w-[62ch]">
-              Threads run on Houston's local server and keep running when you close the window.
-            </EmptyDescription>
-            <div className="mt-1 flex flex-wrap justify-center gap-2">
-              {canImportHouston1 ? (
-                <Button disabled={houston1.busy} onClick={() => void houston1.run()}>
-                  {houston1.busy
-                    ? "Importing…"
-                    : `Import ${houston1Projects} ${houston1Projects === 1 ? "project" : "projects"} from Houston 1`}
-                </Button>
-              ) : null}
-              <Button
-                variant={canImportHouston1 ? "outline" : "default"}
-                onClick={() => openAddProjectDialog({ action: "open-folder" })}
-              >
-                <FolderPlusIcon className="size-4" />
-                Add folder
-              </Button>
-              <Button variant="outline" onClick={() => openAddProjectDialog({ action: "clone" })}>
-                <GitForkIcon className="size-4" />
-                Clone a repository
-              </Button>
-            </div>
+        <FirstRunColumn>
+          <div className="flex flex-col gap-1.5">
+            <HoustonMark className="mb-2 size-9" />
+            <Text as="h1" variant="display">
+              Pick a folder to work in
+            </Text>
+            <Text as="p" tone="muted">
+              Agents run in it on this machine, and keep running when you close the window.
+            </Text>
+          </div>
+          {found.scanning ? (
+            <FirstRunFolderPlaceholder />
+          ) : found.folders.length > 0 ? (
+            <FirstRunFolderList role="group" aria-label="Folders on this machine">
+              {found.folders.map((folder) => {
+                const machine = found.labels?.get(folder.environmentId);
+                const when =
+                  folder.lastActiveAt === null ? "" : formatRelativeTimeLabel(folder.lastActiveAt);
+                return (
+                  <FirstRunFolderRow
+                    key={`${folder.environmentId}:${folder.path}`}
+                    name={folder.title}
+                    path={tildePath(folder.path)}
+                    title={folder.path}
+                    detail={[machine, when].filter(Boolean).join(" · ")}
+                    disabled={adding !== null}
+                    onClick={() => void add(folder)}
+                  />
+                );
+              })}
+            </FirstRunFolderList>
+          ) : null}
+          {failure === null ? null : (
+            <Text as="p" variant="caption" tone="danger" role="alert">
+              {failure}
+            </Text>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
             {canImportHouston1 ? (
-              houston1.failure !== null ? (
-                <Text
-                  as="p"
-                  variant="caption"
-                  tone="danger"
-                  role="alert"
-                  className="mt-2 max-w-[62ch]"
-                >
-                  {houston1.failure}
-                </Text>
-              ) : (
-                <EmptyDescription className="mt-2 max-w-[62ch]">
-                  {houston1.description}
-                </EmptyDescription>
-              )
-            ) : null}
-            <EmptyDescription className="mt-1 max-w-[62ch]">
-              {INTRO_TERMS.map(({ term, definition }) => (
-                <Text key={term} as="p" variant="caption" tone="inherit" data-hero-term={term}>
-                  <Text as="span" variant="caption" tone="inherit" weight="semibold">
-                    {term}
-                  </Text>
-                  : {definition}
-                </Text>
-              ))}
-            </EmptyDescription>
-            <div className="mt-3 flex items-center gap-1">
-              <Button variant="ghost" size="sm" onClick={openProviderSetup}>
-                {providersOk ? (
-                  <CheckIcon className="size-4" />
-                ) : (
-                  <CircleAlertIcon className="size-4 text-(--warn)" />
-                )}
-                {statusLine}
-                <ChevronRightIcon className="size-3.5 text-(--houston)" />
+              <Button disabled={houston1.busy} onClick={() => void houston1.run()}>
+                {houston1.busy
+                  ? "Importing…"
+                  : `Import ${houston1Projects} ${houston1Projects === 1 ? "project" : "projects"} from Houston 1`}
               </Button>
-              <Popover>
-                <PopoverTrigger
-                  render={
-                    <Button variant="ghost" size="icon-xs" aria-label="Where your prompts go" />
-                  }
-                >
-                  <InfoIcon className="size-4" />
-                </PopoverTrigger>
-                <PopoverPopup side="top" className="w-72">
-                  <p className="text-xs leading-4 text-secondary-label">
-                    The server listens on {serverAddress ?? "this machine"} only. Each agent sends
-                    your prompts and the files it reads to its own provider; Houston sends nothing
-                    else.
-                  </p>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="mt-2 -ms-2"
-                    onClick={() => void navigate({ to: "/welcome", hash: "setup" })}
-                  >
-                    <SettingsIcon className="size-4" />
-                    Set up Houston
-                  </Button>
-                </PopoverPopup>
-              </Popover>
-            </div>
+            ) : null}
+            <Button
+              variant={canImportHouston1 ? "outline" : "default"}
+              onClick={() => openAddProjectDialog({ action: "open-folder" })}
+            >
+              <FolderPlusIcon className="size-4" />
+              Choose a folder
+            </Button>
+            <Button variant="outline" onClick={() => openAddProjectDialog({ action: "clone" })}>
+              <GitForkIcon className="size-4" />
+              Clone a repository
+            </Button>
             {scratchTargetEnvironmentId === null ? null : (
               <Button
                 variant="ghost"
-                size="sm"
-                className="mt-1"
                 onClick={() => void startScratchThread(scratchTargetEnvironmentId)}
               >
-                <MessageSquareDashedIcon className="size-4" />
-                Start without a project
+                No project
               </Button>
             )}
           </div>
-        </Empty>
+          {canImportHouston1 ? (
+            houston1.failure !== null ? (
+              <Text as="p" variant="caption" tone="danger" role="alert">
+                {houston1.failure}
+              </Text>
+            ) : (
+              <Text as="p" variant="caption" tone="muted">
+                {houston1.description}
+              </Text>
+            )
+          ) : null}
+          <div className="-ms-2.5 flex items-center gap-1">
+            <Button variant="ghost" size="sm" onClick={openProviderSetup}>
+              {providersOk ? (
+                <CheckIcon className="size-4 text-success-foreground" />
+              ) : (
+                <CircleAlertIcon className="size-4 text-(--warn)" />
+              )}
+              {statusLine}
+              <ChevronRightIcon className="size-3.5" />
+            </Button>
+            <Popover>
+              <PopoverTrigger
+                render={
+                  <Button variant="ghost" size="icon-xs" aria-label="Where your prompts go" />
+                }
+              >
+                <InfoIcon className="size-4" />
+              </PopoverTrigger>
+              <PopoverPopup side="top" className="w-72">
+                <p className="text-xs leading-4 text-secondary-label">
+                  The server listens on {serverAddress ?? "this machine"} only. Each agent sends
+                  your prompts and the files it reads to its own provider; Houston sends nothing
+                  else.
+                </p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="mt-2 -ms-2"
+                  onClick={() => void navigate({ to: "/welcome", hash: "setup" })}
+                >
+                  <SettingsIcon className="size-4" />
+                  Set up Houston
+                </Button>
+              </PopoverPopup>
+            </Popover>
+          </div>
+        </FirstRunColumn>
       </div>
     </SidebarInset>
   );
