@@ -1252,7 +1252,7 @@ export default function DiffPanel({
       <div className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
         {/* The embedded panel sits under a "Changes" tab, which already names the default scope. */}
         {mode === "embedded" && selectedScopeLabel === "Changes" ? null : (
-          <span className="shrink-0 truncate text-headline font-semibold text-foreground">
+          <span className="min-w-0 truncate text-headline font-semibold text-foreground">
             {selectedScopeLabel}
           </span>
         )}
@@ -1393,7 +1393,7 @@ export default function DiffPanel({
       </div>
       {!showAllRepositoryChanges && changedFileCount > 0 ? (
         <div className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="@max-[24rem]/diff-toolbar:hidden">
+          <span className="@max-[30rem]/diff-toolbar:hidden">
             {changedFileCount} {changedFileCount === 1 ? "file" : "files"}
           </span>
           <DiffStatLabel
@@ -1413,7 +1413,7 @@ export default function DiffPanel({
                   href={selectedCommitUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="shrink-0 font-mono text-xs text-muted-foreground underline underline-offset-4"
+                  className="shrink-0 font-mono text-xs text-muted-foreground underline underline-offset-4 @max-[30rem]/diff-toolbar:hidden"
                   onClick={(event) => openCommitUrl(event, selectedCommitUrl)}
                 />
               }
@@ -1423,7 +1423,7 @@ export default function DiffPanel({
             <TooltipPopup side="top">{selectedCommitUrl}</TooltipPopup>
           </Tooltip>
         ) : (
-          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+          <span className="shrink-0 font-mono text-xs text-muted-foreground @max-[30rem]/diff-toolbar:hidden">
             {headerCommitSha.slice(0, 7)}
           </span>
         )
@@ -1600,7 +1600,11 @@ export default function DiffPanel({
           </>
         }
       />
-      {isGitSelection && threadRef && activeCwd && !showAllRepositoryChanges ? (
+      {isGitSelection &&
+      selectedCommitSha === null &&
+      threadRef &&
+      activeCwd &&
+      !showAllRepositoryChanges ? (
         <GitActionsControl
           commitButtonOnly
           gitCwd={activeCwd}

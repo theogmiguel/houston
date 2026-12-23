@@ -35,7 +35,9 @@ export function SurfaceBar({
       )}
     >
       {start ? <div className="flex shrink-0 items-center gap-0.5">{start}</div> : null}
-      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-1">{children}</div>
+      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden px-1">
+        {children}
+      </div>
       {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
     </div>
   );

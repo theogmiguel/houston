@@ -1488,7 +1488,7 @@ export default function FilePreviewPanel({
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {showExplorer ? (
-          <FileExplorerPane resizable={widePane}>
+          <FileExplorerPane resizable={widePane && previewPath !== null}>
             <FileBrowserPanel
               key={`${environmentId}:${hostFolderPath ?? cwd}`}
               environmentId={environmentId}

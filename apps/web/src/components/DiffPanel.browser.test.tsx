@@ -901,3 +901,38 @@ describe.skipIf(!captureDir)("changes captures", () => {
     state.theme = "dark";
   });
 });
+
+it.each(["commits-needs-repository", "long-repository-and-branch"] as const)(
+  "draws nothing over anything else in the bar of a narrow panel: %s",
+  async (name) => {
+    for (const width of [390, 420]) {
+      using context = changesCaptureContext(name);
+      const container = document.createElement("div");
+      container.style.width = `${width}px`;
+      await using screen = await renderScreen(
+        panel(context.registry, context.threadRef, "embedded"),
+        { container },
+      );
+      await page.viewport(width === 390 ? 390 : 1280, 800);
+      await expect.element(screen.getByRole("button", { name: "Diff options" })).toBeVisible();
+      const bar = screen.container.querySelector<HTMLElement>("[data-surface-bar]")!;
+      const items = [...bar.querySelectorAll<HTMLElement>("button, a, span")].filter(
+        (item) =>
+          item.getBoundingClientRect().width > 1 &&
+          (item.matches("button, a") || item.childElementCount === 0),
+      );
+      const overlaps = items.flatMap((item, index) =>
+        items.slice(index + 1).flatMap((other) => {
+          if (item.contains(other) || other.contains(item)) return [];
+          const a = item.getBoundingClientRect();
+          const b = other.getBoundingClientRect();
+          return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1
+            ? [`${width}: ${item.textContent} / ${other.textContent}`]
+            : [];
+        }),
+      );
+      expect(overlaps).toEqual([]);
+      expect(items.every((item) => item.getBoundingClientRect().right <= width + 1)).toBe(true);
+    }
+  },
+);

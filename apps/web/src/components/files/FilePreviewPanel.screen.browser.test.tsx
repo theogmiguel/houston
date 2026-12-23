@@ -190,6 +190,8 @@ describe("file screen", () => {
     await using _screen = await screen(1312, null);
     await expect.element(page.getByRole("tree")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "File menu" })).toBeVisible();
+    // The tree takes the whole pane until a file is chosen.
+    expect(document.querySelector("aside")!.getBoundingClientRect().width).toBe(1312);
     await capture("files-tab");
   });
 
