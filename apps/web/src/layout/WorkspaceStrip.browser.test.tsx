@@ -615,6 +615,31 @@ describe("resizing", () => {
   });
 });
 
+describe("a drag while tabs slide", () => {
+  it("drops the tab between the tabs' resting places", async () => {
+    using _layout = openLayout([[[["a", "b", "c", "d"]]]]);
+    await using screen = await render(<Harness />, { router: false });
+    const tab = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-layout-pane-tab='${id}']`)!;
+    const [first, second] = [rect(tab("a")), rect(tab("b"))];
+    const height = first.top + first.height / 2;
+    await act(() => useLayoutStore.getState().closeTab("a"));
+    // Held at their start, "b" and "c" are still drawn one place further on.
+    for (const animation of screen.container.getAnimations({ subtree: true })) {
+      if (animation instanceof CSSTransition) continue;
+      animation.pause();
+      animation.currentTime = 0;
+    }
+    const grabbed = rect(tab("d"));
+    await act(() => pointer("pointerdown", tab("d"), grabbed.left + 10, height));
+    await act(() => pointer("pointermove", window, second.left + 5, height));
+    await act(() => pointer("pointerup", window, second.left + 5, height));
+    expect(
+      useLayoutStore.getState().layout.workspaces[0]!.columns[0]!.panes[0]!.tabs.map((t) => t.id),
+    ).toEqual(["b", "d", "c"]);
+  });
+});
+
 describe("motion and themes", () => {
   it("drops every transition when motion is off", async () => {
     using _layout = openLayout([[[["a", "b"]]]]);
