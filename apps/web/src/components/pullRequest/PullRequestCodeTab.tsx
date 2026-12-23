@@ -961,7 +961,7 @@ function PullRequestCodeTab({
   const toolbar = (
     <div
       className={cn(
-        "@container mb-3 flex min-h-7 shrink-0 items-center justify-between gap-2",
+        "@container mb-3 flex min-h-7 shrink-0 items-center justify-between gap-2 max-phone:px-4",
         PR_MUTED_CLS,
       )}
     >

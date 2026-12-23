@@ -1299,7 +1299,7 @@ export default function DiffPanel({
                   render={
                     <ComboboxTrigger
                       render={<Button variant="ghost" size="sm" />}
-                      className="min-w-9 max-w-60"
+                      className="min-w-9 max-w-60 max-phone:-ms-2.25"
                       aria-label={`Change comparison target. Currently ${comparisonBaseRef}`}
                     />
                   }

@@ -29,7 +29,7 @@ export function PullRequestPageBackButton({ onBack }: { onBack: () => void }) {
             size="icon-xs"
             variant="ghost-muted"
             onClick={onBack}
-            className="-ms-1.5 shrink-0 max-phone:size-11"
+            className="-ms-1.5 shrink-0 max-phone:-ms-3.5 max-phone:size-11"
             aria-label="Back to this thread's pull requests"
           >
             <ArrowLeftIcon aria-hidden className="size-4" />
@@ -38,6 +38,32 @@ export function PullRequestPageBackButton({ onBack }: { onBack: () => void }) {
       />
       <TooltipPopup side="top">Back to pull requests</TooltipPopup>
     </Tooltip>
+  );
+}
+
+/** On a phone the way back is a bar of its own, so the title keeps the page's gutter. */
+export function PullRequestPageTitleRow({
+  onBack,
+  end,
+  children,
+}: {
+  onBack?: (() => void) | undefined;
+  end?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-start gap-2",
+        onBack && "max-phone:-mt-3 max-phone:flex-wrap max-phone:justify-between max-phone:gap-y-3",
+      )}
+    >
+      {onBack ? <PullRequestPageBackButton onBack={onBack} /> : null}
+      <div className={cn("min-w-0 flex-1", onBack && "max-phone:order-last max-phone:basis-full")}>
+        {children}
+      </div>
+      {end}
+    </div>
   );
 }
 
@@ -90,11 +116,9 @@ export function PullRequestPageHeader({
   const isOpen = detail.state === "open" && !detail.isDraft;
   return (
     <header className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex min-w-0 items-start gap-2">
-        {onBack ? <PullRequestPageBackButton onBack={onBack} /> : null}
-        <div className="min-w-0 flex-1">{title}</div>
-        {end}
-      </div>
+      <PullRequestPageTitleRow onBack={onBack} end={end}>
+        {title}
+      </PullRequestPageTitleRow>
       <div className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1", PR_META_CLS)}>
         <span
           className={cn(

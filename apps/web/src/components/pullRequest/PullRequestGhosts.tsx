@@ -14,7 +14,7 @@ import { Button, InlineButton } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { PullRequestCopyableCode } from "./PullRequestCopyableCode";
 import { PullRequestDetailTitleRow } from "./PullRequestDetailLayout";
-import { PullRequestPageBackButton } from "./PullRequestPageHeader";
+import { PullRequestPageTitleRow } from "./PullRequestPageHeader";
 import { PullRequestPageTabs, type PullRequestPageTab } from "./PullRequestPageTabs";
 import {
   PR_META_CLS,
@@ -125,27 +125,30 @@ export function PullRequestDetailGhost({
     >
       <div className="mx-auto grid w-full max-w-[66.25rem] items-start gap-x-10 gap-y-5 px-6 pt-7 max-phone:px-4 max-phone:pt-3 @4xl/pr-page:grid-cols-[minmax(0,45rem)_17.5rem] @4xl/pr-page:justify-center">
         <header className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex min-w-0 items-start gap-2">
-            {onBack ? <PullRequestPageBackButton onBack={onBack} /> : null}
-            <PullRequestDetailTitleRow className="min-w-0 flex-1">
+          <PullRequestPageTitleRow
+            onBack={onBack}
+            end={
+              onClose ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  className="max-phone:size-11"
+                  aria-label={`Collapse ${terminology.singular} panel`}
+                  onClick={onClose}
+                >
+                  <PanelRightIcon aria-hidden className="size-3.5" />
+                </Button>
+              ) : null
+            }
+          >
+            <PullRequestDetailTitleRow>
               {seed ? (
                 <h1 className={cn("min-w-0", PR_TITLE_CLS)}>{seed.title}</h1>
               ) : (
                 <GhostBar className="h-5 w-4/5 max-w-md" />
               )}
             </PullRequestDetailTitleRow>
-            {onClose ? (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                className="max-phone:size-11"
-                aria-label={`Collapse ${terminology.singular} panel`}
-                onClick={onClose}
-              >
-                <PanelRightIcon aria-hidden className="size-3.5" />
-              </Button>
-            ) : null}
-          </div>
+          </PullRequestPageTitleRow>
           <div className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1", PR_META_CLS)}>
             {seed && state ? (
               <>

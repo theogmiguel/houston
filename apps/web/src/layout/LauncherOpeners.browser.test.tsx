@@ -92,7 +92,6 @@ describe("LauncherOpeners", () => {
       "Browser in Work",
       "Browser in Home",
       "Pull request",
-      "Linked pull requests",
       "Device",
       "Side chat",
       "Pull requests",
@@ -100,6 +99,14 @@ describe("LauncherOpeners", () => {
       "Tasks",
     ]);
     expect(screen.container.textContent).toContain("Open beside this thread");
+  });
+
+  it("offers the linked pull requests when the thread's own is not there to open", async () => {
+    resetHarness();
+    harness.unavailable.add("pull-request");
+    await using screen = await openers();
+    expect(rowLabels(screen.container)).toContain("Linked pull requests");
+    expect(rowLabels(screen.container)).not.toContain("Pull request");
   });
 
   it("offers only pages without a thread", async () => {

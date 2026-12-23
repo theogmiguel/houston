@@ -1707,8 +1707,11 @@ export function PullRequestDetailPanel({
                           </span>
                         )}
                         {stackControls}
-                        {nextStepControl(false)}
-                        {actionsMenu}
+                        {/* A phone keeps these in the card on Conversation, so the diff gets the room. */}
+                        <span className="flex items-center gap-2 max-phone:hidden">
+                          {nextStepControl(false)}
+                          {actionsMenu}
+                        </span>
                       </div>
                     ) : null}
                   </div>

@@ -420,7 +420,11 @@ it("keeps the file diff open and keeps Merge in reach on the Files tab", async (
   show({ reviewThreads: [], comments: [] });
   await using screen = await open(undefined, "code");
   await expect.element(screen.getByText("src/panel/open.ts").first()).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: /merge/i }).first()).toBeVisible();
+  const merge = screen.getByRole("button", { name: /merge/i }).first();
+  await expect.element(merge).toBeVisible();
+  // A phone leaves it on the Conversation card and gives its row to the diff.
+  await page.viewport(390, 844);
+  await expect.element(merge).not.toBeInTheDocument();
 });
 
 it("gives the loading page the panel's whole width", async () => {

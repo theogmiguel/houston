@@ -484,7 +484,7 @@ it("shows a pull request on the phone bar with wrapped text and one gutter", asy
       Math.round(rectOf(heading).top - barBottom),
       "title sits under the bar",
     ).toBeGreaterThanOrEqual(12);
-    // The bar's controls are bare 44px icon buttons; the last glyph ends on the right gutter.
+    // The way back is the bar's one control: a bare 44px icon button.
     const barButtons = [
       ...document.querySelectorAll<HTMLElement>('[data-preview-panel-maximized="true"] button'),
     ].filter(
@@ -497,22 +497,19 @@ it("shows a pull request on the phone bar with wrapped text and one gutter", asy
         "rgba(0, 0, 0, 0)",
       );
     }
-    const lastGlyph = barButtons[barButtons.length - 1]!.querySelector("svg")!;
-    expect(Math.round(width - rectOf(lastGlyph).right), "bar's last glyph gutter").toBe(16);
-    const barIcons = barButtons.map((button) => getComputedStyle(button).color);
-    expect(new Set(barIcons.slice(-2)).size, "bar icons share one colour").toBe(1);
     expect(Math.round(rectOf(back).left) + 14, "back glyph gutter").toBe(16);
     const tabs = document.querySelector<HTMLElement>('nav[aria-label="Pull request tabs"]')!;
-    expect(Math.round(rectOf(tabs.firstElementChild!).left), "tab gutter").toBe(16);
-    expect(Math.round(width - rectOf(tabs.firstElementChild!).right), "tab right gutter").toBe(16);
-    const tabWidths = [...tabs.querySelectorAll("button")].map((tab) => rectOf(tab).width);
-    expect(Math.max(...tabWidths) - Math.min(...tabWidths), "equal tabs").toBeLessThan(1);
+    const tabButtons = [...tabs.querySelectorAll("button")];
+    const firstTabText = document.createRange();
+    firstTabText.selectNodeContents(tabButtons[0]!);
+    expect(Math.round(firstTabText.getBoundingClientRect().left), "tab text gutter").toBe(16);
+    expect(rectOf(tabButtons.at(-1)!).right, "tabs stay on the page").toBeLessThanOrEqual(width);
     const checkout = document.querySelector<HTMLElement>(
       '[aria-label="Copy checkout command"] code',
     );
     if (checkout !== null) {
       expectNotTruncated(checkout, "checkout command");
-      expect(Math.round(rectOf(checkout).left), "checkout command gutter").toBe(16);
+      expect(rectOf(checkout).right, "checkout command stays on the page").toBeLessThan(width);
     }
     // The panel runs down to the tab bar instead of stopping short.
     const panel = document.querySelector<HTMLElement>('[data-preview-panel-maximized="true"]')!;

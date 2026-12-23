@@ -8,7 +8,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
 
 /**
  * The one bar of a tool tab: where you are at the start, at most two actions and the overflow
- * menu at the end. On a phone it is 44px on the 16px gutter and every button has a 44px hit area.
+ * menu at the end. On a phone it is 44px on the 16px gutter and every button is bare with a 44px hit area.
  */
 export function SurfaceBar({
   start,
@@ -29,7 +29,7 @@ export function SurfaceBar({
       data-surface-bar
       data-surface-subheader
       className={cn(
-        "flex h-10 min-h-10 shrink-0 items-center gap-1 px-2 max-phone:h-11 max-phone:min-h-11 max-phone:px-3 max-phone:[&_button:not([role=tab])]:min-h-11 max-phone:[&_button:not([role=tab])]:min-w-11",
+        "flex h-10 min-h-10 shrink-0 items-center gap-1 px-2 max-phone:h-11 max-phone:min-h-11 max-phone:px-3 max-phone:[&_button:not([role=tab])]:min-h-11 max-phone:[&_button:not([role=tab])]:min-w-11 max-phone:[&_button]:border-transparent",
         terminal && "bg-(--terminal-background)",
         className,
       )}
