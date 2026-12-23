@@ -211,6 +211,14 @@ export function resolveShortcutCommand(
   keybindings: ResolvedKeybindingsConfig,
   options?: ShortcutMatchOptions,
 ): KeybindingCommand | null {
+  // A shortcut recorder owns the chord; no app shortcut may fire while it is focused.
+  if (
+    typeof Element !== "undefined" &&
+    event.target instanceof Element &&
+    event.target.closest("[data-keybinding-capture]") !== null
+  ) {
+    return null;
+  }
   const platform = resolvePlatform(options);
   const context = resolveContext(options);
   if (options?.context?.editableFocus === undefined && typeof document !== "undefined") {
