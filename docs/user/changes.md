@@ -28,7 +28,8 @@ the mark and shows **Changed since viewed** until you mark the new content.
 
 ## Staging and committing
 
-Stage and unstage individual files or all of them, then commit the staged set. The commit
+Stage and unstage individual files or all of them, then commit the staged set. **Commit** is at
+the end of the Changes bar while the checkout has local changes. The commit
 dialog accepts a message; leave it empty to generate one. The Git menu's **Commit and push**
 does both in one step. **Amend last commit…** rewrites the most recent commit and needs a
 message; it is refused once that commit is on the branch's upstream.
