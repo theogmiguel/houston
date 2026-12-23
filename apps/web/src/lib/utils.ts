@@ -10,12 +10,32 @@ import { DraftId } from "../composerDraftId";
 // list plus merged result: about 1-4 MB of one-byte strings at 50-200 characters per list.
 export const TAILWIND_MERGE_CACHE_SIZE = 5000;
 
+// Every --text-* size in index.css: cn() takes a missing one for a colour and drops it.
+const FONT_SIZES = [
+  "2xs",
+  "3xs",
+  "monogram",
+  "4xs",
+  "5xs",
+  "display",
+  "stat",
+  "large-title",
+  "title",
+  "headline",
+  "heading",
+  "body",
+  "prose",
+  "callout",
+  "caption",
+  "mono",
+];
+
 // Register extra font sizes and background images so tailwind-merge does not
 // treat text-2xs or bg-composer-seam-below as colors.
 const twMerge = extendTailwindMerge({
   cacheSize: TAILWIND_MERGE_CACHE_SIZE,
   extend: {
-    theme: { text: ["2xs", "3xs", "monogram", "4xs", "5xs", "heading", "title"] },
+    theme: { text: FONT_SIZES },
     classGroups: { "bg-image": [{ bg: ["composer-seam-below", "composer-seam-above"] }] },
   },
 });

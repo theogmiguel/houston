@@ -15,8 +15,17 @@ vi.mock(import("tailwind-merge"), async (original) => {
 });
 
 describe("cn", () => {
-  it("keeps the title size beside a text colour", () => {
-    expect(cn("text-title", "text-foreground")).toBe("text-title text-foreground");
+  it("keeps every text size of the theme beside a text colour", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const css = await readFile(new URL("../index.css", import.meta.url), "utf8");
+    const sizes = [...css.matchAll(/^\s*--text-([a-z0-9-]+?):/gm)]
+      .map((match) => match[1]!)
+      .filter((name) => !name.includes("--"));
+    expect(sizes).toContain("large-title");
+    const dropped = sizes.filter(
+      (size) => cn(`text-${size}`, "text-foreground") !== `text-${size} text-foreground`,
+    );
+    expect(dropped).toEqual([]);
   });
 
   it("keeps a background color next to a composer seam background image", () => {
