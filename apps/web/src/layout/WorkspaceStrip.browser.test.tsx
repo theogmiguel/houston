@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 import { act, render } from "../../test/render";
 import { configureMotion } from "../motion/registry";
+import { useLayoutBehaviorStore } from "./layoutBehavior";
 import { finishWorkspaceSwitch } from "../motion/workspaceSwitch";
 import { buildLayout } from "./layoutFixtures";
 import { createLayoutState, findLayoutTab, selectFocusedPane } from "./layoutModel";
@@ -420,6 +421,50 @@ describe("resizing", () => {
     expect(edge() - 1).toBeLessThanOrEqual(first * 0.014);
     await act(() => pointer("pointerup", handle, x + 1, y));
   });
+
+  it.each([
+    ["3 equal columns", 1160, [1 / 3, 1 / 3, 1 / 3], 0],
+    ["4 equal columns", 1400, [0.25, 0.25, 0.25, 0.25], 0],
+    ["6 equal columns", 1400, Array.from({ length: 6 }, () => 1 / 6), 1],
+    ["a 10% column", 1400, [0.1, 0.3, 0.3, 0.3], 0],
+  ])(
+    "in Always shrink, leaves %s alone when an edge is pressed and moves it with the pointer",
+    async (_name, width, shares, index) => {
+      const behavior = useLayoutBehaviorStore.getState().behavior;
+      using _restore: Disposable = {
+        [Symbol.dispose]: () => useLayoutBehaviorStore.setState({ behavior }),
+      };
+      useLayoutBehaviorStore.setState({ behavior: { ...behavior, whenNoRoom: "always-shrink" } });
+      using _layout = openLayout([shares.map((_share, column) => [[`t${column}`]])]);
+      const set = useLayoutStore.getState();
+      const loaded = useLayoutStore.getState().layout;
+      set.setLayoutFromServer({
+        ...loaded,
+        workspaces: loaded.workspaces.map((workspace) => ({
+          ...workspace,
+          columns: workspace.columns.map((entry, column) => ({ ...entry, width: shares[column]! })),
+        })),
+      });
+      await using screen = await render(<Harness width={width} />, { router: false });
+      const handle = separators(screen.container, "vertical")[index]!;
+      const at = rect(handle);
+      const x = at.left + at.width / 2;
+      const y = at.top + 200;
+      const edge = () => rect(handle).left + rect(handle).width / 2 - x;
+      const placed = () => frames(screen.container).map((frame) => rect(frame).width);
+      const before = placed();
+      await act(() => pointer("pointerdown", handle, x, y));
+      await act(() => pointer("pointermove", handle, x, y));
+      await vi.waitFor(() => expect(document.querySelector("[data-layout-pill]")).not.toBeNull());
+      expect(placed()).toEqual(before);
+      for (const dx of [1, -1, 12, -12]) {
+        await act(() => pointer("pointermove", handle, x + dx, y));
+        await vi.waitFor(() => expect(Math.abs(edge() - dx)).toBeLessThanOrEqual(1.5));
+      }
+      await act(() => pointer("pointerup", handle, x - 12, y));
+      for (const frame of frames(screen.container)) expect(rect(frame).width).toBeGreaterThan(60);
+    },
+  );
 
   it("paints the resize guide and pill above hosted webviews, on the dragged edge", async () => {
     using _layout = openLayout([[[["a"]], [["b"]]]]);
