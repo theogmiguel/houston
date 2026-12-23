@@ -3,6 +3,7 @@ import type { PullRequestAction, PullRequestSummary } from "@houston-app/contrac
 import { createContext, use, type ReactNode } from "react";
 import type { ChangeRequestTerminology } from "@houston-app/client-runtime/source-control-clients";
 
+import { cn } from "~/lib/utils";
 import { useShortcutModifierState } from "~/shortcutModifierState";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useUiStateStore } from "~/uiStateStore";
@@ -11,7 +12,12 @@ import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { resolvePullRequestMergeMethod } from "./pullRequestDetail.logic";
 import { PullRequestGlyph } from "./pullRequestIcons";
-import { pullRequestQuickActions, type EnvironmentPullRequestEntry } from "./pullRequestList.logic";
+import {
+  pullRequestQuickActions,
+  type EnvironmentPullRequestEntry,
+  type PullRequestNextStep,
+} from "./pullRequestList.logic";
+import { useInlineActionConfirm } from "./useInlineActionConfirm";
 import {
   usePullRequestActionRunner,
   usePullRequestDefaultMergeMethodResolver,
@@ -36,7 +42,15 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
   closing = false,
   sweeping = false,
   onCloseSweepStart,
+  nextStep,
+  onOpenStep,
+  flush = false,
 }: {
+  /** The one button a list row shows at rest; holding Shift swaps it for the quick actions. */
+  nextStep?: PullRequestNextStep;
+  onOpenStep?: (step: "fix" | "review") => void;
+  /** The list row already pads its end. */
+  flush?: boolean;
   entry: Entry;
   hostActions: ReadonlySet<PullRequestAction>;
   terminology: ChangeRequestTerminology;
@@ -79,9 +93,43 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
   });
   const actions = pullRequestQuickActions(entry, hostActions);
   const busy = actionPending || closing || sweeping;
-  if (actions.length === 0) return null;
-  return (
+  const confirm = useInlineActionConfirm(
+    `${entry.environmentId}:${entry.host}:${entry.repository}#${entry.number}`,
+  );
+  const armed = confirm.isArmed("merge");
+  const stackMerge = entry.stack !== undefined;
+  let step = null;
+  if (nextStep === "fix" || nextStep === "review") {
+    step = (
+      <Button size="sm" variant="outline" onClick={() => onOpenStep?.(nextStep)}>
+        {nextStep === "fix" ? "Fix" : "Review"}
+      </Button>
+    );
+  } else if (nextStep === "merge" && actions.includes("merge")) {
+    const button = (
+      <Button
+        size="sm"
+        disabled={!canWrite || busy}
+        aria-disabled={stackMerge || undefined}
+        aria-label={armed ? "Confirm merge?" : `Merge #${entry.number}`}
+        {...(stackMerge ? {} : confirm.props("merge", () => void perform("merge")))}
+      >
+        {armed ? "Confirm merge?" : "Merge"}
+      </Button>
+    );
+    step = stackMerge ? (
+      <Tooltip>
+        <TooltipTrigger render={button} />
+        <TooltipPopup>{`Open this ${terminology.singular} to merge its stack`}</TooltipPopup>
+      </Tooltip>
+    ) : (
+      button
+    );
+  }
+  if (actions.length === 0) return step;
+  const group = (
     <SpeedModeGroup
+      flush={flush}
       busy={busy}
       pending={actionPending || closing}
       label={`Quick actions for ${terminology.singular} #${entry.number}`}
@@ -122,6 +170,18 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
       })}
     </SpeedModeGroup>
   );
+  if (step === null) return group;
+  return (
+    <>
+      <RestingStep busy={busy}>{step}</RestingStep>
+      {group}
+    </>
+  );
+}
+
+/** Stands aside while the quick actions are up. */
+function RestingStep({ busy, children }: { busy: boolean; children: ReactNode }) {
+  return use(PullRequestSpeedModeContext) || busy ? null : children;
 }
 
 /**
@@ -142,8 +202,10 @@ function SpeedModeGroup({
   busy,
   pending,
   label,
+  flush,
   children,
 }: {
+  flush: boolean;
   busy: boolean;
   pending: boolean;
   label: string;
@@ -152,7 +214,7 @@ function SpeedModeGroup({
   const speedMode = use(PullRequestSpeedModeContext);
   return (
     <div
-      className="shrink-0 items-center gap-1 pr-3"
+      className={cn("shrink-0 items-center gap-1", !flush && "pr-3")}
       style={{ display: speedMode || busy ? "flex" : "none" }}
       role="group"
       aria-label={label}

@@ -14,6 +14,8 @@ import { useAllEnvironmentShellsBootstrapped, useProjects } from "~/state/entiti
 import { useEnvironments } from "~/state/environments";
 import {
   applyPullRequestOverrides,
+  comparePullRequestsByRecency,
+  groupPullRequestsByTurn,
   findProjectForRepository,
   findScopedProject,
   matchesPullRequestFilters,
@@ -38,6 +40,9 @@ import type { PullRequestListPreferences, PullRequestListSort } from "./pullRequ
 import { assignProjectsToEnvironments } from "./pullRequestProjectAssignment.logic";
 import { pullRequestFilterProjects } from "./pullRequestProjectFilter.logic";
 import { pullRequestListEntryId } from "./pullRequestListGroups.logic";
+
+export const pullRequestQueueKey = (entry: EnvironmentPullRequestEntry) =>
+  `${entry.environmentId}:${entry.projectId}:${entry.repository.toLowerCase()}:${entry.number}`;
 
 export interface PullRequestsSearch extends PullRequestListPreferences {
   readonly view?: "requests" | "queue";
@@ -236,7 +241,9 @@ export function usePullRequestDisplayGroups({
   sort,
   text,
   involvement,
+  queuePositions,
 }: {
+  queuePositions: ReadonlyMap<string, number>;
   answered: MergedPullRequestList | null;
   host: string | undefined;
   groups: ReadonlyArray<PullRequestGroup<EnvironmentPullRequestEntry>>;
@@ -288,8 +295,13 @@ export function usePullRequestDisplayGroups({
             : overridden,
       };
     });
+    const listed = enriched.flatMap((group) => group.entries);
     return sortPullRequestGroups(
-      enriched,
+      groupPullRequestsByTurn(
+        text.length === 0 ? listed.toSorted(comparePullRequestsByRecency) : listed,
+        viewers,
+        (entry) => queuePositions.has(pullRequestQueueKey(entry)),
+      ),
       sort,
       text,
       (entry) =>

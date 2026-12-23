@@ -5,7 +5,6 @@ import type {
   PullRequestFilterOptionsInput,
   PullRequestListInvolvement,
   PullRequestListFilters,
-  PullRequestListState,
   SourceControlProviderKind,
 } from "@houston-app/contracts";
 import {
@@ -27,6 +26,9 @@ import { useDebouncedValue } from "~/state/queries";
 import { type EnvironmentQueryTarget, usePullRequestFilterOptions } from "~/state/pullRequests";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Button } from "../ui/button";
+import { RefreshIcon } from "../ui/refresh-icon";
+import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
+import type { PullRequestListSort } from "./pullRequestListPreferences";
 
 import {
   Menu,
@@ -464,11 +466,7 @@ function PullRequestLabelFilter({
 }
 
 export function PullRequestFiltersMenu({
-  quiet = false,
   onOpenChange,
-  state,
-  stateOptions,
-  onState,
   involvement,
   involvementOptions,
   onInvolvement,
@@ -483,18 +481,18 @@ export function PullRequestFiltersMenu({
   server,
   serverOptions,
   onServer,
-  projects,
-  projectId,
-  projectEnvironmentId,
-  unavailable,
-  onProject,
+  sort,
+  sortOptions,
+  onSort,
+  onRefresh,
+  refreshing = false,
 }: {
-  /** The desktop toolbar's quiet text button; a phone keeps the outlined 44px one. */
-  quiet?: boolean;
+  sort: PullRequestListSort;
+  sortOptions: ReadonlyArray<PullRequestFilterOption<PullRequestListSort>>;
+  onSort: (sort: PullRequestListSort) => void;
+  onRefresh: () => void;
+  refreshing?: boolean;
   onOpenChange?: (open: boolean) => void;
-  state: PullRequestListState;
-  stateOptions: ReadonlyArray<PullRequestFilterOption<PullRequestListState>>;
-  onState: (state: PullRequestListState) => void;
   involvement: PullRequestListInvolvement;
   involvementOptions: ReadonlyArray<PullRequestFilterOption<PullRequestListInvolvement>>;
   onInvolvement: (involvement: PullRequestListInvolvement) => void;
@@ -509,23 +507,13 @@ export function PullRequestFiltersMenu({
   server: EnvironmentId | undefined;
   serverOptions: ReadonlyArray<PullRequestFilterOption<string>>;
   onServer: (server: EnvironmentId | undefined) => void;
-  projects: ReadonlyArray<{
-    readonly id: ProjectId;
-    readonly environmentId: EnvironmentId;
-    readonly title: string;
-  }>;
-  projectId: ProjectId | undefined;
-  projectEnvironmentId: EnvironmentId | undefined;
-  unavailable: ReadonlyMap<string, string>;
-  onProject: (projectId: ProjectId | undefined, environmentId: EnvironmentId | undefined) => void;
 }) {
   const selectedLabels = (filters.labels ?? []).flatMap((group) => group);
+  // State and project have their own controls beside this one, so they are not counted here.
   const filterCount = [
-    state !== "open",
-    involvement !== "authored",
+    involvement !== "all",
     host,
     server,
-    projectId,
     filters.draft,
     filters.review,
     filters.checks,
@@ -542,39 +530,15 @@ export function PullRequestFiltersMenu({
     updateFilters({
       [key]: value === UNFILTERED_VALUE ? undefined : value,
     } as Partial<PullRequestListFilters>);
-  const projectValue =
-    projectId === undefined || projectEnvironmentId === undefined
-      ? ALL_PROJECTS_VALUE
-      : pullRequestProjectKey({ id: projectId, environmentId: projectEnvironmentId });
-  const projectOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
-    { value: ALL_PROJECTS_VALUE, label: "All projects", Icon: LayersIcon },
-    ...projects
-      .toSorted(
-        (left, right) =>
-          Number(unavailable.has(pullRequestProjectKey(left))) -
-          Number(unavailable.has(pullRequestProjectKey(right))),
-      )
-      .map((project) => ({
-        value: pullRequestProjectKey(project),
-        label: project.title,
-        ...(unavailable.has(pullRequestProjectKey(project))
-          ? { unavailable: unavailable.get(pullRequestProjectKey(project)) }
-          : {}),
-      })),
-  ];
   return (
     <Menu onOpenChange={onOpenChange}>
       <MenuTrigger
         render={
-          quiet ? (
-            <Button variant="ghost-muted" size="sm" />
-          ) : (
-            <Button variant="outline" className="max-phone:h-11" />
-          )
+          <Button variant="ghost-muted" size="sm" className="max-phone:h-11 max-phone:-mx-0.5" />
         }
       >
         <ListFilterIcon className="size-4" />
-        <span>Filters</span>
+        <span>Filter</span>
         {filterCount > 0 ? (
           <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
             {filterCount}
@@ -582,12 +546,6 @@ export function PullRequestFiltersMenu({
         ) : null}
       </MenuTrigger>
       <MenuPopup align="end" side="bottom">
-        <PullRequestFilterRadioSubmenu
-          label="State"
-          value={state}
-          options={stateOptions}
-          onChange={onState}
-        />
         <PullRequestFilterRadioSubmenu
           label="Involvement"
           value={involvement}
@@ -655,16 +613,68 @@ export function PullRequestFiltersMenu({
         ) : null}
         <MenuSeparator />
         <PullRequestFilterRadioSubmenu
-          label="Project"
-          value={projectValue}
-          options={projectOptions}
-          onChange={(next) => {
-            const project = projects.find((candidate) => pullRequestProjectKey(candidate) === next);
-            if (project) onProject(project.id, project.environmentId);
-            else if (projectId !== undefined) onProject(undefined, undefined);
-          }}
+          label="Sort"
+          value={sort}
+          options={sortOptions}
+          onChange={onSort}
         />
+        <MenuItem disabled={refreshing} onClick={onRefresh}>
+          <RefreshIcon size="sm" refreshing={refreshing} />
+          Refresh pull requests
+        </MenuItem>
       </MenuPopup>
     </Menu>
+  );
+}
+
+/** The project scope, its own control on the list's row. Unreadable projects say why. */
+export function PullRequestProjectMenu({
+  projects,
+  projectId,
+  projectEnvironmentId,
+  unavailable,
+  onProject,
+}: {
+  projects: ReadonlyArray<{
+    readonly id: ProjectId;
+    readonly environmentId: EnvironmentId;
+    readonly title: string;
+  }>;
+  projectId: ProjectId | undefined;
+  projectEnvironmentId: EnvironmentId | undefined;
+  unavailable: ReadonlyMap<string, string>;
+  onProject: (projectId: ProjectId | undefined, environmentId: EnvironmentId | undefined) => void;
+}) {
+  const projectValue =
+    projectId === undefined || projectEnvironmentId === undefined
+      ? ALL_PROJECTS_VALUE
+      : pullRequestProjectKey({ id: projectId, environmentId: projectEnvironmentId });
+  const options: ReadonlyArray<PullRequestFilterOption<string>> = [
+    { value: ALL_PROJECTS_VALUE, label: "All projects", Icon: LayersIcon },
+    ...projects
+      .toSorted(
+        (left, right) =>
+          Number(unavailable.has(pullRequestProjectKey(left))) -
+          Number(unavailable.has(pullRequestProjectKey(right))),
+      )
+      .map((project) => ({
+        value: pullRequestProjectKey(project),
+        label: project.title,
+        ...(unavailable.has(pullRequestProjectKey(project))
+          ? { unavailable: unavailable.get(pullRequestProjectKey(project)) }
+          : {}),
+      })),
+  ];
+  return (
+    <PullRequestCompactFilterMenu
+      label="Filter by project"
+      value={projectValue}
+      options={options}
+      onChange={(next) => {
+        const project = projects.find((candidate) => pullRequestProjectKey(candidate) === next);
+        if (project) onProject(project.id, project.environmentId);
+        else if (projectId !== undefined) onProject(undefined, undefined);
+      }}
+    />
   );
 }
