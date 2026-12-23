@@ -181,3 +181,28 @@ it(
   },
   BOOT_TIMEOUT_MS,
 );
+
+it(
+  "leaves no draft behind for a new tab nobody touched",
+  async () => {
+    using _environment = installFakeEnvironment(THREADS, { workspaceFiles: true });
+    await using _app = await openApp();
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+
+    const tab = await newTab();
+    closeLayoutTabByUser(tab.tabId);
+    expect(page.getByText("Draft closed").query()).toBeNull();
+    // The next new tab forgets the empty draft of the closed one.
+    await newTab();
+
+    await vi.waitFor(() =>
+      expect(
+        Object.values(
+          useComposerDraftStore.getState().logicalProjectDraftThreadKeyByLogicalProjectKey,
+        ),
+      ).not.toContain(tab.draftId),
+    );
+    expect(useComposerDraftStore.getState().draftThreadsByThreadKey[tab.draftId]).toBeUndefined();
+  },
+  BOOT_TIMEOUT_MS,
+);
