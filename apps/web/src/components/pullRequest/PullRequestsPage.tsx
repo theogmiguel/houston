@@ -1635,7 +1635,7 @@ export function PullRequestsPage() {
               swapKey={renderedPullRequestSurface.id}
               className="flex min-h-0 flex-1 flex-col"
               contentClassName="flex min-h-0 flex-1 flex-col"
-              innerClassName="max-phone:flex max-phone:min-h-0 max-phone:flex-1 max-phone:flex-col"
+              innerClassName="flex min-h-0 flex-1 flex-col"
             >
               <PullRequestDetailPanel
                 getShortcutContext={getShortcutContext}
