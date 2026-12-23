@@ -39,6 +39,9 @@ const UNLOADED_FILE_GLOBS = [
   "**/node_modules/koffi/{vendor,doc}/**",
   "**/node_modules/undici/docs/**",
   "**/node_modules/@cursor/sdk/dist/{esm,bundled}/**",
+  // Web apps for Playwright's own CLI commands (show-trace, show, the HTML report), which Houston
+  // never runs. vite/recorder stays: PWDEBUG makes the server's browser open it.
+  "**/node_modules/playwright-core/lib/vite/{dashboard,htmlReport,traceViewer}/**",
 ] as const;
 
 /** Every file that cannot load for `target`, as posix globs over the logical layout. */
@@ -55,9 +58,14 @@ export function resolveServerRuntimeExclusions(target: ServerRuntimeTarget): Rea
     `**/node_modules/node-pty/prebuilds/${platform}-${foreignArch}/**`,
     // ConPTY is the Windows console host.
     "**/node_modules/node-pty/third_party/conpty/**",
-    // ffi-rs loads the musl binding only without glibc (ffi-rs/index.js isMusl), and
-    // Houston's Linux build requires glibc.
-    ...(target.platform === "linux" ? ["**/node_modules/@yuuang/ffi-rs-linux-*-musl/**"] : []),
+    // ffi-rs loads the musl binding only without glibc (ffi-rs/index.js isMusl), and koffi only
+    // in a musl process; Houston's Linux build requires glibc. koffi ships both in one package.
+    ...(target.platform === "linux"
+      ? [
+          "**/node_modules/@yuuang/ffi-rs-linux-*-musl/**",
+          "**/node_modules/@koromix/koffi-linux-*/musl_*/**",
+        ]
+      : []),
   ];
 }
 
