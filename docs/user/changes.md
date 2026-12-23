@@ -10,9 +10,10 @@ Changes lists modified, staged, added, deleted, renamed and untracked files and 
 far the branch is ahead of or behind its upstream. A repository with no upstream, or a
 detached HEAD, says so rather than showing an empty state.
 
-Choose a file to see its diff. Diffs are capped in size and truncate rather than growing
-without bound. Paths that look like secrets are excluded or redacted, for you and for an
-agent asked to review the diff.
+Changes opens on the first file's diff; choose another file to see its own. **Settings ▸ App ▸
+Diffs ▸ Default diff file state** says whether the other files start folded. Diffs are capped in
+size and truncate rather than growing without bound. Paths that look like secrets are excluded or
+redacted, for you and for an agent asked to review the diff.
 
 **Split view** in the diff menu switches between stacked and side-by-side layout; the default
 is set in **Settings ▸ App ▸ Diffs**. Press `/` to focus the filename filter,
@@ -28,7 +29,8 @@ the mark and shows **Changed since viewed** until you mark the new content.
 
 ## Staging and committing
 
-Stage and unstage individual files or all of them, then commit the staged set. The commit
+Stage and unstage individual files or all of them, then commit the staged set. **Commit** is at
+the end of the Changes bar while the checkout has local changes. The commit
 dialog accepts a message; leave it empty to generate one. The Git menu's **Commit and push**
 does both in one step. **Amend last commit…** rewrites the most recent commit and needs a
 message; it is refused once that commit is on the branch's upstream.

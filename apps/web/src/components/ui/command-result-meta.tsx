@@ -3,6 +3,9 @@ import type { ReactNode } from "react";
 
 import { Button } from "./button";
 import { Spinner } from "./spinner";
+import { threadStatusKindTextClass, type ThreadStatusKind } from "./thread-state-glyph";
+import { useT } from "../../i18n/useT";
+import { cn } from "../../lib/utils";
 
 /** The machine a linked search result came from, at the row's right edge. */
 export function CommandResultMachine({ label }: { readonly label: string }) {
@@ -10,6 +13,41 @@ export function CommandResultMachine({ label }: { readonly label: string }) {
     <span className="flex max-w-[11ch] shrink-0 items-center gap-1 text-xs text-muted-foreground">
       <MonitorIcon className="size-3.5 shrink-0" />
       <span className="truncate">{label}</span>
+    </span>
+  );
+}
+
+/** Separates two facts on one meta line. */
+export function CommandResultDot() {
+  return <span className="shrink-0 text-muted-foreground/50">·</span>;
+}
+
+/** Where a thread row's thread lives, before its age. */
+export function CommandResultContext({ children }: { readonly children: ReactNode }) {
+  return (
+    <span className="max-w-[35%] shrink-0 truncate ps-2 text-xs text-muted-foreground">
+      {children}
+    </span>
+  );
+}
+
+/** A thread row's state beside its title; a kind paints it in that state's ink. */
+export function CommandResultWord({
+  label,
+  kind,
+}: {
+  readonly label: string;
+  readonly kind?: ThreadStatusKind;
+}) {
+  const t = useT();
+  return (
+    <span
+      className={cn(
+        "shrink-0 text-xs",
+        kind ? threadStatusKindTextClass(kind) : "text-muted-foreground",
+      )}
+    >
+      {t(label)}
     </span>
   );
 }

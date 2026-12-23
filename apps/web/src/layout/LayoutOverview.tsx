@@ -7,7 +7,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
-import { LayoutOverviewFooter } from "../components/ui/layout-overlay";
+import { Kbd } from "../components/ui/kbd";
+import { LayoutOverviewFooter, LayoutOverviewKeys } from "../components/ui/layout-overlay";
+import { useT } from "../i18n/useT";
 import { isEditableFocused } from "../lib/editableFocus";
 import { shortcutLabelForCommand } from "../keybindings";
 import { settleStripCamera } from "../motion/stripCamera";
@@ -35,6 +37,7 @@ import {
   useOverviewPhase,
 } from "./overviewPhase";
 import { overviewZoomTransition, pinOverviewFrame } from "./overviewZoom";
+import { nextNeedingTab, useOverviewThreads } from "./overviewThreads";
 
 /** Resting in the hot corner this long opens the overview. */
 export const HOT_CORNER_DWELL_MS = 250;
@@ -122,6 +125,12 @@ export function chooseOverviewTab(
  */
 function useOverviewKeys(onPick?: (tab: LayoutTab | null) => void): void {
   const pick = useStableCallback((tabId: string | null) => chooseOverviewTab(tabId, onPick));
+  const threadOf = useOverviewThreads();
+  const focusNextNeeding = useStableCallback(() => {
+    const { layout, focusTab } = useLayoutStore.getState();
+    const tabId = nextNeedingTab(layout, (tab) => Boolean(threadOf(tab)?.tone));
+    if (tabId !== null) focusTab(tabId);
+  });
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- Route overview navigation keys only while its host is mounted.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -140,6 +149,9 @@ function useOverviewKeys(onPick?: (tab: LayoutTab | null) => void): void {
       if (direction) useLayoutStore.getState().focusDirection(direction);
       else if (event.key === "Enter") pick(null);
       else if (event.key === "Escape") requestOverviewOpen(false);
+      else if (event.key.toLowerCase() === "n" && !isEditableFocused(event.target)) {
+        focusNextNeeding();
+      }
     };
     return registerCommands(
       {},
@@ -151,7 +163,7 @@ function useOverviewKeys(onPick?: (tab: LayoutTab | null) => void): void {
         },
       },
     );
-  }, [pick]);
+  }, [focusNextNeeding, pick]);
 }
 
 /** The footer row's height, which the stage keeps clear; read on every wheel step. */
@@ -159,24 +171,30 @@ export function closeHintHeight(): number {
   return findInOpenLayers("[data-overview-close-hint]")?.clientHeight ?? 0;
 }
 
-/** "hjkl or arrows to move, Enter to open, Esc to close", with the user's own keys. */
-export function overviewCloseHintText(closeKey: string | null, focusKey: string | null): string {
-  // The layout focus keys move the selection too ("Alt+Shift+Left" reads as "Alt+Shift+arrows");
-  // a rebinding off the arrows is left unnamed.
-  const modifiers = focusKey?.endsWith("Left") ? focusKey.slice(0, -"Left".length) : null;
-  const arrows = modifiers ? `${modifiers}${modifiers.endsWith("+") ? "" : " "}arrows` : null;
-  return `${arrows ? `hjkl, arrows or ${arrows}` : "hjkl or arrows"} to move, Enter to open, ${closeKey ? `${closeKey} or ` : ""}Esc to close`;
-}
-
 function OverviewCloseHint() {
+  const t = useT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const text = overviewCloseHintText(
-    shortcutLabelForCommand(keybindings, "layout.overview"),
-    shortcutLabelForCommand(keybindings, "layout.focusLeft"),
-  );
+  const closeKey = shortcutLabelForCommand(keybindings, "layout.overview");
   return createPortal(
     <LayoutOverviewFooter data-overview-close-hint="" style={overviewZoomTransition()}>
-      {text}
+      <LayoutOverviewKeys>
+        <Kbd>←</Kbd>
+        <Kbd>→</Kbd>
+        {t("Move")}
+      </LayoutOverviewKeys>
+      <LayoutOverviewKeys>
+        <Kbd>Enter</Kbd>
+        {t("Open")}
+      </LayoutOverviewKeys>
+      <LayoutOverviewKeys>
+        <Kbd>N</Kbd>
+        {t("Next that needs you")}
+      </LayoutOverviewKeys>
+      <LayoutOverviewKeys>
+        <Kbd>Esc</Kbd>
+        {closeKey ? <Kbd>{closeKey}</Kbd> : null}
+        {t("Close")}
+      </LayoutOverviewKeys>
     </LayoutOverviewFooter>,
     document.body,
   );

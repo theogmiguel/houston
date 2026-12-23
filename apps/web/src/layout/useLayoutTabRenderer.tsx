@@ -5,9 +5,7 @@ import type { ReactNode } from "react";
 
 import { openThreadInLayout } from "../threads/openThreadInLayout";
 import type { ThreadOpenIntent } from "../threads/threadOpenContext";
-import { LayoutChatGate } from "./LayoutChatGate";
-import { LayoutChatTab } from "./LayoutChatTab";
-import { LayoutLauncher } from "./LayoutLauncher";
+import { LayoutDraftSlot } from "./LayoutLauncher";
 import { LayoutPageTab } from "./LayoutPageTab";
 import { LayoutSurfaceTab } from "./LayoutSurfaceTab";
 import { chatTargetThreadRef } from "./layoutThreadRef";
@@ -47,20 +45,10 @@ export function useLayoutTabRenderer(
     const body = (() => {
       switch (content.kind) {
         case "chat":
-          return (
-            <LayoutChatGate target={content.target}>
-              <LayoutChatTab
-                tab={tab}
-                target={content.target}
-                split={context.split}
-                onOpenThread={openThread}
-              />
-            </LayoutChatGate>
-          );
+        case "launcher":
+          return <LayoutDraftSlot tab={tab} split={context.split} onOpenThread={openThread} />;
         case "surface":
           return <LayoutSurfaceTab content={content} />;
-        case "launcher":
-          return <LayoutLauncher tabId={tab.id} context={content.context} />;
         default:
           return <LayoutPageTab content={content} />;
       }

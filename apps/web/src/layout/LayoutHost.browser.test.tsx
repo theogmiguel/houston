@@ -10,6 +10,7 @@ import { cancelLayoutDrag, moveLayoutDrag } from "./layoutDrag";
 import { setThreadMemberships } from "./threadMembership";
 import { buildLayout } from "./layoutFixtures";
 import { LayoutHost } from "./LayoutHost";
+import { useComposerDraftStore } from "../composerDraftStore";
 import { useLayoutStore } from "./layoutStore";
 
 /** How many times each thread's chat mounted, so a test can tell a kept chat from a rebuilt one. */
@@ -32,6 +33,8 @@ vi.mock(import("../components/chat/ThreadChatSurface"), () => ({
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
   useQuietThreadShell: () => ({ deletedAt: null }) as never,
+  // No project, so an empty workspace has nothing to put a draft in.
+  useProjects: () => [],
 }));
 
 vi.mock(import("../state/shell"), async (original) => ({
@@ -41,6 +44,8 @@ vi.mock(import("../state/shell"), async (original) => ({
 
 function openLayout(shape: string[][][][]): Disposable {
   useLayoutStore.getState().reset();
+  // Test files share this origin's storage, where another file may hold a draft for this workspace.
+  useComposerDraftStore.setState({ draftThreadsByThreadKey: {} });
   chatMounts.clear();
   useLayoutStore.getState().setLayoutFromServer(buildLayout(shape));
   return { [Symbol.dispose]: () => useLayoutStore.getState().reset() };
@@ -107,8 +112,8 @@ describe("LayoutHost", () => {
     using _layout = openLayout([[]]);
     await using screen = await render(host);
     const row = screen.container.querySelector<HTMLElement>("[data-layout-launcher-row]")!;
-    // The list is capped at 440px; inside the 1000px host it must reach that, not shrink to icons.
-    expect(row.getBoundingClientRect().width).toBeGreaterThan(400);
+    // Two columns of the 672px list; inside the 1000px host they must not shrink to icons.
+    expect(row.getBoundingClientRect().width).toBeGreaterThan(300);
   });
 
   it("publishes the threads on screen for the sidebar, and clears them when the layout is covered", async () => {

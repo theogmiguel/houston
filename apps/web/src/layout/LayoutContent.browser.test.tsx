@@ -4,7 +4,7 @@ import { ThreadId } from "@houston-app/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -282,14 +282,18 @@ it(
 );
 
 it(
-  "the launcher starts a new thread in its own tab",
+  "the launcher of an empty workspace turns into a draft tab when its message is sent",
   async () => {
     await using app = await bootAt("/");
-    await vi.waitFor(() => {
-      expect(app.screen.container.querySelector("[data-new-tab-launcher]")).not.toBeNull();
-      expect(rowStartingWith(app.screen.container, "render")).toBeDefined();
+    const editor = await vi.waitFor(() => {
+      const found = app.screen.container.querySelector<HTMLElement>(
+        '[data-new-tab-launcher] [data-testid="composer-editor"]',
+      );
+      expect(found).not.toBeNull();
+      return found!;
     });
-    rowStartingWith(app.screen.container, "render")!.click();
+    await userEvent.click(editor);
+    await userEvent.keyboard("ship it{Enter}");
     await vi.waitFor(() => {
       expect(app.router.state.location.pathname).toMatch(/^\/draft\//);
       expect(app.screen.container.querySelector("[data-layout-chat-tab]")).not.toBeNull();

@@ -134,6 +134,11 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
   const drawerTerminalSessions =
     knownTerminalSessions?.filter((session) => !panelTerminalIds.has(session.target.terminalId)) ??
     [];
+  const runningTerminalIds = new Set(
+    drawerTerminalSessions
+      .filter((session) => session.state.summary?.hasRunningSubprocess)
+      .map((session) => session.target.terminalId),
+  );
   const terminalLabelsById = new Map<string, string>();
   for (const session of drawerTerminalSessions) {
     terminalLabelsById.set(
@@ -284,6 +289,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
             onAddTerminalContext === undefined ? undefined : handleAddTerminalContext
           }
           terminalLabelsById={terminalLabelsById}
+          runningTerminalIds={runningTerminalIds}
           terminalLaunchLocationsById={terminalLaunchLocationsById}
         />
       </div>
@@ -355,6 +361,11 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
     ? projectScriptRuntimeEnv({ project: { cwd: project.workspaceRoot }, worktreePath })
     : {};
   const terminalLabelsById = new Map<string, string>();
+  const runningTerminalIds = new Set(
+    knownTerminalSessions
+      ?.filter((session) => session.state.summary?.hasRunningSubprocess)
+      .map((session) => session.target.terminalId),
+  );
   const terminalLaunchLocationsById = new Map<string, TerminalLaunchLocationWithEnv>();
   for (const terminalId of surface.terminalIds) {
     const summary =
@@ -417,6 +428,7 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
       onHeightChange={() => undefined}
       onAddTerminalContext={onAddTerminalContext}
       terminalLabelsById={terminalLabelsById}
+      runningTerminalIds={runningTerminalIds}
       terminalLaunchLocationsById={terminalLaunchLocationsById}
       keybindings={keybindings}
     />

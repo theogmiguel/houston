@@ -101,7 +101,7 @@ export function ReactionBar({
                 aria-label="Add a reaction"
                 className={cn(
                   PILL_CLASS,
-                  "border-border/70 px-1.5 text-muted-foreground hover:border-primary/60 hover:text-foreground",
+                  "border-transparent px-1.5 text-muted-foreground hover:text-foreground",
                 )}
               />
             }

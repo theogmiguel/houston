@@ -56,11 +56,9 @@ import {
 } from "~/components/pullRequest/PullRequestListFilters";
 import { PullRequestsUnavailableState } from "~/components/pullRequest/PullRequestsUnavailableState";
 import { RightPanelTabs } from "~/components/RightPanelTabs";
-import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
-import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
-import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { PanelLayoutControls } from "~/components/chat/PanelLayoutControls";
 import { Button } from "~/components/ui/button";
+import { ListGroup, ListPage, ListSearch } from "~/components/ui/list-page";
 import {
   Empty,
   EmptyDescription,
@@ -72,6 +70,7 @@ import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "~/c
 import { SidebarInset } from "~/components/ui/sidebar";
 import { isDesktopHost } from "~/env";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
+import { useIsPhone } from "~/mobile/usePhone";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { isTerminalFocused } from "~/lib/terminalFocus";
@@ -160,6 +159,7 @@ export function IssuesPage() {
   const { environments } = useEnvironments();
   const projects = useProjects();
   const issuesSupported = useIssuesSupported();
+  const isPhone = useIsPhone();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
 
   const capableEnvironments = environments.filter(
@@ -402,7 +402,7 @@ export function IssuesPage() {
       </EmptyHeader>
     </Empty>
   ) : (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col">
       {list.error ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
           <span>{list.error} Showing the issues that loaded.</span>
@@ -415,18 +415,18 @@ export function IssuesPage() {
         const presentation = issueTrackerPresentation(group.tracker.tracker);
         const showScope = new Set(group.rows.map((row) => row.scope.toLowerCase())).size > 1;
         return (
-          <section key={issueTrackerKey(group.tracker)} className="flex flex-col gap-1">
-            <h2 className="flex items-center gap-1.5 px-3 text-xs font-medium text-muted-foreground">
-              <presentation.Icon aria-hidden className="size-3.5" />
-              {presentation.providerName}
-              {presentation.providerName.toLowerCase() !== group.tracker.host ? (
-                <span className="font-normal">· {group.tracker.host}</span>
-              ) : null}
-              <span className="font-normal">
-                · {group.tracker.projectCount}{" "}
-                {group.tracker.projectCount === 1 ? "project" : "projects"}
-              </span>
-            </h2>
+          <ListGroup
+            key={issueTrackerKey(group.tracker)}
+            icon={<presentation.Icon aria-hidden className="size-3.5 shrink-0" />}
+            label={presentation.providerName}
+            count={group.rows.length}
+            detail={[
+              ...(presentation.providerName.toLowerCase() !== group.tracker.host
+                ? [group.tracker.host]
+                : []),
+              `${group.tracker.projectCount} ${group.tracker.projectCount === 1 ? "project" : "projects"}`,
+            ].join(" · ")}
+          >
             {!group.tracker.configured ? (
               <p className="px-3 text-sm text-muted-foreground">
                 {group.tracker.detail ?? "This tracker cannot be read right now."}
@@ -460,6 +460,7 @@ export function IssuesPage() {
                   key={`${row.environmentId}:${key}`}
                   entry={row}
                   selected={selected}
+                  compact={renderedSurface !== null}
                   showScope={showScope}
                   showTracker={showTracker}
                   {...(capableEnvironments.length > 1 && environmentLabels.has(row.environmentId)
@@ -492,125 +493,131 @@ export function IssuesPage() {
                 </Fragment>
               );
             })}
-          </section>
+          </ListGroup>
         );
       })}
     </div>
   );
 
+  const filters = (
+    <>
+      <ListSearch>
+        <PullRequestSearchInput
+          value={search.q ?? ""}
+          label="Search issues"
+          placeholder="Search issues"
+          busy={
+            (search.q ?? "") !== debouncedQuery || (debouncedQuery.length > 0 && list.isPending)
+          }
+          onChange={(q) => updateSearch({ q: q || undefined })}
+          onSubmit={(q) => updateSearch({ q: q || undefined })}
+        />
+      </ListSearch>
+      <FilterMenu
+        label="Sort issues"
+        value={search.order ?? "updated"}
+        options={SORT_OPTIONS}
+        onChange={(order) => updateSearch({ order: order === "created" ? "created" : undefined })}
+      />
+      <IssueFiltersMenu
+        state={search.status}
+        stateOptions={STATE_TABS}
+        onState={(status) => updateSearch({ status })}
+        involvement={search.who}
+        involvementOptions={INVOLVEMENT_TABS}
+        onInvolvement={(who) => updateSearch({ who })}
+        scopes={filterScopes}
+        labels={search.label ?? []}
+        onLabels={(label) => updateSearch({ label })}
+        assignee={search.assignee}
+        onAssignee={(assignee) => updateSearch({ assignee })}
+      />
+      <SavedViewsMenu
+        kind={ISSUE_SAVED_VIEWS}
+        preferences={search}
+        onApply={(view) =>
+          // Explicit clears replace the old list scope; the selected issue stays open.
+          updateSearch({
+            who: view.who,
+            status: view.status,
+            host: view.host,
+            q: view.q,
+            label: view.label,
+            assignee: view.assignee,
+            order: view.order,
+          })
+        }
+      />
+      {hostOptions.length > 1 ? (
+        <FilterMenu
+          label="Filter by tracker"
+          value={search.host ?? ""}
+          options={hostOptions}
+          onChange={(host) => updateSearch({ host: host || undefined })}
+        />
+      ) : null}
+    </>
+  );
+  const refresh = (
+    <Button
+      size={isPhone ? "icon-sm" : "icon"}
+      variant="ghost"
+      className={isPhone ? "-mr-3.5 size-11" : undefined}
+      aria-label="Refresh issues"
+      onClick={list.refresh}
+      disabled={list.isPending}
+    >
+      <RefreshIcon size="md" refreshing={list.isPending} />
+    </Button>
+  );
+
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="relative flex min-h-0 flex-1">
-        <div className="@container/issue-list flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
-          <WorkspacePageHeader
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+          <ListPage
+            phoneSidebarToggle
+            title="Issues"
+            phone={isPhone}
+            phoneActions={refresh}
             desktop={isDesktopHost}
             reserveNativeControls={!rightPanelState.isOpen}
-            className="relative bg-background"
+            filters={filters}
+            trailing={
+              isPhone ? null : (
+                <>
+                  {refresh}
+                  <div
+                    className="flex items-center gap-1 [-webkit-app-region:no-drag]"
+                    data-workspace-titlebar-controls
+                  >
+                    <PanelLayoutControls
+                      showTerminalControl={false}
+                      showThreadPanelControl={false}
+                      terminalAvailable={false}
+                      terminalOpen={false}
+                      terminalShortcutLabel={null}
+                      threadPanelOpen={false}
+                      threadPanelPresentation="inline"
+                      threadPanelShortcutLabel={null}
+                      onToggleThreadPanel={() => undefined}
+                      rightPanelAvailable={panelSurface !== null}
+                      rightPanelOpen={rightPanelState.isOpen}
+                      rightPanelShortcutLabel={shortcutLabelForCommand(
+                        keybindings,
+                        "rightPanel.toggle",
+                      )}
+                      rightPanelUnavailableLabel="Select an issue first"
+                      onToggleTerminal={() => undefined}
+                      onToggleRightPanel={toggleRightPanel}
+                    />
+                  </div>
+                </>
+              )
+            }
           >
-            <WorkspaceBreadcrumb ariaLabel="Issues breadcrumb">
-              <WorkspaceBreadcrumbItem current>
-                <h1 className="truncate">Issues</h1>
-              </WorkspaceBreadcrumbItem>
-            </WorkspaceBreadcrumb>
-            <div className="min-w-0 flex-1" />
-            <div
-              className="flex items-center gap-1 [-webkit-app-region:no-drag]"
-              data-workspace-titlebar-controls
-            >
-              <PanelLayoutControls
-                showTerminalControl={false}
-                showThreadPanelControl={false}
-                terminalAvailable={false}
-                terminalOpen={false}
-                terminalShortcutLabel={null}
-                threadPanelOpen={false}
-                threadPanelPresentation="inline"
-                threadPanelShortcutLabel={null}
-                onToggleThreadPanel={() => undefined}
-                rightPanelAvailable={panelSurface !== null}
-                rightPanelOpen={rightPanelState.isOpen}
-                rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
-                rightPanelUnavailableLabel="Select an issue first"
-                onToggleTerminal={() => undefined}
-                onToggleRightPanel={toggleRightPanel}
-              />
-            </div>
-          </WorkspacePageHeader>
-
-          <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-            <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="min-w-0 basis-full @lg/issue-list:min-w-48 @lg/issue-list:basis-0 @lg/issue-list:flex-1">
-                  <PullRequestSearchInput
-                    value={search.q ?? ""}
-                    label="Search issues"
-                    placeholder="Search issues"
-                    busy={
-                      (search.q ?? "") !== debouncedQuery ||
-                      (debouncedQuery.length > 0 && list.isPending)
-                    }
-                    onChange={(q) => updateSearch({ q: q || undefined })}
-                    onSubmit={(q) => updateSearch({ q: q || undefined })}
-                  />
-                </div>
-                <FilterMenu
-                  label="Sort issues"
-                  value={search.order ?? "updated"}
-                  options={SORT_OPTIONS}
-                  onChange={(order) =>
-                    updateSearch({ order: order === "created" ? "created" : undefined })
-                  }
-                />
-                <IssueFiltersMenu
-                  state={search.status}
-                  stateOptions={STATE_TABS}
-                  onState={(status) => updateSearch({ status })}
-                  involvement={search.who}
-                  involvementOptions={INVOLVEMENT_TABS}
-                  onInvolvement={(who) => updateSearch({ who })}
-                  scopes={filterScopes}
-                  labels={search.label ?? []}
-                  onLabels={(label) => updateSearch({ label })}
-                  assignee={search.assignee}
-                  onAssignee={(assignee) => updateSearch({ assignee })}
-                />
-                <SavedViewsMenu
-                  kind={ISSUE_SAVED_VIEWS}
-                  preferences={search}
-                  onApply={(view) =>
-                    // Explicit clears replace the old list scope; the selected issue stays open.
-                    updateSearch({
-                      who: view.who,
-                      status: view.status,
-                      host: view.host,
-                      q: view.q,
-                      label: view.label,
-                      assignee: view.assignee,
-                      order: view.order,
-                    })
-                  }
-                />
-                {hostOptions.length > 1 ? (
-                  <FilterMenu
-                    label="Filter by tracker"
-                    value={search.host ?? ""}
-                    options={hostOptions}
-                    onChange={(host) => updateSearch({ host: host || undefined })}
-                  />
-                ) : null}
-                <Button
-                  size="icon"
-                  variant="outline"
-                  aria-label="Refresh issues"
-                  onClick={list.refresh}
-                  disabled={list.isPending}
-                >
-                  <RefreshIcon size="md" refreshing={list.isPending} />
-                </Button>
-              </div>
-              {listBody}
-            </WorkspacePageContainer>
-          </div>
+            {listBody}
+          </ListPage>
         </div>
 
         {rightPanelRef !== null && renderedSurface && panelEnvironmentId !== null ? (
@@ -729,7 +736,10 @@ function FilterMenu<Value extends string>({
   if (!current) return null;
   return (
     <Menu>
-      <MenuTrigger aria-label={`${label}: ${current.label}`} render={<Button variant="outline" />}>
+      <MenuTrigger
+        aria-label={`${label}: ${current.label}`}
+        render={<Button variant="ghost" size="sm" className="max-phone:h-11" />}
+      >
         <PullRequestFilterOptionIcon option={current} />
         <span className="truncate">{current.label}</span>
       </MenuTrigger>

@@ -1,10 +1,11 @@
 /** DOM helpers for the overview's zoom: its timing, the pinned frame, and the pane fades. */
 import { MotionAnimation, playMotion, type MotionRun } from "../motion/animation";
 import {
-  overviewRowLeftShare,
+  overviewRowTop,
   overviewZoomedIn,
   type OverviewRow,
   type OverviewStageLayout,
+  type StageBox,
   type StageTransform,
 } from "./overviewStage";
 import { setOverviewPhase, type OverviewPhase } from "./overviewPhase";
@@ -21,12 +22,26 @@ export function overviewZoomTransition(): React.CSSProperties {
   return { transitionDuration: `${durationMs}ms`, transitionTimingFunction: easing };
 }
 
+/** The box the strip's own stage fills: the scroller without its padding. */
+export function stripFrame(strip: HTMLElement): StageBox {
+  const box = strip.getBoundingClientRect();
+  const style = getComputedStyle(strip);
+  const left = Number.parseFloat(style.paddingLeft) || 0;
+  const top = Number.parseFloat(style.paddingTop) || 0;
+  return {
+    left: box.left + left,
+    top: box.top + top,
+    width: box.width - left - (Number.parseFloat(style.paddingRight) || 0),
+    height: box.height - top - (Number.parseFloat(style.paddingBottom) || 0),
+  };
+}
+
 /**
  * The strip's box, where the stage is pinned while it shows: the stage
  * leaves the strip's clip for the window but keeps the strip's size.
  */
 export function pinOverviewFrame(strip: HTMLElement): void {
-  const box = strip.getBoundingClientRect();
+  const box = stripFrame(strip);
   // Set on the stage, which reads them; set higher up, they would not reach it (index.css).
   const stage = strip.querySelector<HTMLElement>(":scope > [data-layout-stage]");
   if (!stage) return;
@@ -69,13 +84,13 @@ export function panesBesideWindow(
   stage: OverviewStageLayout,
   row: OverviewRow,
   scroll: number,
-  box: DOMRect,
+  box: StageBox,
 ): HTMLElement[] {
   const camera = overviewZoomedIn(stage, row, scroll, box);
   const near = new Set<string>();
   for (const other of stage.rows) {
-    const top = other.index * (box.height + stage.gap) + camera.y;
-    const rowLeft = overviewRowLeftShare(other) * box.width + camera.x;
+    const top = overviewRowTop(stage, other, box.height) + camera.y;
+    const rowLeft = other.left * box.width + camera.x;
     const stripPx = other.stripWidth * box.width;
     for (const slot of other.slots) {
       const left = rowLeft + slot.rect.left * stripPx;
@@ -147,6 +162,27 @@ export function applyStageTransform(
     overlay.style.setProperty("--overview-scale", scale);
   }
   element.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`;
+  spreadStackedPanes(element, transform.folded === true, timing);
+}
+
+/**
+ * Stacked panes part to clear each other's labels, moving with the zoom: together again where
+ * the strip has them. Only the panes move; none of them reflows.
+ */
+function spreadStackedPanes(element: HTMLElement, folded: boolean, timing: string): void {
+  const transition = timing === "" ? "none" : `translate ${timing}`;
+  for (const pane of element.querySelectorAll<HTMLElement>("[data-overview-spread]")) {
+    pane.style.transition = transition;
+    pane.style.translate = folded ? "0 0" : `0 ${pane.dataset.overviewSpread}px`;
+  }
+}
+
+/** Drops what `spreadStackedPanes` set, once the strip takes the panes back. */
+export function releaseStackedPanes(element: HTMLElement): void {
+  for (const pane of element.querySelectorAll<HTMLElement>("[style*='translate']")) {
+    pane.style.translate = "";
+    pane.style.transition = "";
+  }
 }
 
 /**
