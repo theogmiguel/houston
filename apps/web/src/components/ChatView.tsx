@@ -3585,10 +3585,11 @@ export default function ChatView(props: ChatViewProps) {
     !phoneShell &&
     paneDensity !== "compact" &&
     paneDensity !== "glance";
+  // The open details card lists every task, and a finished list has nothing left to say here.
   const trayTasks =
     composerTasks?.type === "todo_list" &&
-    composerTasks.steps.length > 0 &&
-    (isWorking || composerTasks.steps.some((step) => step.status !== "completed"))
+    composerTasks.steps.some((step) => step.status !== "completed") &&
+    !(detailsInlineOpen && threadPanelPresentation === "inline")
       ? composerTasks
       : null;
   const stackTrayLines: TrayLine[] = [

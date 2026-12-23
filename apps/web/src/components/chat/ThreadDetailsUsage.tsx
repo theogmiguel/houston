@@ -99,8 +99,9 @@ export function ThreadDetailsUsage({
       <div
         className={cn(
           "gap-x-4 gap-y-2 px-2 py-1 empty:hidden max-phone:px-4",
-          // Three names and figures do not fit one line of the card, so they pair up instead.
-          bars > 2 ? "grid grid-cols-2" : "flex",
+          // Three names and figures do not fit one line of the card, so they pair up instead, and
+          // one left over takes the whole line.
+          bars > 2 ? "grid grid-cols-2 *:last:odd:col-span-2" : "flex",
         )}
       >
         {contextWindow ? <ContextBar usage={contextWindow} /> : null}

@@ -56,8 +56,11 @@ export function closeLayoutTabOnMiddleClick(
   closeLayoutTabOrSelectionByUser(tabId);
 }
 
-/** A resting tab's narrowest width (`min-w-14`) and the gap between tabs (`gap-0.5`). */
-const MIN_TAB_WIDTH_PX = 56;
+/**
+ * A tab's narrowest width (`min-w-28`) and the gap between tabs (`gap-0.5`). Narrower than this a
+ * title keeps a couple of letters beside its state icon; past it the strip scrolls instead.
+ */
+const MIN_TAB_WIDTH_PX = 112;
 const TAB_GAP_PX = 2;
 /** Room the strip leaves for the add button and the icon-only facts and details toggle. */
 const BAR_END_RESERVE = "11rem";

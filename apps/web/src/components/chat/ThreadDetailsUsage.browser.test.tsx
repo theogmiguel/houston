@@ -97,6 +97,10 @@ describe("thread details usage limits", () => {
     for (const label of labels) {
       expect(label.scrollWidth, label.textContent ?? "").toBeLessThanOrEqual(label.clientWidth);
     }
+    // The bar left over fills its line instead of leaving half of it empty.
+    const [session, , opus] = screen.container.querySelectorAll("a");
+    const width = (link?: Element) => link?.getBoundingClientRect().width ?? 0;
+    expect(width(opus)).toBeGreaterThan(width(session) * 2);
   });
 
   it("marks a window that is used up", async () => {

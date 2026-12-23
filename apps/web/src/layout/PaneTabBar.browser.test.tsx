@@ -552,7 +552,21 @@ describe("placements", () => {
     ].map((tab) => tab.getBoundingClientRect().width);
     expect(active).toBe(320);
     expect(second).toBeLessThan(150);
-    expect(third).toBeGreaterThanOrEqual(56);
+    expect(third).toBeLessThan(150);
+  });
+
+  it("scrolls a crowded bar instead of cutting a resting title to a couple of letters", async () => {
+    const names = Array.from({ length: 12 }, (_, index) => `tab-${index}`);
+    using _layout = openLayout([[[names]]]);
+    await using screen = await render(
+      <BarOf width={900} tabLabel={() => ({ title: "Keep the queue in order" })} />,
+      { router: false },
+    );
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    expect(strip.scrollWidth).toBeGreaterThan(strip.clientWidth);
+    for (const tab of screen.container.querySelectorAll<HTMLElement>("[data-layout-pane-tab]")) {
+      expect(tab.getBoundingClientRect().width).toBeGreaterThanOrEqual(112);
+    }
   });
 
   it("draws the bar's own mark in place of the label's icon", async () => {

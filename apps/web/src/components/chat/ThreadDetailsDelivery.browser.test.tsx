@@ -24,6 +24,7 @@ import { getRouter } from "~/router";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
   installFakeEnvironment,
+  runningRun,
   threadWithHistory,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
@@ -63,7 +64,8 @@ interface Scenario {
   readonly branch?: string;
   readonly dirty?: boolean;
   readonly vcs?: { isRepo?: boolean; hasPrimaryRemote?: boolean; aheadCount?: number };
-  readonly tasks?: boolean;
+  /** The last run's task list: its second step is running, or every step is done as it works on. */
+  readonly tasks?: "running" | "done";
 }
 
 const check = (name: string, status: string) => ({ name, status, description: null, url: null });
@@ -102,7 +104,8 @@ const scenarios: ReadonlyArray<Scenario> = [
         "feat(web): a calmer composer and tab strip that also restores every draft after a restart",
     },
   },
-  { name: "tasks", prs: [14], dirty: true, tasks: true },
+  { name: "tasks", prs: [14], dirty: true, tasks: "running" },
+  { name: "tasks-done", prs: [14], dirty: true, tasks: "done" },
   { name: "unpushed", prs: [15], vcs: { aheadCount: 2 } },
 ];
 
@@ -260,7 +263,25 @@ function threadOf(scenario: Scenario): FakeThread {
     branch: branchOf(scenario),
     ...(scenario.local ? {} : { worktreePath: cwdOf(scenario) }),
     ...(scenario.prs ? { pullRequests: scenario.prs.map((n) => link(scenario, n)) } : {}),
-    items: scenario.tasks ? [...history.items, todo] : history.items,
+    ...(scenario.tasks === "done"
+      ? {
+          runs: [
+            ...history.runs.slice(0, -1),
+            runningRun(history.id, `${id}-run-1`, history.runs.length, `${id}-user-1`),
+          ],
+        }
+      : {}),
+    items: scenario.tasks
+      ? [
+          ...history.items,
+          scenario.tasks === "running"
+            ? todo
+            : {
+                ...todo,
+                steps: todo.steps.map((step) => ({ ...step, status: "completed" as const })),
+              },
+        ]
+      : history.items,
   };
 }
 
@@ -556,6 +577,25 @@ it("lists the agent's tasks with the running step marked", async () => {
   expect(tasks.element().querySelector('[aria-current="step"]')?.textContent).toContain(
     "Show thread status on each tab",
   );
+});
+
+it("says the current task above the composer only while the details do not list it", async () => {
+  using _environment = install();
+  await using _screen = await open("tasks");
+  await expect.element(page.getByRole("list", { name: "Tasks" })).toBeVisible();
+  const line = () => document.querySelector("[data-composer-task-status]");
+  expect(line()).toBeNull();
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  await vi.waitFor(() => expect(line()?.textContent).toContain("Show thread status on each tab"));
+});
+
+it("says nothing above the composer once every task is done", async () => {
+  using _environment = install();
+  await using _screen = await open("tasks-done");
+  await expect.element(page.getByRole("list", { name: "Tasks" })).toBeVisible();
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  await expect.element(page.getByRole("list", { name: "Tasks" })).not.toBeInTheDocument();
+  expect(document.querySelector("[data-composer-task-status]")).toBeNull();
 });
 
 it("lists scripts, the server and the next automation run", async () => {

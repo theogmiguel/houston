@@ -10,6 +10,7 @@ import {
   EventId,
   ExecutionEnvironmentDescriptor,
   MessageId,
+  PlanId,
   NodeId,
   ProviderSessionId,
   ProviderThreadId,
@@ -264,6 +265,8 @@ export interface FakeThread {
   readonly runtimeRequests?: ReadonlyArray<OrchestrationV2RuntimeRequest>;
   /** Messages the thread projection reports beside its items. */
   readonly messages?: OrchestrationV2ThreadProjection["messages"];
+  /** A plan the last run proposed and nobody has answered; the thread is in plan mode. */
+  readonly proposedPlan?: string;
   /** Checkpoints the thread projection reports; the latest ready one is the pending change set. */
   readonly checkpoints?: ReadonlyArray<OrchestrationV2Checkpoint>;
   /** Reports a running provider session whose turns support native steering. */
@@ -423,7 +426,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     providerInstanceId: CODEX,
     modelSelection: MODEL,
     runtimeMode: "full-access",
-    interactionMode: "default",
+    interactionMode: thread.proposedPlan === undefined ? "default" : "plan",
     branch: thread.branch ?? "main",
     worktreePath: thread.worktreePath ?? null,
     ...(thread.pullRequests ? { pullRequests: thread.pullRequests } : {}),
@@ -444,7 +447,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
-    hasActionableProposedPlan: false,
+    hasActionableProposedPlan: thread.proposedPlan !== undefined,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
@@ -571,7 +574,20 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
     messages: [...(thread.messages ?? [])],
-    plans: [],
+    plans:
+      thread.proposedPlan === undefined
+        ? []
+        : [
+            {
+              id: PlanId.make(`${thread.id}-plan`),
+              threadId: thread.id,
+              runId: thread.runs.at(-1)?.id ?? null,
+              nodeId: NodeId.make(`${thread.id}-node`),
+              status: "active",
+              kind: "proposed_plan",
+              markdown: thread.proposedPlan,
+            },
+          ],
     turnItems: [...thread.items],
     checkpointScopes: [],
     checkpoints: [...(thread.checkpoints ?? [])],

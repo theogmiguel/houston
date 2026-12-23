@@ -202,8 +202,9 @@ export function LayoutTabSlot({
     <span
       data-layout-tab-slot=""
       className={cn(
-        "group/tab relative inline-flex items-stretch",
-        active ? "max-w-80 shrink-0" : "max-w-64 min-w-14 shrink",
+        // One floor for both states, so a tab never narrows under the pointer that shows it.
+        "group/tab relative inline-flex min-w-28 items-stretch",
+        active ? "max-w-80 shrink-0" : "max-w-64 shrink",
         className,
       )}
       {...props}
