@@ -81,6 +81,11 @@ import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdap
 import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import {
+  latestExecutedRun,
+  latestRootProviderFailure,
+} from "@houston-app/shared/orchestrationV2ThreadError";
+import { limitRecoveryCandidate, limitRecoveryWait } from "./usageLimitRecovery.ts";
 import { HoustonReadOnlyThreads, mayHoldHoustonTools } from "../houston/sideThreads.ts";
 
 /** A session whose provider cannot restore its conversation after a restart stays alive this long. */
@@ -1351,6 +1356,43 @@ export const layerWithOptions = (
           { discard: true },
         );
 
+      /**
+       * `waiting`: a delegated child waits out a reported reset and resumes on this thread.
+       * `limited`: nothing will resume it. Undefined: every other thread, recorded as before.
+       */
+      const usageLimitIdleReleaseDisposition = Effect.fn(
+        "ProviderSessionManager.usageLimitIdleReleaseDisposition",
+      )(function* (input: {
+        readonly threadId: ThreadId;
+        readonly providerThreadId: ProviderThreadId;
+      }) {
+        const shell = yield* projectionStore.getThreadShell(input.threadId);
+        if (shell === null || shell.lineage.relationshipToParent !== "subagent") return undefined;
+        const records = yield* projectionStore.getThreadRecords(
+          input.threadId,
+          ["runs", "turnItems"],
+          { turnItemTypes: ["error", "run_interrupt_request"] },
+        );
+        const latest = latestExecutedRun(
+          records.runs.filter((run) => run.providerThreadId === input.providerThreadId),
+        );
+        if (latest === null || latest.status !== "failed") return undefined;
+        if (latestRootProviderFailure(latest, records.turnItems)?.class !== "usage_limit") {
+          return undefined;
+        }
+        const autoResumeLimitedThreads = Option.isNone(serverSettings)
+          ? false
+          : ((yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null)))
+              ?.autoResumeLimitedThreads ?? false);
+        const waiting = limitRecoveryWait(
+          limitRecoveryCandidate(shell, latest),
+          autoResumeLimitedThreads,
+          yield* Clock.currentTimeMillis,
+          records.turnItems.some((item) => item.type === "run_interrupt_request"),
+        );
+        return waiting === null ? "limited" : "waiting";
+      });
+
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
@@ -1375,28 +1417,52 @@ export const layerWithOptions = (
                   Effect.forEach(
                     input.releasedBackgroundTasks,
                     (released) =>
-                      writeLostBackgroundWork(
-                        {
-                          readRuns: (threadId) =>
-                            projectionStore
-                              .getThreadRecords(threadId, ["runs"])
-                              .pipe(Effect.map(({ runs }) => runs)),
-                          eventSink,
-                          allocateEventId: idAllocator.allocate.event({
-                            threadId: released.threadId,
-                            providerSessionId: released.providerSessionId,
-                          }),
-                        },
-                        {
+                      Effect.gen(function* () {
+                        // A child waiting out a reported reset resumes on this provider thread:
+                        // its idle release is not lost work, so it records nothing and wakes no
+                        // one. The roster clear below still runs for its dead process.
+                        const disposition = yield* usageLimitIdleReleaseDisposition({
                           threadId: released.threadId,
                           providerThreadId: released.providerThreadId,
-                          tasks: released.tasks,
-                          cause: "idle_release",
-                          // A run the user started while the release was being written is not the run
-                          // that lost this work.
-                          notAfter: input.releasedAt,
-                        },
-                      ),
+                        }).pipe(
+                          Effect.catchCause((cause) =>
+                            Effect.logWarning(
+                              "orchestration-v2.provider-session-release-limit-read-failed",
+                              {
+                                threadId: released.threadId,
+                                providerThreadId: released.providerThreadId,
+                                cause,
+                              },
+                            ).pipe(Effect.as(undefined)),
+                          ),
+                        );
+                        if (disposition === "waiting") return;
+                        yield* writeLostBackgroundWork(
+                          {
+                            readRuns: (threadId) =>
+                              projectionStore
+                                .getThreadRecords(threadId, ["runs"])
+                                .pipe(Effect.map(({ runs }) => runs)),
+                            eventSink,
+                            allocateEventId: idAllocator.allocate.event({
+                              threadId: released.threadId,
+                              providerSessionId: released.providerSessionId,
+                            }),
+                          },
+                          {
+                            threadId: released.threadId,
+                            providerThreadId: released.providerThreadId,
+                            tasks: released.tasks,
+                            cause: "idle_release",
+                            // A run the user started while the release was being written is not the run
+                            // that lost this work.
+                            notAfter: input.releasedAt,
+                            // Nothing resumes a child whose provider reported no reset: record
+                            // the loss, but queue no wake for the wait.
+                            ...(disposition === "limited" ? { queueWake: false } : {}),
+                          },
+                        );
+                      }),
                     { discard: true },
                   ),
                 )
