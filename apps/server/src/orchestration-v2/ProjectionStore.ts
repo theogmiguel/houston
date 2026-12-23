@@ -5002,9 +5002,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const javascriptTrimWhitespace =
       " \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
 
-    const readRunHistory = Effect.fn("ProjectionStore.readRunHistory")(function* (
-      threadId: ThreadId,
-    ) {
+    const readRunHistory = Effect.fnUntraced(function* (threadId: ThreadId) {
       const runs = yield* sql<PayloadRow>`
         SELECT payload_json FROM orchestration_v2_projection_runs
         WHERE thread_id = ${threadId} ORDER BY ordinal ASC
@@ -5029,7 +5027,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
      * subquery keeps the rows that answer one `TurnStartReads` question, so the
      * answers match a read of the whole history.
      */
-    const readTurnStartRunState = Effect.fn("ProjectionStore.readTurnStartRunState")(function* ({
+    const readTurnStartRunState = Effect.fnUntraced(function* ({
       threadId,
       runId,
       providerThreads,
