@@ -22,7 +22,7 @@ import { TooltipPopup } from "./tooltip";
 export type LayoutBarPlacement = "pane" | "window";
 
 /** The window bar shares its row with the window buttons and the sidebar's header. */
-const BAR_HEIGHT_CLS: Record<LayoutBarPlacement, string> = {
+export const BAR_HEIGHT_CLS: Record<LayoutBarPlacement, string> = {
   window: "h-(--workspace-topbar-height)",
   pane: "h-8",
 };

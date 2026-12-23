@@ -12,6 +12,7 @@ import {
   LayoutOverviewInsertBar,
   LayoutOverviewNewWorkspace,
   LayoutOverviewPane,
+  LayoutOverviewPaneFace,
   LayoutOverviewPaneLabel,
   LayoutOverviewRing,
   LayoutOverviewRoot,
@@ -43,8 +44,12 @@ import {
   type OverviewPhase,
 } from "./overviewPhase";
 import {
+  OVERVIEW_COLUMN_GAP,
+  OVERVIEW_LABEL_ROOM,
   OVERVIEW_NAME_LINE,
   overviewRowBox,
+  overviewRowTopCss,
+  overviewSlotDepth,
   type OverviewRow,
   type OverviewStageLayout,
 } from "./overviewStage";
@@ -144,7 +149,7 @@ export function OverviewStageOverlay({
   resolveTabLabel: (tab: LayoutTab) => OverviewTabLabel;
 }) {
   const choose = (tabId: string | null) => chooseOverviewTab(tabId, onPick);
-  const { rows, scale, gap } = stage;
+  const { rows, scale } = stage;
   const [drag, setDrag] = useState<OverviewDrag | null>(null);
   const chipRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
@@ -174,7 +179,6 @@ export function OverviewStageOverlay({
     transformOrigin: origin,
   });
   const screenWidth = (share: string) => `calc(${share} * var(--overview-scale, ${scale}))`;
-  const nameAbove = stage.nameColumn === 0;
   const resolveWorkspaceTitle = (workspace: LayoutWorkspace) => {
     const lead = workspace.columns[0]?.panes[0]?.tabs[0];
     return lead ? resolveTabLabel(lead).title : null;
@@ -205,10 +209,20 @@ export function OverviewStageOverlay({
         : [];
     });
     if (measured.length === 0) return null;
+    // The column of the map nearest the pointer; its rows are the only ones it can mean.
+    const outside = ({ rect }: (typeof measured)[number]) =>
+      Math.max(0, rect.left - point.x, point.x - rect.right);
+    const nearest = measured.reduce((best, next) => (outside(next) < outside(best) ? next : best));
+    const inColumn = measured
+      .filter(({ row }) => row.column === nearest.row.column)
+      .map(({ row, rect }) => {
+        const bottom = rect.bottom + row.depth * OVERVIEW_LABEL_ROOM;
+        return { row, rect, bottom, height: bottom - rect.top };
+      });
     // Inside a row, away from its top and bottom: a new column there.
-    for (const { row, rect } of measured) {
-      const band = Math.min(20, rect.height / 5);
-      if (point.y < rect.top + band || point.y > rect.bottom - band) continue;
+    for (const { row, rect, bottom, height } of inColumn) {
+      const band = Math.min(20, height / 5);
+      if (point.y < rect.top + band || point.y > bottom - band) continue;
       const edges = columnEdges(row);
       const x = (point.x - rect.left) / rect.width;
       let index = 0;
@@ -225,9 +239,9 @@ export function OverviewStageOverlay({
     }
     // Between rows, above the first or below the last: a new workspace there.
     const stackIndexOf = (workspace: LayoutWorkspace) => layout.workspaces.indexOf(workspace);
-    let index = stackIndexOf(measured[0]!.row.workspace);
-    for (const { row, rect } of measured) {
-      if (point.y > rect.top + rect.height / 2) index = stackIndexOf(row.workspace) + 1;
+    let index = stackIndexOf(inColumn[0]!.row.workspace);
+    for (const { row, rect, height } of inColumn) {
+      if (point.y > rect.top + height / 2) index = stackIndexOf(row.workspace) + 1;
     }
     return { kind: "workspace", index };
   };
@@ -301,11 +315,13 @@ export function OverviewStageOverlay({
     : null;
   const focusedRowId = stage.focusedRow.workspace.id;
   const workspaceDropIndex = drag?.target?.kind === "workspace" ? drag.target.index : null;
-  const workspaceLineRow =
+  // The line sits above the row it would push down, or below the last one.
+  const lineBefore =
     workspaceDropIndex === null
       ? null
-      : (rows.find((row) => layout.workspaces.indexOf(row.workspace) === workspaceDropIndex)
-          ?.index ?? rows.length);
+      : (rows.find((row) => layout.workspaces.indexOf(row.workspace) === workspaceDropIndex) ??
+        null);
+  const lineRow = workspaceDropIndex === null ? null : (lineBefore ?? rows.at(-1)!);
 
   return (
     <LayoutOverviewRoot
@@ -340,7 +356,7 @@ export function OverviewStageOverlay({
             }}
             data-overview-workspace={row.workspace.id}
             className="absolute"
-            style={overviewRowBox(row, gap)}
+            style={overviewRowBox(stage, row)}
           >
             {row.slots.map((slot) => {
               const tab = slot.activeTabId ? tabsById.get(slot.activeTabId) : undefined;
@@ -349,24 +365,28 @@ export function OverviewStageOverlay({
               const dragging = drag !== null && tab.id === drag.tabId;
               const tabs = tabsByPane.get(slot.paneId) ?? [];
               const label = resolveTabLabel(tab);
+              const spread = overviewSlotDepth(row.slots, slot) * stage.spread;
               const state = paneState(tab, tabs);
               return (
                 <LayoutOverviewPane
                   key={slot.paneId}
                   data-overview-pane={slot.paneId}
                   data-overview-pane-focused={focused ? "true" : undefined}
+                  data-overview-spread={spread || undefined}
                   dragging={dragging}
                   style={paneBox(slot)}
                   onPointerDown={(event) => beginDrag(event, tab)}
                 >
                   {open ? (
                     <>
-                      {ring(focused ? "focused" : (state.tone ?? "plain"))}
+                      <LayoutOverviewPaneFace placement={slot.hasAbove ? "pane" : "window"}>
+                        {ring(focused ? "focused" : (state.tone ?? "plain"))}
+                      </LayoutOverviewPaneFace>
                       <LayoutOverviewScreenBox
                         data-overview-label=""
                         style={{
-                          ...screenSize(slot.hasBelow ? "bottom left" : "top left"),
-                          ...(slot.hasBelow ? { bottom: 0 } : { top: "100%" }),
+                          ...screenSize("top left"),
+                          top: "100%",
                           left: 0,
                           width: screenWidth("100%"),
                         }}
@@ -376,7 +396,6 @@ export function OverviewStageOverlay({
                           title={label.title}
                           more={tabs.length - 1}
                           note={state.note}
-                          over={slot.hasBelow}
                         />
                       </LayoutOverviewScreenBox>
                     </>
@@ -395,13 +414,13 @@ export function OverviewStageOverlay({
                 data-overview-name=""
                 style={{
                   ...screenSize("top left"),
-                  ...(nameAbove
-                    ? { top: px(-OVERVIEW_NAME_LINE - 4), left: 0, width: screenWidth("100%") }
-                    : { top: 0, left: px(-stage.nameColumn), width: stage.nameColumn - 20 }),
+                  // Over the cropped tab strip, so the name sits on its first pane.
+                  top: `calc(var(--workspace-topbar-height) - ${px(OVERVIEW_NAME_LINE)})`,
+                  left: 0,
+                  width: screenWidth("100%"),
                 }}
               >
                 <LayoutOverviewRowName
-                  inline={nameAbove}
                   icon={
                     row.workspace.icon ? (
                       <WorkspaceIconGlyph icon={row.workspace.icon} className="size-4" />
@@ -429,11 +448,19 @@ export function OverviewStageOverlay({
           </div>
         );
       })}
-      {workspaceLineRow !== null ? (
+      {lineRow !== null ? (
         <LayoutOverviewNewWorkspace
           style={{
-            top: `calc(${workspaceLineRow * 100}% + ${workspaceLineRow * gap - gap / 2}px)`,
-            transform: `translateY(-50%) scale(calc(1 / var(--overview-scale, ${scale})))`,
+            left: `${(lineRow.left + lineRow.stripWidth / 2) * 100}%`,
+            top: lineBefore
+              ? `calc(${overviewRowTopCss(stage, lineBefore)} - ${px(OVERVIEW_NAME_LINE + 4)})`
+              : `calc(${overviewRowTopCss(stage, lineRow)} + 100% + ${
+                  lineRow.depth * stage.spread
+                }px + ${px(OVERVIEW_LABEL_ROOM)})`,
+            width: screenWidth(
+              `calc(${lineRow.stripWidth * 100}% + ${px(OVERVIEW_COLUMN_GAP / 2)})`,
+            ),
+            transform: `translate(-50%, -50%) scale(calc(1 / var(--overview-scale, ${scale})))`,
           }}
         />
       ) : null}

@@ -11,6 +11,7 @@ import type {
 } from "react";
 
 import { cn } from "../../lib/utils";
+import { BAR_HEIGHT_CLS } from "./layout-pane";
 import { Text } from "./text";
 
 /**
@@ -445,38 +446,52 @@ export function LayoutOverviewScreenBox({ className, ...props }: HTMLAttributes<
   );
 }
 
-/** The line under a pane: state mark, tab title, its other tabs, and a short note at the end. */
+/**
+ * What an overview pane shows of itself: its surface, with `children` drawn over it, and its tab
+ * strip covered. Too small to read zoomed out, the strip is cropped rather than cut by the edge.
+ */
+export function LayoutOverviewPaneFace({
+  placement,
+  children,
+}: {
+  placement: "window" | "pane";
+  children: ReactNode;
+}) {
+  return (
+    <div className="pointer-events-none absolute inset-0 flex flex-col motion-safe:transition-opacity motion-safe:starting:opacity-0">
+      <div
+        data-overview-bar-cover=""
+        className={cn("shrink-0 bg-(--app-chrome-background)", BAR_HEIGHT_CLS[placement])}
+      />
+      <div className="relative min-h-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
+/** Under a pane: state mark, tab title on up to two lines, its other tabs, and a short note. */
 export function LayoutOverviewPaneLabel({
   mark,
   title,
   more,
   note,
-  over = false,
 }: {
   mark: ReactNode;
   title: string;
   more: number;
   note: string | null;
-  /** Drawn over the pane's foot, where the pane below leaves no room for it. */
-  over?: boolean;
 }) {
   return (
     <div className="@container">
-      <div
-        className={cn(
-          "flex min-w-0 flex-wrap items-center gap-x-1.5 px-2 text-body text-foreground",
-          over && "rounded-b-(--r-ctl) bg-(--app-chrome-background)",
-        )}
-      >
-        <span className="flex h-6 min-w-0 flex-1 basis-full items-center gap-1.5 @3xs:basis-0">
-          {mark}
-          <span className="min-w-0 truncate">{title}</span>
+      <div className="flex min-w-0 flex-wrap items-start gap-x-2 px-1 pt-1 text-body text-foreground">
+        <span className="flex min-w-0 flex-1 basis-full items-start gap-1.5 @xs:basis-0">
+          {mark ? <span className="flex h-5 shrink-0 items-center">{mark}</span> : null}
+          <span className="line-clamp-2 min-w-0 leading-5 wrap-break-word">{title}</span>
           {more > 0 ? (
-            <span className="shrink-0 text-caption text-muted-foreground">+{more}</span>
+            <span className="shrink-0 text-caption leading-5 text-muted-foreground">+{more}</span>
           ) : null}
         </span>
         {note ? (
-          <span className="min-w-0 truncate text-caption text-muted-foreground @3xs:max-w-1/2">
+          <span className="min-w-0 truncate text-caption leading-5 text-muted-foreground @xs:max-w-1/2">
             {note}
           </span>
         ) : null}
@@ -485,33 +500,21 @@ export function LayoutOverviewPaneLabel({
   );
 }
 
-/** A row's name: the workspace's icon and name, and how many tabs it has open. */
+/** A row's name, one line above it: the workspace's icon and name, and how many tabs it has open. */
 export function LayoutOverviewRowName({
   icon,
   name,
   count,
-  inline,
 }: {
   icon: ReactNode;
   name: string;
   count: string;
-  /** One line above the row instead of a column beside it. */
-  inline: boolean;
 }) {
   return (
-    <div
-      className={cn(
-        "flex min-w-0 pt-1",
-        inline ? "items-baseline gap-2" : "flex-col items-start gap-1",
-      )}
-    >
-      <span className="flex max-w-full min-w-0 items-center gap-2 text-body font-medium text-foreground">
-        {icon}
-        <span className="min-w-0 truncate">{name}</span>
-      </span>
-      <span className={cn("shrink-0 text-caption text-muted-foreground", !inline && "ps-6")}>
-        {count}
-      </span>
+    <div className="flex min-w-0 items-center gap-2 px-1">
+      {icon}
+      <span className="min-w-0 truncate text-body font-medium text-foreground">{name}</span>
+      <span className="shrink-0 text-caption text-muted-foreground">{count}</span>
     </div>
   );
 }
