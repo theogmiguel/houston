@@ -36,7 +36,10 @@ export interface EnvironmentPullRequestError extends PullRequestListProjectError
   readonly environmentId: EnvironmentId;
 }
 
-export type PullRequestGroupKey = "reviewRequested" | "authored" | "others";
+/** Who has to act, the groups the list page shows. */
+export type PullRequestTurn = "yourTurn" | "waiting" | "drafts" | "done";
+
+export type PullRequestGroupKey = "reviewRequested" | "authored" | "others" | PullRequestTurn;
 
 export interface PullRequestGroup<Entry extends PullRequestListEntry = PullRequestListEntry> {
   readonly key: PullRequestGroupKey;
@@ -65,6 +68,10 @@ const GROUP_LABELS: Record<PullRequestGroupKey, string> = {
   reviewRequested: "Review requested",
   authored: "Authored",
   others: "Others",
+  yourTurn: "Your turn",
+  waiting: "Waiting on others",
+  drafts: "Drafts",
+  done: "Merged and closed",
 };
 
 function normalize(value: string | null | undefined): string | null {
@@ -213,7 +220,7 @@ export function pullRequestEntryViewer(
   return normalize(viewers[pullRequestViewerKey(entry)] ?? viewers[entry.host]);
 }
 
-function isAuthoredByViewer(entry: ScopedEntry, viewers: PullRequestViewers): boolean {
+export function isAuthoredByViewer(entry: ScopedEntry, viewers: PullRequestViewers): boolean {
   const viewer = pullRequestEntryViewer(entry, viewers);
   return viewer !== null && normalize(entry.author?.login) === viewer;
 }
@@ -281,7 +288,7 @@ export function groupPullRequestsByInvolvement<Entry extends ScopedEntry>(
   entries: ReadonlyArray<Entry>,
   viewers: PullRequestViewers,
 ): ReadonlyArray<PullRequestGroup<Entry>> {
-  const buckets: Record<PullRequestGroupKey, Entry[]> = {
+  const buckets: Record<"reviewRequested" | "authored" | "others", Entry[]> = {
     reviewRequested: [],
     authored: [],
     others: [],
@@ -758,8 +765,15 @@ export function sortPullRequestGroups<Entry extends PullRequestListEntry>(
   }
   if (sort === "blocked") {
     if (searchText.trim().length > 0) return groups;
+    // A turn group mixes roles, so with no involvement filter it ranks by the author's blockers.
     const role = (key: PullRequestGroupKey) =>
-      key === "others" ? involvement : key === "authored" ? "authored" : "reviewing";
+      key === "authored"
+        ? "authored"
+        : key === "reviewRequested"
+          ? "reviewing"
+          : key !== "others" && involvement === "all"
+            ? "authored"
+            : involvement;
     return groups.map((group) => {
       const groupRole = role(group.key);
       if (groupRole === "all" || groupRole === "linked") return group;
@@ -1045,6 +1059,70 @@ export function pullRequestWaitingOn(
   if (entry.viewerReviewRequested) return "review-requested";
   if (entry.reviewDecision === "review-required") return "review-required";
   return "ready";
+}
+
+export type PullRequestNextStep = "merge" | "fix" | "review";
+
+/** Whose move an entry is, and the one step the viewer can take on it. */
+export function pullRequestTurn(
+  entry: Parameters<typeof pullRequestWaitingOn>[0],
+  { mine, queued }: { readonly mine: boolean; readonly queued: boolean },
+): { readonly turn: PullRequestTurn; readonly step: PullRequestNextStep | null } {
+  if (entry.state !== "open") return { turn: "done", step: null };
+  if (entry.isDraft) return { turn: "drafts", step: null };
+  if (!mine) {
+    return entry.viewerReviewRequested
+      ? { turn: "yourTurn", step: "review" }
+      : { turn: "waiting", step: null };
+  }
+  const waitingOn = pullRequestWaitingOn(entry);
+  if (
+    waitingOn === "checks-failing" ||
+    waitingOn === "conflicts" ||
+    waitingOn === "changes-requested"
+  ) {
+    return { turn: "yourTurn", step: "fix" };
+  }
+  // A queued pull request is the queue's to merge.
+  return waitingOn === "ready" && !queued
+    ? { turn: "yourTurn", step: "merge" }
+    : { turn: "waiting", step: null };
+}
+
+const TURN_ORDER: ReadonlyArray<PullRequestTurn> = ["yourTurn", "waiting", "drafts", "done"];
+
+/**
+ * The entries regrouped by who has to act, keeping their order. A stack stays in one group, the
+ * most urgent of its layers', so it still reads as one row.
+ */
+export function groupPullRequestsByTurn<Entry extends ScopedEntry>(
+  entries: ReadonlyArray<Entry>,
+  viewers: PullRequestViewers,
+  isQueued: (entry: Entry) => boolean,
+): ReadonlyArray<PullRequestGroup<Entry>> {
+  const buckets: Record<PullRequestTurn, Entry[]> = {
+    yourTurn: [],
+    waiting: [],
+    drafts: [],
+    done: [],
+  };
+  for (const item of clusterPullRequestStacks(entries)) {
+    const layers = item.kind === "row" ? [item.entry] : item.entries;
+    const turns = layers.map(
+      (entry) =>
+        pullRequestTurn(entry, {
+          mine: isAuthoredByViewer(entry, viewers),
+          queued: isQueued(entry),
+        }).turn,
+    );
+    const turn = TURN_ORDER.find((candidate) => turns.includes(candidate)) ?? "waiting";
+    buckets[turn].push(...layers);
+  }
+  return TURN_ORDER.filter((key) => buckets[key].length > 0).map((key) => ({
+    key,
+    label: GROUP_LABELS[key],
+    entries: buckets[key],
+  }));
 }
 
 export type PullRequestQuickAction = "close" | "merge" | "ready" | "reopen";
