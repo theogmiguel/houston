@@ -138,8 +138,10 @@ export function LayoutTabBar({
   trailingInset,
   className,
   children,
+  ref,
   ...props
 }: HTMLAttributes<HTMLDivElement> & {
+  ref?: Ref<HTMLDivElement>;
   placement: LayoutBarPlacement;
   leadingInset?: string | undefined;
   trailingInset?: string | undefined;
@@ -150,6 +152,7 @@ export function LayoutTabBar({
   };
   return (
     <div
+      ref={ref}
       data-layout-tab-bar={placement}
       style={style}
       className={cn(
@@ -178,7 +181,7 @@ export function LayoutTabStrip({
       data-layout-tab-strip=""
       data-overflowing={overflowing ? "" : undefined}
       className={cn(
-        "flex min-w-0 shrink-[1000] items-center gap-0.5 overflow-x-auto overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflow=end]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)] data-[overflow=start]:[mask-image:linear-gradient(90deg,transparent,black_28px)] data-[overflow=both]:[mask-image:linear-gradient(90deg,transparent,black_28px,black_calc(100%-28px),transparent)]",
+        "relative z-[1] flex min-w-0 shrink-[1000] items-center gap-0.5 overflow-x-auto overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflow=end]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)] data-[overflow=start]:[mask-image:linear-gradient(90deg,transparent,black_28px)] data-[overflow=both]:[mask-image:linear-gradient(90deg,transparent,black_28px,black_calc(100%-28px),transparent)] data-[sliding]:overflow-visible",
         className,
       )}
       {...props}
@@ -327,6 +330,7 @@ export function LayoutTabAdd({
       type="button"
       aria-label={label}
       data-layout-tab-add=""
+      data-layout-tab-key="+"
       onClick={onClick}
       onPointerDown={onPointerDown}
       className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-(--r-ctl) text-muted-foreground outline-none transition-colors duration-(--motion-feedback) ease-standard hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none [-webkit-app-region:no-drag]"
