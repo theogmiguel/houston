@@ -65,4 +65,12 @@ describe("launcher environment hygiene", () => {
       { CLAUDECODE: undefined, TMUX: undefined },
     );
   });
+
+  it("forwards the terminal latency probe directory to the server child", () => {
+    // Not a launcher marker: the server reads it once at start for the harness's stamps.
+    const env = { HOUSTON_TERMINAL_LATENCY_PROBE_DIR: "/run/probe" };
+    assert.isFalse(isLauncherEnvMarker("HOUSTON_TERMINAL_LATENCY_PROBE_DIR"));
+    assert.deepStrictEqual(launcherEnvPatch(env), {});
+    assert.deepStrictEqual(scrubLauncherEnv(env), env);
+  });
 });
