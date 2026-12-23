@@ -270,19 +270,24 @@ export function LayoutSectionTitle(props: HTMLAttributes<HTMLHeadingElement>) {
 }
 
 /**
- * The overview's footer: a quiet line over the window chrome that fades in and never takes the
- * pointer. The caller sets the zoom transition's timing through `style`.
+ * The overview's footer: the keys it answers, over the window chrome. It fades in and never takes
+ * the pointer. The caller sets the zoom transition's timing through `style`.
  */
 export function LayoutOverviewFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        "pointer-events-none fixed inset-x-0 bottom-0 z-40 flex h-(--h-top) items-center justify-center bg-(--app-chrome-background) text-caption text-muted-foreground motion-safe:transition-opacity motion-safe:duration-(--motion-overlay-in) motion-safe:ease-standard motion-safe:starting:opacity-0",
+        "pointer-events-none fixed inset-x-0 bottom-0 z-40 flex min-h-(--h-top) flex-wrap items-center justify-center gap-x-5 gap-y-1 bg-(--app-chrome-background) px-2 py-2 text-callout text-muted-foreground motion-safe:transition-opacity motion-safe:duration-(--motion-overlay-in) motion-safe:ease-standard motion-safe:starting:opacity-0",
         className,
       )}
       {...props}
     />
   );
+}
+
+/** One action of the overview footer: its key caps, then what they do. */
+export function LayoutOverviewKeys({ children }: { children: ReactNode }) {
+  return <span className="flex items-center gap-1.5 whitespace-nowrap">{children}</span>;
 }
 
 /**
@@ -386,20 +391,118 @@ export function LayoutOverviewPane({
   );
 }
 
+export type LayoutOverviewRingTone = "plain" | "focused" | "waiting" | "failed";
+
+const OVERVIEW_RING_CLASS: Record<LayoutOverviewRingTone, string> = {
+  plain: "border-(--card-edge)",
+  focused: "border-(--accent)",
+  waiting: "border-(--warn)",
+  failed: "border-status-failed",
+};
+
 /**
- * The ring around the focused pane or empty row. The caller sets its inset and `borderWidth` in
- * screen pixels, since the stage is scaled.
+ * The edge of a pane or empty row, coloured by what it says. The caller sets its inset and
+ * `borderWidth` in screen pixels, since the stage is scaled.
  */
-export function LayoutOverviewFocusRing({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+export function LayoutOverviewRing({
+  tone,
+  className,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & { tone: LayoutOverviewRingTone }) {
   return (
     <div
       aria-hidden
+      data-overview-ring={tone}
       className={cn(
-        "pointer-events-none absolute rounded-(--r-group) border-foreground/70",
+        "pointer-events-none absolute rounded-(--r-group)",
+        OVERVIEW_RING_CLASS[tone],
         className,
       )}
       {...props}
     />
+  );
+}
+
+/**
+ * A screen-sized box on the scaled stage: it keeps its text at reading size while the zoom moves.
+ * The caller places it and sets the scale transform through `style`, and fades it with the zoom.
+ */
+export function LayoutOverviewScreenBox({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      className={cn(
+        "absolute motion-safe:transition-opacity motion-safe:starting:opacity-0",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** The line under a pane: state mark, tab title, its other tabs, and a short note at the end. */
+export function LayoutOverviewPaneLabel({
+  mark,
+  title,
+  more,
+  note,
+  over = false,
+}: {
+  mark: ReactNode;
+  title: string;
+  more: number;
+  note: string | null;
+  /** Drawn over the pane's foot, where the pane below leaves no room for it. */
+  over?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex h-7 min-w-0 items-center gap-1.5 px-1 text-body text-foreground",
+        over && "rounded-b-(--r-ctl) bg-(--app-chrome-background)",
+      )}
+    >
+      {mark}
+      <span className="min-w-0 truncate">{title}</span>
+      {more > 0 ? (
+        <span className="shrink-0 text-caption text-muted-foreground">+{more}</span>
+      ) : null}
+      {note ? (
+        <span className="ms-auto max-w-[60%] shrink-0 truncate ps-2 text-caption text-muted-foreground">
+          {note}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** A row's name: the workspace's icon and name, and how many tabs it has open. */
+export function LayoutOverviewRowName({
+  icon,
+  name,
+  count,
+  inline,
+}: {
+  icon: ReactNode;
+  name: string;
+  count: string;
+  /** One line above the row instead of a column beside it. */
+  inline: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 pt-1",
+        inline ? "items-baseline gap-2" : "flex-col items-start gap-1",
+      )}
+    >
+      <span className="flex max-w-full min-w-0 items-center gap-2 text-body font-medium text-foreground">
+        {icon}
+        <span className="min-w-0 truncate">{name}</span>
+      </span>
+      <span className={cn("shrink-0 text-caption text-muted-foreground", !inline && "ps-6")}>
+        {count}
+      </span>
+    </div>
   );
 }
 

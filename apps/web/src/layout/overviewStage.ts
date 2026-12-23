@@ -19,14 +19,26 @@ import {
 const OVERVIEW_SCALE = 0.3625;
 /** Widest share of the window a zoomed-out row may take, so its edges stay on screen. */
 const OVERVIEW_MAX_ROW_SHARE = 0.92;
-/** On-screen px between workspace rows, so rows read as separate. */
-export const OVERVIEW_ROW_GAP = 24;
+/** On-screen px between workspace rows: a pane's label line and the air under it. */
+export const OVERVIEW_ROW_GAP = 44;
+/** Below this a pane is under 140px tall on a 1000px window and cannot be told from another. */
+const OVERVIEW_MIN_SCALE = 0.14;
+/** On-screen px of the column that names each workspace, with the space to its row. */
+export const OVERVIEW_NAME_COLUMN = 164;
+/** Narrower than this the names sit above their rows, so the panes keep the width. */
+const OVERVIEW_NARROW_WIDTH = 720;
+/** On-screen px of a name line above its row. */
+export const OVERVIEW_NAME_LINE = 24;
+/** On-screen px the window controls and the key footer keep from the rows. */
+const OVERVIEW_CHROME_HEIGHT = 112;
 
 export interface OverviewRow {
   workspace: LayoutWorkspace;
   /** Row position in the stack, from the top. */
   index: number;
   stripWidth: number;
+  /** The row's left edge on the stage; every row shares it, so their names line up. */
+  left: number;
   slots: LayoutPaneSlot[];
 }
 
@@ -34,8 +46,10 @@ export interface OverviewStageLayout {
   rows: OverviewRow[];
   focusedRow: OverviewRow;
   scale: number;
-  /** Unscaled px between rows, so `OVERVIEW_ROW_GAP` shows on screen. */
+  /** Unscaled px between rows, so the row gap shows at its on-screen size. */
   gap: number;
+  /** On-screen px of the name column beside the rows; 0 when names sit above them. */
+  nameColumn: number;
 }
 
 export interface StageTransform {
@@ -72,15 +86,16 @@ export function overviewWorkspaces(layout: LayoutState): LayoutWorkspace[] {
 }
 
 /**
- * `windowWidth` is the window's px width; `viewport.width` the strip's, the
- * unit rows are laid out in. The scale keeps on-screen sizes window relative.
+ * `windowWidth` and `windowHeight` are the window's px size; `viewport.width` the strip's, the
+ * unit rows are laid out in. The scale fits every row in the window down to the readable minimum.
  */
 export function selectOverviewStage(
   layout: LayoutState,
   viewport: LayoutViewport,
   windowWidth: number,
+  windowHeight = Number.POSITIVE_INFINITY,
 ): OverviewStageLayout {
-  const rows = overviewWorkspaces(layout).map((workspace, index) => ({
+  const measured = overviewWorkspaces(layout).map((workspace, index) => ({
     workspace,
     index,
     // A blank workspace shows as an empty row, with no pane for its launcher.
@@ -89,11 +104,24 @@ export function selectOverviewStage(
       viewport,
     ),
   }));
-  const widest = Math.max(1, ...rows.map((row) => row.stripWidth));
+  const widest = Math.max(1, ...measured.map((row) => row.stripWidth));
+  const rows = measured.map((row) => ({ ...row, left: (1 - widest) / 2 }));
   const toWindow = viewport.width > 0 ? windowWidth / viewport.width : 1;
-  const scale = Math.min(OVERVIEW_SCALE, OVERVIEW_MAX_ROW_SHARE / widest) * toWindow;
+  const narrow = windowWidth < OVERVIEW_NARROW_WIDTH;
+  const nameColumn = narrow ? 0 : OVERVIEW_NAME_COLUMN;
+  const rowGap = narrow ? OVERVIEW_ROW_GAP + OVERVIEW_NAME_LINE : OVERVIEW_ROW_GAP;
+  const share = Math.min(
+    OVERVIEW_MAX_ROW_SHARE,
+    (windowWidth - nameColumn - OVERVIEW_ROW_GAP) / windowWidth,
+  );
+  const largest = Math.min(OVERVIEW_SCALE, share / widest) * toWindow;
+  // A row is about as tall as the window, so this is the scale at which all of them fit.
+  const fitting = Number.isFinite(windowHeight)
+    ? (windowHeight - OVERVIEW_CHROME_HEIGHT - rows.length * rowGap) / (rows.length * windowHeight)
+    : largest;
+  const scale = Math.min(largest, Math.max(fitting, OVERVIEW_MIN_SCALE * toWindow));
   const focusedRow = rows.find((row) => row.workspace.id === layout.focusedWorkspaceId) ?? rows[0]!;
-  return { rows, focusedRow, scale, gap: OVERVIEW_ROW_GAP / scale };
+  return { rows, focusedRow, scale, gap: rowGap / scale, nameColumn };
 }
 
 /** Rows a workspace on both stages moved down, as when a new workspace opens above the stack. */
@@ -105,9 +133,9 @@ export function overviewRowShift(previous: OverviewRow[], next: OverviewRow[]): 
   return 0;
 }
 
-/** Rows are centered on the stage; a row wider than the window starts left of it. */
+/** The widest row is centered on the stage, and the others start where it does. */
 export function overviewRowLeftShare(row: OverviewRow): number {
-  return (1 - row.stripWidth) / 2;
+  return row.left;
 }
 
 export function overviewRowBox(row: OverviewRow, gap: number): CSSProperties {
@@ -194,7 +222,10 @@ export function overviewZoomedIn(
   };
 }
 
-/** The stage zoomed out, the focused row centered in the window. */
+/**
+ * The stage zoomed out: every row centered in the window when they all fit, else the focused one.
+ * A closer zoom centers the focused pane.
+ */
 export function overviewZoomedOut(
   stage: OverviewStageLayout,
   box: StageBox,
@@ -202,22 +233,31 @@ export function overviewZoomedOut(
   scale = stage.scale,
 ): StageTransform {
   const row = stage.focusedRow;
-  const slot =
-    scale === stage.scale
-      ? null
-      : row.slots.find((candidate) => candidate.paneId === row.workspace.focusedPaneId);
+  const fitted = scale === stage.scale;
+  const slot = fitted
+    ? null
+    : row.slots.find((candidate) => candidate.paneId === row.workspace.focusedPaneId);
   const centerX = slot
     ? (overviewRowLeftShare(row) + (slot.rect.left + slot.rect.width / 2) * row.stripWidth) *
       box.width
     : box.width / 2;
-  const rowCenter =
-    row.index * (box.height + stage.gap) +
-    (slot ? slot.rect.top + slot.rect.height / 2 : 0.5) * box.height;
+  const stackHeight =
+    stage.rows.length * box.height + (stage.rows.length - 1) * stage.gap + labelRoom(scale);
+  const stackFits = fitted && stackHeight * scale <= window.height - OVERVIEW_CHROME_HEIGHT;
+  const centerY = stackFits
+    ? stackHeight / 2
+    : row.index * (box.height + stage.gap) +
+      (slot ? slot.rect.top + slot.rect.height / 2 : 0.5) * box.height;
   return {
-    x: window.width / 2 - box.left - scale * centerX,
-    y: window.height / 2 - box.top - scale * rowCenter,
+    x: window.width / 2 - box.left - scale * centerX + (fitted ? stage.nameColumn / 2 : 0),
+    y: window.height / 2 - box.top - scale * centerY,
     scale,
   };
+}
+
+/** Stage px the label under the last row takes. */
+function labelRoom(scale: number): number {
+  return OVERVIEW_ROW_GAP / 2 / scale;
 }
 
 /** Reach either end of the real rows without panning the entire stage out of view. */
@@ -239,15 +279,15 @@ export function boundOverviewTransform(
     ...transform,
     x: bound(
       transform.x,
-      ((1 - widest) * box.width) / 2,
+      ((1 - widest) * box.width) / 2 - stage.nameColumn / transform.scale,
       ((1 + widest) * box.width) / 2,
       box.left,
       window.width,
     ),
     y: bound(
       transform.y,
-      0,
-      (stage.rows.length - 1) * (box.height + stage.gap) + box.height,
+      stage.nameColumn === 0 ? -OVERVIEW_NAME_LINE / transform.scale : 0,
+      (stage.rows.length - 1) * (box.height + stage.gap) + box.height + labelRoom(transform.scale),
       box.top,
       window.height - footerHeight,
     ),

@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  useSyncExternalStore,
+} from "react";
 
 import {
   LayoutEmptyWorkspaceFrame,
@@ -358,7 +365,8 @@ export function LayoutWorkspaceStrip({
   const staged = overviewPhase !== "closed";
   const stacked = !staged && workspaceStack !== null;
   const viewport: LayoutViewport = { width: viewportWidth, whenNoRoom };
-  const stage = selectOverviewStage(shown, viewport, window.innerWidth);
+  const windowHeight = useSyncExternalStore(subscribeWindowResize, () => window.innerHeight);
+  const stage = selectOverviewStage(shown, viewport, window.innerWidth, windowHeight);
   const overviewStarts = staged
     ? selectOverviewStartPaneIds(stage, viewportWidth, getOverviewEntry())
     : null;
@@ -969,10 +977,7 @@ export function LayoutWorkspaceStrip({
               layout={shown}
               stage={stage}
               phase={overviewPhase}
-              resolveTabLabel={(tab) => {
-                const label = tabLabel(tab);
-                return { icon: label.icon ?? null, title: label.title };
-              }}
+              resolveTabLabel={tabLabel}
             />
           ) : null}
           {!stacked && !staged && own.slots.length > 1 ? (
@@ -1005,6 +1010,11 @@ export function LayoutWorkspaceStrip({
       ) : null}
     </div>
   );
+}
+
+function subscribeWindowResize(onChange: () => void): () => void {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
 }
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {

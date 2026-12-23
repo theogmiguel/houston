@@ -7,6 +7,8 @@ import {
   overviewZoomedIn,
   overviewZoomedOut,
   overviewRowShift,
+  OVERVIEW_NAME_COLUMN,
+  OVERVIEW_ROW_GAP,
   selectOverviewStage,
   selectOverviewStartPaneIds,
 } from "./overviewStage";
@@ -91,7 +93,34 @@ describe("selectOverviewStage", () => {
     const narrowStrip = { ...viewport, width: 500 };
     const stage = selectOverviewStage(stack("a"), narrowStrip, 1000);
     expect(stage.scale).toBeCloseTo(0.3625 * 2);
-    expect(stage.gap * stage.scale).toBeCloseTo(24);
+    expect(stage.gap * stage.scale).toBeCloseTo(OVERVIEW_ROW_GAP);
+  });
+});
+
+describe("fitting the window", () => {
+  const many = (count: number): LayoutState => ({
+    workspaces: Array.from({ length: count }, (_, index) => workspace(`w${index}`, true)),
+    focusedWorkspaceId: "w0",
+  });
+  const height = 960;
+  const fitted = (count: number, width = 1600) =>
+    selectOverviewStage(many(count), { ...viewport, width }, width, height);
+
+  it("shrinks the rows until every workspace is on screen", () => {
+    const stage = fitted(4);
+    expect(stage.scale).toBeLessThan(0.3625);
+    const used = stage.rows.length * (height + stage.gap) * stage.scale;
+    expect(used).toBeLessThanOrEqual(height);
+  });
+
+  it("stops at the readable minimum, and the map scrolls from there", () => {
+    expect(fitted(12).scale).toBe(fitted(30).scale);
+    expect(fitted(30).scale * height * 30).toBeGreaterThan(height);
+  });
+
+  it("puts the names above the rows in a narrow window", () => {
+    expect(fitted(2, 1600).nameColumn).toBe(OVERVIEW_NAME_COLUMN);
+    expect(fitted(2, 390).nameColumn).toBe(0);
   });
 });
 
@@ -105,14 +134,24 @@ describe("stage transforms", () => {
     expect(transform.x).toBeCloseTo(-((1 - row.stripWidth) / 2) * box.width);
   });
 
-  it("centers the focused row in the window when zoomed out", () => {
+  it("centers the whole stack, with its name column, when every row fits", () => {
     const stage = stageOf(stack("a"));
     const transform = overviewZoomedOut(stage, box, windowSize);
     expect(transform.scale).toBe(stage.scale);
-    const centerX = transform.x + box.left + transform.scale * (box.width / 2);
-    const centerY = transform.y + box.top + transform.scale * (box.height / 2);
-    expect(centerX).toBeCloseTo(windowSize.width / 2);
-    expect(centerY).toBeCloseTo(windowSize.height / 2);
+    const left = transform.x + box.left - OVERVIEW_NAME_COLUMN;
+    const right = transform.x + box.left + transform.scale * box.width;
+    expect((left + right) / 2).toBeCloseTo(windowSize.width / 2);
+    const top = transform.y + box.top;
+    const bottom = top + transform.scale * (box.height * 2 + stage.gap) + OVERVIEW_ROW_GAP / 2;
+    expect((top + bottom) / 2).toBeCloseTo(windowSize.height / 2);
+  });
+
+  it("centers the focused row when the stack is taller than the window", () => {
+    const stage = stageOf(stack("b"));
+    const short = { width: 1280, height: 300 };
+    const transform = overviewZoomedOut(stage, box, short);
+    const rowCenter = transform.y + box.top + transform.scale * (box.height * 1.5 + stage.gap);
+    expect(rowCenter).toBeCloseTo(short.height / 2);
   });
 
   it("keeps the stage within reach of its first and last rows", () => {

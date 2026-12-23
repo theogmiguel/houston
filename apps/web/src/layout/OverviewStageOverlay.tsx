@@ -9,12 +9,19 @@ import { createPortal } from "react-dom";
 import {
   LayoutOverviewDragChip,
   LayoutOverviewEmptyRow,
-  LayoutOverviewFocusRing,
   LayoutOverviewInsertBar,
   LayoutOverviewNewWorkspace,
   LayoutOverviewPane,
+  LayoutOverviewPaneLabel,
+  LayoutOverviewRing,
   LayoutOverviewRoot,
+  LayoutOverviewRowName,
+  LayoutOverviewScreenBox,
+  type LayoutOverviewRingTone,
 } from "../components/ui/layout-overlay";
+import { WorkspaceIconGlyph } from "../components/ui/workspace-icon";
+import { nowMinuteMs, useNowMinute } from "../hooks/useNowMinute";
+import { useT } from "../i18n/useT";
 import { chooseOverviewTab } from "./LayoutOverview";
 import {
   findLayoutTab,
@@ -25,6 +32,7 @@ import {
   type LayoutWorkspace,
 } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
+import { workspaceDisplayName } from "./layoutWorkspaces";
 import {
   endOverviewGesture,
   getOverviewCamera,
@@ -34,14 +42,23 @@ import {
   requestOverviewOpen,
   type OverviewPhase,
 } from "./overviewPhase";
-import { overviewRowBox, type OverviewRow, type OverviewStageLayout } from "./overviewStage";
+import {
+  OVERVIEW_NAME_LINE,
+  overviewRowBox,
+  type OverviewRow,
+  type OverviewStageLayout,
+} from "./overviewStage";
+import { overviewZoomTransition } from "./overviewZoom";
+import { overviewNote, useOverviewThreads, type OverviewThread } from "./overviewThreads";
 
 /** Pointer travel before a press on a pane becomes a drag. */
 const DRAG_THRESHOLD = 6;
 
-/** What the drag chip shows for a tab. */
+/** What a pane's label and the drag chip show for a tab. */
 export interface OverviewTabLabel {
-  readonly icon: ReactNode;
+  readonly icon?: ReactNode;
+  /** A chat's state glyph, only while the state says something. */
+  readonly barIcon?: ReactNode;
   readonly title: string;
 }
 
@@ -134,7 +151,44 @@ export function OverviewStageOverlay({
   const open = phaseNow === "open" || phaseNow === "opening";
   // Unscaled px that show as `px` on screen once zoomed out.
   const px = (value: number) => `calc(${value}px / var(--overview-scale, ${scale}))`;
-  const focusRing = <LayoutOverviewFocusRing style={{ inset: px(-3), borderWidth: px(1.5) }} />;
+  const t = useT();
+  const threadOf = useOverviewThreads();
+  const nowMs = nowMinuteMs(useNowMinute());
+  const ring = (tone: LayoutOverviewRingTone) => (
+    <LayoutOverviewRing
+      tone={tone}
+      style={{
+        inset: px(-1),
+        borderWidth: px(tone === "plain" ? 1 : tone === "focused" ? 2 : 1.5),
+      }}
+    />
+  );
+  // A box at screen size on the scaled stage.
+  const screenSize = (origin: "top left" | "bottom left"): CSSProperties => ({
+    ...overviewZoomTransition(),
+    transform: `scale(calc(1 / var(--overview-scale, ${scale})))`,
+    transformOrigin: origin,
+  });
+  const screenWidth = (share: string) => `calc(${share} * var(--overview-scale, ${scale}))`;
+  const nameAbove = stage.nameColumn === 0;
+  const resolveWorkspaceTitle = (workspace: LayoutWorkspace) => {
+    const lead = workspace.columns[0]?.panes[0]?.tabs[0];
+    return lead ? resolveTabLabel(lead).title : null;
+  };
+
+  /** The shown tab's note and ring; a hidden tab that waits speaks when the shown one does not. */
+  const paneState = (shown: LayoutTab, tabs: readonly LayoutTab[]) => {
+    const thread: OverviewThread | null = threadOf(shown);
+    if (thread?.tone) return { tone: thread.tone, note: overviewNote(thread, nowMs, t) };
+    for (const tab of tabs) {
+      const tone = tab.id === shown.id ? null : (threadOf(tab)?.tone ?? null);
+      if (tone) {
+        const note = tone === "failed" ? t("Another tab failed") : t("Another tab needs you");
+        return { tone, note };
+      }
+    }
+    return { tone: null, note: thread ? overviewNote(thread, nowMs, t) : null };
+  };
 
   const resolveTarget = (
     point: { x: number; y: number },
@@ -259,11 +313,15 @@ export function OverviewStageOverlay({
       {rows.map((row) => {
         const focusedRow = row.workspace.id === focusedRowId;
         const tabsById = new Map<string, LayoutTab>();
+        const tabsByPane = new Map<string, readonly LayoutTab[]>();
         for (const column of row.workspace.columns) {
           for (const pane of column.panes) {
+            tabsByPane.set(pane.id, pane.tabs);
             for (const tab of pane.tabs) tabsById.set(tab.id, tab);
           }
         }
+        const blank = isBlankLayoutWorkspace(row.workspace);
+        const tabCount = blank ? 0 : tabsById.size;
         const insertIndex =
           drag?.target?.kind === "column" && drag.target.workspaceId === row.workspace.id
             ? drag.target.index
@@ -285,6 +343,9 @@ export function OverviewStageOverlay({
               if (!tab) return null;
               const focused = open && focusedRow && row.workspace.focusedPaneId === slot.paneId;
               const dragging = drag !== null && tab.id === drag.tabId;
+              const tabs = tabsByPane.get(slot.paneId) ?? [];
+              const label = resolveTabLabel(tab);
+              const state = paneState(tab, tabs);
               return (
                 <LayoutOverviewPane
                   key={slot.paneId}
@@ -294,15 +355,62 @@ export function OverviewStageOverlay({
                   style={paneBox(slot)}
                   onPointerDown={(event) => beginDrag(event, tab)}
                 >
-                  {focused ? focusRing : null}
+                  {open ? (
+                    <>
+                      {ring(focused ? "focused" : (state.tone ?? "plain"))}
+                      <LayoutOverviewScreenBox
+                        data-overview-label=""
+                        style={{
+                          ...screenSize(slot.hasBelow ? "bottom left" : "top left"),
+                          ...(slot.hasBelow ? { bottom: 0 } : { top: "100%" }),
+                          left: 0,
+                          width: screenWidth("100%"),
+                        }}
+                      >
+                        <LayoutOverviewPaneLabel
+                          mark={tab.content.kind === "chat" ? label.barIcon : label.icon}
+                          title={label.title}
+                          more={tabs.length - 1}
+                          note={state.note}
+                          over={slot.hasBelow}
+                        />
+                      </LayoutOverviewScreenBox>
+                    </>
+                  ) : null}
                 </LayoutOverviewPane>
               );
             })}
-            {isBlankLayoutWorkspace(row.workspace) && open ? (
+            {blank && open ? (
               <>
                 <LayoutOverviewEmptyRow style={{ borderWidth: px(1) }} />
-                {focusedRow ? focusRing : null}
+                {focusedRow ? ring("focused") : null}
               </>
+            ) : null}
+            {open ? (
+              <LayoutOverviewScreenBox
+                data-overview-name=""
+                style={{
+                  ...screenSize("top left"),
+                  ...(nameAbove
+                    ? { top: px(-OVERVIEW_NAME_LINE - 4), left: 0, width: screenWidth("100%") }
+                    : { top: 0, left: px(-stage.nameColumn), width: stage.nameColumn - 20 }),
+                }}
+              >
+                <LayoutOverviewRowName
+                  inline={nameAbove}
+                  icon={
+                    row.workspace.icon ? (
+                      <WorkspaceIconGlyph icon={row.workspace.icon} className="size-4" />
+                    ) : null
+                  }
+                  name={workspaceDisplayName(
+                    row.workspace,
+                    layout.workspaces.indexOf(row.workspace),
+                    resolveWorkspaceTitle,
+                  )}
+                  count={t("{count} open", { count: tabCount })}
+                />
+              </LayoutOverviewScreenBox>
             ) : null}
             {insertIndex !== null ? (
               <LayoutOverviewInsertBar
