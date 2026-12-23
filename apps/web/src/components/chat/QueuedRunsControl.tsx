@@ -29,7 +29,7 @@ import { useAssetUrls } from "../../assets/assetUrls";
 import { resolveProviderInstanceDisplayName } from "@houston-app/client-runtime/state/provider-instance-display";
 import { useEnvironmentProviders } from "../../state/environments";
 import { threadEnvironment } from "../../state/threads";
-import { useQuietThreadShell, useThreadProjection } from "../../state/entities";
+import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatMessage } from "../../types";
 import { cn } from "~/lib/utils";
@@ -101,7 +101,8 @@ export function QueuedRunsControl({
   readonly children?: (lines: ReadonlyArray<TrayLine>) => ReactNode;
 }) {
   const t = useT();
-  const projection = useThreadProjection(
+  // The queue reads no streamed text, and stays live in a chat that is not shown.
+  const projection = useQuietThreadProjection(
     scopeThreadRef(props.environmentId, props.threadId),
   )?.projection;
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);

@@ -23,7 +23,6 @@ import {
   getThreadAutoSettlementSearchAvailability,
   isSettingsSearchScopeAvailable,
   keepsProjectScope,
-  movedSettingsPath,
 } from "../components/settings/settingsSearch";
 
 const LEADING_HASH = /^#/;
@@ -182,6 +181,8 @@ export const Route = createFileRoute("/_chat/settings")({
     }
     // The usage route moves itself; redirecting here too would bounce between the two.
     if (location.pathname === "/settings/usage") return;
+    // Imported here because a static import would load the whole search index at boot.
+    const { movedSettingsPath } = await import("../components/settings/settingsSearch");
     const moved = movedSettingsPath(location.pathname, location.hash);
     if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });
     // Agents are listed on the Connections tab; this route is one agent's screen.

@@ -926,6 +926,8 @@ it("puts the running status row on the message gutter", async () => {
     return found!;
   });
   expect(rect(row).left).toBeCloseTo(rect(prose).left, 0);
+  // A turned glyph has a wider bounding box than its layout box, so measure it at rest.
+  for (const animation of glyph.getAnimations({ subtree: true })) animation.cancel();
   expect(rect(glyph).left).toBeCloseTo(rect(prose).left, 0);
 });
 

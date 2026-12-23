@@ -524,6 +524,20 @@ type ChatViewProps =
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
 
+/**
+ * The entries reach every timeline row through context, so their identity must survive renders
+ * that leave the inputs alone. React Compiler keeps it in a hook of its own, and compiles this one
+ * because it calls a hook.
+ */
+function useProviderInstanceEntries(
+  environmentId: EnvironmentId,
+  providers: ReadonlyArray<ServerProvider>,
+  projectId: Parameters<typeof providerInstanceEntriesFor>[2],
+) {
+  const settings = useEnvironmentSettings(environmentId);
+  return providerInstanceEntriesFor(providers, settings, projectId);
+}
+
 export default function ChatView(props: ChatViewProps) {
   const t = useT();
   const {
@@ -1450,9 +1464,9 @@ export default function ChatView(props: ChatViewProps) {
     automaticEnvironment,
     autoUpdateEnvironments,
   });
-  const providerInstanceEntries = providerInstanceEntriesFor(
+  const providerInstanceEntries = useProviderInstanceEntries(
+    environmentId,
     providerStatuses,
-    settings,
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;

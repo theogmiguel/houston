@@ -24,6 +24,7 @@ import {
   type RunAttemptId,
   type ServerProviderSkill,
   type RunId,
+  type ScopedThreadRef,
   ThreadId,
 } from "@houston-app/contracts";
 import { parseScopedThreadKey } from "@houston-app/client-runtime/environment";
@@ -358,6 +359,19 @@ export function MessagesTimeline(props: MessagesTimelineProps) {
   );
 }
 
+/** A hook of its own so the row context keeps its identity while the reviewer choices do. */
+function useSecondOpinionContext(
+  secondOpinion: MessagesTimelineProps["secondOpinion"],
+  threadRef: ScopedThreadRef | null,
+) {
+  const reviews = useSecondOpinionReviews(threadRef);
+  const entries = secondOpinion?.entries;
+  const onRequest = secondOpinion?.onRequest;
+  return entries === undefined || onRequest === undefined
+    ? undefined
+    : { entries, onRequest, reviews };
+}
+
 const ConversationTimeline = memo(function ConversationTimeline({
   pendingApprovals = EMPTY_PENDING_APPROVALS,
   heldApprovalRequestIds,
@@ -511,7 +525,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
-  const secondOpinionReviews = useSecondOpinionReviews(citationThreadRef);
+  const secondOpinionContext = useSecondOpinionContext(secondOpinion, citationThreadRef);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const [disclosureToggleSettling, setDisclosureToggleSettling] = useState(false);
   const disclosureAnchorKeyRef = useRef<string | null>(null);
@@ -1104,9 +1118,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     turnItemSource,
     workflowOpening,
     onForkFromRun,
-    ...(secondOpinion === undefined
-      ? {}
-      : { secondOpinion: { ...secondOpinion, reviews: secondOpinionReviews } }),
+    ...(secondOpinionContext === undefined ? {} : { secondOpinion: secondOpinionContext }),
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleWorkGroup,

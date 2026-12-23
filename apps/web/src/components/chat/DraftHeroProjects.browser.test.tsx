@@ -38,7 +38,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => projects() as never,
-  useVisibleThreadShells: () => [],
+  useQuietThreadShells: () => [],
 }));
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),

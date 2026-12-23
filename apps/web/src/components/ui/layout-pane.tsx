@@ -95,6 +95,7 @@ export function LayoutPaneBody({
         className,
       )}
       data-layout-pane-body=""
+      data-layout-pane-hidden={hidden ? "" : undefined}
       inert={hidden || inert}
       {...props}
     >
@@ -110,12 +111,34 @@ export function LayoutPaneBody({
 }
 
 /**
+ * Chromium keeps the nodes removed from a `content-visibility: hidden` subtree until it has boxes
+ * again, so drops the hidden body's boxes once. It all happens in one task: nothing paints, and no
+ * window drag region is read.
+ */
+function freeContentRemovedUnder(element: HTMLElement | null): void {
+  const body = element?.closest<HTMLElement>("[data-layout-pane-hidden]");
+  if (!body) return;
+  body.style.display = "none";
+  // Reading a layout property applies the change before it is undone.
+  void body.offsetHeight;
+  body.style.display = "";
+}
+
+/**
  * What a tab shows while its content is not drawn: a quiet block with a few lines where the
  * content will be, so the pane reads as present in the overview and as it comes near.
  */
-export function LayoutStandIn({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+export function LayoutStandIn({
+  released = false,
+  className,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & {
+  /** It replaces content that was drawn: under a hidden pane body, that content is freed. */
+  released?: boolean;
+}) {
   return (
     <div
+      ref={released ? freeContentRemovedUnder : undefined}
       aria-hidden
       data-layout-stand-in=""
       className={cn("flex min-h-0 min-w-0 flex-1 flex-col gap-3 bg-(--pane) p-6", className)}
