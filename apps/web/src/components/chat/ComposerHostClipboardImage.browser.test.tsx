@@ -44,7 +44,7 @@ const APP_BOOT_TEST_TIMEOUT_MS = 45_000;
 
 // Measured on CI: 5 s was exceeded on every retry of a loaded shard, while a local run
 // shows the button in under a second. 20 s stays well inside the 45 s test budget.
-const ATTACH_BUTTON_TIMEOUT_MS = 20_000;
+const ATTACH_INPUT_TIMEOUT_MS = 20_000;
 
 let bootCount = 0;
 
@@ -100,7 +100,7 @@ function pasteWithHostBridge(
 }
 
 const tiles = () => document.querySelectorAll("[data-attachment-tile]");
-const attachButton = () => document.querySelector('button[aria-label="Attach files"]');
+const attachInput = () => document.querySelector("[data-composer-attach-input]");
 
 it(
   "uploads advertised after the composer subscribed still reach it",
@@ -109,11 +109,11 @@ it(
     // config without them; the attach control must follow when they are advertised.
     using _environment = installFakeEnvironment([]);
     await using _app = await bootDraftComposer();
-    await vi.waitFor(() => expect(attachButton()).toBeNull(), { timeout: 10_000 });
+    await vi.waitFor(() => expect(attachInput()).toBeNull(), { timeout: 10_000 });
 
     using _uploads = advertiseFileUploads();
 
-    await vi.waitFor(() => expect(attachButton()).not.toBeNull());
+    await vi.waitFor(() => expect(attachInput()).not.toBeNull());
   },
   APP_BOOT_TEST_TIMEOUT_MS,
 );
@@ -249,8 +249,8 @@ it(
     // button shows once the composer knows it can stage files. On a loaded CI runner the
     // descriptor round trip has taken longer than 5 s, so the wait takes most of what the
     // boot leaves of the test's own budget.
-    await vi.waitFor(() => expect(attachButton()).not.toBeNull(), {
-      timeout: ATTACH_BUTTON_TIMEOUT_MS,
+    await vi.waitFor(() => expect(attachInput()).not.toBeNull(), {
+      timeout: ATTACH_INPUT_TIMEOUT_MS,
     });
     const readDroppedPath = vi.fn(() =>
       Promise.resolve({ name: "id_ed25519", directory: false, base64: btoa("key") }),

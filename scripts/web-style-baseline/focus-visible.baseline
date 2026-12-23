@@ -1,10 +1,8 @@
 1 apps/web/src/components/AppRouteModal.tsx
 1 apps/web/src/components/auth/ConnectAgentSurface.tsx
 1 apps/web/src/components/chat/ChatComposer.tsx
-1 apps/web/src/components/chat/ComposerCommandMenu.tsx
 1 apps/web/src/components/chat/ComposerPendingAnnotationChips.tsx
 1 apps/web/src/components/chat/ComposerStashMenu.tsx
-1 apps/web/src/components/chat/ModelListRow.tsx
 1 apps/web/src/components/chat/ModelPickerContent.tsx
 4 apps/web/src/components/chat/TraitsPicker.tsx
 1 apps/web/src/components/ComposerPromptEditorTiptap.tsx

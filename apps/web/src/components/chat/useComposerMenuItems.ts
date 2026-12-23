@@ -10,6 +10,7 @@ import type {
   ProviderDriverKind,
   ProviderInstanceId,
   PullRequestListInput,
+  ScopedThreadRef,
   ServerProvider,
   ThreadId,
   ThreadPullRequestLink,
@@ -25,12 +26,20 @@ import type { ComposerTrigger } from "../../composer-logic";
 import type { DraftId } from "../../composerDraftStore";
 import { basenameOfPath } from "../../pierre-icons";
 import { useT } from "../../i18n/useT";
+import { useEnvironmentModelPreferences } from "../../hooks/useSettings";
 import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
+  resolveProviderSkillSourceKind,
+  type ProviderSkillSourceKind,
 } from "@houston-app/client-runtime/providerSkills";
+import type { ComposerPathSearchTarget } from "@houston-app/client-runtime/state/threads";
 import { searchProviderSkills } from "../../providerSkillSearch";
-import { useVisibleThreadShells } from "~/state/entities";
+import {
+  useProjects,
+  useThreadCheckpointSummaries,
+  useVisibleThreadShells,
+} from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
 import {
@@ -56,9 +65,22 @@ import {
   slashCommandItemsForPromptPosition,
   terminalCommandSlashItems,
 } from "./composerSlashCommandSearch";
+import {
+  recentMentionModels,
+  recentMentionThreads,
+  threadChangedPaths,
+} from "./composerMentionDefaults";
 
 const COMPOSER_PULL_REQUEST_LIST_LIMIT = 99;
 const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
+const SKILL_SOURCE_LABEL: Record<ProviderSkillSourceKind, string> = {
+  app: "App",
+  repo: "Repo",
+  project: "Project",
+  personal: "Personal",
+  system: "System",
+  other: "Provider",
+};
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
@@ -131,6 +153,15 @@ export function useComposerMenuItems({
     pullRequestTextQuery === debouncedPullRequestTextQuery ? pullRequestTextQuery : null;
   const isPathTrigger = composerTriggerKind === "path";
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
+  const projects = useProjects();
+  // Bare `@` lists what this thread changed, so its checkpoints are read only then.
+  const isBarePathTrigger = isPathTrigger && pathTriggerQuery.length === 0;
+  const checkpointSummaries = useThreadCheckpointSummaries(
+    isBarePathTrigger && activeThreadId !== null
+      ? { environmentId, threadId: activeThreadId }
+      : null,
+  );
+  const { favorites } = useEnvironmentModelPreferences(environmentId);
   // Mounts older settled threads matching the mention, which shells may leave out.
   useThreadSearch(isPathTrigger ? [environmentId] : [], pathTriggerQuery, { titlesOnly: true });
   // The user's machines feed `@` machine matches; the catalog summary is cheap and stable.
@@ -146,6 +177,22 @@ export function useComposerMenuItems({
     cwd: isPathTrigger ? gitCwd : null,
     query: isPathTrigger ? pathTriggerQuery : null,
   });
+  // A new search has no rows until it answers; the last answer stays up so the list does not jump.
+  const [answered, setAnswered] = useState<Pick<
+    typeof workspaceEntries,
+    "entries" | "searchedTarget"
+  > | null>(null);
+  const answer =
+    !isPathTrigger || pathTriggerQuery.length === 0
+      ? null
+      : workspaceEntries.isPending && workspaceEntries.entries.length === 0
+        ? answered
+        : workspaceEntries;
+  if (answer === null) {
+    if (answered !== null) setAnswered(null);
+  } else if (answer !== answered && answer.entries !== answered?.entries) {
+    setAnswered({ entries: answer.entries, searchedTarget: answer.searchedTarget });
+  }
 
   const pullRequestListTargets =
     composerTriggerKind !== "pull-request" ||
@@ -208,37 +255,99 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      const query = composerTrigger.query;
+      const match = query.length > 0 ? { match: query } : {};
+      const projectName = (ref: ScopedThreadRef) => {
+        const shell = environmentThreadShells.find(
+          (candidate) =>
+            candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
+        );
+        const project = projects.find(
+          (candidate) =>
+            candidate.environmentId === ref.environmentId && candidate.id === shell?.projectId,
+        );
+        const machine =
+          ref.environmentId === environmentId
+            ? undefined
+            : linkedEnvironments.get(ref.environmentId);
+        return [project?.title, machine === undefined ? undefined : t("on {machine}", { machine })]
+          .filter(Boolean)
+          .join(" ");
+      };
+      const fileItem = (
+        path: string,
+        pathKind: "file" | "directory",
+        searchTarget: ComposerPathSearchTarget,
+        group: string,
+      ): ComposerCommandItem => ({
+        id: `path:${pathKind}:${path}`,
+        type: "path",
+        path,
+        pathKind,
+        searchTarget,
+        label: basenameOfPath(path),
+        description: path.slice(0, Math.max(0, path.lastIndexOf("/"))),
+        group,
+        ...match,
+      });
+      const threadItem = (
+        item: ReturnType<typeof matchComposerThreadItems>[number],
+        group: string,
+      ): ComposerCommandItem => ({
+        ...item,
+        description: projectName(item.thread),
+        group,
+        ...match,
+      });
+      const modelItems = (
+        query.length === 0
+          ? recentMentionModels({ ...modelMentions, favorites })
+          : matchComposerModelItems({ ...modelMentions, query })
+      ).map((item, _, all) => ({
+        ...item,
+        // The icon already names the provider, unless two rows would read the same.
+        description: all.some((other) => other !== item && other.label === item.label)
+          ? item.description
+          : "",
+        group: t("Models"),
+        ...match,
+      }));
+      if (query.length === 0) {
+        const changedTarget = { environmentId, cwd: gitCwd, query: "" };
+        return [
+          ...threadChangedPaths(checkpointSummaries).map((path) =>
+            fileItem(path, "file", changedTarget, t("Changed in this thread")),
+          ),
+          ...recentMentionThreads({
+            shells: environmentThreadShells,
+            environmentId,
+            linkedEnvironments,
+            excludeThreadId: activeThreadId,
+          }).map((item) => threadItem(item, t("Recent threads"))),
+          ...modelItems,
+        ];
+      }
       return [
+        ...(answer?.entries ?? []).map((entry) =>
+          fileItem(entry.path, entry.kind, answer!.searchedTarget, t("Files")),
+        ),
         ...matchComposerThreadItems({
           shells: environmentThreadShells,
           environmentId,
           linkedEnvironments,
           excludeThreadId: activeThreadId,
-          query: composerTrigger.query,
+          query,
           now,
-        }),
+        }).map((item) => threadItem(item, t("Threads"))),
         // An answer to an agent's question carries thread links, not machines.
         ...(questionAttachmentTarget === null && offersMachines
           ? matchComposerEnvironmentItems({
               environments: mentionableEnvironments,
               environmentId,
-              query: composerTrigger.query,
-            })
+              query,
+            }).map((item) => ({ ...item, description: "", group: t("Machines"), ...match }))
           : []),
-        ...matchComposerModelItems({
-          instanceEntries: modelMentions.instanceEntries,
-          modelOptionsByInstance: modelMentions.modelOptionsByInstance,
-          query: composerTrigger.query,
-        }),
-        ...workspaceEntries.entries.map((entry) => ({
-          id: `path:${entry.kind}:${entry.path}`,
-          type: "path" as const,
-          path: entry.path,
-          pathKind: entry.kind,
-          searchTarget: workspaceEntries.searchedTarget,
-          label: basenameOfPath(entry.path),
-          description: entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))),
-        })),
+        ...modelItems,
       ];
     }
     if (composerTrigger.kind === "slash-command") {
@@ -298,20 +407,30 @@ export function useComposerMenuItems({
         ],
         composerTrigger.rangeStart === 0,
       );
-      return searchSlashCommandItems(slashCommandItems, query);
+      const found = searchSlashCommandItems(slashCommandItems, query);
+      return query ? found.map((item) => ({ ...item, match: query })) : found;
     }
     if (composerTrigger.kind === "skill") {
-      return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({
-        id: `skill:${selectedProvider}:${skill.name}`,
-        type: "skill" as const,
-        provider: selectedProvider,
-        skill,
-        label: formatProviderSkillDisplayName(skill),
-        description:
-          skill.shortDescription ??
-          skill.description ??
-          (skill.scope ? t("{scope} skill", { scope: skill.scope }) : t("Run provider skill")),
-      }));
+      const skills = searchProviderSkills(selectedProviderSkills, composerTrigger.query);
+      const names = skills.map(formatProviderSkillDisplayName);
+      return skills.map((skill, index) => {
+        const label = names[index]!;
+        const shared = names.indexOf(label) !== names.lastIndexOf(label);
+        return {
+          id: `skill:${selectedProvider}:${skill.name}${shared ? `:${skill.path}` : ""}`,
+          type: "skill" as const,
+          provider: selectedProvider,
+          skill,
+          label,
+          description:
+            skill.shortDescription ??
+            skill.description ??
+            (skill.scope ? t("{scope} skill", { scope: skill.scope }) : t("Run provider skill")),
+          // Two skills of one name need their source to be told apart.
+          ...(shared ? { end: t(SKILL_SOURCE_LABEL[resolveProviderSkillSourceKind(skill)]) } : {}),
+          ...(composerTrigger.query ? { match: composerTrigger.query } : {}),
+        };
+      });
     }
     if (composerTrigger.kind === "skill-expand") {
       return skillExpandMenuItems({
@@ -380,6 +499,13 @@ export function useComposerMenuItems({
           pullRequest.repository.trim().toLowerCase() === pullRequestRepository.trim().toLowerCase()
             ? pullRequest.title
             : `${pullRequest.repository} · ${pullRequest.title}`,
+        ...(linkedPullRequests.some(
+          (linked) =>
+            linked.number === pullRequest.number &&
+            linked.repository.trim().toLowerCase() === pullRequest.repository.trim().toLowerCase(),
+        )
+          ? { end: t("this thread") }
+          : {}),
       }));
     }
     return [];
@@ -398,8 +524,11 @@ export function useComposerMenuItems({
         pullRequestTriggerNumber !== debouncedPullRequestNumber ||
         exactPullRequestLookup.isPending));
   const emptyState = (() => {
+    const query = composerTrigger?.query ?? "";
     if (composerTriggerKind === "skill") {
-      return t("No skills found. Try / to browse provider commands.");
+      return query
+        ? t("No skill matches “{query}”.", { query })
+        : t("No skills found. Try / to browse provider commands.");
     }
     if (composerTriggerKind === "skill-expand") {
       return t("No local skills found.");
@@ -414,13 +543,16 @@ export function useComposerMenuItems({
       ) {
         return t("Pull requests could not be read for this project.");
       }
-      return composerTrigger?.query
-        ? t("No pull request matches {query}.", { query: composerTrigger.query })
+      return query
+        ? t("No pull request matches “{query}”.", { query })
         : t("No pull requests found in this repository.");
     }
-    return composerTriggerKind === "path"
-      ? t("No matching files or folders.")
-      : t("No matching command.");
+    if (composerTriggerKind === "path") {
+      return query
+        ? t("No file, thread or model matches “{query}”.", { query })
+        : t("No matching files or folders.");
+    }
+    return query ? t("No command matches “{query}”.", { query }) : t("No matching command.");
   })();
 
   return { items, isLoading, emptyState };

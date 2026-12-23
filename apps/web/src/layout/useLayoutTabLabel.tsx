@@ -27,10 +27,14 @@ import {
   SidebarProviderStack,
   type SidebarProviderEntry,
 } from "../components/sidebar/SidebarProviderStack";
+import { ThreadStatusGlyph } from "../components/sidebar/threadStatusMark";
 import { type DraftThreadState, useComposerDraftStore } from "../composerDraftStore";
+import { nowMinuteMs, useNowMinute } from "../hooks/useNowMinute";
 import { usePreviewTabNavigation } from "../previewStateStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useProjects, useQuietThreadShells } from "../state/entities";
+import { resolveThreadRowState } from "../threads/sidebarModel";
+import { threadStatusKind, type ThreadStatusKind } from "../threads/statusWord";
 import { chatTargetThreadRef } from "./layoutThreadRef";
 import { THREAD_TERMINAL_SURFACE_ID, type LayoutTab } from "./layoutModel";
 import type { LayoutTabLabel } from "./PaneTabBar";
@@ -102,6 +106,19 @@ export function ChatTabIcon({
   );
 }
 
+/** States a tab says nothing about: there is nothing for the reader to do or wait for. */
+const QUIET_KINDS: ReadonlySet<ThreadStatusKind> = new Set(["idle", "ready", "back"]);
+
+/** A chat tab in the bar carries its thread's status glyph, and only while the state says something. */
+export function chatBarIcon(shell: EnvironmentThreadShell | null, nowIso: string) {
+  if (shell === null) return null;
+  const state = resolveThreadRowState(shell, nowIso);
+  const kind = threadStatusKind(shell, state);
+  return QUIET_KINDS.has(kind) ? null : (
+    <ThreadStatusGlyph thread={shell} state={state} kind={kind} />
+  );
+}
+
 /** A draft names its project so tabs of different projects stay apart. A scratch draft does not. */
 function draftTabTitle(
   session: DraftThreadState | undefined,
@@ -127,6 +144,7 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
   const draftSessions = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
   const projects = useProjects();
   const tabNavigation = usePreviewTabNavigation();
+  const nowIso = new Date(nowMinuteMs(useNowMinute())).toISOString();
   const shellByKey = new Map(
     shells.map(
       (shell) => [scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id)), shell] as const,
@@ -153,6 +171,7 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
               }
             />
           ),
+          barIcon: chatBarIcon(shell, nowIso),
           title: shell?.title || draftTitle || NEW_THREAD_TITLE,
           ...(draftTitle === null ? {} : { tooltip: draftTitle }),
         };

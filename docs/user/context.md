@@ -1,8 +1,8 @@
 # Context
 
-A thread's context use is shown in its **details** card under **Usage** when the provider
-reports it: tokens used, the limit and the percentage left. The latest completed reading is
-kept while the agent works and is replaced after compaction.
+A thread's **details** card shows its context use when you turn on **Context** in the card's
+right-click menu and the provider reports it: tokens used, the limit and the percentage left. The
+latest completed reading is kept while the agent works and is replaced after compaction.
 
 **Settings ▸ App ▸ Labs ▸ Context window indicator** adds a small meter to the composer. It is
 optional and off by default. The meter stays visible while the thread has a context reading

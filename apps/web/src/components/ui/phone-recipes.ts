@@ -56,8 +56,6 @@ export const PHONE_PAGE_BAR_TITLE_CLS =
 export const PHONE_NOTE_CLS = "text-sm text-muted-foreground";
 /** The smaller muted note under a phone empty state. */
 export const PHONE_NOTE_XS_CLS = "text-xs text-muted-foreground";
-/** The separator glyph in a thread message's meta row, shown only on a phone. */
-export const PHONE_META_SEPARATOR_CLS = "hidden text-muted-foreground max-phone:inline";
 /** The rail's inline New thread action under a project with no threads. */
 export const PHONE_ROW_ACTION_CLS =
   "flex h-11 w-full cursor-pointer items-center gap-2 px-2 text-left text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";

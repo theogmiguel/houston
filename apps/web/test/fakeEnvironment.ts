@@ -87,6 +87,12 @@ import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { RpcSchema } from "effect/rpc";
+import { vi } from "vite-plus/test";
+
+// Every suite that installs this environment boots the whole app, which on a loaded machine has
+// exceeded the default 15 s, and a test that runs out leaves its app mounted for the next ones.
+// 60 s is the budget the render scenarios already give the same boot.
+vi.setConfig({ testTimeout: 60_000 });
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
@@ -168,6 +174,8 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-03-17T19:12:28.000Z",
 };
 let projectTitle = project.title;
+let projectPatch: Partial<OrchestrationProjectShell> = {};
+let responseFixtures: Record<string, (input: never) => unknown> = {};
 
 const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
   id: TurnItemId.make(id),
@@ -254,6 +262,8 @@ export interface FakeThread {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   /** Runtime requests (pending questions, approvals) the thread projection reports. */
   readonly runtimeRequests?: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+  /** Messages the thread projection reports beside its items. */
+  readonly messages?: OrchestrationV2ThreadProjection["messages"];
   /** Checkpoints the thread projection reports; the latest ready one is the pending change set. */
   readonly checkpoints?: ReadonlyArray<OrchestrationV2Checkpoint>;
   /** Reports a running provider session whose turns support native steering. */
@@ -560,7 +570,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
           ],
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
-    messages: [],
+    messages: [...(thread.messages ?? [])],
     plans: [],
     turnItems: [...thread.items],
     checkpointScopes: [],
@@ -767,7 +777,7 @@ const handlers: Record<string, (input: never) => unknown> = {
           snapshot: {
             schemaVersion: 1,
             snapshotSequence: sequence,
-            projects: [{ ...project, title: projectTitle }],
+            projects: [{ ...project, ...projectPatch, title: projectTitle }],
             threads: threads.map(currentShellOf),
             archivedThreads: [],
           },
@@ -1049,6 +1059,7 @@ const handlers: Record<string, (input: never) => unknown> = {
 // Unanswered calls stay pending, like a server that has not replied yet.
 const client = new Proxy(handlers, {
   get: (target, method: string) =>
+    responseFixtures[method] ??
     target[method] ??
     (() => {
       const rpc = WsRpcGroup.requests.get(method);
@@ -1119,6 +1130,12 @@ export function installFakeEnvironment(
   options: {
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
+    /** The default provider's plan limits, for the usage bars. */
+    readonly usageLimits?: ServerProvider["usageLimits"];
+    /** Fields of the fixture project to replace, such as its scripts. */
+    readonly project?: Partial<OrchestrationProjectShell>;
+    /** Answers for individual RPCs by method name, ahead of the built-in handlers. */
+    readonly responses?: Record<string, (input: never) => unknown>;
     readonly providerModels?: ServerProvider["models"];
     /** Replaces the server's providers, the signed-in Codex by default. */
     readonly providers?: ReadonlyArray<ServerProvider>;
@@ -1159,6 +1176,8 @@ export function installFakeEnvironment(
   gitActionRequests.length = 0;
   deletedThreadIds = new Set(options.deletedThreadIds ?? []);
   projectTitle = options.projectTitle ?? project.title;
+  projectPatch = options.project ?? {};
+  responseFixtures = options.responses ?? {};
   vcsStatusFixture = options.vcsStatus ?? null;
   workspaceFilesFixture = options.workspaceFiles === true;
   projectRepositoriesFixture = options.repositories ?? null;
@@ -1182,7 +1201,14 @@ export function installFakeEnvironment(
       Effect.runSync(Queue.offer(queue, workflowsFixture.approvals));
     }
   }
-  Object.assign(serverConfig, { providers: options.providers ?? defaultProviders });
+  Object.assign(serverConfig, {
+    providers:
+      options.providers ??
+      (options.usageLimits
+        ? defaultProviders.map((provider) => ({ ...provider, usageLimits: options.usageLimits }))
+        : defaultProviders),
+  });
+  if (options.usageLimits) publishServerConfig();
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
   globalThis.fetch = async (input, init) => {
@@ -1203,7 +1229,7 @@ export function installFakeEnvironment(
         encodeShellSnapshot({
           schemaVersion: 1,
           snapshotSequence: sequence,
-          projects: [{ ...project, title: projectTitle }],
+          projects: [{ ...project, ...projectPatch, title: projectTitle }],
           threads: threads.map(currentShellOf),
           archivedThreads: [],
         }),
@@ -1237,6 +1263,8 @@ export function installFakeEnvironment(
       shellSubscribers.clear();
       deletedThreadIds = new Set();
       projectTitle = project.title;
+      projectPatch = {};
+      responseFixtures = {};
       vcsStatusFixture = null;
       workspaceFilesFixture = false;
       projectRepositoriesFixture = null;

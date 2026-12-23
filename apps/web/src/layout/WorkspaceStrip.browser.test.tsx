@@ -82,11 +82,11 @@ describe("one pane", () => {
     expect(rect(frame)).toMatchObject({ left: 8, top: 0, width: 984, height: 592 });
     const bar = frame.querySelector("[data-layout-tab-bar]")!;
     expect(bar.getAttribute("data-layout-tab-bar")).toBe("window");
-    expect(rect(bar).height).toBe(40);
+    expect(rect(bar).height).toBe(44);
     const surface = frame.querySelector("[data-layout-pane-surface]")!;
-    expect(rect(surface).top).toBe(40);
+    expect(rect(surface).top).toBe(44);
     const body = screen.container.querySelector("[data-body='a']")!;
-    expect(rect(body).top).toBeGreaterThanOrEqual(40);
+    expect(rect(body).top).toBeGreaterThanOrEqual(44);
     expect(screen.container.querySelector("[data-body='b']")).toBeNull();
     expect(separators(screen.container, "vertical")).toHaveLength(0);
     expect(separators(screen.container, "horizontal")).toHaveLength(0);

@@ -27,16 +27,16 @@ it("starts collapsed, naming the running step and the progress", async () => {
   await using screen = await render(<ComposerTaskStatus steps={steps} />, { router: false });
 
   expect(card(screen.container).dataset["composerTaskStatus"]).toBe("collapsed");
-  const trigger = screen.getByRole("button", { name: /^Tasks/ });
+  const trigger = screen.getByRole("button", { name: /tasks done/ });
   expect(trigger.element().getAttribute("aria-expanded")).toBe("false");
   expect(screen.container.textContent).toContain("Add a clamp helper");
-  expect(screen.container.textContent).toContain("1/3");
+  expect(screen.container.textContent).toContain("2 of 3");
   await expect.element(screen.getByText("Read the package manifest")).not.toBeInTheDocument();
 });
 
 it("opens every step from the header and closes again", async () => {
   await using screen = await render(<ComposerTaskStatus steps={steps} />, { router: false });
-  const trigger = screen.getByRole("button", { name: /^Tasks/ });
+  const trigger = screen.getByRole("button", { name: /tasks done/ });
 
   await trigger.click();
 
@@ -56,9 +56,9 @@ it("marks a finished list complete without a running step", async () => {
   const finished = steps.map((step) => ({ ...step, status: "completed" as const }));
   await using screen = await render(<ComposerTaskStatus steps={finished} />, { router: false });
 
-  expect(screen.container.textContent).toContain("3/3");
+  expect(screen.container.textContent).toContain("3 of 3");
   expect(screen.container.querySelector("[data-streaming-glyph]")).toBeNull();
   expect(screen.container.textContent).not.toContain("now");
-  await screen.getByRole("button", { name: /^Tasks/ }).click();
+  await screen.getByRole("button", { name: /tasks done/ }).click();
   await expect.element(screen.getByText("Run the tests")).toBeVisible();
 });

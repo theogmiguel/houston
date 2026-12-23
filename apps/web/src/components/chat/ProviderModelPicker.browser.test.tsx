@@ -110,7 +110,7 @@ it("caps the composer's model trigger so a long model name truncates", async () 
   expect(trigger.element().getBoundingClientRect().width).toBeLessThanOrEqual(224);
 });
 
-it("names the model in full in the trigger and without the provider prefix in its tab", async () => {
+it("drops the provider prefix the mark already says, and keeps the full name accessible", async () => {
   await using _screen = await render(
     <TooltipProvider delay={0}>
       <ProviderModelPicker
@@ -128,10 +128,10 @@ it("names the model in full in the trigger and without the provider prefix in it
     { router: false },
   );
 
-  const trigger = page.getByRole("button", { name: /Opus 5\.5/ });
+  const trigger = page.getByRole("button", { name: /Claude Opus 5\.5/ });
   await expect.element(trigger).toBeVisible();
   const label = trigger.element().querySelector("[data-chat-provider-model-picker-label]");
-  expect(label?.textContent).toBe("Claude Opus 5.5");
+  expect(label?.textContent).toBe("Opus 5.5");
 
   await trigger.click();
   await expect.element(page.getByRole("option", { name: /Opus 5\.5/ })).toBeVisible();
@@ -251,7 +251,7 @@ it("docks an effort panel under the list and stays open after a model pick", asy
     .toBe(true);
 });
 
-it("lines the docked popup up with the composer card and titles the effort panel Reasoning", async () => {
+it("lines the docked popup up with its button and draws no band without traits", async () => {
   await page.viewport(1440, 900);
   await using _screen = await render(
     <TooltipProvider delay={0}>
@@ -281,18 +281,16 @@ it("lines the docked popup up with the composer card and titles the effort panel
 
   await page.getByRole("button", { name: /Opus 5\.5/ }).click();
   await expect.poll(() => document.querySelector("[data-model-picker-effort]") !== null).toBe(true);
-
-  const panel = document.querySelector<HTMLElement>("[data-model-picker-effort]")!;
-  // Without traits the header has the setting's name and no model to name beside it.
-  expect(panel.textContent).toContain("Reasoning");
-  expect(panel.textContent).not.toContain("Claude Opus 5.5");
+  expect(
+    document.querySelector<HTMLElement>("[data-model-picker-effort]")!.getClientRects(),
+  ).toHaveLength(0);
 
   await expect
     .poll(() => {
-      const card = document.querySelector<HTMLElement>('[data-inline-resting-controls="true"]');
+      const button = document.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
       const popup = document.querySelector<HTMLElement>('[data-slot="popover-positioner"]');
-      if (!card || !popup) return null;
-      return Math.round(popup.getBoundingClientRect().left - card.getBoundingClientRect().left);
+      if (!button || !popup) return null;
+      return Math.round(popup.getBoundingClientRect().left - button.getBoundingClientRect().left);
     })
     .toBe(0);
 });
@@ -369,18 +367,19 @@ describe("the docked popup's shape", () => {
   const rect = (selector: string) =>
     document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
 
-  it("is one 400px frame with the list over the effort panel", async () => {
+  it("is one 352px popup with the list over the effort panel", async () => {
     await using _screen = await openDocked();
 
     const frame = () =>
       document.querySelector<HTMLElement>('[data-model-picker-content="true"]')!.parentElement!;
-    await expect.poll(() => Math.round(frame().getBoundingClientRect().width)).toBe(400);
+    await expect.poll(() => Math.round(frame().getBoundingClientRect().width)).toBe(350);
     const list = rect('[data-model-picker-content="true"]');
     const panel = rect("[data-model-picker-effort]");
     expect(panel.top).toBeGreaterThanOrEqual(list.bottom - 1);
-    // Both fill the frame inside its 1px border.
-    expect(Math.round(list.width)).toBe(398);
-    expect(Math.round(panel.width)).toBe(398);
+    expect(Math.round(rect('[data-slot="popover-popup"]').width)).toBe(352);
+    // The list fills the frame; the levels sit inside the controls' 8px gutter.
+    expect(Math.round(list.width)).toBe(350);
+    expect(Math.round(panel.width)).toBe(334);
   });
 
   it("has no footer when the strip holds the permissions", async () => {
@@ -441,9 +440,11 @@ describe("docked popup and the composer context row", () => {
   }
 
   function rects() {
+    const button = document.querySelector<HTMLElement>("[data-chat-provider-model-picker]")!;
     const card = document.querySelector<HTMLElement>('[data-inline-resting-controls="true"]')!;
     const popup = document.querySelector<HTMLElement>('[data-slot="popover-positioner"]')!;
     return {
+      button: button.getBoundingClientRect(),
       card: card.getBoundingClientRect(),
       popup: popup.getBoundingClientRect(),
     };
@@ -455,14 +456,14 @@ describe("docked popup and the composer context row", () => {
     expect(rects().popup.top).toBeGreaterThanOrEqual(rects().card.bottom);
   });
 
-  it("opens above the card when there is room above", async () => {
+  it("opens above its button when there is room above", async () => {
     await using _screen = await openDocked(560);
 
-    await expect.poll(() => rects().popup.bottom <= rects().card.top).toBe(true);
+    await expect.poll(() => rects().popup.bottom <= rects().button.top).toBe(true);
   });
 
   it.each([1440, 800])(
-    "opens above the composer without covering the draft hero in a %ipx pane",
+    "opens above its button without covering the draft hero in a %ipx pane",
     async (width) => {
       await page.viewport(width, 900);
       await using _screen = await render(
@@ -509,11 +510,9 @@ describe("docked popup and the composer context row", () => {
 
       await expect
         .poll(() => {
-          const card = document.querySelector<HTMLElement>(
-            '[data-inline-resting-controls="true"]',
-          )!;
+          const button = document.querySelector<HTMLElement>("[data-chat-provider-model-picker]")!;
           const popup = document.querySelector<HTMLElement>('[data-slot="popover-positioner"]')!;
-          return popup.getBoundingClientRect().bottom <= card.getBoundingClientRect().top;
+          return popup.getBoundingClientRect().bottom <= button.getBoundingClientRect().top;
         })
         .toBe(true);
       const hero = document.querySelector<HTMLElement>('[data-testid="draft-hero"]')!;
@@ -871,8 +870,8 @@ it("sizes the options band to its rows", async () => {
   await page.getByRole("button", { name: /Opus 5\.5/ }).click();
   await expect.poll(() => document.querySelector("[data-model-picker-effort]") !== null).toBe(true);
   const panel = document.querySelector<HTMLElement>("[data-model-picker-effort]")!;
-  // The rows plus the rule above them; the old 88px floor would leave an empty band.
-  expect(panel.getBoundingClientRect().height).toBeLessThanOrEqual(38);
+  // The rows and no more; a floor would leave an empty band.
+  expect(panel.getBoundingClientRect().height).toBeLessThanOrEqual(36);
 });
 
 describe("the picker's footer chips", () => {
@@ -934,9 +933,6 @@ describe("the picker's footer chips", () => {
     await expect.element(speed).toBeVisible();
     const segments = Array.from(speed.element().querySelectorAll<HTMLElement>('[role="radio"]'));
     expect(segments.map((segment) => segment.textContent?.trim())).toEqual(["Standard", "Fast"]);
-    // The bolt marks Fast only.
-    expect(segments[1]!.querySelector("svg")).not.toBeNull();
-    expect(segments[0]!.querySelector("svg")).toBeNull();
     await expect.element(page.getByRole("button", { name: "Ultracode" })).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Permissions: Full access" }))

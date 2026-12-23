@@ -543,7 +543,7 @@ it("shows follow-ups queued to one linked-environment thread as one running row"
     { router: "/environment/fork" },
   );
 
-  await expect.element(screen.getByText("Lineage · 1 running")).toBeVisible();
+  await expect.element(screen.getByRole("region", { name: "Lineage · 1 running" })).toBeVisible();
   // Previous agents stays collapsed, so every visible row is in the active group.
   expect(screen.getByRole("button", { name: /Remote work/ }).all()).toHaveLength(1);
 });

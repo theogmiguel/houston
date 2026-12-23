@@ -85,7 +85,7 @@ export function ThreadCommandSubtitle(props: {
               <MiddleTruncate value={branchLabel ?? ""} />
             </span>
           ) : segment === "pullRequest" ? (
-            <span className="inline-flex min-w-0 items-center gap-1">{props.pullRequest}</span>
+            <span className="inline-flex shrink-0 items-center gap-1">{props.pullRequest}</span>
           ) : segment === "harness" && props.driverKind ? (
             <ProviderInstanceIcon
               driverKind={props.driverKind}

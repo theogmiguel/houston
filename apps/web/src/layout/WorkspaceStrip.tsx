@@ -860,8 +860,6 @@ export function LayoutWorkspaceStrip({
         >
           {placed.map((entry) => {
             const placement = entry.slot.hasAbove ? "pane" : "window";
-            const firstActive =
-              entry.pane.tabs.length > 0 && entry.pane.tabs[0]!.id === entry.pane.activeTabId;
             const leading =
               entry.slot.hasAbove || staged
                 ? undefined
@@ -884,7 +882,6 @@ export function LayoutWorkspaceStrip({
                 focused={split && active && !staged && entry.pane.id === focusedPaneId}
                 dimmed={split && active && !staged && entry.pane.id !== focusedPaneId}
                 inert={staged}
-                squareStart={firstActive}
                 style={entry.style}
                 onPointerDownCapture={() => focusPane(entry.pane.id)}
                 bar={

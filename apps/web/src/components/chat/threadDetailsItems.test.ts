@@ -18,7 +18,7 @@ const pick = (visibility: Record<string, boolean>) => [
 
 describe("thread details items", () => {
   it.each([
-    { legacy: false, items: {}, usage: false },
+    { legacy: false, items: {}, usage: true },
     { legacy: true, items: {}, usage: true },
     { legacy: true, items: { usage: false }, usage: false },
     { legacy: false, items: { usage: true, retired: false }, usage: true },
@@ -39,6 +39,7 @@ describe("thread details items", () => {
       threadDetailsItems: { usage: true, memory: true },
     });
     expect([visibility.usage, visibility.context, visibility.memory]).toEqual([true, false, true]);
+    expect(resolveThreadDetailsVisibility({ ...base, threadDetailsItems: {} }).context).toBe(false);
     const legacy = resolveThreadDetailsVisibility({
       threadDetailsItems: { context: false },
       threadDetailsUsageEnabled: true,
@@ -46,12 +47,13 @@ describe("thread details items", () => {
     expect([legacy.usage, legacy.context, legacy.memory]).toEqual([true, false, false]);
   });
 
-  it("lists Context and Memory after Usage, all off by default", () => {
+  it("lists Context and Memory after Usage, off by default while Usage is on", () => {
     const usageIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "usage");
     const memoryIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "memory");
     const contextIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "context");
     expect([contextIndex, memoryIndex]).toEqual([usageIndex + 1, usageIndex + 2]);
     expect(memory.defaultVisible).toBe(false);
+    expect(usage.defaultVisible).toBe(true);
   });
 
   it("stores only choices that differ from the default", () => {

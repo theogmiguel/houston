@@ -19,8 +19,7 @@ describe("ChangedFilesBar", () => {
     expect(html).toContain("3 files");
     expect(html).toContain("+7");
     expect(html).toContain("-2");
-    expect(html).toContain("Undo all");
-    expect(html).toContain("Keep all");
+    expect(html).toContain("More change actions");
     expect(html).toContain("Review");
   });
 
@@ -34,25 +33,7 @@ describe("ChangedFilesBar", () => {
         disabled
       />,
     );
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>Undo all<\/button>/);
     expect(html).not.toMatch(/\sdisabled=""[^>]*>Review<\/button>/);
-  });
-
-  it("drops the word and the deletions when compact, moving the bulk actions to a menu", () => {
-    const html = renderToStaticMarkup(
-      <ChangedFilesBar
-        summary={summary}
-        onReview={() => {}}
-        onUndo={() => {}}
-        onKeep={() => {}}
-        compact
-      />,
-    );
-    expect(html).not.toContain(">3 files<");
-    expect(html).toContain(">3<");
-    expect(html).not.toContain("Undo all");
-    expect(html).toContain("More change actions");
-    expect(html).toContain("Review");
   });
 
   it("renders nothing when the checkpoint has no files", () => {
@@ -60,11 +41,5 @@ describe("ChangedFilesBar", () => {
       <ChangedFilesBar summary={{ files: [] }} onReview={() => {}} />,
     );
     expect(html).toBe("");
-  });
-
-  it("disables the bulk actions when the caller cannot undo or keep", () => {
-    const html = renderToStaticMarkup(<ChangedFilesBar summary={summary} onReview={() => {}} />);
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>Undo all<\/button>/);
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>Keep all<\/button>/);
   });
 });

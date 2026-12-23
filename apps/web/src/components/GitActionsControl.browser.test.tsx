@@ -67,18 +67,28 @@ vi.mock("~/state/threadRepositories", () => ({
     },
   }),
 }));
-vi.mock("~/state/entities", () => ({
+vi.mock("~/state/entities", async (original) => ({
+  ...(await original<typeof import("~/state/entities")>()),
   useQuietThreadShell: () => state.thread,
   useQuietThreadProjection: () => null,
+  useProject: () => null,
+  useProjects: () => [],
+  useServerConfigs: () => new Map(),
 }));
-vi.mock("~/state/session", () => ({
+vi.mock("~/state/session", async (original) => ({
+  ...(await original<typeof import("~/state/session")>()),
   useEnvironmentScope: () => true,
   readEnvironmentScope: () => true,
 }));
-vi.mock("~/state/server", () => ({
+vi.mock("~/hooks/useThreadActions", () => ({
+  useThreadActions: () => ({ settleThread: async () => null }),
+}));
+vi.mock("~/state/server", async (original) => ({
+  ...(await original<typeof import("~/state/server")>()),
   serverEnvironment: { configValueAtom: () => state.config },
 }));
-vi.mock("~/state/sourceControlActions", () => ({
+vi.mock("~/state/sourceControlActions", async (original) => ({
+  ...(await original<typeof import("~/state/sourceControlActions")>()),
   useGitStackedAction: () => ({ run: async () => null }),
   useSourceControlActionRunning: () => false,
   useSourceControlPublishRepositoryAction: () => ({ run: async () => null, isPending: false }),

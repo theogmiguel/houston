@@ -6,7 +6,7 @@ import {
   getThreadErrorBannerMessage,
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
-} from "./ThreadErrorBanner";
+} from "./composerFailure";
 
 describe("getThreadErrorBannerMessage", () => {
   it("extracts a readable nested message without trimming its whitespace", () => {
@@ -24,7 +24,7 @@ describe("getThreadErrorBannerMessage", () => {
   });
 });
 
-describe("ThreadErrorBanner", () => {
+describe("isThreadErrorBannerDismissedForSession", () => {
   it("reappears for different diagnostics with the same headline on the same thread", () => {
     const firstError = JSON.stringify({ error: { message: "Turn failed", code: "first" } });
     const secondError = JSON.stringify({ error: { message: "Turn failed", code: "second" } });
