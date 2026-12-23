@@ -143,6 +143,7 @@ export function PullRequestChecksPopover({
   variant = "icon",
   className,
   render,
+  children,
 }: {
   checksState: PullRequestChecksState;
   checks?: ReadonlyArray<PullRequestCheck>;
@@ -150,8 +151,12 @@ export function PullRequestChecksPopover({
   environmentId?: EnvironmentId;
   reference?: PullRequestRef;
   threadRef?: ScopedThreadRef | null;
-  /** `label` names the state beside the glyph, for a list row's status line. */
-  variant?: "icon" | "count" | "label";
+  /**
+   * `label` names the state beside the glyph, for a list row's status line. `note` draws the
+   * caller's own words as the trigger.
+   */
+  variant?: "icon" | "count" | "label" | "words";
+  children?: React.ReactNode;
   className?: string;
   render?: React.ReactElement;
 }) {
@@ -163,14 +168,17 @@ export function PullRequestChecksPopover({
     checks?.filter((check) => check.status === "failure" || check.status === "cancelled").length ??
     0;
   const summary = checks === undefined || stale ? null : summarizePullRequestChecks(checks);
+  const wordsOnly = variant === "words";
   return (
     <Popover>
       <PopoverTrigger
         nativeButton={variant === "count"}
         aria-label={
-          variant === "count"
-            ? `Open checks: ${summary ?? presentation.label}`
-            : `Checks: ${presentation.label}`
+          variant === "words"
+            ? undefined
+            : variant === "count"
+              ? `Open checks: ${summary ?? presentation.label}`
+              : `Checks: ${presentation.label}`
         }
         render={
           variant === "count" ? (
@@ -179,13 +187,21 @@ export function PullRequestChecksPopover({
             <span
               role="button"
               tabIndex={0}
-              className={cn("inline-flex shrink-0 cursor-pointer items-center", className)}
+              className={cn(
+                "cursor-pointer",
+                !wordsOnly && "inline-flex shrink-0 items-center",
+                className,
+              )}
             />
           )
         }
         onClick={(event) => event.stopPropagation()}
       >
-        <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
+        {variant === "words" ? (
+          children
+        ) : (
+          <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
+        )}
         {variant === "label" ? (
           <span className={cn("ml-1.5", presentation.toneClassName)}>
             {CHECKS_STATE_SHORT_LABEL[checksState]}

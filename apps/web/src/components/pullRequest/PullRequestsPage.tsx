@@ -12,16 +12,14 @@ import type {
   ProjectId,
   PullRequestAction,
   PullRequestInvolvement,
-  PullRequestListInvolvement,
   PullRequestListCursors,
   PullRequestListInput,
   PullRequestListResult,
-  PullRequestListState,
   PullRequestSummary,
 } from "@houston-app/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { ArrowDownUpIcon, LayersIcon, Plug2Icon } from "lucide-react";
+import { LayersIcon, Plug2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useRef, useState, type ComponentProps } from "react";
 import { LayoutPageLocationContext } from "../../layout/pageNavigation";
 import { observeIntersection } from "~/lib/observeIntersection";
@@ -59,6 +57,7 @@ import { environmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
 import {
   PullRequestFiltersMenu,
+  PullRequestProjectMenu,
   PullRequestSearchInput,
   pullRequestHostLabel,
   pullRequestProjectKey,
@@ -91,6 +90,7 @@ import { isDesktopHost } from "~/env";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { isTerminalFocused } from "~/lib/terminalFocus";
+import { ListSourceError } from "../ui/list-page";
 import { useLayoutPane } from "../../layout/layoutPaneContext";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "../chat/PanelLayoutControls";
 import { Button } from "../ui/button";
@@ -956,6 +956,7 @@ export function PullRequestsPage() {
     sort,
     text: typedParsed.text,
     involvement: search.involvement,
+    queuePositions: queueBadges.positions,
   });
   const showProvider = hosts.length > 1;
   const [closeSweepKeys, setCloseSweepKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -1212,7 +1213,7 @@ export function PullRequestsPage() {
     <PullRequestSearchInput
       value={search.q ?? ""}
       label="Search pull requests"
-      placeholder="Search pull requests, or label:bug"
+      placeholder="Search pull requests"
       busy={typedQuery.length > 0 && (!querySettled || showingCarried)}
       onChange={(query) => updateListScope({ q: query || undefined })}
       onSubmit={submitQuery}
@@ -1255,6 +1256,16 @@ export function PullRequestsPage() {
     shownCount === 0 &&
     typedQuery.length === 0 &&
     (!querySettled || (showingCarried && listQuery.isPending));
+  const providers = baselineQuery.data?.providers ?? listData?.providers ?? [];
+  // Every host refused to be read, so an empty list says nothing about what is open.
+  const unreadableHosts =
+    providers.length > 0 && providers.every((provider) => !provider.configured)
+      ? [
+          ...new Set(
+            providers.map((provider) => provider.detail ?? `${provider.host} could not be read.`),
+          ),
+        ].join(" ")
+      : null;
   const listBody = (
     <>
       {!capabilityKnown ? (
@@ -1274,6 +1285,17 @@ export function PullRequestsPage() {
         />
       ) : carriedToNothing ? (
         <PullRequestListGhost rows={7} />
+      ) : shownCount === 0 && typedQuery.length === 0 && unreadableHosts !== null ? (
+        <PullRequestsUnavailableState
+          title="Could not read any source"
+          error={unreadableHosts}
+          refreshing={refreshing}
+          onRetry={() => void refreshFromHost()}
+          settings={{
+            label: "Source control settings",
+            open: () => void navigate({ to: "/settings/source-control" }),
+          }}
+        />
       ) : shownCount === 0 ? (
         <PullRequestListEmptyState
           hasProjects={!projectsKnown || projects.length > 0}
@@ -1297,6 +1319,8 @@ export function PullRequestsPage() {
         <PullRequestListGroups
           groups={displayGroups}
           queuePositions={queueBadges.positions}
+          viewers={viewers}
+          compact={rightPanelState.isOpen}
           environmentLabels={capableEnvironments.length > 1 ? environmentLabels : null}
           query={typedParsed.text}
           selected={selected}
@@ -1313,6 +1337,13 @@ export function PullRequestsPage() {
       )}
 
       {intentReads}
+      {shownCount > 0 || unreadableHosts === null
+        ? listErrors.map((error) => (
+            <ListSourceError key={`${error.environmentId}:${error.projectId}`}>
+              {error.projectTitle}: {error.message}
+            </ListSourceError>
+          ))
+        : null}
       {listQuery.error && shownCount > 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
           <span>{listQuery.error} Showing the last pull requests loaded.</span>
@@ -1367,24 +1398,14 @@ export function PullRequestsPage() {
       Icon: environmentMachineIcon(resolveEnvironmentMachineKind(environment.serverConfig)),
     })),
   ];
-  const sortMenu = (
-    <PullRequestCompactFilterMenu
-      label="Sort pull requests"
-      triggerIcon={<ArrowDownUpIcon aria-hidden className="size-4" />}
-      triggerLabel="Sort"
-      outlined={isPhone}
-      value={sort}
-      options={SORT_OPTIONS}
-      onChange={(next) => updateListScope({ sort: next })}
-    />
-  );
   const filtersMenu = (
-    <PullRequestFiltersMenuInSidebarOrder
-      quiet={!isPhone}
+    <PullRequestFiltersMenu
       onOpenChange={setFiltersOpen}
-      state={search.state}
-      stateOptions={STATE_TABS}
-      onState={(state) => updateListScope({ state })}
+      sort={sort}
+      sortOptions={SORT_OPTIONS}
+      onSort={(next) => updateListScope({ sort: next })}
+      onRefresh={() => void refreshFromHost()}
+      refreshing={refreshing}
       involvement={search.involvement}
       involvementOptions={INVOLVEMENT_TABS}
       onInvolvement={(involvement) => updateListScope({ involvement })}
@@ -1417,14 +1438,29 @@ export function PullRequestsPage() {
       server={scopedEnvironmentId ?? undefined}
       serverOptions={serverMenuOptions}
       onServer={(server) => updateListScope({ environmentId: server, projectId: undefined })}
-      projects={scopedProjects}
-      projectId={scopedProjectId}
-      projectEnvironmentId={scopedProject?.environmentId}
-      unavailable={unavailableProjects}
-      onProject={(projectId, environmentId) =>
-        updateListScope(environmentId === undefined ? { projectId } : { projectId, environmentId })
-      }
     />
+  );
+  const filterControls = (
+    <>
+      <PullRequestCompactFilterMenu
+        label="Filter by state"
+        value={search.state}
+        options={STATE_TABS}
+        onChange={(state) => updateListScope({ state })}
+      />
+      <PullRequestProjectMenuInSidebarOrder
+        projects={scopedProjects}
+        projectId={scopedProjectId}
+        projectEnvironmentId={scopedProject?.environmentId}
+        unavailable={unavailableProjects}
+        onProject={(projectId, environmentId) =>
+          updateListScope(
+            environmentId === undefined ? { projectId } : { projectId, environmentId },
+          )
+        }
+      />
+      {filtersMenu}
+    </>
   );
   const columnProps = {
     view,
@@ -1435,16 +1471,8 @@ export function PullRequestsPage() {
     queueBody,
     refreshing,
     onRefresh: () => void refreshFromHost(),
-    involvement: search.involvement,
-    state: search.state,
-    host: search.host,
-    hostMenuOptions,
-    onInvolvement: (involvement: PullRequestListInvolvement) => updateListScope({ involvement }),
-    onState: (state: PullRequestListState) => updateListScope({ state }),
-    onHost: (host: string | undefined) => updateListScope({ host }),
     searchInput,
-    sortMenu,
-    filtersMenu,
+    filters: filterControls,
     rightPanelControl: !pullRequestsSupported ? null : inPane ? (
       // A pane has no window titlebar to float a control in: the toggle takes its own place at the
       // end of the header row, and only while there is a pull request to open.
@@ -1714,10 +1742,10 @@ export function PullRequestsPage() {
   );
 }
 
-function PullRequestFiltersMenuInSidebarOrder(
-  props: ComponentProps<typeof PullRequestFiltersMenu>,
+function PullRequestProjectMenuInSidebarOrder(
+  props: ComponentProps<typeof PullRequestProjectMenu>,
 ) {
   const sidebarProjectGroups = useSidebarProjectGroups();
   const projects = sortProjectsByGroupOrder(props.projects, sidebarProjectGroups);
-  return <PullRequestFiltersMenu {...props} projects={projects} />;
+  return <PullRequestProjectMenu {...props} projects={projects} />;
 }
