@@ -187,7 +187,7 @@ function LoadedLayoutHost({ threadTarget, atIndex, active, narrow }: LayoutHostP
         tabLabel={tabLabel}
         onAddTab={onAddTab}
         onTabContextMenu={onTabContextMenu}
-        empty={<LayoutLauncher tabId={null} context={null} />}
+        empty={<LayoutLauncher />}
         active={active}
         onScreenTabsChange={onScreenTabsChange}
         retainTab={retainsChat}

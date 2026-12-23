@@ -3,7 +3,7 @@
 2 apps/web/src/components/BranchToolbarBranchSelector.tsx
 1 apps/web/src/components/chat/AssistantCitationCommentEditor.tsx
 3 apps/web/src/components/chat/ComposerCommandMenu.tsx
-1 apps/web/src/components/chat/DraftHeroHeadline.tsx
+1 apps/web/src/components/chat/DraftHeroProjects.tsx
 1 apps/web/src/components/chat/ProposedPlanCard.tsx
 3 apps/web/src/components/chat/ThreadActivityBanners.tsx
 4 apps/web/src/components/chat/ThreadDetailsPrRow.tsx
