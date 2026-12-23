@@ -5524,10 +5524,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             runtimeRequests.map((request) => request.nodeId),
           )}
         `;
+            // Named: SQLite otherwise walks the index entry of every item in the thread.
             const itemRows = yield* sql<PayloadRow>`
           SELECT payload_json FROM orchestration_v2_projection_turn_items
+            INDEXED BY houston_turn_items_conversation_idx
           WHERE thread_id = ${threadId} AND provider_turn_id = ${providerTurnId}
             AND type = 'user_input_request'
+            AND type NOT IN ${Statement.literal(conversationIndexExcludedTypes)}
         `;
             const requestIds = new Set(runtimeRequests.map((request) => request.id));
             return {
