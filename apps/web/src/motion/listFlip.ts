@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import { observeResize } from "../lib/observeResize";
 import { MOTION_EASE, MOTION_ROLE_MS, motionSettings, prefersReducedMotion } from "./registry";
 import { cancelSlide, isSliding, playSlide, restingRect, slideOffsetOf } from "./slide";
-import { takeTabDrop } from "./tabDrop";
+import { noteDroppedSlide, takeTabDrop } from "./tabDrop";
 import { planTabSlides, tabBarChange, type TabPlace, type TabSlide } from "./tabSlidePlan";
 
 /** A move under this many pixels is rounding, not a row changing places. */
@@ -148,6 +148,7 @@ export function useSidewaysListFlip(
     if (still || (!changed && drop === null)) return;
     let slides: TabSlide[] = previous === null ? [] : planTabSlides({ previous, next, inFlight });
     const fits = scroller.scrollWidth <= scroller.clientWidth + 1;
+    let droppedFrom: { readonly left: number; readonly top: number } | null = null;
     if (drop !== null) {
       const dropped = items.find((item) => keyOf(item) === drop.tabId);
       if (dropped) {
@@ -156,6 +157,7 @@ export function useSidewaysListFlip(
         // A bar that scrolls clips what is outside it, so a chip let go there starts at its edge.
         const from = fits ? drop : clampTo(scroller.getBoundingClientRect(), resting, drop);
         slides.push({ key: drop.tabId, x: from.left - resting.left, y: from.top - resting.top });
+        droppedFrom = from;
       }
     }
     if (slides.length === 0) return;
@@ -176,6 +178,10 @@ export function useSidewaysListFlip(
       animation.onfinish = () => {
         if (!items.some(isSliding)) delete scroller.dataset.sliding;
       };
+      if (droppedFrom !== null && drop?.tabId === key) {
+        const { left, top } = droppedFrom;
+        noteDroppedSlide({ element: item, left, top, onfinish: animation.onfinish });
+      }
     }
   });
   // A scroll, or a width that changed without the bar rendering (a rename input, a late font),
