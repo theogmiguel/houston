@@ -610,11 +610,8 @@ export interface ProjectionStoreV2Shape {
     ProjectionStoreV2Error
   >;
   /**
-   * Narrowed to what turn start uses: `subagents` holds only routable tasks
-   * (`ROUTABLE_SUBAGENT_STATUSES`); `contextTransfers` holds only fork and
-   * subagent-result rows targeting the thread, in rowid order. Handoffs are whole.
-   * `runs`, `attempts` and `providerTurns` hold the rows the turn start decides
-   * from: enough for each `TurnStartReads` answer, not the thread's history.
+   * Holds only routable `subagents`, and fork and subagent-result `contextTransfers` (rowid order).
+   * `runs`, `attempts` and `providerTurns` answer `TurnStartReads`, not the whole history.
    */
   readonly getTurnStartContext: (
     threadId: ThreadId,

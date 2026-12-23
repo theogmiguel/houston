@@ -371,31 +371,28 @@ const seedThread = Effect.fn("seedThread")(function* (seed: number) {
 });
 
 describe("the turn-start run state", () => {
-  it.effect(
-    "answers every turn-start question like the whole history",
-    () =>
-      Effect.gen(function* () {
-        const store = yield* ProjectionStore.ProjectionStoreV2;
-        let narrowedRuns = 0;
-        for (let seed = 0; seed < 300; seed++) {
-          const { threadId, runIds } = yield* seedThread(seed);
-          const full = yield* store.getThreadProjection(threadId);
-          assert.deepEqual(
-            yield* store.getTurnStartRunHistory(threadId),
-            { runs: full.runs, attempts: full.attempts, providerTurns: full.providerTurns },
-            `seed ${seed} history`,
-          );
-          for (const runId of runIds) {
-            const narrowed = yield* store.getTurnStartContext(threadId, runId);
-            // A run on no provider thread fails before any of these decisions.
-            assert.deepEqual(decide(narrowed, runId), decide(full, runId), `${runId}`);
-            if (narrowed.runs.length < full.runs.length) narrowedRuns++;
-          }
+  it.effect("answers every turn-start question like the whole history", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      let narrowedRuns = 0;
+      for (let seed = 0; seed < 300; seed++) {
+        const { threadId, runIds } = yield* seedThread(seed);
+        const full = yield* store.getThreadProjection(threadId);
+        assert.deepEqual(
+          yield* store.getTurnStartRunHistory(threadId),
+          { runs: full.runs, attempts: full.attempts, providerTurns: full.providerTurns },
+          `seed ${seed} history`,
+        );
+        for (const runId of runIds) {
+          const narrowed = yield* store.getTurnStartContext(threadId, runId);
+          // A run on no provider thread fails before any of these decisions.
+          assert.deepEqual(decide(narrowed, runId), decide(full, runId), `${runId}`);
+          if (narrowed.runs.length < full.runs.length) narrowedRuns++;
         }
-        // The histories have to exercise the narrowed read, not only its full fallback.
-        assert.isAbove(narrowedRuns, 500);
-      }).pipe(Effect.provide(layerDatabase())),
-    120_000,
+      }
+      // The histories have to exercise the narrowed read, not only its full fallback.
+      assert.isAbove(narrowedRuns, 500);
+    }).pipe(Effect.provide(layerDatabase())),
   );
 
   it.effect("reads the same few rows however long the history is", () =>
