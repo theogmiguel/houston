@@ -2900,11 +2900,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // context and the pickers, so it climbs pull request, branch, then drops both: the thread's
   // details sheet lists them. Elsewhere the pickers have the card's toolbar to themselves and the
   // context has the tab under the card.
-  const compactChipTier = useCompactChipTier(
-    expandedControlsNode,
-    composerNarrow && !showInlineRestingControls,
-    composerWidth,
-  );
+  const chipTierMeasured = composerNarrow && !showInlineRestingControls;
+  const compactChipTier = useCompactChipTier(expandedControlsNode, chipTierMeasured, composerWidth);
   const [contextTabNode, setContextTabNode] = useState<HTMLDivElement | null>(null);
   const contextChipTier = useCompactChipTier(
     contextTabNode,
@@ -2959,7 +2956,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       terminalOpen={terminalOpen}
       traits={phoneTraitsInput}
       effortDisplay={settings.effortDisplay}
-      crowded={compactChipTier >= COMPACT_CHIP_MAX_TIER}
+      crowded={chipTierMeasured ? compactChipTier >= COMPACT_CHIP_MAX_TIER : undefined}
       runtimeMode={compatibleRuntimeMode}
       runtimeModeOptions={compatibleRuntimeModeOptions}
       planModeUiEnabled={planModeUiEnabled}

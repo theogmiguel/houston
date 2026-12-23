@@ -60,8 +60,11 @@ export const ModelSheet = memo(function ModelSheet(props: {
   terminalOpen: boolean;
   traits: TraitsSelectionInput | null;
   effortDisplay: EffortDisplay;
-  /** The toolbar has nothing left to drop, so the chip truncates the model's name. */
-  crowded?: boolean;
+  /**
+   * For a toolbar that measures its overflow: false keeps every label whole, so the overflow
+   * shows; true drops the effort word and lets the model's name truncate.
+   */
+  crowded?: boolean | undefined;
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   planModeUiEnabled: boolean;
@@ -98,7 +101,11 @@ export const ModelSheet = memo(function ModelSheet(props: {
         data-composer-shortcut="composer.effort composer.mode"
         data-phone-model-sheet-trigger="true"
         onClick={() => props.onOpenChange(true)}
-        className={cn(PHONE_MODEL_CHIP_CLS, props.crowded && "shrink")}
+        className={cn(
+          PHONE_MODEL_CHIP_CLS,
+          props.crowded === true && "shrink",
+          props.crowded === false && "max-w-none",
+        )}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="inline-flex shrink-0 items-center">

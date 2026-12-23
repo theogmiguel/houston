@@ -9,6 +9,7 @@ import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { usePromptStashStore } from "~/promptStashStore";
 import { getRouter } from "~/router";
 import {
   advertiseFileUploads,
@@ -51,6 +52,7 @@ const reasoningCapabilities = {
         { id: "low", label: "Low" },
         { id: "medium", label: "Medium", isDefault: true },
         { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High (preview)" },
       ],
       currentValue: "medium",
     },
@@ -133,6 +135,7 @@ async function openThread(
 ) {
   // The layout store outlives one test's app; a leftover tab would mount extra hidden composers.
   loadEmptyLayout();
+  usePromptStashStore.setState({ entries: [] });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -858,14 +861,31 @@ it.each([390, 320])("never stacks the footer's controls on each other at %ipx", 
   await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
   await vi.waitFor(expectApart);
   expect(footerHeight()).toBeCloseTo(restingHeight, 0);
-  // The context chips give way first, then the effort word; the model's name goes last.
-  const [name, effort] = ["GPT-5.4", "Medium"].map((text) =>
+});
+
+it.each([
+  [430, true],
+  [390, false],
+])("drops the effort word before it cuts the model's name at %ipx", async (width, effortFits) => {
+  const { screen } = await openThread(width, "phone-crowded");
+  await using _screen = screen;
+  await expandComposer();
+  await userEvent.click(modelTrigger()!);
+  await page.getByRole("radio", { name: "Extra High (preview)" }).click();
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(editor());
+  await userEvent.keyboard("One more thing");
+  await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
+
+  const label = (text: string) =>
     [...modelTrigger()!.querySelectorAll<HTMLElement>("span")].findLast(
       (span) => span.textContent === text,
-    ),
-  );
-  if (width >= 390) expect(name!.scrollWidth).toBeLessThanOrEqual(name!.clientWidth);
-  expect(effort?.getClientRects().length ?? 0).toBe(width >= 390 ? 1 : 0);
+    )!;
+  await vi.waitFor(() => {
+    const name = label("GPT-5.4");
+    expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth);
+    expect(label("Extra High (preview)").getClientRects().length > 0).toBe(effortFits);
+  });
 });
 
 it("puts the running status row on the message gutter", async () => {

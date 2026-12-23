@@ -18,7 +18,7 @@ export function ComposerRequestDetail({ className, ...props }: ComponentProps<"p
   return (
     <pre
       className={cn(
-        "m-0 max-h-40 min-w-0 overflow-auto rounded-lg bg-(--pane) px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-foreground select-text! [scrollbar-width:thin]",
+        "m-0 max-h-40 min-w-0 overflow-auto rounded-lg bg-(--code-bg) px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-foreground select-text! [scrollbar-width:thin]",
         className,
       )}
       {...props}
