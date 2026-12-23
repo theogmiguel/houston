@@ -306,7 +306,11 @@ require(${JSON.stringify(loader)});
   const sessionRuntime = process.env.HOUSTON_TEST_KEYRING_SESSION_RUNTIME_DIR ?? "";
   const wayland = process.env.HOUSTON_TEST_KEYRING_WAYLAND_DISPLAY;
   const display = process.env.HOUSTON_TEST_KEYRING_DISPLAY;
+  const artifactsDir = NodePath.join(root.dir, "playwright");
+  NodeFS.mkdirSync(artifactsDir, { recursive: true });
+  const ownListeners = process.listeners("SIGINT");
   const app = await _electron.launch({
+    artifactsDir,
     executablePath: desktopRequire("electron") as string,
     args: [
       "-r",
@@ -341,6 +345,10 @@ require(${JSON.stringify(loader)});
       ...extraEnv,
     },
   });
+  // Playwright's own handler exits the process once Electron closes, before cleanup() is done.
+  for (const listener of process.listeners("SIGINT")) {
+    if (!ownListeners.includes(listener)) process.off("SIGINT", listener);
+  }
   desktop = { app, page: undefined, pids: async () => ({ renderer: 0, main: 0, gpu: undefined }) };
   const page: Loose = await waitFor(
     "the main window",

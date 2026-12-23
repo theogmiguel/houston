@@ -142,7 +142,8 @@ forwards assistant text in the default `paragraph` mode, so the renderer updates
 than the agent sends. P5 reuses the [SQLite load test](#sqlite-load-test)'s 1x database, which
 takes about two minutes to build the first time. The desktop gates open a window on the live
 display; a window that is hidden or not 1440x900 fails the run. Every run uses a new temporary
-root and an environment built from nothing. A run at a load of 6 or more says
+root and an environment built from nothing. Run one gate at a time: they share the CPU and scan
+the same ports. A run at a load of 6 or more says
 `directionalOnly` and is not a baseline.
 
 ## SQLite load test

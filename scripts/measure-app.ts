@@ -178,7 +178,10 @@ async function type(desktop: Desktop, done: (keys: number) => boolean): Promise<
   const start = Date.now();
   const sent: Array<Promise<unknown>> = [];
   while (!done(sent.length)) {
-    sent.push(desktop.page.keyboard.press(TYPED[sent.length % TYPED.length]!));
+    const press = desktop.page.keyboard.press(TYPED[sent.length % TYPED.length]!);
+    // Promise.all below reports a failure; unhandled, it would end the run before cleanup.
+    press.catch(() => {});
+    sent.push(press);
     await wait(Math.max(0, start + sent.length * 50 - Date.now()));
   }
   await Promise.all(sent);
