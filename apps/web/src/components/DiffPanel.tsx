@@ -8,7 +8,7 @@ import {
 import { safeErrorLogAttributes } from "@houston-app/client-runtime/errors";
 import type { ReviewBranchCommitsResult, ScopedThreadRef, RunId } from "@houston-app/contracts";
 import { useIsPhone } from "../mobile/usePhone";
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { ChevronDown, ChevronRight } from "lucide";
 import * as Schema from "effect/Schema";
 import { type MouseEvent, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -61,6 +61,7 @@ import { useClientSettings, updateClientSettings } from "../hooks/useSettings";
 import { formatRelativeTimeLabel, formatShortTimestamp } from "../timestampFormat";
 import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./DiffPanelShell";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
+import GitActionsControl from "./GitActionsControl";
 import { AnnotatableCodeView } from "./diffs/AnnotatableCodeView";
 import { DiffFileTree } from "./diffs/DiffFileTree";
 import {
@@ -1243,9 +1244,12 @@ export default function DiffPanel({
     }
   };
 
+  const changedFileCount =
+    codeViewFiles.length || (isGitSelection ? (selectedGitSource?.files?.length ?? 0) : 0);
+
   const headerRow = (
     <>
-      <div className="@container/diff-refs flex min-w-0 flex-1 items-center gap-3 [-webkit-app-region:no-drag]">
+      <div className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]">
         {/* The embedded panel sits under a "Changes" tab, which already names the default scope. */}
         {mode === "embedded" && selectedScopeLabel === "Changes" ? null : (
           <span className="shrink-0 truncate text-headline font-semibold text-foreground">
@@ -1278,31 +1282,6 @@ export default function DiffPanel({
             className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-xs text-muted-foreground"
             aria-label={`Comparing ${comparisonHeadRef} against ${comparisonBaseRef}`}
           >
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  // Too narrow for both refs, keep the target readable and drop the head, which
-                  // is the thread's own branch.
-                  <span className="flex min-w-[min(3rem,calc(100%-2.75rem))] items-center gap-2 overflow-hidden @max-[20rem]/diff-refs:hidden" />
-                }
-              >
-                <span className="min-w-0 max-w-48 truncate">{comparisonHeadRef}</span>
-                <ArrowRightIcon className="size-3.5 shrink-0 opacity-70" />
-              </TooltipTrigger>
-              <TooltipPopup side="top">
-                {`${comparisonHeadRef} → ${comparisonBaseRef}`}
-              </TooltipPopup>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={<span aria-hidden className="hidden @max-[20rem]/diff-refs:inline" />}
-              >
-                Against
-              </TooltipTrigger>
-              <TooltipPopup side="top">
-                {`${comparisonHeadRef} → ${comparisonBaseRef}`}
-              </TooltipPopup>
-            </Tooltip>
             <Combobox
               items={baseRefItems}
               filteredItems={filteredBaseRefItems}
@@ -1315,14 +1294,23 @@ export default function DiffPanel({
                 selectBranchBaseRef(value === AUTOMATIC_BASE_REF ? null : value);
               }}
             >
-              <ComboboxTrigger
-                render={<Button variant="ghost-muted" size="xs" />}
-                className="min-w-9 max-w-48 shrink-0"
-                aria-label={`Change comparison target. Currently ${comparisonBaseRef}`}
-              >
-                <span className="min-w-0 truncate">{comparisonBaseRef}</span>
-                <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
-              </ComboboxTrigger>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <ComboboxTrigger
+                      render={<Button variant="ghost" size="sm" />}
+                      className="min-w-9 max-w-60"
+                      aria-label={`Change comparison target. Currently ${comparisonBaseRef}`}
+                    />
+                  }
+                >
+                  <span className="min-w-0 truncate">Against {comparisonBaseRef}</span>
+                  <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">
+                  {`${comparisonHeadRef} → ${comparisonBaseRef}`}
+                </TooltipPopup>
+              </Tooltip>
               <ComboboxPopup
                 align="start"
                 className="w-72 min-w-0 max-w-[calc(100vw-1rem)] overflow-hidden"
@@ -1403,238 +1391,228 @@ export default function DiffPanel({
           </div>
         )}
       </div>
-      <div
-        className={cn(
-          "flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]",
-          headerCommitSha !== null && "gap-0",
-        )}
-      >
-        {!showAllRepositoryChanges &&
-        (codeViewFiles.length > 0 || (isGitSelection && selectedGitSource?.files?.length)) ? (
+      {!showAllRepositoryChanges && changedFileCount > 0 ? (
+        <div className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="@max-[24rem]/diff-toolbar:hidden">
+            {changedFileCount} {changedFileCount === 1 ? "file" : "files"}
+          </span>
           <DiffStatLabel
             additions={diffLineStat.additions}
             deletions={diffLineStat.deletions}
-            className="mr-1 text-2xs max-phone:text-body"
+            className="text-2xs max-phone:text-body"
             layout="inline"
           />
-        ) : null}
-        <DiffViewControls
-          diffLayout={diffLayout}
-          onDiffLayoutChange={(layout) => updateClientSettings({ diffLayout: layout })}
-          wordWrap={wordWrap}
-          onWordWrapChange={setWordWrap}
-          ignoreWhitespace={diffIgnoreWhitespace}
-          onIgnoreWhitespaceChange={setDiffIgnoreWhitespace}
-          hasFiles={diffFileKeys.length > 0}
-          testFileCount={testFileCount}
-          hideTestFiles={hideTestFiles}
-          onHideTestFilesChange={setHideTestFiles}
-          fileTreeOpen={fileTreeOpen}
-          onFileTreeOpenChange={setFileTreeOpen}
-          allFilesCollapsed={allDiffFilesCollapsed}
-          onToggleAllFiles={toggleDiffFileCollapse}
-          refresh={
-            canRefreshGitDiff
-              ? { refreshing: isRefreshingDiff, onRefresh: refreshDiffFromUserAction }
-              : undefined
-          }
-          menuExtra={
-            <>
-              <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
-                <DropdownMenuRadioItem value="branch" closeOnClick>
-                  <span>Changes</span>
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="unstaged" closeOnClick>
-                  <span>Uncommitted</span>
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="latest" closeOnClick>
-                  <span>Latest turn</span>
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>Turn</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
-                  <DropdownMenuRadioGroup
-                    value={selectedTurnValue}
-                    onValueChange={selectScopeValue}
-                  >
-                    {orderedTurnDiffSummaries.map((summary) => {
-                      const turnCount = summary.checkpointTurnCount;
-                      return (
-                        <DropdownMenuRadioItem
-                          key={summary.runId}
-                          value={`turn:${summary.runId}`}
-                          closeOnClick
-                        >
-                          <span className="flex items-center gap-2">
-                            <span>Turn {turnCount}</span>
-                            <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                              {formatShortTimestamp(summary.completedAt, settings.timestampFormat)}
-                            </span>
-                          </span>
-                        </DropdownMenuRadioItem>
-                      );
-                    })}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSub
-                onOpenChange={(open) => {
-                  setOpenCommitMenu(open ? (branchCommitsQuery.data ?? null) : null);
-                  if (!open) return;
-                  // The menu keeps the list it opened with; the refreshed one shows next time.
-                  branchCommitsQuery.refresh();
-                }}
-              >
-                <DropdownMenuSubTrigger>Commits</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="max-h-80 max-w-96">
-                  <DropdownMenuRadioGroup
-                    value={selectedCommitValue}
-                    onValueChange={selectScopeValue}
-                  >
-                    {branchCommits?.commits.map((commit) => {
-                      const commitUrl = projectCommitUrl(
-                        activeProject?.repositoryIdentity,
-                        commit.sha,
-                      );
-                      return (
-                        <div
-                          key={commit.sha}
-                          className={cn(
-                            "flex items-center rounded-sm hover:bg-hover has-data-highlighted:bg-hover has-focus-visible:bg-hover [&_[data-checked]]:bg-transparent [&_[data-highlighted]]:bg-transparent",
-                            selectedCommitSha === commit.sha && "bg-foreground/[0.08]",
-                          )}
-                        >
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <DropdownMenuRadioItem
-                                  className="min-w-0 flex-1"
-                                  value={`commit:${commit.sha}`}
-                                  closeOnClick
-                                />
-                              }
-                            >
-                              <span className="flex items-center gap-3">
-                                <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
-                                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                                  {formatRelativeTimeLabel(commit.committedAt)}
-                                </span>
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipPopup side="right" className="max-w-80">
-                              {commit.subject}
-                            </TooltipPopup>
-                          </Tooltip>
-                          {commitUrl ? (
-                            <DropdownMenuItem
-                              className="shrink-0"
-                              render={
-                                <a
-                                  href={commitUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`Open commit ${commit.sha.slice(0, 7)}`}
-                                />
-                              }
-                              onClick={(event) => openCommitUrl(event, commitUrl)}
-                            >
-                              <span className="font-mono text-xs text-muted-foreground underline underline-offset-4">
-                                {commit.sha.slice(0, 7)}
-                              </span>
-                            </DropdownMenuItem>
-                          ) : (
-                            <span className="shrink-0 px-2 font-mono text-xs text-muted-foreground">
-                              {commit.sha.slice(0, 7)}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </DropdownMenuRadioGroup>
-                  {needsRepositoryChoice ? (
-                    <DropdownMenuItem disabled>
-                      Pick a repository to see its commits.
-                    </DropdownMenuItem>
-                  ) : branchCommitsQuery.error ? (
-                    <DropdownMenuItem disabled>{branchCommitsQuery.error}</DropdownMenuItem>
-                  ) : !canReadFiles ? (
-                    <DropdownMenuItem disabled>
-                      {fileAccess.isPending
-                        ? "Checking file access..."
-                        : (fileAccess.error ?? "This connection cannot read local diffs.")}
-                    </DropdownMenuItem>
-                  ) : branchCommits === null ? (
-                    <DropdownMenuItem disabled>Loading commits...</DropdownMenuItem>
-                  ) : branchCommits.commits.length === 0 ? (
-                    <DropdownMenuItem disabled>No commits on this branch.</DropdownMenuItem>
-                  ) : branchCommits.truncated ? (
-                    <DropdownMenuItem disabled>
-                      {`Showing latest ${branchCommits.commits.length} commits`}
-                    </DropdownMenuItem>
-                  ) : null}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              {isGitSelection ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={reviewWithAgent}>Review with agent…</DropdownMenuItem>
-                </>
-              ) : null}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => setFindOpen(true)}>Find in diff</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setFilterOpen(true)}>Filter files…</DropdownMenuItem>
-            </>
-          }
-        />
-        {headerCommitSha !== null ? (
-          selectedCommitUrl ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <a
-                    href={selectedCommitUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 font-mono text-xs text-muted-foreground underline underline-offset-4"
-                    onClick={(event) => openCommitUrl(event, selectedCommitUrl)}
-                  />
-                }
-              >
-                {headerCommitSha.slice(0, 7)}
-              </TooltipTrigger>
-              <TooltipPopup side="top">{selectedCommitUrl}</TooltipPopup>
-            </Tooltip>
-          ) : (
-            <span className="shrink-0 font-mono text-xs text-muted-foreground">
-              {headerCommitSha.slice(0, 7)}
-            </span>
-          )
-        ) : null}
-        {onClose ? (
+        </div>
+      ) : null}
+      {headerCommitSha !== null ? (
+        selectedCommitUrl ? (
           <Tooltip>
             <TooltipTrigger
               render={
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label="Close Changes"
-                  onClick={onClose}
+                <a
+                  href={selectedCommitUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0 font-mono text-xs text-muted-foreground underline underline-offset-4"
+                  onClick={(event) => openCommitUrl(event, selectedCommitUrl)}
                 />
               }
             >
-              <XIcon className="size-3.5" />
+              {headerCommitSha.slice(0, 7)}
             </TooltipTrigger>
-            <TooltipPopup side="top">Close</TooltipPopup>
+            <TooltipPopup side="top">{selectedCommitUrl}</TooltipPopup>
           </Tooltip>
-        ) : null}
-      </div>
+        ) : (
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+            {headerCommitSha.slice(0, 7)}
+          </span>
+        )
+      ) : null}
     </>
   );
 
+  const headerActions = (
+    <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+      <DiffViewControls
+        diffLayout={diffLayout}
+        onDiffLayoutChange={(layout) => updateClientSettings({ diffLayout: layout })}
+        wordWrap={wordWrap}
+        onWordWrapChange={setWordWrap}
+        ignoreWhitespace={diffIgnoreWhitespace}
+        onIgnoreWhitespaceChange={setDiffIgnoreWhitespace}
+        hasFiles={diffFileKeys.length > 0}
+        testFileCount={testFileCount}
+        hideTestFiles={hideTestFiles}
+        onHideTestFilesChange={setHideTestFiles}
+        fileTreeOpen={fileTreeOpen}
+        onFileTreeOpenChange={setFileTreeOpen}
+        allFilesCollapsed={allDiffFilesCollapsed}
+        onToggleAllFiles={toggleDiffFileCollapse}
+        refresh={
+          canRefreshGitDiff
+            ? { refreshing: isRefreshingDiff, onRefresh: refreshDiffFromUserAction }
+            : undefined
+        }
+        menuExtra={
+          <>
+            <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
+              <DropdownMenuRadioItem value="branch" closeOnClick>
+                <span>Changes</span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="unstaged" closeOnClick>
+                <span>Uncommitted</span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="latest" closeOnClick>
+                <span>Latest turn</span>
+              </DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Turn</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuRadioGroup value={selectedTurnValue} onValueChange={selectScopeValue}>
+                  {orderedTurnDiffSummaries.map((summary) => {
+                    const turnCount = summary.checkpointTurnCount;
+                    return (
+                      <DropdownMenuRadioItem
+                        key={summary.runId}
+                        value={`turn:${summary.runId}`}
+                        closeOnClick
+                      >
+                        <span className="flex items-center gap-2">
+                          <span>Turn {turnCount}</span>
+                          <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+                            {formatShortTimestamp(summary.completedAt, settings.timestampFormat)}
+                          </span>
+                        </span>
+                      </DropdownMenuRadioItem>
+                    );
+                  })}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub
+              onOpenChange={(open) => {
+                setOpenCommitMenu(open ? (branchCommitsQuery.data ?? null) : null);
+                if (!open) return;
+                // The menu keeps the list it opened with; the refreshed one shows next time.
+                branchCommitsQuery.refresh();
+              }}
+            >
+              <DropdownMenuSubTrigger>Commits</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-80 max-w-96">
+                <DropdownMenuRadioGroup
+                  value={selectedCommitValue}
+                  onValueChange={selectScopeValue}
+                >
+                  {branchCommits?.commits.map((commit) => {
+                    const commitUrl = projectCommitUrl(
+                      activeProject?.repositoryIdentity,
+                      commit.sha,
+                    );
+                    return (
+                      <div
+                        key={commit.sha}
+                        className={cn(
+                          "flex items-center rounded-sm hover:bg-hover has-data-highlighted:bg-hover has-focus-visible:bg-hover [&_[data-checked]]:bg-transparent [&_[data-highlighted]]:bg-transparent",
+                          selectedCommitSha === commit.sha && "bg-foreground/[0.08]",
+                        )}
+                      >
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <DropdownMenuRadioItem
+                                className="min-w-0 flex-1"
+                                value={`commit:${commit.sha}`}
+                                closeOnClick
+                              />
+                            }
+                          >
+                            <span className="flex items-center gap-3">
+                              <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                                {formatRelativeTimeLabel(commit.committedAt)}
+                              </span>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipPopup side="right" className="max-w-80">
+                            {commit.subject}
+                          </TooltipPopup>
+                        </Tooltip>
+                        {commitUrl ? (
+                          <DropdownMenuItem
+                            className="shrink-0"
+                            render={
+                              <a
+                                href={commitUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open commit ${commit.sha.slice(0, 7)}`}
+                              />
+                            }
+                            onClick={(event) => openCommitUrl(event, commitUrl)}
+                          >
+                            <span className="font-mono text-xs text-muted-foreground underline underline-offset-4">
+                              {commit.sha.slice(0, 7)}
+                            </span>
+                          </DropdownMenuItem>
+                        ) : (
+                          <span className="shrink-0 px-2 font-mono text-xs text-muted-foreground">
+                            {commit.sha.slice(0, 7)}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </DropdownMenuRadioGroup>
+                {needsRepositoryChoice ? (
+                  <DropdownMenuItem disabled>
+                    Pick a repository to see its commits.
+                  </DropdownMenuItem>
+                ) : branchCommitsQuery.error ? (
+                  <DropdownMenuItem disabled>{branchCommitsQuery.error}</DropdownMenuItem>
+                ) : !canReadFiles ? (
+                  <DropdownMenuItem disabled>
+                    {fileAccess.isPending
+                      ? "Checking file access..."
+                      : (fileAccess.error ?? "This connection cannot read local diffs.")}
+                  </DropdownMenuItem>
+                ) : branchCommits === null ? (
+                  <DropdownMenuItem disabled>Loading commits...</DropdownMenuItem>
+                ) : branchCommits.commits.length === 0 ? (
+                  <DropdownMenuItem disabled>No commits on this branch.</DropdownMenuItem>
+                ) : branchCommits.truncated ? (
+                  <DropdownMenuItem disabled>
+                    {`Showing latest ${branchCommits.commits.length} commits`}
+                  </DropdownMenuItem>
+                ) : null}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {isGitSelection ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={reviewWithAgent}>Review with agent…</DropdownMenuItem>
+              </>
+            ) : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setFindOpen(true)}>Find in diff</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setFilterOpen(true)}>Filter files…</DropdownMenuItem>
+            {onClose ? <DropdownMenuItem onClick={onClose}>Close Changes</DropdownMenuItem> : null}
+          </>
+        }
+      />
+      {isGitSelection && threadRef && activeCwd && !showAllRepositoryChanges ? (
+        <GitActionsControl
+          commitButtonOnly
+          gitCwd={activeCwd}
+          activeThreadRef={threadRef}
+          {...(typeof composerDraftTarget === "string" ? { draftId: composerDraftTarget } : {})}
+        />
+      ) : null}
+    </div>
+  );
+
   return (
-    <DiffPanelShell mode={mode} header={headerRow}>
+    <DiffPanelShell mode={mode} header={headerRow} actions={headerActions}>
       {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           Select a thread to inspect turn diffs.
