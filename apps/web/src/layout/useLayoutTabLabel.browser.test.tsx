@@ -9,7 +9,7 @@ import type { SidebarProviderEntry } from "../components/sidebar/SidebarProvider
 import { DraftId as DraftIdValue, useComposerDraftStore } from "../composerDraftStore";
 import type { LayoutTab } from "./layoutModel";
 import { chatBarIcon, ChatTabIcon, useLayoutTabLabel } from "./useLayoutTabLabel";
-import { scopeThreadRef } from "@houston-app/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@houston-app/contracts";
 import { applyPreviewServerSnapshot, resetPreviewStateForTests } from "../previewStateStore";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -232,5 +232,44 @@ describe("browser tab title", () => {
     } as never);
 
     await vi.waitFor(() => expect(title.textContent).toBe("Checkout · Acme"));
+  });
+});
+
+describe("tool tab icons", () => {
+  const threadRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-tools"));
+  const surfaceTab = (surfaceId: string): LayoutTab => ({
+    id: surfaceId,
+    content: { kind: "surface", threadRef, surfaceId },
+  });
+
+  it("draws pull request, linked pull requests and side chat tabs with their own icons", async () => {
+    using _restore = {
+      [Symbol.dispose]: () => useRightPanelStore.getState().removeThread(threadRef),
+    };
+    const panel = useRightPanelStore.getState();
+    panel.openPullRequest(threadRef, {
+      projectId: "p-notes",
+      repository: "acme/notes",
+      number: 7,
+    });
+    panel.open(threadRef, "pull-requests");
+    panel.openSideChat(threadRef, ThreadId.make("thread-side"));
+    const tabs = useRightPanelStore
+      .getState()
+      .byThreadKey[scopedThreadKey(threadRef)]!.surfaces.map((surface) => surfaceTab(surface.id));
+    expect(tabs).toHaveLength(3);
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <Icons tabs={tabs} />
+      </AppAtomRegistryProvider>,
+    );
+    const classes = tabs.map(
+      (tab) =>
+        screen.container.querySelector(`[data-tab="${tab.id}"] svg`)?.getAttribute("class") ?? "",
+    );
+    expect(classes[0]).toContain("pull-request");
+    expect(classes[1]).toContain("pull-request");
+    expect(classes[2]).toContain("messages-square");
+    for (const name of classes) expect(name).not.toContain("square-dashed");
   });
 });

@@ -11,6 +11,7 @@ import {
   FolderTreeIcon,
   GitCompareIcon,
   GlobeIcon,
+  MessagesSquareIcon,
   SmartphoneIcon,
   SquareDashedIcon,
   SquarePenIcon,
@@ -18,7 +19,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
+import {
+  PULL_REQUEST_PRESENTATION,
+  PullRequestGlyph,
+} from "../components/pullRequest/pullRequestIcons";
 import {
   EMPTY_PROVIDER_ENTRIES,
   sidebarProviderEntriesAtom,
@@ -30,8 +34,13 @@ import {
 import { ThreadStatusGlyph } from "../components/sidebar/threadStatusMark";
 import { type DraftThreadState, useComposerDraftStore } from "../composerDraftStore";
 import { nowMinuteMs, useNowMinute } from "../hooks/useNowMinute";
+import { cn } from "../lib/utils";
 import { usePreviewTabNavigation } from "../previewStateStore";
-import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import {
+  type PullRequestSurface,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { useProjects, useQuietThreadShells } from "../state/entities";
 import { resolveThreadRowState } from "../threads/sidebarModel";
 import { threadStatusKind, type ThreadStatusKind } from "../threads/statusWord";
@@ -77,9 +86,30 @@ function surfaceIcon(kind: string): LucideIcon {
       return CircleDotIcon;
     case "task":
       return ListChecksIcon;
+    case "pull-request":
+    case "pull-requests":
+      return PullRequestGlyph.pullRequest;
+    case "side-chat":
+      return MessagesSquareIcon;
     default:
       return SquareDashedIcon;
   }
+}
+
+/** The pull request's glyph in its state's colour, when the thread has that pull request linked. */
+function pullRequestTabIcon(shell: EnvironmentThreadShell | null, surface: PullRequestSurface) {
+  const snapshot = shell?.pullRequests?.find(
+    (link) =>
+      link.number === surface.number &&
+      link.repository.toLowerCase() === surface.repository.toLowerCase() &&
+      (surface.host === undefined || link.host === surface.host),
+  )?.snapshot;
+  if (!snapshot) return iconOf(PullRequestGlyph.pullRequest);
+  const { Icon, toneClassName, label } =
+    PULL_REQUEST_PRESENTATION[
+      snapshot.state === "open" && snapshot.isDraft ? "draft" : snapshot.state
+    ];
+  return <Icon role="img" aria-label={label} className={cn("size-3.5 shrink-0", toneClassName)} />;
 }
 
 /**
@@ -198,7 +228,10 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
             : undefined;
         const title = surfaceTabTitle(surface, navStatus ? { navStatus } : null);
         return {
-          icon: iconOf(surfaceIcon(surface.kind)),
+          icon:
+            surface.kind === "pull-request"
+              ? pullRequestTabIcon(shell, surface)
+              : iconOf(surfaceIcon(surface.kind)),
           title,
           tooltip: `${title} · ${owner}`,
         };
