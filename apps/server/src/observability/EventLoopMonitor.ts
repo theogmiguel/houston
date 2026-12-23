@@ -27,6 +27,8 @@ import * as Metrics from "./Metrics.ts";
 // The histogram also wakes an idle process this often, so finer costs every install.
 const RESOLUTION_MS = 250;
 const STALL_THRESHOLD_MS = 2000;
+// A late wake-up before a block counts as idle, so the idle part of a gap can exceed the resolution.
+const IDLE_ALLOWANCE_MS = 1000;
 const SAMPLE_INTERVAL = "30 seconds";
 const STALL_LOG_MAX_BYTES = 256 * 1024;
 // Long enough that users felt it. Shorter stalls stay in the log only.
@@ -218,11 +220,11 @@ export const makeNodeSampler = Effect.gen(function* () {
 });
 
 export const stallMs = ({ delayMaxNs, activeMs }: EventLoopReadings) => {
-  const delayMs = Math.round(delayMaxNs / 1e6) - RESOLUTION_MS;
+  const gapMs = Math.round(delayMaxNs / 1e6);
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.
-  // Allow for the undercount, so no stall over the threshold is missed.
-  if (delayMs + RESOLUTION_MS <= STALL_THRESHOLD_MS || activeMs < delayMs) return undefined;
-  return delayMs;
+  // The whole gap meets the threshold, so the undercount does not hide a stall just over it.
+  if (gapMs <= STALL_THRESHOLD_MS || activeMs < gapMs - IDLE_ALLOWANCE_MS) return undefined;
+  return gapMs - RESOLUTION_MS;
 };
 
 // Untraced: it runs inside every 30-second tick, which already has the monitor's own span.

@@ -67,6 +67,14 @@ describe("EventLoopMonitor", () => {
     assert.strictEqual(EventLoopMonitor.stallMs({ ...asleep, activeMs: 600_000 }), 599_750);
   });
 
+  it("logs a block that follows a late wake-up, whose wait counts as idle", () => {
+    const late = { ...stalled, delayMaxNs: ms(3_674), activeMs: 3_311 };
+    assert.strictEqual(EventLoopMonitor.stallMs(late), 3_424);
+    assert.isUndefined(
+      EventLoopMonitor.stallMs({ ...stalled, delayMaxNs: ms(3_967), activeMs: 19 }),
+    );
+  });
+
   // Starts the monitor with readings it is given, runs its warm-up and one tick, and returns the
   // lines it wrote to the stall log.
   const stallLogFor = (readings: ReadonlyArray<EventLoopMonitor.EventLoopReadings>) =>
