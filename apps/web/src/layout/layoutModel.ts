@@ -175,6 +175,8 @@ export interface LayoutOpenOptions {
 /** The widths niri's switch-preset-column-width cycles through, full width last. */
 export const LAYOUT_COLUMN_WIDTH_PRESETS = [1 / 3, 1 / 2, 2 / 3, 1] as const;
 export const LAYOUT_MIN_COLUMN_WIDTH = 0.2;
+/** The narrowest an edge drag leaves a column in Always shrink, as a share of the window. */
+const LAYOUT_SHRINK_FLOOR = 0.08;
 /** A column dragged narrower than this stops being readable (pen uQRYP). */
 export const LAYOUT_READABLE_COLUMN_PX = 420;
 export const LAYOUT_MIN_PANE_SIZE = 0.1;
@@ -2273,6 +2275,15 @@ function fillNarrowedStrip(before: LayoutState, after: LayoutState, columnId: st
   });
 }
 
+/**
+ * The least an edge may narrow a column to in Always shrink. Columns there are routinely narrower
+ * than the usual minimum, so the floor is half the column's width, never above the usual minimum
+ * and never below a column that is already narrower than that: pressing an edge moves nothing.
+ */
+export function shrinkLayoutColumnFloor(width: number): number {
+  return Math.min(width, LAYOUT_MIN_COLUMN_WIDTH, Math.max(LAYOUT_SHRINK_FLOOR, width / 2));
+}
+
 export function resizeLayoutColumnEdge(
   state: LayoutState,
   columnId: string,
@@ -2310,8 +2321,10 @@ export function resizeLayoutColumnEdge(
     );
   }
   const pair = workspace.columns[index]!.width + neighbor.width;
-  const floor = Math.min(LAYOUT_MIN_COLUMN_WIDTH, pair / 2);
-  const resized = Math.min(pair - floor, Math.max(floor, width));
+  const resized = Math.min(
+    pair - shrinkLayoutColumnFloor(neighbor.width),
+    Math.max(shrinkLayoutColumnFloor(workspace.columns[index]!.width), width),
+  );
   const shared = mapWorkspaces(rebased, (candidate) =>
     candidate === workspace
       ? {
