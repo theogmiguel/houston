@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /* oxlint-disable houston/no-global-process-runtime -- Standalone packaging hook has no Effect runtime. */
-// electron-builder `afterPack` hook for Linux: generates the prepared V8 compile
-// cache from the packed layout, under the exact binary that ships (the runtime
-// identity includes Electron's version). Wired by the Linux build config only.
+// electron-builder `afterPack` hook: compiles the V8 cache under the binary that ships (the
+// runtime identity includes Electron's version), before signing so a macOS signature seals it.
+// Linux requires the cache; Windows and macOS ship without it when it cannot be generated.
 
 const NodeChildProcess = require("node:child_process");
 const NodeFS = require("node:fs");
@@ -12,10 +12,10 @@ const NodePath = require("node:path");
 const SERVER_COMPILE_CACHE = "server-compile-cache";
 const MANIFEST_FILE = "manifest.json";
 // The desktop bundle that re-exports generatePreparedServerCache.
-const GENERATOR_BUNDLE = "app/apps/desktop/dist-electron/serverCompileCache.cjs";
+const GENERATOR_BUNDLE = "apps/desktop/dist-electron/serverCompileCache.cjs";
 // Mirrors builder-util's Arch enum, the value electron-builder hands the hook.
 const ARCH_NAMES = ["ia32", "x64", "armv7l", "arm64", "universal"];
-const ENTRY_MODULE = /^app\/apps\/server\/dist\/[^/\\]+\.mjs$/;
+const ENTRY_MODULE = /^apps\/server\/dist\/[^/\\]+\.mjs$/;
 const ENTRY_FILE = /^[a-f0-9]{8}$/;
 // Generation compiles the whole server graph in well under a minute; five minutes
 // bounds a hung module without failing a slow CI runner.
@@ -31,23 +31,56 @@ function assertWorldReadable(path) {
   }
 }
 
-/** Where electron-builder puts the packaged resources for a Linux target. */
-function resolveLinuxResources(appOutDir) {
-  return NodePath.join(appOutDir, "resources");
-}
-
-/** The packaged host executable, named by the Linux `executableName` build option. */
-function resolvePackagedExecutable(context) {
-  const executableName = context.packager?.platformSpecificBuildOptions?.executableName;
-  if (typeof executableName !== "string" || executableName === "") {
-    throw new Error("[after-pack] the Linux build config names no executableName");
+/**
+ * Where electron-builder put the packaged app. `appRoot` and `serverRoot` are the
+ * resources entries holding the desktop bundles and the server: Windows archives
+ * both, Linux and macOS ship one plain directory.
+ */
+function resolvePackagedLayout(context) {
+  const { appOutDir, electronPlatformName: platform, packager } = context;
+  if (platform === "linux") {
+    const executableName = packager?.platformSpecificBuildOptions?.executableName;
+    if (typeof executableName !== "string" || executableName === "") {
+      throw new Error("[after-pack] the Linux build config names no executableName");
+    }
+    return {
+      resources: NodePath.join(appOutDir, "resources"),
+      executable: NodePath.join(appOutDir, executableName),
+      appRoot: "app",
+      serverRoot: "app",
+    };
   }
-  return NodePath.join(context.appOutDir, executableName);
+  const product = packager?.appInfo?.productFilename;
+  if (typeof product !== "string" || product === "") {
+    throw new Error(
+      `[after-pack] productFilename ${JSON.stringify(product)}, expected the packaged app's name`,
+    );
+  }
+  if (platform === "win32") {
+    return {
+      resources: NodePath.join(appOutDir, "resources"),
+      executable: NodePath.join(appOutDir, `${product}.exe`),
+      appRoot: "app.asar",
+      serverRoot: "server.asar",
+    };
+  }
+  if (platform === "darwin") {
+    const contents = NodePath.join(appOutDir, `${product}.app`, "Contents");
+    return {
+      resources: NodePath.join(contents, "Resources"),
+      executable: NodePath.join(contents, "MacOS", product),
+      appRoot: "app",
+      serverRoot: "app",
+    };
+  }
+  throw new Error(
+    `[after-pack] platform ${JSON.stringify(platform)}, expected linux, win32 or darwin`,
+  );
 }
 
 /**
- * The packaged binary is the target architecture, so a cross-architecture Linux
- * build cannot run it to generate a cache that matches. Fail with both names.
+ * The packaged binary is the target architecture, so a cross-architecture build
+ * cannot run it to generate a cache that matches. Fail with both names.
  */
 function assertRunnableTarget(input) {
   const target = ARCH_NAMES[input.arch];
@@ -58,7 +91,7 @@ function assertRunnableTarget(input) {
   const normalizedTarget = target === "armv7l" ? "arm" : target;
   if (input.hostArch !== normalizedTarget) {
     throw new Error(
-      `[after-pack] cannot generate the server compile cache for linux/${normalizedTarget} on a ${input.hostArch} host: the packaged binary cannot run here. Build on the target architecture.`,
+      `[after-pack] cannot generate the server compile cache for ${input.platform ?? "linux"}/${normalizedTarget} on a ${input.hostArch} host: the packaged binary cannot run here. Build on the target architecture.`,
     );
   }
 }
@@ -89,7 +122,7 @@ function serverCompileCacheCommand(input) {
 }
 
 /** Reads and checks the manifest the runtime consumes; throws with the offending value. */
-function readServerCompileCacheManifest(resources) {
+function readServerCompileCacheManifest(resources, serverRoot = "app") {
   const directory = NodePath.join(resources, SERVER_COMPILE_CACHE);
   const path = NodePath.join(directory, MANIFEST_FILE);
   let manifest;
@@ -114,9 +147,13 @@ function readServerCompileCacheManifest(resources) {
     );
   }
   for (const entry of manifest.entries) {
-    if (typeof entry?.module !== "string" || !ENTRY_MODULE.test(entry.module)) {
+    if (
+      typeof entry?.module !== "string" ||
+      !entry.module.startsWith(`${serverRoot}/`) ||
+      !ENTRY_MODULE.test(entry.module.slice(serverRoot.length + 1))
+    ) {
       throw new Error(
-        `[after-pack] ${path}: module ${JSON.stringify(entry?.module)}, expected app/apps/server/dist/<file>.mjs`,
+        `[after-pack] ${path}: module ${JSON.stringify(entry?.module)}, expected ${serverRoot}/apps/server/dist/<file>.mjs`,
       );
     }
     if (typeof entry.file !== "string" || !ENTRY_FILE.test(entry.file)) {
@@ -148,7 +185,7 @@ function generateServerCompileCache(input) {
     NodeFS.writeFileSync(
       script,
       serverCompileCacheScript({
-        bundle: NodePath.join(input.resources, GENERATOR_BUNDLE),
+        bundle: NodePath.join(input.resources, input.appRoot ?? "app", GENERATOR_BUNDLE),
         resources: input.resources,
       }),
     );
@@ -181,22 +218,39 @@ function generateServerCompileCache(input) {
   } finally {
     NodeFS.rmSync(scriptDir, { recursive: true, force: true });
   }
-  return readServerCompileCacheManifest(input.resources);
+  return readServerCompileCacheManifest(input.resources, input.serverRoot);
 }
 
-/** electron-builder calls this after packing `release/linux-unpacked`. */
-async function afterPack(context) {
-  assertRunnableTarget({ arch: context.arch, hostArch: process.arch });
-  const resources = resolveLinuxResources(context.appOutDir);
-  const executable = resolvePackagedExecutable(context);
+async function buildPackagedCache(context) {
+  assertRunnableTarget({
+    arch: context.arch,
+    hostArch: process.arch,
+    platform: context.electronPlatformName,
+  });
   const manifest = generateServerCompileCache({
-    resources,
-    executable,
+    ...resolvePackagedLayout(context),
     env: process.env,
   });
   console.log(
     `[after-pack] server compile cache: ${manifest.entries.length} entries, runtime ${manifest.runtime}`,
   );
+}
+
+/** electron-builder calls this after packing the unpacked app, before signing it. */
+async function afterPack(context) {
+  if (context.electronPlatformName === "linux") return buildPackagedCache(context);
+  try {
+    await buildPackagedCache(context);
+  } catch (error) {
+    // A partial or unverified cache must not ship.
+    const { resources } = resolvePackagedLayout(context);
+    NodeFS.rmSync(NodePath.join(resources, SERVER_COMPILE_CACHE), { recursive: true, force: true });
+    // A workflow command makes the skip visible on the run summary, not only in the log.
+    const prefix = process.env.GITHUB_ACTIONS === "true" ? "::warning::" : "";
+    console.warn(
+      `${prefix}[after-pack] no server compile cache in this package, so its first launch compiles cold: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 module.exports = {
@@ -205,8 +259,7 @@ module.exports = {
   generateServerCompileCache,
   GENERATION_TIMEOUT_MS,
   readServerCompileCacheManifest,
-  resolveLinuxResources,
-  resolvePackagedExecutable,
+  resolvePackagedLayout,
   serverCompileCacheCommand,
   serverCompileCacheScript,
   SERVER_COMPILE_CACHE,

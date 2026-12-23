@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* oxlint-disable houston/no-global-process-runtime -- The hook compares the target with the real host arch. */
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -8,12 +9,12 @@ import * as NodeTest from "node:test";
 
 const require = NodeModule.createRequire(import.meta.url);
 const {
+  afterPack,
   assertRunnableTarget,
   generateServerCompileCache,
   GENERATION_TIMEOUT_MS,
   readServerCompileCacheManifest,
-  resolveLinuxResources,
-  resolvePackagedExecutable,
+  resolvePackagedLayout,
   serverCompileCacheCommand,
   serverCompileCacheScript,
 } = require("./prepare-server-compile-cache.cjs");
@@ -41,17 +42,115 @@ function tempResources() {
 
 const ENTRY = { module: "app/apps/server/dist/binCli-test.mjs", file: "abcdef12" };
 
-NodeTest.test("the hook reads the Linux resources and the configured executable", () => {
-  const appOutDir = NodePath.join(NodeOS.tmpdir(), "linux-unpacked");
-  NodeAssert.equal(resolveLinuxResources(appOutDir), NodePath.join(appOutDir, "resources"));
-  NodeAssert.equal(
-    resolvePackagedExecutable({
-      appOutDir,
-      packager: { platformSpecificBuildOptions: { executableName: "houston" } },
-    }),
-    NodePath.join(appOutDir, "houston"),
-  );
-  NodeAssert.throws(() => resolvePackagedExecutable({ appOutDir, packager: {} }), /executableName/);
+NodeTest.test("the hook resolves each platform's packaged layout", () => {
+  const appOutDir = NodePath.join(NodeOS.tmpdir(), "unpacked");
+  const packager = {
+    platformSpecificBuildOptions: { executableName: "houston" },
+    appInfo: { productFilename: "Houston" },
+  };
+  const layout = (electronPlatformName) =>
+    resolvePackagedLayout({ appOutDir, electronPlatformName, packager });
+  NodeAssert.deepEqual(layout("linux"), {
+    resources: NodePath.join(appOutDir, "resources"),
+    executable: NodePath.join(appOutDir, "houston"),
+    appRoot: "app",
+    serverRoot: "app",
+  });
+  NodeAssert.deepEqual(layout("win32"), {
+    resources: NodePath.join(appOutDir, "resources"),
+    executable: NodePath.join(appOutDir, "Houston.exe"),
+    appRoot: "app.asar",
+    serverRoot: "server.asar",
+  });
+  NodeAssert.deepEqual(layout("darwin"), {
+    resources: NodePath.join(appOutDir, "Houston.app", "Contents", "Resources"),
+    executable: NodePath.join(appOutDir, "Houston.app", "Contents", "MacOS", "Houston"),
+    appRoot: "app",
+    serverRoot: "app",
+  });
+  for (const [electronPlatformName, error] of [
+    ["linux", /executableName/],
+    ["win32", /productFilename/],
+  ]) {
+    NodeAssert.throws(
+      () => resolvePackagedLayout({ appOutDir, electronPlatformName, packager: {} }),
+      error,
+    );
+  }
+  NodeAssert.throws(() => layout("freebsd"), /platform "freebsd"/);
+});
+
+NodeTest.test(
+  "Windows and macOS ship without a cache when the packaged binary cannot run; Linux fails",
+  async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-after-pack-"));
+    const hostArch = process.arch === "arm64" ? 3 : 1;
+    const otherArch = process.arch === "arm64" ? 1 : 3;
+    const context = (electronPlatformName, arch) => ({
+      appOutDir: root,
+      electronPlatformName,
+      arch,
+      packager: {
+        platformSpecificBuildOptions: { executableName: "houston" },
+        appInfo: { productFilename: "Houston" },
+      },
+    });
+    try {
+      for (const platform of ["win32", "darwin"]) {
+        const prepared = NodePath.join(
+          resolvePackagedLayout(context(platform, hostArch)).resources,
+          "server-compile-cache",
+        );
+        // Another architecture, then a binary that is not there to spawn.
+        for (const [arch, reason] of [
+          [otherArch, /the packaged binary cannot run here/],
+          [hostArch, /cannot run .*Houston.* on this host/],
+        ]) {
+          NodeFS.mkdirSync(prepared, { recursive: true });
+          await afterPack(context(platform, arch));
+          NodeAssert.match(warn.mock.calls.at(-1).arguments[0], reason);
+          NodeAssert.equal(NodeFS.existsSync(prepared), false, platform);
+        }
+      }
+      await NodeAssert.rejects(afterPack(context("linux", otherArch)), /cannot run here/);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test("a Windows cache names server.asar modules and is generated from app.asar", () => {
+  const fixture = tempResources();
+  try {
+    const entry = { ...ENTRY, module: "server.asar/apps/server/dist/binCli-test.mjs" };
+    let script;
+    const manifest = generateServerCompileCache({
+      resources: fixture.resources,
+      executable: "Houston.exe",
+      appRoot: "app.asar",
+      serverRoot: "server.asar",
+      env: {},
+      spawnSync: (_executable, [path]) => {
+        script = NodeFS.readFileSync(path, "utf8");
+        fixture.manifest([entry]);
+        return { status: 0 };
+      },
+    });
+    NodeAssert.deepEqual(manifest.entries, [entry]);
+    const bundle = NodePath.join(
+      fixture.resources,
+      "app.asar/apps/desktop/dist-electron/serverCompileCache.cjs",
+    );
+    NodeAssert.ok(script.includes(JSON.stringify(bundle)), script);
+    // A module outside the archive the server starts from would seed a key Node never asks for.
+    NodeAssert.throws(
+      () => readServerCompileCacheManifest(fixture.resources, "app"),
+      /expected app\/apps\/server\/dist/,
+    );
+  } finally {
+    NodeFS.rmSync(fixture.root, { recursive: true, force: true });
+  }
 });
 
 NodeTest.test("a cross-architecture Linux build is refused with both architectures named", () => {

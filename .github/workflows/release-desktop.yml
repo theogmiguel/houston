@@ -110,6 +110,7 @@ jobs:
           New-Item -ItemType Directory -Force $staged | Out-Null
           Copy-Item scripts/build-desktop-artifact.ts $staged
           Copy-Item scripts/refresh-updater-metadata.mjs $staged
+          Copy-Item scripts/prepare-server-compile-cache.cjs $staged
           Copy-Item -Recurse scripts/lib (Join-Path $staged 'lib')
           New-Item -ItemType Directory -Force (Join-Path $staged 'installer') | Out-Null
           Copy-Item apps/desktop/resources/installer.nsh (Join-Path $staged 'installer')
@@ -128,6 +129,7 @@ jobs:
           $staged = Join-Path $env:RUNNER_TEMP 'release-packaging'
           Copy-Item (Join-Path $staged 'build-desktop-artifact.ts') scripts/ -Force
           Copy-Item (Join-Path $staged 'refresh-updater-metadata.mjs') scripts/ -Force
+          Copy-Item (Join-Path $staged 'prepare-server-compile-cache.cjs') scripts/ -Force
           Copy-Item (Join-Path $staged 'lib') scripts/ -Recurse -Force
           Copy-Item (Join-Path $staged 'installer/installer.nsh') apps/desktop/resources/installer.nsh -Force
 
