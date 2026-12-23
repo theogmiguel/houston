@@ -1,7 +1,8 @@
 import type { DesktopPreviewColorScheme } from "@houston-app/contracts";
-import { Ellipsis, Minus, Plus as PlusIcon, RotateCcw } from "lucide-react";
+import { Minus, Plus as PlusIcon, RotateCcw } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
+import { SurfaceBarMenuButton } from "~/components/ui/surface-bar";
 import {
   Menu,
   MenuItem,
@@ -56,22 +57,8 @@ interface Props {
 const MenuTriggerButton = () => (
   <Tooltip>
     <TooltipTrigger
-      render={
-        <MenuTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="icon"
-              type="button"
-              className="text-muted-foreground"
-              aria-label="Preview menu"
-            />
-          }
-        />
-      }
-    >
-      <Ellipsis />
-    </TooltipTrigger>
+      render={<MenuTrigger render={<SurfaceBarMenuButton label="Preview menu" />} />}
+    />
     <TooltipPopup>More</TooltipPopup>
   </Tooltip>
 );

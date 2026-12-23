@@ -1,3 +1,4 @@
+import { Ellipsis } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -14,10 +15,13 @@ export function SurfaceBar({
   children,
   actions,
   className,
+  terminal,
   ...props
 }: ComponentProps<"div"> & {
   readonly start?: ReactNode;
   readonly actions?: ReactNode;
+  /** The bar sits on the terminal's own background. */
+  readonly terminal?: boolean;
 }) {
   return (
     <div
@@ -26,6 +30,7 @@ export function SurfaceBar({
       data-surface-subheader
       className={cn(
         "flex h-10 min-h-10 shrink-0 items-center gap-1 px-2 max-phone:h-11 max-phone:min-h-11 max-phone:px-3 max-phone:[&_button:not([role=tab])]:min-h-11 max-phone:[&_button:not([role=tab])]:min-w-11",
+        terminal && "bg-(--terminal-background)",
         className,
       )}
     >
@@ -33,6 +38,18 @@ export function SurfaceBar({
       <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-1">{children}</div>
       {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
     </div>
+  );
+}
+
+/** The bar's overflow trigger; give it to a menu trigger's `render`. */
+export function SurfaceBarMenuButton({
+  label,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "aria-label"> & { readonly label: string }) {
+  return (
+    <Button size="icon" variant="ghost-muted" {...props} aria-label={label}>
+      <Ellipsis />
+    </Button>
   );
 }
 
@@ -60,13 +77,9 @@ export function SurfaceBarButton({
           <Button
             type="button"
             size="icon"
-            variant="ghost"
+            variant="ghost-muted"
             {...props}
-            className={cn(
-              "shrink-0",
-              pressed ? "bg-(--sel) text-foreground" : "text-muted-foreground",
-              className,
-            )}
+            className={cn("shrink-0", pressed && "bg-(--sel) text-foreground", className)}
             aria-label={label}
             aria-pressed={pressed}
             aria-disabled={disabled || undefined}

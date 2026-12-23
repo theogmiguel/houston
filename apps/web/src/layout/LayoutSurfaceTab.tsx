@@ -46,7 +46,13 @@ function LayoutTerminalTab({
     projectId === null ? null : scopeProjectRef(threadRef.environmentId, projectId);
   const project = useProject(projectRef);
   const bridge = useThreadChatBridge(threadRef);
-  if (projectRef === null) return null;
+  if (projectRef === null) {
+    return (
+      <p className="m-auto px-6 text-center text-body text-muted-foreground">
+        This thread has no project, so there is no terminal.
+      </p>
+    );
+  }
   const worktreePath = shell?.worktreePath ?? draftThread?.worktreePath ?? null;
   const launchContext: PersistentTerminalLaunchContext | null =
     bridge?.terminalLaunchContext ??
