@@ -10,6 +10,7 @@ import {
   enablePreparedServerCache,
   resolvePreparedServerCacheLayout,
   seedPreparedCache,
+  skipsStartupFlush,
 } from "../../../scripts/lib/server-compile-cache.ts";
 
 describe("resolvePreparedServerCacheLayout", () => {
@@ -153,6 +154,15 @@ describe("seedPreparedCache manifest modules", () => {
     } finally {
       NodeFS.rmSync(unknown.root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("skipsStartupFlush", () => {
+  it("keeps the flush on Windows, which force-kills the server on quit", () => {
+    assert.isFalse(skipsStartupFlush(true, "win32"));
+    assert.isTrue(skipsStartupFlush(true, "linux"));
+    assert.isTrue(skipsStartupFlush(true, "darwin"));
+    assert.isFalse(skipsStartupFlush(false, "linux"));
   });
 });
 

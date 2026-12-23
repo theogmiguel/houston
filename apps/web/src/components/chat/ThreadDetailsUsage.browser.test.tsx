@@ -73,44 +73,41 @@ const SESSION = window("five_hour", "session", "Session", 30);
 const WEEKLY = window("seven_day", "weekly", "Weekly", 60);
 
 describe("thread details usage limits", () => {
-  it("lists the windows open and folds them into one provider row that remembers the choice", async () => {
+  it("draws one bar per window with the room left", async () => {
     using _storage = freshStorage();
     await using screen = await showUsage([SESSION, WEEKLY]);
-    const toggle = screen.getByRole("button", { name: /Claude Main/ });
-
     await expect.element(page.getByRole("link", { name: "Session: 70% left" })).toBeVisible();
     await expect.element(page.getByRole("link", { name: "Weekly: 40% left" })).toBeVisible();
-
-    await userEvent.click(toggle);
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect
-      .element(page.getByRole("link", { name: "Session: 70% left" }))
-      .not.toBeInTheDocument();
-    expect(toggle.element().textContent).toContain("70%");
-    expect(toggle.element().textContent).toContain("40%");
-
-    await screen.unmount();
-    await using remounted = await showUsage([SESSION, WEEKLY]);
-    await expect
-      .element(remounted.getByRole("button", { name: /Claude Main/ }))
-      .toHaveAttribute("aria-expanded", "false");
+    const fills = [...screen.container.querySelectorAll<HTMLElement>("[data-usage-fill]")];
+    expect(fills.map((fill) => fill.style.width)).toEqual(["70%", "40%"]);
   });
 
-  it("counts the windows a folded row leaves out past three", async () => {
+  it("keeps every window's name whole when a provider reports three", async () => {
     using _storage = freshStorage();
     await using screen = await showUsage([
       SESSION,
       WEEKLY,
-      window("opus", "other", "Opus", 10),
-      window("sonnet", "other", "Sonnet", 20),
+      window("seven_day_opus", "weekly", "Weekly Opus", 12),
     ]);
-    await userEvent.click(screen.getByRole("button", { name: /Claude Main/ }));
-    const toggle = screen.getByRole("button", { name: /Claude Main/ });
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle.element().textContent).toContain("70%");
-    expect(toggle.element().textContent).toContain("40%");
-    expect(toggle.element().textContent).toContain("+2");
-    expect(toggle.element().textContent).not.toContain("90%");
+    // The details card's width.
+    screen.container.style.width = "280px";
+    await expect.element(page.getByRole("link", { name: "Weekly Opus: 88% left" })).toBeVisible();
+    const labels = [...screen.container.querySelectorAll<HTMLElement>("a .truncate")];
+    expect(labels.map((label) => label.textContent)).toEqual(["Session", "Weekly", "Weekly Opus"]);
+    for (const label of labels) {
+      expect(label.scrollWidth, label.textContent ?? "").toBeLessThanOrEqual(label.clientWidth);
+    }
+    // The bar left over fills its line instead of leaving half of it empty.
+    const [session, , opus] = screen.container.querySelectorAll("a");
+    const width = (link?: Element) => link?.getBoundingClientRect().width ?? 0;
+    expect(width(opus)).toBeGreaterThan(width(session) * 2);
+  });
+
+  it("marks a window that is used up", async () => {
+    using _storage = freshStorage();
+    await using screen = await showUsage([window("five_hour", "session", "Session", 100)]);
+    await expect.element(page.getByRole("link", { name: "Session: 0% left" })).toBeVisible();
+    expect(screen.container.querySelector('[data-usage-fill="empty"]')).not.toBeNull();
   });
 
   it("opens Usage when a window row is clicked", async () => {

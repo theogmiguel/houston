@@ -132,9 +132,7 @@ it("groups commands by origin and keeps the section order", async () => {
 
   expect(sectionTitles()).toEqual(["Houston", "Claude", "Skills"]);
   expect(itemIds()).toEqual(ITEMS.map((item) => item.id));
-  expect(document.querySelector('[data-slot="command-footer"]')?.textContent).toContain("Navigate");
-  expect(document.querySelector('[data-slot="command-footer"]')?.textContent).toContain("Run");
-  expect(document.querySelector('[data-slot="command-footer"]')?.textContent).toContain("Close");
+  expect(document.querySelector('[data-slot="command-footer"]')).toBeNull();
 });
 
 it("hides an origin's section while filtering leaves it empty", async () => {
@@ -371,4 +369,65 @@ it("a terminal-only name answers locally and sends nothing", async () => {
 
   expect(sends).toEqual([]);
   expect(page.getByRole("status").element().textContent).toContain("/terminal-setup");
+});
+
+function staticMenu(
+  props: Pick<Parameters<typeof ComposerCommandMenu>[0], "items" | "triggerKind" | "isLoading"> & {
+    emptyStateText?: string;
+  },
+) {
+  return (
+    <ComposerCommandMenu
+      listId="composer-commands"
+      resolvedTheme="light"
+      activeItemId={null}
+      onHighlightedItemChange={() => {}}
+      onSelect={() => {}}
+      {...props}
+    />
+  );
+}
+
+it("draws one 32px line per row under its group, with the typed part in bold", async () => {
+  const item = (name: string, group: string): ComposerCommandItem => ({
+    id: name,
+    type: "path",
+    path: `src/${name}`,
+    pathKind: "file",
+    searchTarget: { environmentId: null, cwd: null, query: "comp" },
+    label: name,
+    description: "src",
+    group,
+    match: "comp",
+  });
+  await using _screen = await render(
+    staticMenu({
+      items: [item("ChatComposer.tsx", "Files"), item("compare.ts", "Threads")],
+      triggerKind: "path",
+      isLoading: false,
+    }),
+  );
+
+  expect(sectionTitles()).toEqual(["Files", "Threads"]);
+  const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-composer-item-id]"));
+  expect(rows.map((row) => row.offsetHeight)).toEqual([32, 32]);
+  expect(rows.map((row) => row.querySelector("b")?.textContent)).toEqual(["Comp", "comp"]);
+});
+
+it("keeps one height between searching and finding nothing", async () => {
+  const height = () =>
+    document.querySelector("[data-composer-command-drawer]")!.getBoundingClientRect().height;
+  const menu = (isLoading: boolean) =>
+    staticMenu({
+      items: [],
+      triggerKind: "path",
+      isLoading,
+      emptyStateText: "No file, thread or model matches “compsoer”.",
+    });
+  const screen = await render(menu(true));
+  const searching = height();
+  await screen.rerender(menu(false));
+  await expect.element(page.getByText(/matches “compsoer”/)).toBeVisible();
+  expect(height()).toBe(searching);
+  await screen.unmount();
 });

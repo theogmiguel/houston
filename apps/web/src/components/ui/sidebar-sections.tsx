@@ -92,10 +92,9 @@ export const SIDEBAR_ROW_ACTIONS_CLS =
   "absolute inset-y-0 right-1 flex shrink-0 items-center gap-0.5";
 
 /**
- * A workspace's thread cards, with 4px between cards. On desktop each card hangs from a guide
- * line that drops from the centre of the heading's chevron (22px in), and sits 7px to its right;
- * `WorkspaceBranch` draws the line. A phone keeps them 4px inside the rail, in line with the
- * heading.
+ * A workspace's thread cards, with 4px between cards. On desktop they sit 7px to the right of the
+ * heading's chevron, whose centre is 22px in. A phone keeps them 4px inside the rail, in line with
+ * the heading.
  */
 export const SIDEBAR_GROUP_THREADS_CLS =
   "flex flex-col gap-1 px-1 pt-0.5 pb-1 sm:ml-5.5 sm:pl-1.75";
@@ -312,7 +311,7 @@ export const SIDEBAR_TABULAR_CLS = "tabular-nums";
 
 /** A thread card: 10px above and below its lines, 12px at its ends. */
 export const SIDEBAR_THREAD_ROW_CLS =
-  "group/th relative flex w-full cursor-pointer items-center gap-2 rounded-(--r-group) py-2.5 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "group/th relative flex w-full cursor-pointer items-center gap-2 rounded-(--r-group) py-1.75 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** The row's frame with its drag, file-drop and surface states. */
 export function sidebarThreadRowCls(state: {

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - synchronous /proc reads; the FileSystem service only reads through the thread pool.
 import type {
   HoustonThreadMemoryMachine,
   HoustonThreadMemorySample,
@@ -12,6 +13,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
 import * as ServerConfig from "../../config.ts";
@@ -20,8 +24,73 @@ import { ownedAgentSlice, parseProcStat } from "../../process/agentScope.ts";
 const MEM_TOTAL = /^MemTotal:\s+(\d+)\s+kB$/m;
 const MEM_AVAILABLE = /^MemAvailable:\s+(\d+)\s+kB$/m;
 const VM_RSS = /^VmRSS:\s+(\d+)\s+kB$/m;
-const THREAD_ENV_PREFIX = "HOUSTON_THREAD_ID=";
+const THREAD_ENV_PREFIX = Buffer.from("HOUSTON_THREAD_ID=");
 const NUMERIC = /^\d+$/;
+const SAMPLE_INTERVAL = "5 seconds";
+/** Processes read between event loop yields: a `/proc` read costs tens of microseconds, so a slice stays at a few milliseconds. */
+const PROCESSES_PER_SLICE = 64;
+/** Starting size of the shared read buffer: fits any `stat` or `status`; a longer file grows it. */
+const PROC_BUFFER_BYTES = 8192;
+
+/**
+ * Synchronous `/proc` access. These files live in memory, and an asynchronous read costs several
+ * thread pool round trips for each of them.
+ */
+export interface ProcReader {
+  readonly list: () => ReadonlyArray<string> | null;
+  /** The returned bytes are only valid until the next read. */
+  readonly read: (path: string) => Buffer | null;
+}
+
+/**
+ * Reads into one reused buffer. `/proc` files report no size, so `readFileSync` would allocate
+ * 64 KiB for each and leave the garbage collector to pause the event loop.
+ */
+export function makeProcReader(): ProcReader {
+  let buffer = Buffer.allocUnsafe(PROC_BUFFER_BYTES);
+  return {
+    list: () => {
+      try {
+        return NodeFS.readdirSync("/proc");
+      } catch {
+        return null;
+      }
+    },
+    read: (path) => {
+      let file: number | undefined;
+      try {
+        file = NodeFS.openSync(path, "r");
+        let length = 0;
+        for (;;) {
+          const read = NodeFS.readSync(file, buffer, length, buffer.length - length, null);
+          if (read === 0) return buffer.subarray(0, length);
+          length += read;
+          if (length === buffer.length) {
+            const grown = Buffer.allocUnsafe(buffer.length * 2);
+            buffer.copy(grown);
+            buffer.fill(0);
+            buffer = grown;
+          }
+        }
+      } catch {
+        return null;
+      } finally {
+        if (file !== undefined) NodeFS.closeSync(file);
+      }
+    },
+  };
+}
+
+export const ProcReader = Context.Reference<ProcReader>(
+  "@houston-app/cli/houston/memory/ThreadMemory/ProcReader",
+  { defaultValue: makeProcReader },
+);
+
+/** The thread marker of one process, kept while the same process (by start time) stays alive. */
+export interface CachedThreadId {
+  readonly startTime: number;
+  readonly threadId: string | null;
+}
 
 export interface MemoryProcess {
   readonly pid: number;
@@ -58,12 +127,20 @@ export function parseVmRssBytes(status: string): number | null {
   return Number.isSafeInteger(bytes) ? bytes : null;
 }
 
-/** `HOUSTON_THREAD_ID` from a `/proc/<pid>/environ` body, whose entries are NUL-separated. */
-export function parseThreadIdFromEnviron(text: string): string | null {
-  for (const entry of text.split("\0")) {
-    if (!entry.startsWith(THREAD_ENV_PREFIX)) continue;
-    const value = entry.slice(THREAD_ENV_PREFIX.length);
-    return value.length > 0 ? value : null;
+/**
+ * `HOUSTON_THREAD_ID` from a `/proc/<pid>/environ` body, whose entries are NUL-separated. Only the
+ * id is decoded, so the returned string never keeps the rest of the environment alive.
+ */
+export function parseThreadIdFromEnviron(environ: Buffer): string | null {
+  let start = 0;
+  while (start < environ.length) {
+    const separator = environ.indexOf(0, start);
+    const end = separator < 0 ? environ.length : separator;
+    const valueStart = start + THREAD_ENV_PREFIX.length;
+    if (valueStart <= end && environ.subarray(start, valueStart).equals(THREAD_ENV_PREFIX)) {
+      return valueStart < end ? environ.toString("utf8", valueStart, end) : null;
+    }
+    start = end + 1;
   }
   return null;
 }
@@ -150,47 +227,61 @@ const readOr = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: A): Effect.Ef
   effect.pipe(Effect.orElseSucceed(() => fallback));
 
 export const readLinuxProcesses = Effect.fn("ThreadMemory.readLinuxProcesses")(function* (
-  fs: FileSystem.FileSystem,
+  proc: ProcReader,
   serverPid: number,
-  environmentCache: Map<string, string | null>,
+  threadIdCache: Map<number, CachedThreadId>,
 ) {
-  const entries = yield* readOr(fs.readDirectory("/proc"), null);
+  const entries = proc.list();
   if (entries === null) return null;
+
+  let processesRead = 0;
+  const yieldBetweenSlices = () =>
+    ++processesRead % PROCESSES_PER_SLICE === 0 ? Effect.yieldNow : Effect.void;
 
   const stats = new Map<number, { readonly ppid: number; readonly startTime: number }>();
   for (const entry of entries) {
     if (!NUMERIC.test(entry)) continue;
     const pid = Number(entry);
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
-    const stat = yield* readOr(
-      fs.readFileString(`/proc/${pid}/stat`).pipe(Effect.map(parseProcStat)),
-      undefined,
-    );
+    yield* yieldBetweenSlices();
+    const text = proc.read(`/proc/${pid}/stat`);
+    const stat = text === null ? undefined : parseProcStat(text.toString("utf8"));
     if (stat === undefined) continue;
     stats.set(pid, { ppid: stat.ppid, startTime: stat.startTime });
   }
 
   const processes: MemoryProcess[] = [];
+  const alive = new Set<number>();
   for (const pid of descendantsOf(serverPid, stats)) {
     const stat = stats.get(pid);
     if (stat === undefined) continue;
-    const status = yield* readOr(fs.readFileString(`/proc/${pid}/status`), "");
-    const residentBytes = parseVmRssBytes(status);
+    yield* yieldBetweenSlices();
+    const status = proc.read(`/proc/${pid}/status`);
+    const residentBytes = status === null ? null : parseVmRssBytes(status.toString("utf8"));
     if (residentBytes === null) continue;
 
-    const cacheKey = `${pid}:${stat.startTime}`;
-    let environment = environmentCache.get(cacheKey);
-    if (environment === undefined) {
-      environment = yield* readOr(fs.readFileString(`/proc/${pid}/environ`), null);
-      environmentCache.set(cacheKey, environment);
+    let cached = threadIdCache.get(pid);
+    if (cached === undefined || cached.startTime !== stat.startTime) {
+      const environ = proc.read(`/proc/${pid}/environ`);
+      cached = {
+        startTime: stat.startTime,
+        threadId: environ === null ? null : parseThreadIdFromEnviron(environ),
+      };
+      // The environment can hold credentials; do not leave it in the reader's buffer.
+      environ?.fill(0);
+      threadIdCache.set(pid, cached);
     }
+    alive.add(pid);
     processes.push({
       pid,
       ppid: stat.ppid,
       startTime: stat.startTime,
       residentBytes,
-      threadId: environment === null ? null : parseThreadIdFromEnviron(environment),
+      threadId: cached.threadId,
     });
+  }
+  for (const pid of threadIdCache.keys()) {
+    if (!alive.has(pid)) threadIdCache.delete(pid);
   }
   return processes;
 });
@@ -237,24 +328,40 @@ export const readLinuxMachine = Effect.fn("ThreadMemory.readLinuxMachine")(funct
 export class ThreadMemory extends Context.Service<
   ThreadMemory,
   {
-    readonly read: (threadIds: ReadonlyArray<ThreadId>) => Effect.Effect<HoustonThreadMemorySample>;
+    readonly readMachine: Effect.Effect<HoustonThreadMemoryMachine | null>;
+    /** A sample every few seconds. All subscribers share one reading of the process table. */
+    readonly watch: <E, R>(
+      threadIds: Effect.Effect<ReadonlyArray<ThreadId>, E, R>,
+    ) => Stream.Stream<HoustonThreadMemorySample, E, R>;
   }
 >()("@houston-app/cli/houston/memory/ThreadMemory") {}
 
+interface MemorySnapshot {
+  readonly sampledAt: number;
+  readonly machine: HoustonThreadMemoryMachine | null;
+  readonly processes: ReadonlyArray<MemoryProcess> | null;
+}
+
 function sample(
-  machine: HoustonThreadMemoryMachine | null,
-  thread: HoustonThreadMemoryThread | null,
-  unreadable: ReadonlyArray<HoustonThreadMemoryUnreadable>,
-  sampledAt: number,
+  snapshot: MemorySnapshot,
+  threadIds: ReadonlyArray<ThreadId>,
 ): HoustonThreadMemorySample {
-  return { sampledAt, machine, thread, unreadable: [...new Set(unreadable)] };
+  const unreadable: Array<HoustonThreadMemoryUnreadable> = [];
+  if (snapshot.machine === null) unreadable.push("machine");
+  if (snapshot.processes === null) unreadable.push("thread");
+  return {
+    sampledAt: snapshot.sampledAt,
+    machine: snapshot.machine,
+    thread: snapshot.processes === null ? null : sumThreadProcesses(snapshot.processes, threadIds),
+    unreadable,
+  };
 }
 
 export const make = Effect.fn("ThreadMemory.make")(function* () {
   const fs = yield* FileSystem.FileSystem;
+  const proc = yield* ProcReader;
   const platform = yield* HostProcess.Platform;
   const config = yield* ServerConfig.ServerConfig;
-  const environmentCache = new Map<string, string | null>();
   const warned = yield* Ref.make(false);
 
   const warnUnreadableOnce = (reason: string) =>
@@ -266,46 +373,40 @@ export const make = Effect.fn("ThreadMemory.make")(function* () {
       ),
     );
 
-  const readLinux = Effect.fn("ThreadMemory.readLinux")(function* (
-    threadIds: ReadonlyArray<ThreadId>,
+  const readMachine =
+    platform === "linux"
+      ? readLinuxMachine(fs, config.stateDir)
+      : Effect.sync(() => machineReading(NodeOS.totalmem(), NodeOS.freemem()));
+
+  const takeSnapshot = Effect.fn("ThreadMemory.takeSnapshot")(function* (
+    threadIdCache: Map<number, CachedThreadId>,
   ) {
-    const machine = yield* readLinuxMachine(fs, config.stateDir);
-    const processes = yield* readLinuxProcesses(fs, process.pid, environmentCache);
-    const unreadable: Array<HoustonThreadMemoryUnreadable> = [];
-    if (machine === null) unreadable.push("machine");
-    if (processes === null) {
-      unreadable.push("thread");
-      yield* warnUnreadableOnce("process-table");
+    const machine = yield* readMachine;
+    let processes: ReadonlyArray<MemoryProcess> | null = null;
+    if (platform === "linux") {
+      processes = yield* readLinuxProcesses(proc, process.pid, threadIdCache);
+      if (processes === null) yield* warnUnreadableOnce("process-table");
+    } else {
+      yield* warnUnreadableOnce(
+        platform === "win32" ? "windows-process-tree" : "unsupported-platform",
+      );
     }
-    const thread = processes === null ? null : sumThreadProcesses(processes, threadIds);
-    return sample(
-      machine,
-      thread,
-      unreadable,
-      yield* Effect.map(DateTime.now, DateTime.toEpochMillis),
-    );
+    const sampledAt = DateTime.toEpochMillis(yield* DateTime.now);
+    return { sampledAt, machine, processes } satisfies MemorySnapshot;
   });
 
-  const readHostMemoryOnly = Effect.fn("ThreadMemory.readHostMemoryOnly")(function* (
-    reason: string,
-  ) {
-    yield* warnUnreadableOnce(reason);
-    return sample(
-      machineReading(NodeOS.totalmem(), NodeOS.freemem()),
-      null,
-      ["thread"],
-      yield* Effect.map(DateTime.now, DateTime.toEpochMillis),
-    );
-  });
+  // Runs while anyone is subscribed; the last one to leave stops it and drops its cache.
+  const snapshots = yield* Stream.suspend(() => {
+    const threadIdCache = new Map<number, CachedThreadId>();
+    return Stream.fromEffectSchedule(takeSnapshot(threadIdCache), Schedule.spaced(SAMPLE_INTERVAL));
+  }).pipe(Stream.share({ capacity: 1, strategy: "sliding", replay: 1 }));
 
   return ThreadMemory.of({
-    read: Effect.fn("ThreadMemory.read")(function* (threadIds) {
-      return yield* platform === "linux"
-        ? readLinux(threadIds)
-        : readHostMemoryOnly(
-            platform === "win32" ? "windows-process-tree" : "unsupported-platform",
-          );
-    }),
+    readMachine,
+    watch: (threadIds) =>
+      snapshots.pipe(
+        Stream.mapEffect((snapshot) => threadIds.pipe(Effect.map((ids) => sample(snapshot, ids)))),
+      ),
   });
 });
 

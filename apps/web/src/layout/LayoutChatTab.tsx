@@ -10,6 +10,7 @@ import { usePaneDensity } from "../threads/usePaneDensity";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useQuietThreadShell } from "../state/entities";
 import { useEnvironmentShellStatus } from "../state/shell";
+import { ChatShownContext } from "../hooks/useWhileShown";
 import { useEnvironmentThread } from "../state/threads";
 import { ThreadOpenProvider, type ThreadOpenIntent } from "../threads/threadOpenContext";
 import {
@@ -75,7 +76,7 @@ export function LayoutChatTab({
   });
   const { ref: densityRef, density } = usePaneDensity(split ? SPLIT_THREAD_COUNT : 1);
   const phone = usePhoneThreadHost();
-  const { visible } = useLayoutPane();
+  const { visible, near } = useLayoutPane();
 
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- hands a promoted draft's tab to its thread, or closes the tab of a draft nothing holds
   useEffect(() => {
@@ -133,7 +134,7 @@ export function LayoutChatTab({
       data-layout-chat-tab={tab.id}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      {body}
+      <ChatShownContext value={visible && near}>{body}</ChatShownContext>
     </div>
   );
 }

@@ -1000,6 +1000,7 @@ function makeLocalCommandHarness(input: {
                   (m.text.trim().toLowerCase() !== "/compact" || m.attachments.length > 0),
               ),
             }),
+          getTurnStartRunHistory: () => Effect.sync(() => projection),
           getTurnStartHistory: () =>
             input.sideChat !== undefined
               ? Effect.succeed([])

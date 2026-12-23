@@ -23,7 +23,7 @@ vi.mock(import("../state/session"), async (original) => ({
 
 const label = (tab: LayoutTab): LayoutTabLabel => ({ title: `Title ${tab.id}` });
 
-function Bar() {
+function Bar({ title }: { title?: string }) {
   const layout = useLayoutStore((state) => state.layout);
   const pane = layout.workspaces[0]!.columns[0]!.panes[0]!;
   return (
@@ -33,7 +33,7 @@ function Bar() {
         tabs={pane.tabs}
         activeTabId={pane.activeTabId}
         placement="pane"
-        tabLabel={label}
+        tabLabel={title === undefined ? label : () => ({ title })}
       />
     </div>
   );
@@ -67,6 +67,18 @@ describe("renaming a thread from its tab", () => {
     });
     expect(input()).toBeNull();
     expect(useLayoutTabRenameStore.getState().tabId).toBeNull();
+  });
+
+  it("keeps the tab as wide as its title while renaming", async () => {
+    const { screen, tab, input } = await setup();
+    await using _screen = screen;
+    await screen.rerender(
+      <Bar title="A title long enough to outgrow a text field's default width" />,
+    );
+    const width = tab("a").getBoundingClientRect().width;
+    runLayoutTabMenuAction("layout:rename", "a");
+    await vi.waitFor(() => expect(input()).not.toBeNull());
+    expect(tab("a").getBoundingClientRect().width).toBeGreaterThanOrEqual(width - 1);
   });
 
   it("keeps the old title and calls nothing on Escape", async () => {

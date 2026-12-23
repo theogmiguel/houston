@@ -60,11 +60,7 @@ function Card() {
         >
           {() => (
             <>
-              <ThreadDetailsSection
-                headingId="geometry-workspace"
-                title="Workspace"
-                separated={false}
-              >
+              <ThreadDetailsSection title="Workspace">
                 <ThreadDetailsControl part="select" data-thread-details-row="">
                   <span className="min-w-0 truncate">This computer</span>
                 </ThreadDetailsControl>
@@ -112,7 +108,7 @@ function Card() {
                   </span>
                 </ThreadDetailsRow>
               </ThreadDetailsSection>
-              <ThreadDetailsSection headingId="geometry-version-control" title="Version control">
+              <ThreadDetailsSection title="Version control">
                 <ThreadDetailsRowButton>
                   <ThreadDetailsRowContent
                     label="Changes"
@@ -141,7 +137,7 @@ function Card() {
                   </Button>
                 </div>
               </ThreadDetailsSection>
-              <ThreadDetailsSection headingId="geometry-servers" title="Servers">
+              <ThreadDetailsSection title="Servers">
                 {row(
                   <ThreadDetailsRowContent
                     label="localhost:5173"
@@ -155,7 +151,7 @@ function Card() {
                   />,
                 )}
               </ThreadDetailsSection>
-              <ThreadDetailsSection headingId="geometry-automations" title="Automations">
+              <ThreadDetailsSection title="Automations">
                 <ul className="m-0 list-none p-0">
                   <li
                     data-thread-details-row=""

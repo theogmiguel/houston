@@ -1,5 +1,4 @@
 6 apps/web/src/components/device/DeviceToolsPanel.tsx
-1 apps/web/src/components/DiffPanel.tsx
 1 apps/web/src/components/settings/AcpRegistrySearchStep.tsx
 11 apps/web/src/components/settings/DiagnosticsSettings.tsx
 2 apps/web/src/components/settings/SnapShotSettings.tsx

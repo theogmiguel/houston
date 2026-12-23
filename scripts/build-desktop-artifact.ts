@@ -144,6 +144,9 @@ export const UNLOADED_FILE_GLOBS = [
   // koffi's runtime entry lives in src/koffi; vendor holds headers for a source build.
   "**/node_modules/koffi/{vendor,doc}/**/*",
   "**/node_modules/undici/docs/**/*",
+  // Web apps for Playwright's own CLI commands (show-trace, show, the HTML report), which Houston
+  // never runs. vite/recorder stays: PWDEBUG makes the server's browser open it.
+  "**/node_modules/playwright-core/lib/vite/{dashboard,htmlReport,traceViewer}/**/*",
 ] as const;
 
 const EXTERNAL_FILE_PATTERNS = [
@@ -159,6 +162,8 @@ const LINUX_FILE_EXCLUSIONS = [
   "!**/node_modules/node-pty/third_party/conpty/**/*",
   // Electron links glibc; this package declares glibc in its manifest, so the installer keeps it.
   "!**/node_modules/@yuuang/ffi-rs-linux-*-musl/**/*",
+  // One koffi package holds both libcs; its only user, speech, is refused on musl.
+  "!**/node_modules/@koromix/koffi-linux-*/musl_*/**/*",
 ] as const;
 
 // Native packages (node-pty, objc-js) ship prebuilds for both Darwin architectures; only a
@@ -527,15 +532,15 @@ export function createBuildConfig(input: {
     extraResources: resolveExtraResources(input.platform, (path) =>
       NodeFS.existsSync(NodePath.join(input.stageAppDir, path)),
     ),
+    // Fills resources/server-compile-cache from the packed layout before the
+    // installers are written; the runtime seeds its cache from it.
+    afterPack: NodePath.join(input.repoRoot, SERVER_COMPILE_CACHE_HOOK),
   };
 
   if (input.platform === "linux") {
     // The bundled server is a Node script that resolves its dependencies from
     // the app directory; a plain app directory keeps that tree inspectable.
     buildConfig.asar = false;
-    // Fills resources/server-compile-cache from the packed layout before the
-    // AppImage and deb are written; the runtime seeds its cache from it.
-    buildConfig.afterPack = NodePath.join(input.repoRoot, SERVER_COMPILE_CACHE_HOOK);
     buildConfig.linux = {
       target: resolveDesktopTargets(input.platform, input.target),
       executableName: DESKTOP_EXECUTABLE_NAME,
@@ -571,6 +576,9 @@ export function createBuildConfig(input: {
       extendInfo: MAC_INFO_PLIST,
       protocols: [{ name: PRODUCT_NAME, schemes: [DESKTOP_PROTOCOL_SCHEME] }],
       notarize: signed,
+      // The cache is data: codesign would otherwise sign each entry on its own, with a
+      // timestamp request apiece. The app signature still seals them as resources.
+      signIgnore: [`/Contents/Resources/${SERVER_COMPILE_CACHE_DIR}/`],
     };
   }
 
@@ -1273,34 +1281,40 @@ export function verifyPackagedOutput(
     verifyWindowsServerCursorSandboxHelper({ arch: options.arch, serverAsar });
   }
 
-  if (options.platform === "linux") {
-    // The afterPack hook writes this; a package without it would ship a release
-    // note for a speed-up it does not have.
-    const manifestPath = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR, "manifest.json");
+  // The afterPack hook writes this; a Linux package without it would ship a release
+  // note for a speed-up it does not have. Windows and macOS may skip it, never half of it.
+  const cacheDir = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR);
+  if (options.platform === "linux" || NodeFS.existsSync(cacheDir)) {
+    const label = { linux: "Linux", win: "Windows", mac: "macOS" }[options.platform];
+    const manifestPath = NodePath.join(cacheDir, "manifest.json");
     if (!NodeFS.existsSync(manifestPath)) {
       throw new Error(
-        `The Linux package is missing the prepared server compile cache: ${manifestPath}.`,
+        `The ${label} package is missing the prepared server compile cache: ${manifestPath}.`,
       );
     }
     const manifest = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as {
       entries?: unknown;
     };
     if (!Array.isArray(manifest.entries) || manifest.entries.length === 0) {
-      throw new Error(`The Linux package's server compile cache has no entries: ${manifestPath}.`);
+      throw new Error(
+        `The ${label} package's server compile cache has no entries: ${manifestPath}.`,
+      );
     }
     // The deb installs these root-owned: a non-world-readable entry is unusable to the user.
     for (const entry of manifest.entries as Array<{ file?: unknown }>) {
       if (typeof entry.file !== "string") continue;
-      const entryPath = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR, entry.file);
+      const entryPath = NodePath.join(cacheDir, entry.file);
       let mode: number;
       try {
         mode = NodeFS.statSync(entryPath).mode & 0o777;
       } catch {
-        throw new Error(`The Linux package's server compile cache entry is missing: ${entryPath}.`);
+        throw new Error(
+          `The ${label} package's server compile cache entry is missing: ${entryPath}.`,
+        );
       }
       if ((mode & 0o004) === 0) {
         throw new Error(
-          `The Linux package's server compile cache entry ${entryPath} has mode 0${mode.toString(8).padStart(3, "0")}, expected world-readable (0644).`,
+          `The ${label} package's server compile cache entry ${entryPath} has mode 0${mode.toString(8).padStart(3, "0")}, expected world-readable (0644).`,
         );
       }
     }

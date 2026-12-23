@@ -25,6 +25,7 @@ import {
   findLayoutPane,
   resizeLayoutColumnEdge,
   resizeLayoutPane,
+  shrinkLayoutColumnFloor,
   type LayoutColumn,
   type LayoutPaneSlot,
   type LayoutState,
@@ -115,7 +116,9 @@ type ActiveDrag =
       /** The strip's visible width in px: the unit column shares use. */
       unitWidth: number;
       drawnUnitWidth: number;
-      contentLeft: number;
+      /** Where the pointer went down and the value then, so a drag moves by what the pointer moved. */
+      startX: number;
+      startValue: number;
       scrollLeft: number;
       bounds: { min: number; max: number };
       value: number;
@@ -247,7 +250,7 @@ export function LayoutResizeHandles({
       const scrollDelta =
         (scrollerRef.current?.scrollLeft ?? active.scrollLeft) - active.scrollLeft;
       const raw =
-        (event.clientX - active.contentLeft + scrollDelta) / active.unitWidth - active.columnLeft;
+        active.startValue + (event.clientX - active.startX + scrollDelta) / active.unitWidth;
       return { ...active, value: clampToBounds(raw, active.bounds), snapped: null };
     }
     const raw = (event.clientY - active.contentTop) / active.height - active.paneTop;
@@ -329,7 +332,6 @@ export function LayoutResizeHandles({
     return {
       width: scroller.clientWidth,
       height: scroller.clientHeight,
-      contentLeft: rect.left - scroller.scrollLeft,
       contentTop: rect.top,
     };
   };
@@ -347,10 +349,19 @@ export function LayoutResizeHandles({
     };
   });
   // No wider than the strip, so a column can always be wholly on screen.
-  const columnBounds = (unit: number) => ({
-    ...edgeBounds(MIN_COLUMN_PX, unit, null, LAYOUT_MIN_COLUMN_WIDTH),
-    max: (scrollerRef.current?.clientWidth ?? unit) / unit,
-  });
+  const columnBounds = (columnIndex: number, unit: number, scale: number) => {
+    const neighbor = columns[columnIndex + 1];
+    // Always shrink gives the edge the room its two columns share, down to their own floors.
+    if (getLayoutBehavior().whenNoRoom === "always-shrink" && neighbor) {
+      const own = columns[columnIndex]!.width * scale;
+      const next = neighbor.width * scale;
+      return { min: shrinkLayoutColumnFloor(own), max: own + next - shrinkLayoutColumnFloor(next) };
+    }
+    return {
+      ...edgeBounds(MIN_COLUMN_PX, unit, null, LAYOUT_MIN_COLUMN_WIDTH),
+      max: (scrollerRef.current?.clientWidth ?? unit) / unit,
+    };
+  };
   const paneBounds = (panes: LayoutColumn["panes"], index: number, heightPx: number) =>
     edgeBounds(
       MIN_PANE_PX,
@@ -473,9 +484,10 @@ export function LayoutResizeHandles({
             columnLeft: thisColumnLeft * scale,
             unitWidth: metrics.width,
             drawnUnitWidth: unitWidth,
-            contentLeft: metrics.contentLeft,
+            startX: event.clientX,
+            startValue: width * scale,
             scrollLeft: scrollerRef.current?.scrollLeft ?? 0,
-            bounds: columnBounds(metrics.width),
+            bounds: columnBounds(columnIndex, metrics.width, scale),
             value: width * scale,
             snapped: null,
           });
@@ -492,7 +504,7 @@ export function LayoutResizeHandles({
           const step = stepPreset(
             width,
             event.key === "ArrowRight" ? 1 : -1,
-            columnBounds(unitWidth),
+            columnBounds(columnIndex, unitWidth, 1),
             unitWidth,
           );
           useLayoutStore.getState().resizeColumnEdge(column.id, step, unitWidth);

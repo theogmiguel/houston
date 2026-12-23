@@ -1,26 +1,26 @@
-import { FileIcon, FileTextIcon, ImageIcon, XIcon } from "lucide-react";
+import { BookmarkIcon, FileIcon, ImageIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { assistantCitationsToPlainText } from "@houston-app/shared/assistantCitations";
 
-import { formatShortcutLabel } from "~/keybindings";
 import { cn } from "~/lib/utils";
 import { useT } from "~/i18n/useT";
 import type { Translate } from "~/i18n/useT";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
-import { Kbd } from "../ui/kbd";
 import { overlayMotionFromEdge } from "../ui/overlayMotion";
 import { ScrollArea } from "../ui/scroll-area";
 import { type PromptStashEntry } from "../../promptStashStore";
 
 const SNIPPET_MAX_CHARS = 90;
 
+const WHITESPACE_RUN = /\s+/g;
+
 function missingImageCount(entry: PromptStashEntry): number {
   return entry.droppedImageNames.length + (entry.unreadableImageNames?.length ?? 0);
 }
 
 function stashEntrySnippet(entry: PromptStashEntry, t: Translate): string {
-  const trimmed = assistantCitationsToPlainText(entry.prompt).trim().replace(/\s+/g, " ");
+  const trimmed = assistantCitationsToPlainText(entry.prompt).trim().replace(WHITESPACE_RUN, " ");
   if (trimmed.length > 0) {
     return trimmed.length > SNIPPET_MAX_CHARS ? `${trimmed.slice(0, SNIPPET_MAX_CHARS)}…` : trimmed;
   }
@@ -52,16 +52,6 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
 
   const highlightedEntry = entries.find((entry) => entry.id === highlightedId) ?? entries[0];
   const drawerRef = useRef<HTMLDivElement>(null);
-  // The menu deletes with the modifier plus Backspace; the hint names the current platform's key.
-  const deleteShortcutLabel = formatShortcutLabel({
-    key: "Backspace",
-    metaKey: false,
-    ctrlKey: false,
-    shiftKey: false,
-    altKey: false,
-    modKey: true,
-  });
-
   // Both listeners read entries, highlight and callbacks at event time, so they subscribe
   // once for the menu's lifetime instead of on every highlight change.
   const closeOnOutsidePointer = useEffectEvent((event: PointerEvent) => {
@@ -148,22 +138,10 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       data-composer-stash-drawer="true"
       className={cn(
         overlayMotionFromEdge,
-        "dialog-glass mb-2 grid gap-px rounded-(--r-group) p-1 text-headline text-popover-foreground",
+        // Sits in the tray's place and edge, so the list reads as the composer growing.
+        "grid gap-px rounded-t-xl border border-b-0 border-(--card-edge) bg-(--surface-raised) p-1.5 text-body text-popover-foreground shadow-(--shadow-1)",
       )}
     >
-      <div className="flex h-7.5 items-center ps-2 pe-1 text-xs font-semibold text-muted-foreground">
-        <span>{t("Stashed prompts")}</span>
-        <span className="flex-1" />
-        <Button
-          variant="ghost-muted"
-          size="icon-sm"
-          aria-label={t("Close stash")}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={onClose}
-        >
-          <XIcon />
-        </Button>
-      </div>
       <ScrollArea radius="none" scrollFade className="h-auto max-h-[min(24rem,40dvh)]">
         <ul role="list" aria-label={t("Stashed prompts")} className="grid gap-px">
           {entries.length === 0 ? (
@@ -187,7 +165,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                   data-stash-entry={entry.id}
                   data-highlighted={highlighted || undefined}
                   className={cn(
-                    "group/se relative flex h-8.5 items-center gap-2 rounded-(--r-ctl) ps-2 pe-1.5",
+                    "group/se relative flex h-8 items-center gap-2.5 rounded-(--r-ctl) ps-2 pe-1.5",
                     highlighted && "bg-(--sel)",
                   )}
                   onMouseMove={() => {
@@ -195,7 +173,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                   }}
                   onFocus={() => setHighlightedId(entry.id)}
                 >
-                  <FileTextIcon className="size-3.25 shrink-0 text-muted-foreground" aria-hidden />
+                  <BookmarkIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                   <button
                     type="button"
                     className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground outline-none before:absolute before:inset-0 before:rounded-(--r-ctl) focus-visible:before:outline-2 focus-visible:before:-outline-offset-2 focus-visible:before:outline-ring"
@@ -259,12 +237,6 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
           )}
         </ul>
       </ScrollArea>
-      <div className="mt-0.75 flex items-center gap-1.5 border-t border-border px-2 pt-2 pb-1.5 text-2xs text-muted-foreground">
-        <Kbd>↑↓</Kbd> {t("choose")}
-        <Kbd>Enter</Kbd> {t("restore")}
-        <Kbd>{deleteShortcutLabel}</Kbd> {t("delete")}
-        <Kbd>Esc</Kbd> {t("close")}
-      </div>
     </div>
   );
 });

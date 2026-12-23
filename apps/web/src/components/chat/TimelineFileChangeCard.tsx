@@ -68,7 +68,7 @@ function parseDiff(item: FileChangeItem): DiffRow[] {
   return [];
 }
 
-/** One file's change, drawn as the timeline's shared change row with its inline diff. */
+/** One file's change: a work row that opens its diff in place. */
 export function TimelineFileChangeCard({
   item,
   workspaceRoot,
@@ -87,12 +87,10 @@ export function TimelineFileChangeCard({
   return (
     <section aria-label={`Diff for ${path}`}>
       <TimelineChangesRow
-        files={[{ path: item.fileName, additions, deletions }]}
-        totals={{ count: 1, additions, deletions }}
+        file={{ path: item.fileName, additions, deletions }}
         workspaceRoot={workspaceRoot}
         {...(threadRef === undefined ? {} : { threadRef })}
         {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
-        onOpenFile={() => onOpenDiff?.()}
         detail={
           rows.length > 0 ? (
             <div className={TIMELINE_CHANGE_DIFF_CLS}>

@@ -80,6 +80,7 @@ function setup() {
       refreshing={false}
       refreshFromHost={async () => {}}
       handoff={null}
+      checkoutCommand={null}
       attachesToComposer={false}
       askAboutPullRequest={() => {}}
       explainPullRequest={() => {}}
