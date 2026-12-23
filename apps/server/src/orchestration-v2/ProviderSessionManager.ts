@@ -14,6 +14,7 @@ import {
   type OrchestrationV2TurnItem,
   OrchestrationV2RuntimeRequest,
   ProviderInstanceId,
+  PROVIDER_DISPLAY_NAMES,
   ProviderSessionId,
   type ServerSettings as ServerSettingsType,
   ThreadId,
@@ -1252,6 +1253,51 @@ export const layerWithOptions = (
         ReturnType<typeof readReleasedBackgroundTasks>
       >[number];
 
+      // Provider threads a cap release of a no-probe runtime could not verify, read when the
+      // session leaves the live map, before a replacement reports its own.
+      const readUnverifiedBackgroundWorkTargets = Effect.fn(
+        "ProviderSessionManager.readUnverifiedBackgroundWorkTargets",
+      )(
+        function* (input: {
+          readonly entry: LiveSessionEntry;
+          readonly detachedThreadId?: ThreadId;
+        }) {
+          const providerSessionId = input.entry.runtime.providerSessionId;
+          const threadIds = new Set(input.entry.attachedThreadIds);
+          if (input.detachedThreadId !== undefined) threadIds.add(input.detachedThreadId);
+          const targets: Array<{
+            readonly threadId: ThreadId;
+            readonly providerSessionId: ProviderSessionId;
+            readonly providerThreadId: ProviderThreadId;
+          }> = [];
+          for (const threadId of threadIds) {
+            const projection = yield* projectionStore.getThreadRecords(threadId, [
+              "providerThreads",
+            ]);
+            for (const providerThread of projection.providerThreads) {
+              if (providerThread.providerSessionId !== providerSessionId) continue;
+              targets.push({ threadId, providerSessionId, providerThreadId: providerThread.id });
+            }
+          }
+          return targets;
+        },
+        (effect, input) =>
+          effect.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "orchestration-v2.provider-session-release-unverified-read-failed",
+                {
+                  providerSessionId: input.entry.runtime.providerSessionId,
+                  cause,
+                },
+              ).pipe(Effect.as([])),
+            ),
+          ),
+      );
+      type UnverifiedBackgroundWorkTarget = Effect.Success<
+        ReturnType<typeof readUnverifiedBackgroundWorkTargets>
+      >[number];
+
       /**
        * Running work a process-bound release would kill with the process: a non-empty
        * provider-thread roster for the session, or a running provider-native subagent turn
@@ -1351,6 +1397,19 @@ export const layerWithOptions = (
           { discard: true },
         );
 
+      // The configured instance name when the adapter registry carries it, else the driver's
+      // display name, else the driver kind itself.
+      const resolveProviderDisplayName = Effect.fn(
+        "ProviderSessionManager.resolveProviderDisplayName",
+      )(function* (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) {
+        const fallback = PROVIDER_DISPLAY_NAMES[runtime.driver] ?? String(runtime.driver);
+        if (registry.getMetadata === undefined) return fallback;
+        const metadata = yield* registry.getMetadata(runtime.instanceId).pipe(Effect.result);
+        if (metadata._tag !== "Success") return fallback;
+        const displayName = metadata.success.displayName?.trim();
+        return displayName || fallback;
+      });
+
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
@@ -1358,6 +1417,8 @@ export const layerWithOptions = (
         readonly releasedBackgroundTasks: ReadonlyArray<ReleasedBackgroundTasks>;
         readonly releasedAt: DateTime.Utc;
         readonly replaced: boolean;
+        readonly recordUnverifiedBackgroundWork?: boolean;
+        readonly unverifiedBackgroundWorkTargets?: ReadonlyArray<UnverifiedBackgroundWorkTarget>;
       }) =>
         Effect.all(
           [
@@ -1372,33 +1433,80 @@ export const layerWithOptions = (
             // Record first: a crash between the writes must not leave a cleared roster with no record.
             input.reason === "idle_timeout"
               ? Effect.exit(
-                  Effect.forEach(
-                    input.releasedBackgroundTasks,
-                    (released) =>
-                      writeLostBackgroundWork(
-                        {
-                          readRuns: (threadId) =>
-                            projectionStore
-                              .getThreadRecords(threadId, ["runs"])
-                              .pipe(Effect.map(({ runs }) => runs)),
-                          eventSink,
-                          allocateEventId: idAllocator.allocate.event({
+                  Effect.gen(function* () {
+                    yield* Effect.forEach(
+                      input.releasedBackgroundTasks,
+                      (released) =>
+                        writeLostBackgroundWork(
+                          {
+                            readRuns: (threadId) =>
+                              projectionStore
+                                .getThreadRecords(threadId, ["runs"])
+                                .pipe(Effect.map(({ runs }) => runs)),
+                            eventSink,
+                            allocateEventId: idAllocator.allocate.event({
+                              threadId: released.threadId,
+                              providerSessionId: released.providerSessionId,
+                            }),
+                          },
+                          {
                             threadId: released.threadId,
-                            providerSessionId: released.providerSessionId,
-                          }),
-                        },
-                        {
-                          threadId: released.threadId,
-                          providerThreadId: released.providerThreadId,
-                          tasks: released.tasks,
-                          cause: "idle_release",
-                          // A run the user started while the release was being written is not the run
-                          // that lost this work.
-                          notAfter: input.releasedAt,
-                        },
-                      ),
-                    { discard: true },
-                  ),
+                            providerThreadId: released.providerThreadId,
+                            tasks: released.tasks,
+                            cause: "idle_release",
+                            // A run the user started while the release was being written is not the run
+                            // that lost this work.
+                            notAfter: input.releasedAt,
+                          },
+                        ),
+                      { discard: true },
+                    );
+                    if (input.recordUnverifiedBackgroundWork === true) {
+                      // A thread whose roster was recorded above needs no unverified entry.
+                      const recordedProviderThreadIds = new Set(
+                        input.releasedBackgroundTasks.map((released) =>
+                          String(released.providerThreadId),
+                        ),
+                      );
+                      const targets = (input.unverifiedBackgroundWorkTargets ?? []).filter(
+                        (target) => !recordedProviderThreadIds.has(String(target.providerThreadId)),
+                      );
+                      if (targets.length > 0) {
+                        const displayName = yield* resolveProviderDisplayName(input.entry.runtime);
+                        yield* Effect.forEach(
+                          targets,
+                          (target) =>
+                            writeLostBackgroundWork(
+                              {
+                                readRuns: (threadId) =>
+                                  projectionStore
+                                    .getThreadRecords(threadId, ["runs"])
+                                    .pipe(Effect.map(({ runs }) => runs)),
+                                eventSink,
+                                allocateEventId: idAllocator.allocate.event({
+                                  threadId: target.threadId,
+                                  providerSessionId: target.providerSessionId,
+                                }),
+                              },
+                              {
+                                threadId: target.threadId,
+                                providerThreadId: target.providerThreadId,
+                                cancelledWork: [
+                                  {
+                                    kind: "unverified",
+                                    label: `${displayName} cannot report background work`,
+                                    id: `unverified:${target.providerThreadId}`,
+                                  },
+                                ],
+                                cause: "idle_release",
+                                notAfter: input.releasedAt,
+                              },
+                            ),
+                          { discard: true },
+                        );
+                      }
+                    }
+                  }),
                 )
               : Effect.succeed(Exit.void),
             Effect.exit(writeReleasedBackgroundWorkEvents(input.releasedBackgroundTasks)),
@@ -1550,6 +1658,8 @@ export const layerWithOptions = (
         readonly onlyIfIdleGeneration?: number;
         readonly keepIfBusyOtherThan?: ReadonlyArray<ProviderThreadId>;
         readonly gracefulSubscribers?: boolean;
+        /** A pin-ceiling release of a runtime with no probe: record unverified work. */
+        readonly recordUnverifiedBackgroundWork?: boolean;
       }) =>
         Effect.acquireUseRelease(
           removeLiveEntry(input),
@@ -1565,6 +1675,15 @@ export const layerWithOptions = (
                       ? {}
                       : { detachedThreadId: input.detachedThreadId }),
                   });
+                  const unverifiedBackgroundWorkTargets =
+                    input.recordUnverifiedBackgroundWork === true
+                      ? yield* readUnverifiedBackgroundWorkTargets({
+                          entry,
+                          ...(input.detachedThreadId === undefined
+                            ? {}
+                            : { detachedThreadId: input.detachedThreadId }),
+                        })
+                      : [];
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
@@ -1588,6 +1707,8 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedBackgroundTasks,
                     releasedAt,
+                    recordUnverifiedBackgroundWork: input.recordUnverifiedBackgroundWork ?? false,
+                    unverifiedBackgroundWorkTargets,
                   };
                   const recorded = yield* Effect.exit(
                     writeReleaseRecords({ ...records, replaced: false }),
@@ -1713,7 +1834,13 @@ export const layerWithOptions = (
             const probedRuntime = entry.runtime;
             let hasPendingWork = false;
             let probeFailed = false;
-            if (probedRuntime.hasPendingBackgroundWork !== undefined) {
+            let probeMissing = false;
+            if (probedRuntime.hasPendingBackgroundWork === undefined) {
+              // No probe: the session may hold work Houston cannot see, so it counts as pending
+              // and is pinned to the ceiling, then recorded as unverified at the cap release.
+              probeMissing = true;
+              hasPendingWork = true;
+            } else {
               const probed = yield* probedRuntime.hasPendingBackgroundWork.pipe(Effect.exit);
               if (Exit.isSuccess(probed)) {
                 hasPendingWork = probed.value;
@@ -1735,6 +1862,7 @@ export const layerWithOptions = (
             if (
               hasPendingWork &&
               !probeFailed &&
+              !probeMissing &&
               probedRuntime.backgroundTasksEndWithProcess === true
             ) {
               exempt = yield* readRunningBackgroundWork(entry).pipe(
@@ -1782,11 +1910,14 @@ export const layerWithOptions = (
               });
             }
             // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
+            // Reaching here with pending work means the pin ceiling expired unexempted, so a
+            // no-probe runtime records unverified work at this release.
             yield* releaseEntry({
               providerSessionId: input.providerSessionId,
               reason: "idle_timeout",
               cancelIdleFiber: false,
               onlyIfIdleGeneration: input.generation,
+              recordUnverifiedBackgroundWork: probeMissing,
             }).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("orchestration-v2.driver-session.idle-release-failed", {
