@@ -538,7 +538,7 @@ export function PullRequestFiltersMenu({
         }
       >
         <ListFilterIcon className="size-4" />
-        <span>Filter</span>
+        <span className="@max-xl/list-bar:sr-only">Filter</span>
         {filterCount > 0 ? (
           <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
             {filterCount}

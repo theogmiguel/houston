@@ -1,8 +1,8 @@
 # Pull requests
 
 Open **Pull requests** from the command palette (**Open pull requests**) or a new tab's
-**Open a page** list. In a thread, `Ctrl+Shift+K` copies the current request number. The page has
-two views: **Requests** and **Merge queue**.
+**Open a page** list. In a thread, `Ctrl+Shift+K` copies the current request number. The page
+lists the requests, and **Merge queue** at its right opens the queue.
 
 ## Issues
 
@@ -52,9 +52,19 @@ those project bindings.
 
 ## Requests
 
-Requests lists the pull requests of the projects in scope. Search by title, branch, author,
-number or `label:bug`; filter by state, involvement and draft; sort the result. A row shows
-its project, checks and review state.
+The page lists the pull requests of the projects in scope, grouped by who has to act:
+
+- **Your turn** — yours that can merge, or whose checks fail, conflict or got changes requested,
+  and others' that ask for your review. The row offers the step: **Merge**, **Fix** or
+  **Review**.
+- **Waiting on others** — waiting for a review, for checks or for their author.
+- **Drafts**, and **Merged and closed** when the state filter shows them.
+
+Search by title, branch, author, number or `label:bug`. State and project have their own menus;
+**Filter** holds involvement, author, label, checks, sorting, saved filters and the refresh. When
+no source can be read, the page gives each host's reason and opens the source control settings.
+
+Involvement narrows the list, and starts at **Everyone**:
 
 - **Mine** — pull requests you authored.
 - **Review requested** — pull requests that ask for your review.

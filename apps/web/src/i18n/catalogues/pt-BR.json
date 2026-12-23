@@ -2440,5 +2440,6 @@
   "Needs your approval": "Precisa da sua aprovação",
   "A subagent needs you": "Um subagente precisa de você",
   "Failed, {age}": "Falhou, {age}",
-  "Ready, {age}": "Pronta, {age}"
+  "Ready, {age}": "Pronta, {age}",
+  "matched in the description": "encontrado na descrição"
 }

@@ -153,6 +153,7 @@ export function PullRequestStackGroup({
         note={note === null ? null : t(note.text)}
         noteTone={note?.tone ?? "muted"}
         time={updatedAt}
+        action={null}
         meta={
           <>
             <StackChain entries={entries} worst={worst} />

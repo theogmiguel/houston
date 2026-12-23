@@ -70,7 +70,7 @@ export function ListPage({
         >
           {headerStart}
           <h1 className="sr-only">{title}</h1>
-          <div className="min-w-0 flex-1 overflow-hidden [scrollbar-gutter:stable_both-edges]">
+          <div className="@container/list-bar min-w-0 flex-1 overflow-hidden [scrollbar-gutter:stable_both-edges]">
             <div className={cn(COLUMN, "h-14 items-center gap-2")}>
               <ScrollRow {...(filtersRef ? { ref: filtersRef } : {})} className="flex-1">
                 {filters}
@@ -203,6 +203,7 @@ export function ListItem({
   noteKind?: string | undefined;
   meta?: ReactNode;
   time?: string | null | undefined;
+  /** Null keeps the slot, so times line up in a list where only some rows have a next step. */
   action?: ReactNode;
   selected?: boolean;
   compact?: boolean;
@@ -257,7 +258,7 @@ export function ListItem({
           </span>
         ) : null}
       </button>
-      {compact ? (
+      {compact || action === undefined ? (
         action
       ) : (
         <span className="flex min-w-24 shrink-0 justify-end gap-1 max-phone:min-w-0">{action}</span>
