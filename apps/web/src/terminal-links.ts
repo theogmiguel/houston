@@ -42,6 +42,8 @@ const QUOTED_FILE_PATH_PATTERN =
 const TRAILING_PUNCTUATION_PATTERN = /[.,;!?]+$/;
 // Paths also drop a trailing colon: compilers end `file:line:col:` with one.
 const TRAILING_PATH_PUNCTUATION_PATTERN = /[.,;:!?]+$/;
+// Icon glyphs carry a variation selector that the relative-path branch can absorb as its first character.
+const LEADING_VARIATION_SELECTOR_PATTERN = /^[\uFE0E\uFE0F]+/u;
 // A question mark is legal in filenames; only exclude query-bearing request targets.
 const REQUEST_ROUTE_PATTERN =
   /(?:^|[\s"'`])(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE|proxying)\s+["'`]?(?:\/|[A-Za-z0-9_-]+\/)[^\s?]*\?\S*/g;
@@ -91,16 +93,24 @@ function collectMatches(
     const start = rawMatch.index + (quotedPath === undefined ? 0 : 1);
     if (start < 0 || raw.length === 0) continue;
 
-    const trimmed = quotedPath === undefined ? trimClosingDelimiters(raw, kind) : raw;
+    let trimmed = quotedPath === undefined ? trimClosingDelimiters(raw, kind) : raw;
+    let matchStart = start;
+    if (kind === "path") {
+      const variationSelectors = trimmed.match(LEADING_VARIATION_SELECTOR_PATTERN)?.[0];
+      if (variationSelectors) {
+        trimmed = trimmed.slice(variationSelectors.length);
+        matchStart += variationSelectors.length;
+      }
+    }
     if (trimmed.length === 0) continue;
     if (kind === "path" && isTerminalUrl(trimmed)) continue;
 
     const candidate: TerminalLinkMatch = {
       kind,
       text: trimmed,
-      start,
+      start: matchStart,
       // A position outside quotes spans the closing quote in the terminal buffer.
-      end: start + trimmed.length + (rawMatch.groups?.position ? 1 : 0),
+      end: matchStart + trimmed.length + (rawMatch.groups?.position ? 1 : 0),
     };
 
     const collides = [...existing, ...matches].some((other) => overlaps(candidate, other));
