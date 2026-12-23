@@ -380,6 +380,47 @@ describe("resizing", () => {
     expect(document.querySelector("[data-layout-pill]")).toBeNull();
   });
 
+  it("keeps panes where they are when a handle is pressed, and inside the stage while it drags", async () => {
+    using _layout = openLayout([[[["a"]], [["b"]]]]);
+    await using screen = await render(<Harness />, { router: false });
+    const handle = separators(screen.container, "vertical")[0]!;
+    const at = rect(handle);
+    const x = at.left + at.width / 2;
+    const y = at.top + 200;
+    const stage = rect(screen.container.querySelector("[data-layout-stage]")!);
+    const placed = () =>
+      frames(screen.container).map((frame) => [rect(frame).left, rect(frame).width] as const);
+    const before = placed();
+    await act(() => pointer("pointerdown", handle, x, y));
+    await act(() => pointer("pointermove", handle, x, y));
+    await vi.waitFor(() => expect(document.querySelector("[data-layout-pill]")).not.toBeNull());
+    expect(placed()).toEqual(before);
+    await act(() => pointer("pointermove", handle, x - 60, y));
+    const last = rect(frames(screen.container).at(-1)!);
+    expect(last.right).toBeLessThanOrEqual(stage.right + 0.5);
+    await act(() => pointer("pointerup", handle, x - 60, y));
+  });
+
+  it("moves a column edge with the pointer from the first pixel, to the left and to the right", async () => {
+    using _layout = openLayout([[[["a"]], [["b"]], [["c"]]]]);
+    await using screen = await render(<Harness width={1400} />, { router: false });
+    const handle = separators(screen.container, "vertical")[0]!;
+    const at = rect(handle);
+    const x = at.left + at.width / 2;
+    const y = at.top + 200;
+    const first = rect(frameOf(screen.container, "w0c0p0")).width;
+    const edge = () => rect(handle).left + rect(handle).width / 2 - x;
+    await act(() => pointer("pointerdown", handle, x, y));
+    await act(() => pointer("pointermove", handle, x - 1, y));
+    await vi.waitFor(() => expect(edge()).toBeLessThan(0));
+    expect(Math.abs(edge() + 1)).toBeLessThanOrEqual(1.5);
+    await act(() => pointer("pointermove", handle, x + 1, y));
+    await vi.waitFor(() => expect(edge()).toBeGreaterThan(0));
+    // A wider column makes the strip start to scroll, which draws every column about 1% wider.
+    expect(edge() - 1).toBeLessThanOrEqual(first * 0.014);
+    await act(() => pointer("pointerup", handle, x + 1, y));
+  });
+
   it("paints the resize guide and pill above hosted webviews, on the dragged edge", async () => {
     using _layout = openLayout([[[["a"]], [["b"]]]]);
     await using screen = await render(<Harness />, { router: false });
@@ -526,6 +567,31 @@ describe("resizing", () => {
     const [first, second] = useLayoutStore.getState().layout.workspaces[0]!.columns[0]!.panes;
     expect(first!.size).toBeCloseTo(0.5, 5);
     expect(second!.size).toBeCloseTo(0.5, 5);
+  });
+});
+
+describe("a drag while tabs slide", () => {
+  it("drops the tab between the tabs' resting places", async () => {
+    using _layout = openLayout([[[["a", "b", "c", "d"]]]]);
+    await using screen = await render(<Harness />, { router: false });
+    const tab = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-layout-pane-tab='${id}']`)!;
+    const [first, second] = [rect(tab("a")), rect(tab("b"))];
+    const height = first.top + first.height / 2;
+    await act(() => useLayoutStore.getState().closeTab("a"));
+    // Held at their start, "b" and "c" are still drawn one place further on.
+    for (const animation of screen.container.getAnimations({ subtree: true })) {
+      if (animation instanceof CSSTransition) continue;
+      animation.pause();
+      animation.currentTime = 0;
+    }
+    const grabbed = rect(tab("d"));
+    await act(() => pointer("pointerdown", tab("d"), grabbed.left + 10, height));
+    await act(() => pointer("pointermove", window, second.left + 5, height));
+    await act(() => pointer("pointerup", window, second.left + 5, height));
+    expect(
+      useLayoutStore.getState().layout.workspaces[0]!.columns[0]!.panes[0]!.tabs.map((t) => t.id),
+    ).toEqual(["b", "d", "c"]);
   });
 });
 

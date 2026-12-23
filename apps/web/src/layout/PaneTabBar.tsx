@@ -15,6 +15,8 @@ import {
 } from "../components/ui/layout-pane";
 import { Tooltip, TooltipTrigger } from "../components/ui/tooltip";
 import { observeResize } from "../lib/observeResize";
+import { useSidewaysListFlip } from "../motion/listFlip";
+import { isSliding, restingRect } from "../motion/slide";
 import { setWheelScroller, wheelDeltaPx } from "../motion/wheelGesture";
 import { layoutChromeInsets } from "./layoutChrome";
 import { closeLayoutTabOrSelectionByUser, createLayoutNewTabContent } from "./layoutActions";
@@ -68,10 +70,19 @@ const BAR_END_RESERVE = "11rem";
 /** The width of the strip's edge fades, in px; the active tab is revealed clear of them. */
 const TAB_STRIP_FADE_PX = 28;
 
+/** `scrollWidth` as it will be once the tabs rest: a slide in flight can reach past the end. */
+function tabStripContentWidth(strip: HTMLElement): number {
+  const slots = [...strip.querySelectorAll<HTMLElement>("[data-layout-tab-key]")];
+  if (!slots.some(isSliding)) return strip.scrollWidth;
+  const last = slots.at(-1)!;
+  const end = last.offsetLeft + last.offsetWidth - slots[0]!.offsetLeft;
+  return Math.max(strip.clientWidth, end + Number.parseFloat(getComputedStyle(strip).paddingRight));
+}
+
 /** Marks which strip edges have tabs hidden beyond them, so only those edges fade. */
 function syncTabStripEdges(strip: HTMLElement, overflowing: boolean): void {
   const atStart = strip.scrollLeft <= 1;
-  const atEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  const atEnd = strip.scrollLeft + strip.clientWidth >= tabStripContentWidth(strip) - 1;
   const fade =
     !overflowing || (atStart && atEnd) ? null : atStart ? "end" : atEnd ? "start" : "both";
   if (fade === null) delete strip.dataset.overflow;
@@ -120,11 +131,11 @@ function useTabStripBehavior(
     strip.style.minWidth = `min(${Math.max(0, floor)}px, calc(100% - ${BAR_END_RESERVE}))`;
     const activeClear = () => {
       if (!tab) return false;
-      const bounds = strip.getBoundingClientRect();
-      const rect = tab.getBoundingClientRect();
+      const bounds = restingRect(strip);
+      const rect = restingRect(tab);
       // Only an edge that hides tabs fades, so only there is the tab asked to stay clear of it.
       const atStart = strip.scrollLeft <= 1;
-      const atEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+      const atEnd = strip.scrollLeft + strip.clientWidth >= tabStripContentWidth(strip) - 1;
       const left = bounds.left + (atStart ? 0 : TAB_STRIP_FADE_PX);
       const right = bounds.right - (atEnd ? 0 : TAB_STRIP_FADE_PX);
       // A tab wider than the space between the fades cannot clear both; its start must be clear.
@@ -133,11 +144,14 @@ function useTabStripBehavior(
       return rect.left >= left - 1 && rect.right <= right + 1;
     };
     const syncEdges = () => {
-      syncTabStripEdges(strip, strip.scrollWidth > strip.clientWidth + 1);
+      syncTabStripEdges(strip, tabStripContentWidth(strip) > strip.clientWidth + 1);
       if (revealedRef.current) revealedRef.current.visible = activeClear();
     };
     const reveal = () => {
-      const overflowing = strip.scrollWidth > strip.clientWidth + 1;
+      const contentWidth = tabStripContentWidth(strip);
+      const overflowing = contentWidth > strip.clientWidth + 1;
+      // An overflowing strip has to scroll, which the slide's open overflow would prevent.
+      if (overflowing) delete strip.dataset.sliding;
       onOverflow(overflowing);
       const seen = {
         tabId: activeTabId,
@@ -157,8 +171,8 @@ function useTabStripBehavior(
         (last.visible && !activeClear());
       revealedRef.current = seen;
       if (overflowing && tab && changed) {
-        const bounds = strip.getBoundingClientRect();
-        const rect = tab.getBoundingClientRect();
+        const bounds = restingRect(strip);
+        const rect = restingRect(tab);
         const innerLeft = bounds.left + TAB_STRIP_FADE_PX;
         const innerRight = bounds.right - TAB_STRIP_FADE_PX;
         // A tab wider than the space between the fades cannot clear both; it keeps its start
@@ -166,6 +180,9 @@ function useTabStripBehavior(
         if (rect.left < innerLeft || rect.width > innerRight - innerLeft)
           strip.scrollLeft -= innerLeft - rect.left;
         else if (rect.right > innerRight) strip.scrollLeft += rect.right - innerRight;
+        // Not past where the resting tabs end, which a slide in flight reaches beyond.
+        if (strip.scrollLeft > contentWidth - strip.clientWidth)
+          strip.scrollLeft = contentWidth - strip.clientWidth;
       }
       syncTabStripEdges(strip, overflowing);
       seen.visible = activeClear();
@@ -222,7 +239,7 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
   const icon = mark ? <LayoutTabIcon>{mark}</LayoutTabIcon> : null;
   if (renaming) {
     return (
-      <LayoutTabSlot active={active}>
+      <LayoutTabSlot active={active} data-layout-tab-key={tab.id}>
         <LayoutTabShell
           editing
           active={active}
@@ -244,7 +261,7 @@ export const LayoutPaneTab = memo(function LayoutPaneTab({
     );
   }
   return (
-    <LayoutTabSlot active={active}>
+    <LayoutTabSlot active={active} data-layout-tab-key={tab.id}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -333,12 +350,15 @@ export function LayoutPaneTabBar({
   const { leadingEdge, trailingEdge, split, focused } = useLayoutPane();
   const [overflowing, setOverflowing] = useState(false);
   const stripRef = useTabStripBehavior(activeTabId, focused, setOverflowing);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useSidewaysListFlip(barRef, "data-layout-tab-key", stripRef);
   const chrome = placement === "window" ? layoutChromeInsets({ leadingEdge, trailingEdge }) : null;
   const registerSlot = (element: HTMLElement | null) => registerPaneBarSlot(paneId, element);
   const leadingPad = leadingInset;
   const trailingPad = trailingInset ?? chrome?.trailing;
   return (
     <LayoutTabBar
+      ref={barRef}
       placement={placement}
       leadingInset={leadingPad}
       {...(leadingInset === undefined && chrome?.leadingClassName

@@ -450,7 +450,9 @@ export function LayoutWorkspaceStrip({
     for (const slot of own.slots) {
       const pane = paneOf(workspace, slot.paneId);
       if (pane) {
-        const style = dragging ? dragSlotStyle(slot, stripPx) : slotStyle(slot);
+        // A strip that fits is as wide as the stage inside the scroller's padding, which `stripPx`
+        // counts; only a growing strip is laid out in whole pixels of it.
+        const style = dragging && !own.fits ? dragSlotStyle(slot, stripPx) : slotStyle(slot);
         placed.push({ workspace, pane, slot, style, stripPx });
       }
     }
