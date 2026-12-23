@@ -107,6 +107,7 @@ installFakeEnvironment(
     threadWithHistory("phone-composer", 2),
     threadWithHistory("phone-add", 1),
     threadWithHistory("phone-send", 1),
+    { ...threadWithHistory("phone-plan", 1), proposedPlan: "# Calm the composer\n\n1. Rest it." },
     withPendingChanges({ ...threadWithHistory("phone-changes", 1), branch: "feature/phone" }, [
       { path: "src/App.tsx", additions: 3, deletions: 1 },
     ]),
@@ -387,6 +388,26 @@ it("sends a message from the phone composer", async () => {
   await userEvent.click(submit);
   await vi.waitFor(() => expect(editor().textContent).not.toContain("Summarize the notes"));
   await expect.element(page.getByText("Summarize the notes")).toBeVisible();
+});
+
+it("implements a waiting plan from the resting composer", async () => {
+  const { screen } = await openThread(390, "phone-plan", { planModeEnabled: true });
+  await using _screen = screen;
+  const implement = page.getByRole("button", { name: "Implement", exact: true });
+  await expect.element(implement).toBeEnabled();
+  expect(document.querySelector('[aria-label="Expand composer"]')).not.toBeNull();
+
+  await implement.click();
+  // The fake server never answers a write, so the send stops at its first one: leaving plan mode.
+  await vi.waitFor(() =>
+    expect(dispatchedCommands).toContainEqual(
+      expect.objectContaining({
+        type: "thread.interaction-mode.set",
+        threadId: "phone-plan",
+        interactionMode: "default",
+      }),
+    ),
+  );
 });
 
 it("approves a pending approval from the phone composer", async () => {

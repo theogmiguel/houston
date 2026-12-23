@@ -281,6 +281,7 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { ArrowUpIcon, BuildingIcon, PlayIcon, Minimize2Icon } from "lucide-react";
+import { ComposerActionPill } from "../ui/composer-action-pill";
 import { Button } from "../ui/button";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { hasProviderSetup } from "./ProviderStatusBanner";
@@ -1603,7 +1604,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     noProviderAvailable ||
     projectSelectionRequired ||
     environmentUnavailable !== null ||
-    (!composerSendState.hasSendableContent && !showResumeAction);
+    (!composerSendState.hasSendableContent && !showResumeAction && !showPlanFollowUpPrompt);
+  // A plan waiting for an answer is implemented by sending nothing.
+  const collapsedComposerImplements =
+    showPlanFollowUpPrompt && !showResumeAction && !composerSendState.hasSendableContent;
   // A resting phone composer has nothing to send while a turn runs, so its button stops the turn.
   const collapsedComposerStops =
     canInterrupt && !composerSendState.hasSendableContent && !showResumeAction;
@@ -4230,6 +4234,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onInterrupt={handleInterruptPrimaryActionStable}
                     onPointerDown={(event) => event.preventDefault()}
                   />
+                ) : collapsedComposerImplements ? (
+                  <ComposerActionPill
+                    corner
+                    data-chat-composer-transition-actions="true"
+                    disabled={collapsedComposerPrimaryActionDisabled}
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      submitComposer();
+                    }}
+                  >
+                    {t("Implement")}
+                  </ComposerActionPill>
                 ) : (
                   <button
                     type="button"
