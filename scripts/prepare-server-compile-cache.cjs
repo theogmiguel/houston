@@ -17,6 +17,8 @@ const GENERATOR_BUNDLE = "apps/desktop/dist-electron/serverCompileCache.cjs";
 const ARCH_NAMES = ["ia32", "x64", "armv7l", "arm64", "universal"];
 const ENTRY_MODULE = /^apps\/server\/dist\/[^/\\]+\.mjs$/;
 const ENTRY_FILE = /^[a-f0-9]{8}$/;
+// The build step carries signing and publishing credentials, which compiling the server never needs.
+const CREDENTIAL_VARIABLE = /^(WIN_)?CSC_|^(APPLE|AZURE|TAURI_SIGNING)_|TOKEN|SECRET|PASSWORD/i;
 // Generation compiles the whole server graph in well under a minute; five minutes
 // bounds a hung module without failing a slow CI runner.
 const GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -118,6 +120,9 @@ function serverCompileCacheCommand(input) {
   delete env.NODE_COMPILE_CACHE;
   delete env.NODE_OPTIONS;
   delete env.APPIMAGE;
+  for (const name of Object.keys(env)) {
+    if (CREDENTIAL_VARIABLE.test(name)) delete env[name];
+  }
   return { executable: input.executable, args: [input.script], env };
 }
 

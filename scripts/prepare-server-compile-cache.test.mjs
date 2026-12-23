@@ -176,8 +176,16 @@ NodeTest.test(
         NODE_COMPILE_CACHE: "/tmp/inherited",
         NODE_OPTIONS: "--require something",
         APPIMAGE: "/tmp/Houston.AppImage",
+        CSC_LINK: "certificate",
+        CSC_KEY_PASSWORD: "password",
+        WIN_CSC_LINK: "certificate",
+        APPLE_API_KEY: "/tmp/key.p8",
+        AZURE_CLIENT_SECRET: "secret",
+        TAURI_SIGNING_PRIVATE_KEY: "key",
+        GH_TOKEN: "token",
       },
     });
+    NodeAssert.deepEqual(Object.keys(command.env).sort(), ["ELECTRON_RUN_AS_NODE", "PATH"]);
     NodeAssert.equal(command.executable, "/opt/Houston/houston");
     NodeAssert.equal(command.env.ELECTRON_RUN_AS_NODE, "1");
     NodeAssert.equal(command.env.PATH, "/usr/bin");
