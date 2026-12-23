@@ -2,7 +2,8 @@ import { Toolbar } from "@base-ui/react/toolbar";
 import type { TimestampFormat } from "@houston-app/contracts/settings";
 import { type ProviderInstanceId } from "@houston-app/contracts";
 import { memo, useState } from "react";
-import { StarIcon } from "lucide-react";
+import { PlusIcon, StarIcon } from "lucide-react";
+import { useT } from "~/i18n/useT";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useClientSettings } from "~/hooks/useSettings";
@@ -16,6 +17,9 @@ import {
   MODEL_PICKER_TAB_CLS,
   MODEL_PICKER_TAB_DISABLED_CLS,
   MODEL_PICKER_TAB_TRACK_CLS,
+  MODEL_PICKER_ADD_SLOT_CLS,
+  MODEL_PICKER_TAB_DOT_CLS,
+  MODEL_PICKER_TAB_NAME_CLS,
   MODEL_PICKER_SIDEBAR_FAVORITES_CLS,
   MODEL_PICKER_SIDEBAR_LABEL_CLS,
   MODEL_PICKER_SIDEBAR_ROW_CLS,
@@ -31,6 +35,7 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { formatReadinessReset } from "../settings/providerStatus";
+import { modelPickerUsageLimit } from "./modelPickerUsageLimit";
 
 /** A usage window's reset time, appended to the shared readiness label when it has one. */
 function readinessReason(
@@ -89,7 +94,10 @@ const PICKER_TOOLTIP_SIDE = "bottom" as const;
 const PICKER_TOOLTIP_SIDE_OFFSET = 8;
 
 export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
-  selectedInstanceId: ProviderInstanceId | "favorites";
+  /** Null while a search spans every provider, so no tab reads as open. */
+  selectedInstanceId: ProviderInstanceId | "favorites" | null;
+  /** Draws the add tab at the end. */
+  onAddProvider?: (() => void) | undefined;
   onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
   onFocusSearch: () => void;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
@@ -103,6 +111,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
    */
   phone?: boolean;
 }) {
+  const t = useT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const handleSelect = (instanceId: ProviderInstanceId | "favorites") => {
     props.onSelectInstance(instanceId);
@@ -155,6 +164,8 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                         <StarIcon className="size-3.5 shrink-0" aria-hidden />
                         {props.phone ? (
                           <span className={MODEL_PICKER_SIDEBAR_LABEL_CLS}>Favorites</span>
+                        ) : props.selectedInstanceId === "favorites" ? (
+                          <span className={MODEL_PICKER_TAB_NAME_CLS}>Favorites</span>
                         ) : null}
                       </Toolbar.Button>
                     }
@@ -188,6 +199,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const reason =
               unavailableInstanceReason(entry, timestampFormat) ??
               (isContextDisabled ? "Unavailable in this thread" : null);
+            const usageLimit = modelPickerUsageLimit(entry, timestampFormat, t);
 
             const tooltip = isUnavailable
               ? describeUnavailableInstance(entry, timestampFormat)
@@ -221,6 +233,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                 aria-pressed={isSelected}
                 type="button"
                 aria-label={isUnavailable || isContextDisabled ? tooltip : label}
+                aria-description={usageLimit ?? undefined}
               >
                 <ProviderInstanceIcon
                   driverKind={entry.driverKind}
@@ -258,6 +271,11 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                       </small>
                     ) : null}
                   </span>
+                ) : isSelected ? (
+                  <span className={MODEL_PICKER_TAB_NAME_CLS}>{entry.displayName}</span>
+                ) : null}
+                {usageLimit ? (
+                  <span aria-hidden className={MODEL_PICKER_TAB_DOT_CLS} data-usage-limit-dot />
                 ) : null}
               </Toolbar.Button>
             );
@@ -285,6 +303,35 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
           })}
         </div>
       </div>
+      {props.onAddProvider ? (
+        <div className={MODEL_PICKER_ADD_SLOT_CLS}>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Toolbar.Button
+                  type="button"
+                  className={
+                    props.phone
+                      ? cn(MODEL_PICKER_SIDEBAR_ROW_CLS, MODEL_PICKER_SIDEBAR_PHONE_ROW_CLS)
+                      : MODEL_PICKER_TAB_CLS
+                  }
+                  aria-label={t("Add a provider or a local model")}
+                  onClick={props.onAddProvider}
+                >
+                  <PlusIcon aria-hidden className="size-3.5" />
+                </Toolbar.Button>
+              }
+            />
+            <TooltipPopup
+              side={PICKER_TOOLTIP_SIDE}
+              sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
+              align="end"
+            >
+              {t("Add a provider or a local model")}
+            </TooltipPopup>
+          </Tooltip>
+        </div>
+      ) : null}
     </Toolbar.Root>
   );
 });

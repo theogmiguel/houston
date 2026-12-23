@@ -8,7 +8,7 @@ import { render } from "../../test/render";
 import type { SidebarProviderEntry } from "../components/sidebar/SidebarProviderStack";
 import { DraftId as DraftIdValue, useComposerDraftStore } from "../composerDraftStore";
 import type { LayoutTab } from "./layoutModel";
-import { ChatTabIcon, useLayoutTabLabel } from "./useLayoutTabLabel";
+import { chatBarIcon, ChatTabIcon, useLayoutTabLabel } from "./useLayoutTabLabel";
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@houston-app/contracts";
 import { applyPreviewServerSnapshot, resetPreviewStateForTests } from "../previewStateStore";
@@ -104,6 +104,33 @@ describe("chat tab icon", () => {
       const folder = icon.querySelector<SVGElement>("svg.lucide-square-pen")!;
       expect(getComputedStyle(folder).display).not.toBe("none");
     }
+  });
+});
+
+describe("chat tab mark in the bar", () => {
+  const bar = (fields: Record<string, unknown>) => {
+    const thread = {
+      id: "t-bar",
+      environmentId: "env-1",
+      title: "Thread",
+      runtime: null,
+      latestRun: null,
+      pendingSubagentRequest: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      ...fields,
+    } as unknown as EnvironmentThreadShell;
+    return chatBarIcon(thread, "2026-12-22T12:00:00.000Z");
+  };
+
+  it("carries the state by name while the thread needs something", async () => {
+    await using screen = await render(<>{bar({ hasPendingApprovals: true })}</>);
+    expect(screen.container.querySelector('[role="img"][aria-label="Approval"]')).not.toBeNull();
+  });
+
+  it("carries nothing for an idle thread or a chat without one", () => {
+    expect(bar({})).toBeNull();
+    expect(chatBarIcon(null, "2026-12-22T12:00:00.000Z")).toBeNull();
   });
 });
 

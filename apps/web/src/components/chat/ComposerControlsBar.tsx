@@ -235,7 +235,7 @@ export function ComposerControlsBar(props: {
       modelOptionsByInstance={modelOptionsByInstance}
       size={controlSize}
       triggerClassName={cn(
-        "pe-1",
+        "order-last pe-1",
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
         props.compactForm && !composerControlsCollapsed && "shrink-0",
       )}
@@ -308,6 +308,8 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      {/* Sends the model to the row's end. A spacer, since an auto margin would be measured as width. */}
+      <span aria-hidden className="order-last flex-1" />
       {composerModelPicker}
 
       <>

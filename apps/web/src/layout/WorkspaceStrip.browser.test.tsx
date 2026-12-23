@@ -82,11 +82,11 @@ describe("one pane", () => {
     expect(rect(frame)).toMatchObject({ left: 8, top: 0, width: 984, height: 592 });
     const bar = frame.querySelector("[data-layout-tab-bar]")!;
     expect(bar.getAttribute("data-layout-tab-bar")).toBe("window");
-    expect(rect(bar).height).toBe(40);
+    expect(rect(bar).height).toBe(44);
     const surface = frame.querySelector("[data-layout-pane-surface]")!;
-    expect(rect(surface).top).toBe(40);
+    expect(rect(surface).top).toBe(44);
     const body = screen.container.querySelector("[data-body='a']")!;
-    expect(rect(body).top).toBeGreaterThanOrEqual(40);
+    expect(rect(body).top).toBeGreaterThanOrEqual(44);
     expect(screen.container.querySelector("[data-body='b']")).toBeNull();
     expect(separators(screen.container, "vertical")).toHaveLength(0);
     expect(separators(screen.container, "horizontal")).toHaveLength(0);
@@ -297,6 +297,28 @@ describe("scrolling strip", () => {
     expect(dot).not.toBeNull();
     await act(() => dot.click());
     expect(selectFocusedPane(useLayoutStore.getState().layout)?.id).toBe("w0c3p0");
+  });
+});
+
+describe("tab strip of a pane", () => {
+  it("shows a pane's active tab when its thread is opened again after its strip was scrolled away", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `a${index}`);
+    using _layout = openLayout([[[names], [["b"]]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "a20";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<Harness width={1400} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    const hidden = () =>
+      rect(screen.container.querySelector("[data-layout-pane-tab='a20']")!).right -
+      rect(strip).right;
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(0));
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new Event("scroll"));
+    await act(() => useLayoutStore.getState().focusTab("b"));
+    expect(hidden()).toBeGreaterThan(0);
+    await act(() => useLayoutStore.getState().focusTab("a20"));
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(0));
   });
 });
 

@@ -1,6 +1,7 @@
 import type {
   EditorId,
   EnvironmentId,
+  OrchestrationV2PlanStep,
   ProjectId,
   ProjectScript,
   ResolvedKeybindingsConfig,
@@ -20,7 +21,8 @@ import { memo, useState, type ComponentProps } from "react";
 import { FolderTree } from "lucide-react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
-import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { ThreadDetailsGroup } from "./ThreadDetailsSection";
+import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadServersPanel } from "./ThreadServersPanel";
@@ -86,6 +88,8 @@ interface ThreadDetailsPanelProps extends Pick<
   ) => Promise<ProjectScriptActionResult>;
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
+  /** The agent's current list; null hides the group. */
+  tasks?: ReadonlyArray<OrchestrationV2PlanStep> | null;
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
@@ -168,144 +172,124 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       }}
     >
       {(density) => {
-        // Section flags follow the rows that will render, so no empty section steals the divider rule.
-        const show = {
-          environment: density !== "essential" && visible.environment,
-          workspace: density !== "essential" && visible.workspace,
-          openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
-          scripts: visible.scripts && props.activeProjectScripts !== undefined,
-          branch: props.gitCwd !== null && props.isGitRepo && visible.branch,
-          git:
-            props.gitCwd !== null &&
-            props.activeProjectName !== undefined &&
-            (visible.gitActions || (visible.changes && props.isGitRepo)),
-        };
+        const gitShown =
+          props.gitCwd !== null &&
+          props.activeProjectName !== undefined &&
+          (visible.branch || visible.gitActions || (visible.changes && props.isGitRepo));
+        const environment = density !== "essential" && visible.environment;
+        const workspace = density !== "essential" && visible.workspace;
+        const openIn = density !== "essential" && visible.openIn && props.showOpenInPicker;
+        const tasks = <ThreadDetailsTasks steps={props.tasks ?? []} />;
+        const full = density === "full" && !props.draftId;
         return (
           <>
             <div className="group/details-items">
-              {show.environment || show.workspace || show.openIn || show.scripts ? (
-                <ThreadDetailsSection
-                  headingId="thread-details-workspace-heading"
-                  title={t("Workspace")}
-                  showHeading={false}
-                  separated={false}
-                >
-                  <div className="flex flex-col">
-                    {show.environment ? (
-                      <BranchToolbar
-                        {...runContextProps}
-                        panelSection="machine"
-                        badgeWorkspaceMode={!show.workspace}
-                      />
-                    ) : null}
-
-                    {show.workspace ? (
-                      <BranchToolbar {...runContextProps} panelSection="workspace" />
-                    ) : null}
-
-                    {show.openIn ? (
-                      <OpenInPicker
-                        keybindings={props.keybindings}
-                        environmentId={props.environmentId}
-                        availableEditors={props.availableEditors}
-                        openInCwd={props.gitCwd}
-                        enableShortcut={props.openInShortcutEnabled}
-                        displayMode="panel"
-                      />
-                    ) : null}
-
-                    {show.scripts && props.activeProjectScripts ? (
-                      <ProjectScriptsControl
-                        environmentId={props.environmentId}
-                        displayMode="panel"
-                        scripts={props.activeProjectScripts}
-                        fileScripts={fileScripts}
-                        preferredScriptId={props.preferredScriptId}
-                        onRunScript={props.onRunProjectScript}
-                        onAddScript={props.onAddProjectScript}
-                        onUpdateScript={props.onUpdateProjectScript}
-                        onDeleteScript={props.onDeleteProjectScript}
-                      />
-                    ) : null}
-                  </div>
-                </ThreadDetailsSection>
-              ) : null}
-
-              {props.gitCwd && (show.branch || show.git) ? (
-                <ThreadDetailsSection
-                  headingId="thread-details-version-control-heading"
-                  title={t("Version control")}
-                  showHeading={false}
-                >
-                  <div className="flex flex-col">
-                    {show.branch ? (
-                      <BranchToolbar layout="panel" panelSection="branch" {...branchToolbarProps} />
-                    ) : null}
-                    {show.git ? (
-                      <GitActionsControl
-                        compact={density !== "full"}
-                        showActions={visible.gitActions}
-                        showChanges={visible.changes}
-                        gitCwd={props.gitCwd}
-                        activeThreadRef={activeThreadRef}
-                        {...(props.draftId ? { draftId: props.draftId } : {})}
-                        {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
-                      />
-                    ) : null}
-                  </div>
-                </ThreadDetailsSection>
-              ) : null}
-
-              {density === "full" && !props.draftId && visible.servers ? (
-                <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
-              ) : null}
-
-              {density === "full" && !props.draftId && visible.automations ? (
-                <ThreadAutomationsPanel
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
+              {gitShown ? (
+                <GitActionsControl
+                  showDelivery={visible.branch}
+                  showActions={visible.gitActions}
+                  showChanges={visible.changes}
+                  gitCwd={props.gitCwd}
+                  activeThreadRef={activeThreadRef}
+                  onComposerFocusRequest={props.onComposerFocusRequest}
+                  between={tasks}
+                  {...(props.draftId ? { draftId: props.draftId } : {})}
+                  {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
                 />
-              ) : null}
+              ) : (
+                tasks
+              )}
 
-              {density === "full" && !props.draftId && (visible.lineage || visible.sideChats) ? (
-                <ThreadRelationshipsPanel
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  showLineage={visible.lineage}
-                  showSideChats={visible.sideChats}
-                />
-              ) : null}
+              <ThreadDetailsGroup>
+                {environment && workspace ? (
+                  <BranchToolbar {...runContextProps} panelSection="run" />
+                ) : environment ? (
+                  <BranchToolbar {...runContextProps} panelSection="machine" badgeWorkspaceMode />
+                ) : workspace ? (
+                  <BranchToolbar {...runContextProps} panelSection="workspace" />
+                ) : null}
+                {props.gitCwd !== null && props.isGitRepo && visible.branch ? (
+                  <BranchToolbar layout="panel" panelSection="branch" {...branchToolbarProps} />
+                ) : null}
+                {openIn ? (
+                  <OpenInPicker
+                    keybindings={props.keybindings}
+                    environmentId={props.environmentId}
+                    availableEditors={props.availableEditors}
+                    openInCwd={props.gitCwd}
+                    enableShortcut={props.openInShortcutEnabled}
+                    displayMode="panel"
+                  />
+                ) : null}
+              </ThreadDetailsGroup>
 
-              {visible.usage || visible.context || visible.memory || phoneSheetOpen ? (
-                <>
+              <ThreadDetailsGroup>
+                {visible.scripts && props.activeProjectScripts ? (
+                  <ProjectScriptsControl
+                    environmentId={props.environmentId}
+                    displayMode="panel"
+                    scripts={props.activeProjectScripts}
+                    fileScripts={fileScripts}
+                    preferredScriptId={props.preferredScriptId}
+                    onRunScript={props.onRunProjectScript}
+                    onAddScript={props.onAddProjectScript}
+                    onUpdateScript={props.onUpdateProjectScript}
+                    onDeleteScript={props.onDeleteProjectScript}
+                  />
+                ) : null}
+                {full && visible.servers ? (
+                  <ThreadServersPanel
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                  />
+                ) : null}
+                {full && visible.automations ? (
+                  <ThreadAutomationsPanel
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                  />
+                ) : null}
+                {full && (visible.lineage || visible.sideChats) ? (
+                  <ThreadRelationshipsPanel
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                    showLineage={visible.lineage}
+                    showSideChats={visible.sideChats}
+                  />
+                ) : null}
+              </ThreadDetailsGroup>
+
+              <ThreadDetailsGroup>
+                {visible.usage || visible.context || visible.memory || phoneSheetOpen ? (
                   <ThreadDetailsUsage
                     {...props.usage}
                     showLimits={visible.usage || phoneSheetOpen}
                     showContext={visible.context || phoneSheetOpen}
                     memory={
                       visible.memory
-                        ? {
-                            environmentId: props.environmentId,
-                            threadId: props.threadId,
-                          }
+                        ? { environmentId: props.environmentId, threadId: props.threadId }
                         : null
                     }
                   />
+                ) : null}
+                {visible.context || phoneSheetOpen ? (
                   <ThreadDetailsLastRequest
                     environmentId={props.environmentId}
                     threadId={props.threadId}
                   />
-                </>
-              ) : null}
+                ) : null}
+              </ThreadDetailsGroup>
 
               {props.onOpenFiles === undefined ? null : (
-                <ThreadDetailsRowButton onClick={props.onOpenFiles}>
-                  <ThreadDetailsRowContent icon={<FolderTree aria-hidden />} label={t("Files")} />
-                </ThreadDetailsRowButton>
+                <ThreadDetailsGroup>
+                  <ThreadDetailsRowButton onClick={props.onOpenFiles}>
+                    <ThreadDetailsRowContent icon={<FolderTree aria-hidden />} label={t("Files")} />
+                  </ThreadDetailsRowButton>
+                </ThreadDetailsGroup>
               )}
 
-              {/* Shown only when no section above has content, so an emptied card can be refilled. */}
-              <div className="px-1.5 pb-1 group-has-[>section>:last-child:not(:empty)]/details-items:hidden">
+              {/* Shown only when no group above has content, so an emptied card can be refilled. */}
+              <div className="p-1.5 group-has-[[data-details-group]:not(:empty)]/details-items:hidden">
                 <ThreadDetailsRowButton
                   onClick={(event) => {
                     const rect = event.currentTarget.getBoundingClientRect();

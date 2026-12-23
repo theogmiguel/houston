@@ -23,8 +23,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { SearchIcon } from "lucide-react";
-import { ModelListRow } from "./ModelListRow";
+import { GaugeIcon, SearchIcon } from "lucide-react";
+import { getProviderRowLabel, ModelListRow, modelRowName } from "./ModelListRow";
+import { modelPickerUsageLimit } from "./modelPickerUsageLimit";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import { resolveModelPickerTraits } from "./modelPickerTraits";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
@@ -54,11 +55,14 @@ import {
 } from "~/hooks/useSettings";
 import { announce } from "~/lib/announce";
 import { cn } from "~/lib/utils";
-import { MODEL_PICKER_DOCKED_CLASS, MODEL_PICKER_HINT_CLS } from "../ui/composer-picker-recipes";
+import {
+  MODEL_PICKER_LIMIT_CLS,
+  MODEL_PICKER_SEARCH_CLS,
+  MODEL_PICKER_SELECTION_CLS,
+} from "../ui/composer-picker-recipes";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import { TooltipProvider } from "../ui/tooltip";
 import { Button, InlineButton } from "../ui/button";
-import { Text } from "../ui/text";
 import {
   isProviderInstancePickerReady,
   isProviderInstancePickerVisible,
@@ -164,7 +168,7 @@ function adjacentModelPickerProvider(input: {
 }
 
 const EMPTY_MODEL_JUMP_LABELS = new Map<string, string>();
-const MODEL_LIST_ESTIMATED_ITEM_SIZE = 34;
+const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
 /** A phone row is a 44px tap target, so the list sizes to it. */
 const PHONE_MODEL_LIST_ITEM_SIZE = 44;
 /**
@@ -172,10 +176,6 @@ const PHONE_MODEL_LIST_ITEM_SIZE = 44;
  * this many, so switching provider or searching never resizes it under the pointer.
  */
 const MAX_VISIBLE_MODEL_ROWS = 8;
-
-function ModelListSeparator() {
-  return <div className="h-0.5" />;
-}
 
 function modelJumpLabelsByKey(
   modelKeys: ReadonlyArray<string>,
@@ -201,13 +201,11 @@ function ModelPickerProviderNotices({
   setupEntries,
   updateRequiredNotices,
   emptyLabel,
-  offerLocalSetup,
   onRequestClose,
   onOpenProviderSetup,
 }: {
   setupEntries: ReadonlyArray<ProviderInstanceEntry>;
   emptyLabel: string;
-  offerLocalSetup: boolean;
   updateRequiredNotices: ReadonlyArray<{ instanceId: ProviderInstanceId; notice: string }>;
   onRequestClose: (() => void) | undefined;
   onOpenProviderSetup: ((instanceId: ProviderInstanceId) => void) | undefined;
@@ -239,23 +237,8 @@ function ModelPickerProviderNotices({
           ))}
         </div>
       ) : (
-        <ComboboxEmpty className="empty:h-0">{emptyLabel}</ComboboxEmpty>
+        <ComboboxEmpty variant="picker">{emptyLabel}</ComboboxEmpty>
       )}
-      {offerLocalSetup ? (
-        <div className="shrink-0 px-3 py-2">
-          <Text as="p" variant="caption" tone="muted">
-            {t("No model runs on your own hardware yet.")}{" "}
-            <InlineButton
-              onClick={() => {
-                onRequestClose?.();
-                void navigate({ to: "/settings/inference", search: { setup: "local" } });
-              }}
-            >
-              {t("Use a local model")}
-            </InlineButton>
-          </Text>
-        </div>
-      ) : null}
       {updateRequiredNotices.map(({ instanceId, notice }) => (
         <p
           key={instanceId}
@@ -351,10 +334,12 @@ function ModelPickerList({
           ? itemKeys.length > 0
             ? { height: rows * itemSize + 8 }
             : undefined
-          : {
-              // The frame hugs a short list and scrolls a long one. 12px is the list's own padding.
-              height: measuredHeight ?? Math.min(itemKeys.length * itemSize + 12, maxHeight),
-            }
+          : itemKeys.length === 0
+            ? { height: 0 }
+            : {
+                // The frame hugs a short list and scrolls a long one. 12px is the list's own padding.
+                height: measuredHeight ?? Math.min(itemKeys.length * itemSize + 12, maxHeight),
+              }
       }
     >
       <ComboboxListVirtualized flush={phone}>
@@ -368,7 +353,6 @@ function ModelPickerList({
           drawDistance={480}
           recycleItems
           contentContainerClassName={phone ? "px-0" : "px-1.5"}
-          ItemSeparatorComponent={ModelListSeparator}
           onLayout={updateScrollFades}
           onScroll={updateScrollFades}
           className={cn(
@@ -426,6 +410,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onFocusEffort?: () => void;
 }) {
   const t = useT();
+  const navigate = useNavigate();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const {
     searchInputRef,
     keybindings: providedKeybindings,
@@ -826,7 +812,24 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     keybindings,
     props.terminalOpen,
   );
+  const showsProvider = (model: ModelPickerItem) =>
+    rowsMixProviders || model.instanceId !== selectedInstanceId;
+  const rowNameOf = (model: ModelPickerItem) =>
+    modelRowName({
+      ...model,
+      providerDisplayName: model.instanceDisplayName,
+      showProvider: showsProvider(model),
+    });
+  const rowNameCounts = new Map<string, number>();
+  for (const model of visibleModels) {
+    const name = rowNameOf(model);
+    rowNameCounts.set(name, (rowNameCounts.get(name) ?? 0) + 1);
+  }
+  const usageLimit =
+    !isSearching && selectedEntry ? modelPickerUsageLimit(selectedEntry, timestampFormat, t) : null;
   const modelListExtraData = {
+    rowNameCounts,
+    searchQuery,
     favoritesSet,
     modelJumpLabelByKey,
     activeModelKey,
@@ -898,9 +901,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         // The list sizes to its models, up to eight rows, so a short provider never leaves a
         // clipped row and a long one scrolls.
         className={cn(
-          "relative flex max-h-(--available-height) flex-col overflow-hidden bg-(--raised)",
+          "relative flex max-h-(--available-height) flex-col overflow-hidden bg-(--surface-raised)",
           !props.phone && "max-w-[calc(100vw-2rem)]",
-          props.docked ? MODEL_PICKER_DOCKED_CLASS : "w-[25rem] rounded-lg border border-border",
+          props.docked ? "w-full" : "w-87.5",
         )}
         data-model-picker-content="true"
       >
@@ -949,7 +952,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           <div className="flex min-h-0 flex-1 flex-col">
             {showSidebar ? (
               <ModelPickerSidebar
-                selectedInstanceId={selectedInstanceId}
+                selectedInstanceId={isSearching ? null : selectedInstanceId}
+                onAddProvider={() => {
+                  onRequestClose?.();
+                  void navigate({ to: "/settings/connections" });
+                }}
                 onSelectInstance={handleSelectInstance}
                 onFocusSearch={focusSearchInput}
                 instanceEntries={sidebarInstanceEntries}
@@ -971,16 +978,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <div
                 className={cn(
-                  "flex shrink-0 items-center gap-2 border-b border-(--accent) text-(--houston)",
-                  props.phone ? "mx-4 mt-2 mb-1 h-11" : "mx-3 mt-1 mb-1 h-8",
+                  MODEL_PICKER_SEARCH_CLS,
+                  props.phone ? "mx-4 mt-2 h-11" : "mx-3.5 h-8",
                 )}
               >
-                <SearchIcon aria-hidden="true" className="size-3.25 shrink-0" />
+                <SearchIcon aria-hidden="true" className="size-3.5 shrink-0" />
                 <ComboboxPrimitive.Input
                   ref={searchInputRef}
-                  placeholder={t("Search models…")}
+                  placeholder={t("Search models")}
                   className={cn(
-                    "min-w-0 flex-1 bg-transparent p-0 text-(--t1) text-xs outline-none placeholder:text-(--houston)",
+                    "min-w-0 flex-1 bg-transparent p-0 text-(--t1) text-body outline-none placeholder:text-(--houston)",
                     props.phone ? "h-full" : "h-5 leading-5",
                   )}
                   value={searchQuery}
@@ -1050,6 +1057,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 />
               </div>
 
+              {usageLimit ? (
+                <p role="status" className={MODEL_PICKER_LIMIT_CLS}>
+                  <GaugeIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="min-w-0 truncate">{usageLimit}</span>
+                </p>
+              ) : null}
+
               <ModelPickerList
                 phone={props.phone === true}
                 listRef={modelListRef}
@@ -1068,18 +1082,21 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                         value={modelKey}
                         aria-expanded={legacySection.isExpanded}
                         density={props.phone ? "phone" : "default"}
-                        className="group w-full cursor-pointer"
+                        className="group w-full cursor-pointer sm:min-h-8"
                         data-model-picker-legacy-section="true"
                       >
                         <div
                           className={cn(
                             "flex min-w-0 flex-1 items-center text-(--houston) text-xs",
-                            props.phone ? "h-11" : "h-7",
+                            props.phone ? "h-11" : "h-6",
                           )}
                         >
                           <span className="truncate">
-                            {legacySection.isExpanded ? t("Show less") : t("Show more")} ·{" "}
-                            {legacySection.legacyModels.length}
+                            {legacySection.isExpanded
+                              ? t("Show less")
+                              : t("Show {count} more", {
+                                  count: legacySection.legacyModels.length,
+                                })}
                           </span>
                         </div>
                       </ComboboxItem>
@@ -1111,10 +1128,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                           ? selectedModelKeySet.has(modelKey)
                           : modelKey === activeModelKey
                       }
-                      showProvider={
-                        rowsMixProviders ||
-                        model.instanceId !== selectedInstanceId ||
-                        Boolean(model.subProvider)
+                      showProvider={showsProvider(model)}
+                      match={isSearching ? searchQuery.trim() : undefined}
+                      note={
+                        (rowNameCounts.get(rowNameOf(model)) ?? 0) > 1
+                          ? showsProvider(model)
+                            ? getProviderRowLabel(model.instanceDisplayName, model.subProvider)
+                            : (model.subProvider ?? null)
+                          : null
                       }
                       phone={props.phone === true}
                       showNewBadge={model.badge === "new"}
@@ -1126,23 +1147,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   );
                 }}
               />
-              {onToggleModel ? (
-                <p className={MODEL_PICKER_HINT_CLS}>{t("Shift-click adds a model")}</p>
-              ) : null}
               <ModelPickerProviderNotices
                 setupEntries={providerSetupEntries}
-                offerLocalSetup={
-                  !instanceEntries.some(
-                    (entry) =>
-                      entry.snapshot.inference === "local" ||
-                      entry.snapshot.inferenceServerId !== undefined,
-                  )
-                }
                 updateRequiredNotices={updateRequiredNotices}
                 emptyLabel={
-                  selectedInstanceId === "favorites" && !isSearching
-                    ? t("No favorites yet")
-                    : t("No models found")
+                  isSearching
+                    ? t("No model matches “{query}”.", { query: searchQuery.trim() })
+                    : selectedInstanceId === "favorites"
+                      ? t("Star a model to keep it here.")
+                      : t("No models found")
                 }
                 onRequestClose={onRequestClose}
                 onOpenProviderSetup={onOpenProviderSetup}
@@ -1150,7 +1163,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               {onToggleModel && selectedModelKeySet.size > 1 ? (
                 <div
                   data-model-picker-selection-footer="true"
-                  className="mx-1.5 mb-1.5 flex items-center gap-2 border-t border-border px-1 pt-1.5 pb-0.5 text-(--houston) text-xs"
+                  className={MODEL_PICKER_SELECTION_CLS}
                 >
                   <span className="flex-1" data-model-picker-selection-count="true">
                     {selectedModelKeySet.size} models selected

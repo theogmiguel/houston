@@ -621,6 +621,25 @@ describe("ThreadSidebar workspaces", () => {
     expect(openedThreads.refs).toHaveLength(0);
   });
 
+  it("opens the name field when a new workspace takes over a hidden trailing empty workspace", async () => {
+    using _seed = seed([{ name: "Existing", chats: ["t1"] }], [liveThread("t1")]);
+    const layout = useLayoutStore.getState().layout;
+    const trailing = layout.workspaces.at(-1)!;
+    expect(isBlankLayoutWorkspace(trailing)).toBe(true);
+    useLayoutStore.setState({ layout: setLayoutWorkspaceHidden(layout, trailing.id, true) });
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() => expect(groupNames(screen.container)).toEqual(["Existing"]));
+
+    await userEvent.click(screen.getByRole("button", { name: "View options" }).element());
+    await userEvent.click(page.getByRole("menuitem", { name: "New workspace" }).element());
+    const input = screen.getByRole("textbox", { name: "Rename workspace Workspace 2" });
+    await expect.element(input).toHaveFocus();
+    expect((input.element() as HTMLInputElement).value).toBe("Workspace 2");
+    expect(screen.container.querySelectorAll("[data-workspace-key]")).toHaveLength(2);
+    const headings = [...screen.container.querySelectorAll("[data-workspace-heading]")];
+    expect(headings.at(-1)?.contains(input.element())).toBe(true);
+  });
+
   it("takes a new workspace back on Escape and opens no draft", async () => {
     using _seed = seed([{ name: "Existing", chats: ["t1"] }], [liveThread("t1")]);
     await using screen = await render(<RailHarness />);
@@ -637,6 +656,43 @@ describe("ThreadSidebar workspaces", () => {
       listLayoutWorkspaces(useLayoutStore.getState().layout).map((workspace) => workspace.name),
     ).toEqual(["Existing"]);
     expect(openedThreads.refs).toHaveLength(0);
+  });
+
+  it("adds a new workspace after a hidden one the user named, and Escape leaves the hidden one alone", async () => {
+    using _seed = seed(
+      [
+        { name: "Existing", chats: ["t1"] },
+        { name: "Research", chats: [] },
+      ],
+      [liveThread("t1")],
+    );
+    const research = useLayoutStore.getState().layout.workspaces.at(-1)!;
+    expect(research.name).toBe("Research");
+    expect(research.keepWhenEmpty).toBe(true);
+    useLayoutStore.setState({
+      layout: setLayoutWorkspaceHidden(useLayoutStore.getState().layout, research.id, true),
+    });
+    await using screen = await render(<RailHarness />);
+    await vi.waitFor(() => expect(groupNames(screen.container)).toEqual(["Existing"]));
+
+    await userEvent.click(screen.getByRole("button", { name: "View options" }).element());
+    await userEvent.click(page.getByRole("menuitem", { name: "New workspace" }).element());
+    const input = screen.getByRole("textbox", { name: "Rename workspace Workspace 3" });
+    await expect.element(input).toHaveFocus();
+    const stillThere = () =>
+      useLayoutStore.getState().layout.workspaces.find((workspace) => workspace.id === research.id);
+    expect(stillThere()).toMatchObject({ name: "Research", hidden: true });
+
+    await userEvent.keyboard("{Escape}");
+
+    await vi.waitFor(() => expect(groupNames(screen.container)).toEqual(["Existing"]));
+    expect(stillThere()).toMatchObject({ name: "Research", hidden: true });
+    // The next New workspace offers the same name again.
+    await userEvent.click(screen.getByRole("button", { name: "View options" }).element());
+    await userEvent.click(page.getByRole("menuitem", { name: "New workspace" }).element());
+    await expect
+      .element(screen.getByRole("textbox", { name: "Rename workspace Workspace 3" }))
+      .toHaveFocus();
   });
 
   it("refuses an over-long new workspace name inline, naming the limit, and keeps the field open", async () => {

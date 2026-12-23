@@ -852,6 +852,18 @@ export function focusLayoutWorkspace(state: LayoutState, workspaceId: string): L
   return normalizeLayout({ ...state, focusedWorkspaceId: workspaceId });
 }
 
+/** Adds an empty workspace at the end of the list and returns its id; focus stays where it was. */
+export function appendEmptyLayoutWorkspace(state: LayoutState): {
+  state: LayoutState;
+  workspaceId: string;
+} {
+  const workspace = createWorkspace();
+  return {
+    state: { ...state, workspaces: [...state.workspaces, workspace] },
+    workspaceId: workspace.id,
+  };
+}
+
 /** Marks a workspace as one that stays after its last tab closes, because the user created it. */
 export function keepLayoutWorkspaceWhenEmpty(state: LayoutState, workspaceId: string): LayoutState {
   return mapWorkspaces(state, (workspace) =>

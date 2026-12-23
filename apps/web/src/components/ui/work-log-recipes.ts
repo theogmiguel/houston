@@ -19,10 +19,25 @@ export const RESTART_NOTE_TIME_CLS = "tabular-nums";
 export const RESTART_NOTE_FOLD_CLS = "text-callout text-(--houston)";
 export const RESTART_NOTE_WORKING_CLS = "text-(--t2)";
 
-/**
- * The working row's interrupt hint. Below 28rem of row width (a layout pane of six or more) the
- * timer and restart note need the space, so the hint stays as screen-reader text and the row's
- * tooltip.
- */
-export const WORKING_INTERRUPT_HINT_CLS =
-  "shrink-0 text-callout text-(--houston) @max-md/working:sr-only";
+/** A work row read as a phrase and its value: the action in body type, the value in mono. */
+export const WORK_PHRASE_CLS = "text-body text-(--t2)";
+export const WORK_VALUE_CLS = "font-mono text-mono text-(--houston)";
+
+/** The rail an open turn fold's rows hang from. */
+export const TURN_FOLD_RAIL_CLS = "border-s border-(--line-strong)";
+/** The line inside an open fold that marks where a steer landed. */
+export const STEER_NOTE_CLS = "text-body text-muted-foreground";
+
+/** The card that ends a failed run. */
+export const RUN_FAILURE_CARD_CLS = "rounded-xl border border-(--card-edge) bg-(--raised)";
+export const RUN_FAILURE_TITLE_CLS = "text-sm font-medium text-foreground";
+export const RUN_FAILURE_REASON_CLS =
+  "whitespace-pre-wrap wrap-anywhere text-body text-muted-foreground";
+export const RUN_FAILURE_WARNING_INK_CLS = "text-warning";
+export const RUN_FAILURE_ERROR_INK_CLS = "text-(--stop-ink)";
+
+/** Marks the code block or table whose hover or focus reveals its floating actions. */
+export const CODE_BLOCK_GROUP_CLS = "group/code";
+/** Actions floating over a code block or table, shown while it is hovered or focused. */
+export const CODE_BLOCK_FLOATING_ACTIONS_CLS =
+  "rounded-md bg-secondary opacity-0 group-hover/code:opacity-100 focus-within:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:opacity-100";

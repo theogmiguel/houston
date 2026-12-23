@@ -10,6 +10,8 @@ import { render } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
 import { ThreadCard } from "./ThreadCard";
 import { ThreadJumpHintContext } from "./threadJumpHints";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 
 const fixture = vi.hoisted(() => ({
   terminalIds: [] as string[],
@@ -118,6 +120,8 @@ function reset() {
   fixture.totals = null;
   fixture.primary = "env-1";
 }
+
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("thread row indicators", () => {
   it("shows no indicator for a quiet local thread", async () => {

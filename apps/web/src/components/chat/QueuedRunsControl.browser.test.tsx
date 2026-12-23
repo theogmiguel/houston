@@ -248,7 +248,7 @@ it("draws each queued message as one ellipsized line with its actions at the row
   expect(getComputedStyle(text).textOverflow).toBe("ellipsis");
   expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
   expect(row.getBoundingClientRect().height).toBeLessThanOrEqual(36);
-  const send = screen.getByRole("button", { name: "Send now" }).element();
+  const send = screen.getByRole("button", { name: "Steer" }).element();
   const remove = screen.getByRole("button", { name: "Remove queued message" }).element();
   expect(send.getBoundingClientRect().left).toBeGreaterThan(text.getBoundingClientRect().left);
   expect(remove.getBoundingClientRect().right).toBeLessThanOrEqual(

@@ -71,18 +71,19 @@ it("selects an option from its number key", async () => {
 it("heads the card with the topic when the question has one", async () => {
   await using screen = await renderPanel({ header: "Approach", providerLabel: "Codex" });
 
-  await expect.element(screen.getByText("Approach", { exact: true })).toBeVisible();
-  expect(screen.container.textContent).not.toContain("Codex needs an answer");
+  await expect.element(screen.getByRole("region", { name: "Approach" })).toBeVisible();
 });
 
 it("names the asking provider when the header carries no topic", async () => {
   await using screen = await renderPanel({ header: "Question 2", providerLabel: "Codex" });
 
-  await expect.element(screen.getByText("Codex needs an answer")).toBeVisible();
+  await expect.element(screen.getByRole("region", { name: "Codex needs an answer" })).toBeVisible();
 });
 
 it("falls back to the agent when no provider is known", async () => {
   await using screen = await renderPanel({ header: "" });
 
-  await expect.element(screen.getByText("The agent needs an answer")).toBeVisible();
+  await expect
+    .element(screen.getByRole("region", { name: "The agent needs an answer" }))
+    .toBeVisible();
 });

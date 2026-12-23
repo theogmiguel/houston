@@ -7,7 +7,6 @@
 1 apps/web/src/components/chat/ProposedPlanCard.tsx
 3 apps/web/src/components/chat/ThreadActivityBanners.tsx
 4 apps/web/src/components/chat/ThreadDetailsPrRow.tsx
-2 apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx
 2 apps/web/src/components/chat/useThreadLifecycle.tsx
 2 apps/web/src/components/CommandPalette.logic.ts
 2 apps/web/src/components/CommandPalette.tsx
@@ -16,7 +15,7 @@
 1 apps/web/src/components/files/AudioPreview.tsx
 1 apps/web/src/components/files/FilePreviewPanel.tsx
 2 apps/web/src/components/GitActionsControl.logic.ts
-3 apps/web/src/components/GitActionsControl.tsx
+2 apps/web/src/components/GitActionsControl.tsx
 3 apps/web/src/components/onboarding/WelcomeWizard.tsx
 2 apps/web/src/components/promptLinks/NewThreadLinkView.tsx
 1 apps/web/src/components/pullRequest/guide/GuideExcerpt.tsx
@@ -47,6 +46,5 @@
 3 apps/web/src/components/settings/ThemeCommunityResults.tsx
 1 apps/web/src/components/settings/ThemeImportDialog.tsx
 2 apps/web/src/components/WorktreeBaseBranchPicker.tsx
-1 apps/web/src/proposedPlan.ts
 1 apps/web/src/state/sourceControlActions.ts
 2 apps/web/src/threadSync.ts
