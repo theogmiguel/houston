@@ -255,7 +255,7 @@ export const messageHitsQuery = (
       AND NOT EXISTS (
         SELECT 1 FROM json_each(${substrings}) AS token
         WHERE instr(
-          replace(replace(lower(json_extract(messages.payload_json, '$.text')), '’', ''''), '‘', ''''),
+          replace(replace(lower(json_extract(messages.payload_json, '$.text')), '\u2019', ''''), '\u2018', ''''),
           token.value
         ) = 0
       )

@@ -313,6 +313,12 @@ jobs:
           fi
       - name: Server tests (src and scripts)
         run: pnpm --filter @houston-app/cli exec vp test run src/ scripts/ --shard=${{ matrix.shard }}/6
+      # One shard is enough: the build does not vary between them.
+      - name: Server bundle is ASCII-only
+        if: matrix.shard == 1
+        run: |
+          pnpm --filter @houston-app/cli run build:bundle
+          node scripts/check-server-bundle.mjs
       - name: Report job timing
         if: always()
         continue-on-error: true
