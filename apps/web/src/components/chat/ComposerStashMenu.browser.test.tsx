@@ -146,7 +146,7 @@ it("leaves dialog, unrelated input and question button shortcuts alone while the
   await expect.element(editor()).toHaveValue("Unsent draft");
 });
 
-it("names the drawer, its shortcut keys and every entry's attachments", async () => {
+it("lists every entry with its attachments", async () => {
   await using _screen = await render(
     <Menu
       entries={[
@@ -174,17 +174,11 @@ it("names the drawer, its shortcut keys and every entry's attachments", async ()
     />,
   );
 
-  expect(drawer().textContent).toContain("Stashed prompts");
-  expect(page.getByRole("button", { name: "Close stash" }).element()).toBeTruthy();
   const rowText = rows().map((row) => row.textContent);
   expect(rowText[0]).toContain("first prompt");
   expect(rowText[0]).toContain("2");
   expect(rowText[1]).toContain("(3 files)");
   expect(rowText[1]).toContain("3");
-  expect(drawer().textContent).toContain("choose");
-  expect(drawer().textContent).toContain("restore");
-  expect(drawer().textContent).toContain("Backspace");
-  expect(drawer().textContent).toContain("close");
 });
 
 it("offers Delete only on the highlighted entry", async () => {

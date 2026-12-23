@@ -44,6 +44,7 @@ import {
   MenuSubTrigger,
   MenuSubPopup,
 } from "./ui/menu";
+import { SCRIPT_ROWS_CLS, SCRIPT_ROWS_MENU_CLS } from "./ui/thread-details-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { cn } from "~/lib/utils";
 import {
@@ -275,6 +276,64 @@ export default function ProjectScriptsControl({
             </MenuItem>
           )}
         </>
+      ) : isPanel && primaryScript ? (
+        <div
+          role="group"
+          aria-label="Project scripts"
+          className={SCRIPT_ROWS_CLS}
+          ref={panelAnchorRef}
+        >
+          {scripts.map((script) => (
+            <Tooltip key={script.id}>
+              <TooltipTrigger
+                render={
+                  <ThreadDetailsControl
+                    size="xs"
+                    variant="ghost"
+                    part="row"
+                    aria-label={`Run ${script.name}`}
+                    aria-disabled={!onRunScript || undefined}
+                    onClick={() => onRunScript?.(script)}
+                  />
+                }
+              >
+                <ScriptIcon icon={script.icon} className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+                  {script.name}
+                </span>
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                {onRunScript
+                  ? `Run ${script.name}`
+                  : "Pair this client again with permission to run terminal commands."}
+              </TooltipPopup>
+            </Tooltip>
+          ))}
+          <div className={SCRIPT_ROWS_MENU_CLS}>
+            <Menu
+              open={actionsMenuOpen.scripts}
+              onOpenChange={(open) =>
+                setActionsMenuOpen({ presentation, scripts: open, imports: false })
+              }
+            >
+              <MenuTrigger
+                render={
+                  <ThreadDetailsControl
+                    size="icon-xs"
+                    variant="ghost"
+                    part="icon"
+                    aria-label="Script actions"
+                  />
+                }
+              >
+                <ChevronDownIcon className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+              </MenuTrigger>
+              <MenuPopup align="end" anchor={panelAnchorRef} className="w-(--anchor-width)">
+                {scriptItems}
+              </MenuPopup>
+            </Menu>
+          </div>
+        </div>
       ) : primaryScript ? (
         <ActionGroup
           role="group"

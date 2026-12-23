@@ -10,7 +10,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import ChatMarkdown from "../ChatMarkdown";
-import { useThreadProjection } from "../../state/entities";
+import { useDrawnThreadProjection } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -19,7 +19,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
  * part of the thread until Send to thread queues it as the next message.
  */
 export function SecondOpinionReviewCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const projection = useThreadProjection(threadRef)?.projection;
+  const projection = useDrawnThreadProjection(threadRef)?.projection;
   const send = useAtomCommand(threadEnvironment.sendSideThread, { reportFailure: false });
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);

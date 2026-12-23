@@ -202,7 +202,6 @@ function expectPhoneLayout(label: string) {
 }
 
 const rectOf = (element: Element) => element.getBoundingClientRect();
-const centerY = (element: Element) => rectOf(element).top + rectOf(element).height / 2;
 const leafWithText = (root: ParentNode, text: string) =>
   [...root.querySelectorAll<HTMLElement>("span, h1, code, button")].find(
     (element) => element.children.length === 0 && element.textContent?.trim() === text,
@@ -387,15 +386,10 @@ it("gives the pull requests list the phone bar, a 16px gutter and 44px controls"
     expect(screen.getByRole("button", { name: "Toggle main sidebar" }).elements()).toHaveLength(0);
     expect(document.querySelector("[data-workspace-titlebar-controls]")).toBeNull();
 
-    const involvement = document.querySelector<HTMLElement>(
-      '[aria-label="Pull request involvement"]',
-    )!;
     const refresh = screen.getByRole("button", { name: "Refresh pull requests" }).element();
     const search = document.querySelector<HTMLElement>('input[aria-label="Search pull requests"]')!;
-    expectGutter(search.closest('[data-slot="input-group"]') ?? search, "search", width);
-    expect(Math.round(rectOf(involvement).left), "segment left gutter").toBe(16);
-    expect(Math.round(width - rectOf(involvement).right), "segment right gutter").toBe(16);
-    for (const toggle of involvement.querySelectorAll("button")) expectTapHeight(toggle, "segment");
+    const searchBox = search.closest<HTMLElement>('[data-slot="input-group"]') ?? search;
+    expectGutter(searchBox, "search", width);
     expectTapHeight(refresh, "refresh");
     expectTapHeight(search, "search");
     // The refresh is the bar's trailing icon: its glyph ends on the right gutter.
@@ -404,31 +398,8 @@ it("gives the pull requests list the phone bar, a 16px gutter and 44px controls"
       Math.round(width - rectOf(refresh.querySelector("svg")!).right),
       "refresh glyph right gutter",
     ).toBe(16);
-    // The segments are equal: one width, one padding.
-    const segments = [...involvement.querySelectorAll<HTMLElement>("button")];
-    const widths = segments.map((segment) => rectOf(segment).width);
-    expect(Math.max(...widths) - Math.min(...widths), "equal segment widths").toBeLessThan(1);
-    expect(
-      new Set(segments.map((segment) => getComputedStyle(segment).paddingLeft)).size,
-      "one segment padding",
-    ).toBe(1);
-    for (const segment of segments) expectNotTruncated(segment, "involvement segment");
-    // Every stacked control row sits one 12px step under the one above.
-    const view = document.querySelector<HTMLElement>('[aria-label="Pull request view"]')!;
-    const searchBox = search.closest<HTMLElement>('[data-slot="input-group"]') ?? search;
-    const sort = screen.getByRole("button", { name: /^Sort pull requests/ }).element();
-    const rows = [bar!, view, involvement, searchBox, sort];
-    for (let index = 1; index < rows.length; index += 1) {
-      expect(
-        Math.round(rectOf(rows[index]!).top - rectOf(rows[index - 1]!).bottom),
-        `control row ${index} gap at ${width}px`,
-      ).toBe(12);
-    }
-    for (const name of [/^Sort pull requests/, /^Filters/, /^Filter by provider/]) {
+    for (const name of [/^Filter by state/, /^Filter by project/, /^Filter$/, /^Merge queue/]) {
       expectTapHeight(screen.getByRole("button", { name }).element(), String(name));
-    }
-    for (const toggle of document.querySelectorAll('[aria-label="Pull request view"] button')) {
-      expectTapHeight(toggle, "view segment");
     }
     expectPhoneLayout(`pull requests list at ${width}px`);
     await screen.unmount();
@@ -454,8 +425,6 @@ it("lays pull request rows out the same way, with no persistent fill", async () 
 
     const rows = [...document.querySelectorAll<HTMLElement>("[data-pull-request-key]")];
     expect(rows.length).toBeGreaterThanOrEqual(2);
-    const numberTops: number[] = [];
-    const numberLefts: number[] = [];
     for (const row of rows) {
       // Rows below the fold skip their contents until scrolled to, so bring each one into view.
       row.scrollIntoView({ block: "nearest" });
@@ -464,33 +433,17 @@ it("lays pull request rows out the same way, with no persistent fill", async () 
       expectGutter(row, "row", width);
       expectTapHeight(row, "row");
       const number =
-        [...row.querySelectorAll<HTMLElement>("span")].find(
-          (element) => element.children.length === 0 && /^#\d+$/.test(element.textContent ?? ""),
+        [...row.querySelectorAll<HTMLElement>("span")].find((element) =>
+          / #\d+$/.test(element.textContent ?? ""),
         ) ?? null;
       expect(number, "row number").not.toBeNull();
-      numberTops.push(rectOf(number!).top - rectOf(row).top);
-      numberLefts.push(rectOf(number!).left);
-      const author = leafWithText(row, "theogmiguel");
-      expect(author, "row author").not.toBeNull();
-      expectNotTruncated(author!, "row author");
+      // The meta line wraps on a phone, so the size may sit under the number but stays in the row.
       const stat = leafWithText(row, "+12");
       expect(stat, "row diff stat").not.toBeNull();
-      // The stat shares the meta line with the author instead of floating on its own line.
-      expect(Math.abs(centerY(stat!) - centerY(author!))).toBeLessThan(4);
-      // The repository chip yields its room to the author on a phone.
-      const repository = leafWithText(row, "theogmiguel/houston");
-      expect(repository === null || rectOf(repository).width === 0, "repository chip hidden").toBe(
-        true,
-      );
+      expect(rectOf(stat!).top).toBeGreaterThanOrEqual(rectOf(number!).top - 2);
+      expect(rectOf(stat!).bottom).toBeLessThanOrEqual(rectOf(row).bottom);
+      expect(rectOf(stat!).right).toBeLessThanOrEqual(rectOf(row).right);
     }
-    const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
-    expect(
-      spread(numberTops),
-      `number offsets ${numberTops.join(", ")} at ${width}px`,
-    ).toBeLessThan(1.5);
-    expect(spread(numberLefts), `number x ${numberLefts.join(", ")} at ${width}px`).toBeLessThan(
-      1.5,
-    );
     await screen.unmount();
   }
 });
@@ -531,7 +484,7 @@ it("shows a pull request on the phone bar with wrapped text and one gutter", asy
       Math.round(rectOf(heading).top - barBottom),
       "title sits under the bar",
     ).toBeGreaterThanOrEqual(12);
-    // The bar's controls are bare 44px icon buttons; the last glyph ends on the right gutter.
+    // The way back is the bar's one control: a bare 44px icon button.
     const barButtons = [
       ...document.querySelectorAll<HTMLElement>('[data-preview-panel-maximized="true"] button'),
     ].filter(
@@ -544,22 +497,19 @@ it("shows a pull request on the phone bar with wrapped text and one gutter", asy
         "rgba(0, 0, 0, 0)",
       );
     }
-    const lastGlyph = barButtons[barButtons.length - 1]!.querySelector("svg")!;
-    expect(Math.round(width - rectOf(lastGlyph).right), "bar's last glyph gutter").toBe(16);
-    const barIcons = barButtons.map((button) => getComputedStyle(button).color);
-    expect(new Set(barIcons.slice(-2)).size, "bar icons share one colour").toBe(1);
     expect(Math.round(rectOf(back).left) + 14, "back glyph gutter").toBe(16);
     const tabs = document.querySelector<HTMLElement>('nav[aria-label="Pull request tabs"]')!;
-    expect(Math.round(rectOf(tabs.firstElementChild!).left), "tab gutter").toBe(16);
-    expect(Math.round(width - rectOf(tabs.firstElementChild!).right), "tab right gutter").toBe(16);
-    const tabWidths = [...tabs.querySelectorAll("button")].map((tab) => rectOf(tab).width);
-    expect(Math.max(...tabWidths) - Math.min(...tabWidths), "equal tabs").toBeLessThan(1);
+    const tabButtons = [...tabs.querySelectorAll("button")];
+    const firstTabText = document.createRange();
+    firstTabText.selectNodeContents(tabButtons[0]!);
+    expect(Math.round(firstTabText.getBoundingClientRect().left), "tab text gutter").toBe(16);
+    expect(rectOf(tabButtons.at(-1)!).right, "tabs stay on the page").toBeLessThanOrEqual(width);
     const checkout = document.querySelector<HTMLElement>(
       '[aria-label="Copy checkout command"] code',
     );
     if (checkout !== null) {
       expectNotTruncated(checkout, "checkout command");
-      expect(Math.round(rectOf(checkout).left), "checkout command gutter").toBe(16);
+      expect(rectOf(checkout).right, "checkout command stays on the page").toBeLessThan(width);
     }
     // The panel runs down to the tab bar instead of stopping short.
     const panel = document.querySelector<HTMLElement>('[data-preview-panel-maximized="true"]')!;

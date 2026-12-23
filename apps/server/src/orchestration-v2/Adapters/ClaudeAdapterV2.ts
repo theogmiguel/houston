@@ -3482,6 +3482,21 @@ function claudeNativeToolInputValue(input: ClaudeNativeToolInput): unknown {
   return input.value;
 }
 
+/** Longer names wrap or push the command off a one-line row. */
+const CLAUDE_COMMAND_TITLE_MAX = 120;
+
+/** The human name Claude gives a shell command: the first line of its `description`. */
+function claudeCommandTitle(input: unknown): string | undefined {
+  if (input === null || typeof input !== "object" || !("description" in input)) return undefined;
+  const { description } = input;
+  if (typeof description !== "string") return undefined;
+  const line = Array.from(description.trim().split(LINE_BREAK_CHAR, 1)[0]?.trim() ?? "");
+  if (line.length === 0) return undefined;
+  return line.length <= CLAUDE_COMMAND_TITLE_MAX
+    ? line.join("")
+    : `${line.slice(0, CLAUDE_COMMAND_TITLE_MAX - 1).join("")}…`;
+}
+
 function inputRecordValue(input: ClaudeNativeToolInput, key: string): unknown {
   return input.type === "record" ? input.value[key] : undefined;
 }
@@ -6548,6 +6563,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : undefined,
               })
             : undefined;
+          const commandTitle =
+            input.classification.itemType === "command_execution"
+              ? claudeCommandTitle(nativeToolInput)
+              : undefined;
           const itemBase = {
             ...(input.toolNonExecutionKind === undefined
               ? {}
@@ -6567,6 +6586,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               readPath !== undefined
                 ? formatReadToolLabel(readPath)
                 : (searchTitle ??
+                  commandTitle ??
                   dynamicToolTitle(input.toolName, nativeToolInput) ??
                   input.presentation?.title ??
                   null),

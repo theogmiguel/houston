@@ -99,52 +99,43 @@ function row() {
   };
 }
 
-describe("subagent group", () => {
-  it("summarises the group as a card, expands to two-line rows and opens a subagent", async () => {
+function renderGroup(group: unknown, props: { onOpenThread?: (threadId: ThreadId) => void } = {}) {
+  return render(
+    <TimelineRowCtx
+      value={
+        {
+          activeThreadEnvironmentId: ENVIRONMENT,
+          runs: [],
+          onOpenThread: props.onOpenThread ?? (() => {}),
+        } as never
+      }
+    >
+      <V2EventTimelineRow row={group as never} />
+    </TimelineRowCtx>,
+  );
+}
+
+describe("subagents started together", () => {
+  it("draws one line each with its conclusion and opens a subagent", async () => {
     const onOpenThread = vi.fn();
-    const onToggleWorkEntry = vi.fn();
-    await using screen = await render(
-      <TimelineRowCtx
-        value={
-          {
-            activeThreadEnvironmentId: ENVIRONMENT,
-            workGroupViewState: { scrollPositions: new Map(), expandedEntries: new Set() },
-            runs: [],
-            onOpenThread,
-            onToggleWorkEntry,
-          } as never
-        }
-      >
-        <V2EventTimelineRow row={row() as never} />
-      </TimelineRowCtx>,
-    );
+    await using screen = await renderGroup(row(), { onOpenThread });
 
-    const summary = screen.getByRole("button", { name: "2 subagents, 1 working, 1 done" });
-    await expect.element(summary).toBeVisible();
-    await expect.element(screen.getByText("1 working, 1 done")).toBeVisible();
-    await expect.element(screen.getByText("Review: web renderer")).not.toBeInTheDocument();
-
-    await userEvent.click(summary);
     await expect.element(screen.getByText("Review: web renderer")).toBeVisible();
     await expect.element(screen.getByText("Review: server and contracts")).toBeVisible();
-    await expect.element(screen.getByText("Running")).toBeVisible();
     await expect
       .element(screen.getByText("Found two stale contract exports and removed them."))
       .toBeVisible();
-    expect(onToggleWorkEntry).toHaveBeenCalledWith("subagent-group-row", false);
+    expect(screen.container.querySelectorAll('[data-v2-item-type="subagent"]')).toHaveLength(2);
 
     await userEvent.click(screen.getByRole("button", { name: "Open Review: web renderer" }));
     expect(onOpenThread).toHaveBeenCalledWith(RENDERER);
-
-    await userEvent.click(summary);
-    await expect.element(screen.getByText("Review: web renderer")).not.toBeInTheDocument();
   });
 });
 
 const CAPTURE_NOW = Date.parse("2026-11-09T12:00:00.000Z");
 
-describe("subagent group row provider and model", () => {
-  it("names the provider and model of each running subagent in its row", async () => {
+describe("subagent line provider and model", () => {
+  it("names the provider and model on hover, not on the line", async () => {
     mockProviders.current = [
       {
         instanceId: ProviderInstanceId.make("codex"),
@@ -201,20 +192,17 @@ describe("subagent group row provider and model", () => {
           value={
             {
               activeThreadEnvironmentId: ENVIRONMENT,
-              workGroupViewState: {
-                scrollPositions: new Map(),
-                expandedEntries: new Set(["subagent-group:subagent-group-row"]),
-              },
               runs: [],
               onOpenThread: vi.fn(),
-              onToggleWorkEntry: vi.fn(),
             } as never
           }
         >
           <V2EventTimelineRow row={group as never} />
         </TimelineRowCtx>,
       );
-      await expect.element(screen.getByText("Codex · GPT-5.5").first()).toBeVisible();
+      expect(screen.container.textContent).not.toContain("GPT-5.5");
+      await userEvent.hover(screen.getByRole("button", { name: "Open Review: web renderer" }));
+      await expect.element(page.getByText(/GPT-5\.5/).first()).toBeVisible();
     } finally {
       mockProviders.current = [];
       mockThread.current = null;
@@ -269,7 +257,6 @@ const LONG_REPORT =
 const CAPTURE_STATES = [
   {
     name: "working",
-    expand: false,
     row: captureRow("capture-working", [
       captureAgent("w1", "Worker bench w1", "running", { startedMinutesAgo: 2.3 }),
       captureAgent("w2", "Worker bench w2", "running", { startedMinutesAgo: 2.2 }),
@@ -282,7 +269,6 @@ const CAPTURE_STATES = [
   },
   {
     name: "expanded-long",
-    expand: true,
     row: captureRow("capture-expanded", [
       captureAgent(
         "l1",
@@ -300,7 +286,6 @@ const CAPTURE_STATES = [
   },
   {
     name: "failed",
-    expand: true,
     row: captureRow("capture-failed", [
       captureAgent("f1", "Worker bench w1", "completed", {
         startedMinutesAgo: 9,
@@ -316,7 +301,6 @@ const CAPTURE_STATES = [
   },
   {
     name: "overflow-queued",
-    expand: false,
     row: captureRow("capture-overflow", [
       captureAgent("o1", "Shard 1", "running", { startedMinutesAgo: 1 }),
       captureAgent("o2", "Shard 2", "running", { startedMinutesAgo: 1 }),
@@ -349,10 +333,8 @@ describe.skipIf(!capturesEnabled)("subagent group captures", () => {
                 value={
                   {
                     activeThreadEnvironmentId: ENVIRONMENT,
-                    workGroupViewState: { scrollPositions: new Map(), expandedEntries: new Set() },
                     runs: [],
                     onOpenThread: () => {},
-                    onToggleWorkEntry: () => {},
                   } as never
                 }
               >
@@ -360,10 +342,6 @@ describe.skipIf(!capturesEnabled)("subagent group captures", () => {
               </TimelineRowCtx>
             </div>,
           );
-          if (state.expand) {
-            await userEvent.click(screen.getByRole("button", { name: /subagents/ }));
-          }
-          await userEvent.unhover(screen.getByRole("button", { name: /subagents/ }));
           await page.screenshot({
             element: screen.container,
             path: `../../../../../.slice/captures/subagent-group-${state.name}-${theme}-${width.name}.png`,

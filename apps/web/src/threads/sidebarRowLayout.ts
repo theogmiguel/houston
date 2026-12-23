@@ -21,18 +21,20 @@ export const SIDEBAR_ROW_ITEMS = [
 ] as const;
 
 export type SidebarRowItemId = (typeof SIDEBAR_ROW_ITEMS)[number]["id"];
-export type SidebarRowItemForm = "wide" | "compact" | "truncate" | "wrap";
+export type SidebarRowItemForm = "wide" | "compact" | "truncate" | "wrap" | "always" | "mixed";
 
 /**
  * Items with more than one look; the first form is the default. Environment and branch show as
  * icon and name ("wide") or icon only ("compact"); the title stays on one line ("truncate") or
- * wraps onto a second ("wrap").
+ * wraps onto a second ("wrap"); the project name shows on every row ("always") or only where the
+ * rows around it belong to different projects ("mixed").
  */
 const SIDEBAR_ROW_ITEM_FORMS: Partial<Record<SidebarRowItemId, ReadonlyArray<SidebarRowItemForm>>> =
   {
     environment: ["wide", "compact"],
     branch: ["wide", "compact"],
     title: ["truncate", "wrap"],
+    projectName: ["always", "mixed"],
   };
 
 /** The forms an item can take, in their default-first order; empty for items with one look. */
@@ -65,9 +67,17 @@ type DefaultStoredLayout = Readonly<Record<SidebarRowLine, ReadonlyArray<string>
 };
 
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
-// The card as it looked before rows could be arranged, so nobody's sidebar changes until they edit
-// it.
 const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
+  top: ["title:wrap"],
+  middle: [],
+  bottom: ["projectName:mixed", "pullRequest", "branch:wide", "spacer", "subagents", "time"],
+  hidden: ["environment", "tags", "terminals", "issues", "agents"],
+  keep: [],
+};
+
+// A saved layout may predate an item. Such an item keeps the place it had when the layout was
+// saved, so an arranged sidebar does not move when the default does.
+const SAVED_LAYOUT_FILL: DefaultStoredLayout = {
   top: ["projectName", "spacer", "time"],
   middle: ["title:truncate"],
   bottom: [
@@ -81,7 +91,6 @@ const DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
     "agents",
   ],
   hidden: ["issues"],
-  keep: ["middle", "bottom"],
 };
 
 const ITEM_IDS = new Set<string>(SIDEBAR_ROW_ITEMS.map((item) => item.id));
@@ -140,9 +149,10 @@ export function resolveSidebarRowLayout(
       if (token) place(line, token);
     }
   }
-  // Items a saved layout never mentions, such as ones added later, take their default line.
+  // Items a saved layout never mentions, such as ones added later, take their own line.
+  const fill = hasStored && defaults === DEFAULT_STORED_LAYOUT ? SAVED_LAYOUT_FILL : defaults;
   for (const line of SIDEBAR_ROW_LINES) {
-    for (const value of defaults[line]) {
+    for (const value of fill[line]) {
       const token = parseToken(value);
       if (token && token.id !== "spacer") place(line, token);
     }

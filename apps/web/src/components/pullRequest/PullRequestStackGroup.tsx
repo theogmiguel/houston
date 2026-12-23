@@ -5,47 +5,22 @@ import { Fragment, useState } from "react";
 import { useT } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
 
-import { Separator } from "../ui/separator";
+import { ListBranch, ListItem } from "../ui/list-page";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { EnvironmentPullRequestEntry } from "./pullRequestList.logic";
+import { pullRequestStackLayerRank } from "./pullRequestList.logic";
+import { PullRequestRow, pullRequestRowNote } from "./PullRequestRow";
 import {
-  PULL_REQUEST_WAITING_ON_LABEL,
-  pullRequestStackLayerRank,
-  pullRequestWaitingOn,
-} from "./pullRequestList.logic";
-import { PullRequestRow } from "./PullRequestRow";
-import {
-  STACK_BRANCH,
   STACK_CHAIN_ARROW,
   STACK_CHEVRON,
-  STACK_CHEVRON_FOLDED,
   STACK_CHEVRON_OPEN,
-  STACK_CHECKS_UNAVAILABLE,
-  STACK_DIFF_STAT,
   STACK_DOT,
-  STACK_EXPANDED_FRAME,
   STACK_LAYER_NUMBER_WORST,
-  STACK_LAYERS_COUNT,
-  STACK_SUMMARY_BUTTON,
-  STACK_SUMMARY_BUTTON_IDLE,
-  STACK_SUMMARY_BUTTON_OPEN,
-  STACK_TONE_DRAFT,
-  STACK_TONE_READY,
-  STACK_TONE_WARNING,
   stackLayerDotClass,
 } from "../ui/pull-request-stack-recipes";
-import {
-  PULL_REQUEST_ROW_CLASS,
-  PULL_REQUEST_ROW_NUMBER_CLASS,
-  PullRequestRowAuthor,
-  PullRequestRowGlyph,
-  PullRequestRowLines,
-} from "./PullRequestListRow";
-import { PullRequestChecksGlyph } from "./pullRequestIcons";
-import { PullRequestDiffStat, PullRequestReviewDecisionGlyph } from "./pullRequestPresentation";
+import { PullRequestDiffStat, PullRequestStateGlyph } from "./pullRequestPresentation";
 
-// These providers put checks on the row; the others need the request opened.
-const CHECK_STATE_KNOWN_PROVIDERS = new Set(["github", "gitcafe", "gitlab"]);
+const CHAIN_NUMBER = "shrink-0 tabular-nums";
 
 /** The layer's node on the chain: hollow while it is a draft. */
 function layerDotClass(entry: EnvironmentPullRequestEntry) {
@@ -99,14 +74,14 @@ function StackChain({
             <ArrowRightIcon aria-hidden className={cn("size-2.5 shrink-0", STACK_CHAIN_ARROW)} />
           ) : null}
           {entry === null ? (
-            <span className={PULL_REQUEST_ROW_NUMBER_CLASS}>+{hidden}</span>
+            <span className={CHAIN_NUMBER}>+{hidden}</span>
           ) : (
             <span className="flex shrink-0 items-center gap-1">
               <span aria-hidden className={cn("size-1.5", STACK_DOT, layerDotClass(entry))} />
               <span
                 className={cn(
                   "shrink-0",
-                  PULL_REQUEST_ROW_NUMBER_CLASS,
+                  CHAIN_NUMBER,
                   entry === worst &&
                     pullRequestStackLayerRank(entry) <= 2 &&
                     STACK_LAYER_NUMBER_WORST,
@@ -160,89 +135,37 @@ export function PullRequestStackGroup({
       entry.updatedAt && (latest === null || entry.updatedAt > latest) ? entry.updatedAt : latest,
     null,
   );
-  const status = t(PULL_REQUEST_WAITING_ON_LABEL[pullRequestWaitingOn(worst)]);
-  const rank = pullRequestStackLayerRank(worst);
-  const tone =
-    rank <= 2
-      ? STACK_TONE_WARNING
-      : entries.every((entry) => entry.state === "open" && entry.isDraft)
-        ? STACK_TONE_DRAFT
-        : STACK_TONE_READY;
+  const { mine = false, compact = false } = rowProps(bottom);
+  const note = pullRequestRowNote(worst, mine);
   const summaryLabel = `Stack of ${entries.length} pull requests from #${bottom.number}`;
 
-  const summary = (
-    <button
-      type="button"
-      aria-expanded={open}
-      aria-label={summaryLabel}
-      onClick={() => setOpen((value) => !value)}
-      className={cn(
-        PULL_REQUEST_ROW_CLASS,
-        "mx-1.5 min-w-0 px-2.5 py-2",
-        STACK_SUMMARY_BUTTON,
-        open ? STACK_SUMMARY_BUTTON_OPEN : STACK_SUMMARY_BUTTON_IDLE,
-      )}
-    >
-      <PullRequestRowGlyph
-        state={bottom.state}
-        isDraft={bottom.isDraft}
-        mergeability={bottom.mergeability}
-        baseBranch={bottom.baseBranch}
-        className="mt-0.75 self-start"
-      />
-      <PullRequestRowLines
+  return (
+    <div className="flex min-w-0 flex-col">
+      <ListItem
+        compact={compact}
+        buttonProps={{
+          "aria-expanded": open,
+          "aria-label": summaryLabel,
+          onClick: () => setOpen((value) => !value),
+        }}
+        glyph={<PullRequestStateGlyph state={bottom.state} isDraft={bottom.isDraft} />}
         title={bottom.title}
-        number={
-          <span className="flex min-w-0 items-center gap-1.5">
+        note={note === null ? null : t(note.text)}
+        noteTone={note?.tone ?? "muted"}
+        time={updatedAt}
+        action={null}
+        meta={
+          <>
             <StackChain entries={entries} worst={worst} />
             <ChevronDownIcon
               aria-hidden
-              className={cn(
-                "size-3.5 shrink-0",
-                STACK_CHEVRON,
-                open ? STACK_CHEVRON_OPEN : STACK_CHEVRON_FOLDED,
-              )}
+              className={cn("size-3.5 shrink-0", STACK_CHEVRON, open && STACK_CHEVRON_OPEN)}
             />
-          </span>
-        }
-        signals={
-          <>
-            {worst.checksState === undefined ? (
-              CHECK_STATE_KNOWN_PROVIDERS.has(worst.provider) ? null : (
-                <span className={STACK_CHECKS_UNAVAILABLE}>Checks unavailable</span>
-              )
-            ) : (
-              <PullRequestChecksGlyph state={worst.checksState} />
-            )}
-            {worst.reviewDecision === undefined ? null : (
-              <PullRequestReviewDecisionGlyph decision={worst.reviewDecision} />
-            )}
-          </>
-        }
-        status={
-          <>
-            <span className={cn("flex items-center gap-1.25", tone)}>{status}</span>
-            {additions === 0 && deletions === 0 ? null : (
-              <PullRequestDiffStat
-                additions={additions}
-                deletions={deletions}
-                className={STACK_DIFF_STAT}
-              />
-            )}
-          </>
-        }
-        metaClassName="@container/pr-row-meta"
-        meta={
-          <>
-            <PullRequestRowAuthor
-              actor={bottom.author}
-              className="min-w-3.5 max-w-40"
-              labelClassName="sr-only @xs/pr-row-meta:not-sr-only @xs/pr-row-meta:truncate"
-            />
+            <span className="shrink-0">
+              {bottom.projectTitle}, {entries.length} layers
+            </span>
             <Tooltip>
-              <TooltipTrigger render={<span className={cn("min-w-0 truncate", STACK_BRANCH)} />}>
-                {bottom.headBranch}
-              </TooltipTrigger>
+              <TooltipTrigger render={<ListBranch />}>{bottom.headBranch}</TooltipTrigger>
               <TooltipPopup side="top">
                 <span className="flex flex-col gap-0.5">
                   <span>{bottom.repository}</span>
@@ -250,34 +173,30 @@ export function PullRequestStackGroup({
                 </span>
               </TooltipPopup>
             </Tooltip>
-            <span className={cn("shrink-0", STACK_LAYERS_COUNT)}>
-              {entries.length} {entries.length === 2 ? "layer" : "layers"}
-            </span>
+            {mine || bottom.author === null ? null : (
+              <span className="min-w-0 max-w-40 truncate">{bottom.author.login}</span>
+            )}
+            {additions === 0 && deletions === 0 ? null : (
+              <PullRequestDiffStat
+                additions={additions}
+                deletions={deletions}
+                className="shrink-0"
+              />
+            )}
           </>
         }
-        updatedAt={updatedAt}
       />
-    </button>
-  );
-
-  return (
-    // One wrapper either way, so toggling keeps the focused summary mounted.
-    <div className={cn("flex min-w-0 flex-col", open && STACK_EXPANDED_FRAME, open && "pb-0.5")}>
-      {summary}
       {open ? (
-        <>
-          <Separator />
-          <div className="flex flex-col">
-            {entries.map((entry) => (
-              <PullRequestRow
-                key={entry.number}
-                {...rowProps(entry)}
-                entry={entry}
-                selected={isSelected(entry)}
-              />
-            ))}
-          </div>
-        </>
+        <div className="flex flex-col ps-7">
+          {entries.map((entry) => (
+            <PullRequestRow
+              key={entry.number}
+              {...rowProps(entry)}
+              entry={entry}
+              selected={isSelected(entry)}
+            />
+          ))}
+        </div>
       ) : (
         // Folded, no layer row is mounted to report it is on screen; these empty markers do, so
         // the summed line count still loads under the date sorts.

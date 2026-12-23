@@ -3,9 +3,9 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, type MouseEvent, useRef } from "react";
 
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
+import { FileTreeCaption, FileTreeRow } from "~/components/ui/file-tree";
 import { Input } from "~/components/ui/input";
 import { useTheme } from "~/hooks/useTheme";
-import { cn } from "~/lib/utils";
 import { useIsPhone } from "~/mobile/usePhone";
 
 import {
@@ -31,6 +31,8 @@ interface ProjectFileTreeProps {
   readonly selectedPath: string | null;
   readonly ariaLabel: string;
   readonly gitFiles?: VcsStatusResult["workingTree"]["files"];
+  /** Files with uncommitted changes, listed above the tree. */
+  readonly changed?: ReadonlyArray<ProjectEntry>;
   readonly editing?: FileTreeEditing | null;
   readonly editingError?: string | null;
   readonly onToggleDirectory: (path: string) => void;
@@ -120,6 +122,7 @@ export function ProjectFileTree({
   selectedPath,
   ariaLabel,
   gitFiles = [],
+  changed = [],
   editing = null,
   editingError = null,
   onToggleDirectory,
@@ -137,8 +140,12 @@ export function ProjectFileTree({
   const isPhone = useIsPhone();
   const dragEnabled = !isPhone;
   const { resolvedTheme } = useTheme();
-  const selectedVisible = rows.some((row) => row.entry.path === selectedPath);
-  const firstFile = rows.find((row) => row.entry.kind === "file")?.entry.path ?? null;
+  const changedPaths = new Set(changed.map((entry) => entry.path));
+  const selectedVisible =
+    (selectedPath !== null && changedPaths.has(selectedPath)) ||
+    rows.some((row) => row.entry.path === selectedPath);
+  const firstFile =
+    changed[0]?.path ?? rows.find((row) => row.entry.kind === "file")?.entry.path ?? null;
   const submitEdit = onEditSubmit ?? (() => {});
   const cancelEdit = onEditCancel ?? (() => {});
 
@@ -151,7 +158,9 @@ export function ProjectFileTree({
     if ((event.target as HTMLElement | null)?.closest("[data-file-tree-editor]")) return;
     const target = event.target as HTMLElement | null;
     const path = target?.getAttribute("data-item-path");
-    const row = rows.find((candidate) => candidate.entry.path === path);
+    const row =
+      rows.find((candidate) => candidate.entry.path === path) ??
+      changed.map((entry) => ({ entry })).find((candidate) => candidate.entry.path === path);
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -215,6 +224,52 @@ export function ProjectFileTree({
     );
   };
 
+  // A changed file is listed twice; only its row under "Changed" takes selection and the tab stop.
+  const renderRow = (entry: ProjectEntry, depth: number, list: "changed" | "tree") => {
+    const directory = entry.kind === "directory";
+    const isExpanded = directory && expandedPaths.has(entry.path);
+    const primary = list === "changed" || !changedPaths.has(entry.path);
+    const selected = primary && entry.path === selectedPath;
+    const tabbable = selected || (primary && !selectedVisible && entry.path === firstFile);
+    return (
+      <FileTreeRow
+        key={entry.path}
+        selected={selected}
+        aria-expanded={directory ? isExpanded : undefined}
+        aria-level={depth + 1}
+        data-item-path={entry.path}
+        tabIndex={tabbable ? 0 : -1}
+        draggable={dragEnabled}
+        onClick={() => activate(entry)}
+        onContextMenu={(event) => onEntryContextMenu(entry, event)}
+        onDragStart={dragEnabled ? (event) => onEntryDragStart(entry, event) : undefined}
+        onDragEnd={dragEnabled ? onEntryDragEnd : undefined}
+        indent={(isPhone ? 16 : 8) + depth * 14}
+        dimmed={entry.ignored}
+        {...(list === "tree"
+          ? {
+              chevron: !directory ? null : isExpanded ? (
+                <ChevronDown className="size-[13px]" aria-hidden />
+              ) : (
+                <ChevronRight className="size-[13px]" aria-hidden />
+              ),
+            }
+          : {})}
+      >
+        <PierreEntryIcon
+          pathValue={entry.path}
+          kind={directory ? "directory" : "file"}
+          theme={resolvedTheme}
+          className="size-[13px]"
+        />
+        <span className="min-w-0 flex-1 truncate">
+          {entry.path.slice(entry.path.lastIndexOf("/") + 1)}
+        </span>
+        {renderStatus(entry)}
+      </FileTreeRow>
+    );
+  };
+
   const createEditorRow = editing?.mode === "create";
   const createParentIndex =
     createEditorRow && editing.path !== ""
@@ -247,11 +302,15 @@ export function ProjectFileTree({
           onCancel={cancelEdit}
         />
       ) : null}
+      {changed.length > 0 ? (
+        <>
+          <FileTreeCaption>Changed</FileTreeCaption>
+          {changed.map((entry) => renderRow(entry, 0, "changed"))}
+          <FileTreeCaption spaced>All files</FileTreeCaption>
+        </>
+      ) : null}
       {rows.map(({ entry, depth }, index) => {
         const directory = entry.kind === "directory";
-        const isExpanded = directory && expandedPaths.has(entry.path);
-        const selected = entry.path === selectedPath;
-        const tabbable = selected || (!selectedVisible && entry.path === firstFile);
         const renaming = editing?.mode === "rename" && editing.path === entry.path;
         const createRow =
           createEditorRow && insertEditorAt === index + 1 ? (
@@ -290,49 +349,7 @@ export function ProjectFileTree({
                 onCancel={cancelEdit}
               />
             ) : (
-              <button
-                type="button"
-                role="treeitem"
-                aria-selected={selected}
-                aria-expanded={directory ? isExpanded : undefined}
-                aria-level={depth + 1}
-                data-item-path={entry.path}
-                tabIndex={tabbable ? 0 : -1}
-                draggable={dragEnabled}
-                onClick={() => activate(entry)}
-                onContextMenu={(event) => onEntryContextMenu(entry, event)}
-                onDragStart={dragEnabled ? (event) => onEntryDragStart(entry, event) : undefined}
-                onDragEnd={dragEnabled ? onEntryDragEnd : undefined}
-                className={cn(
-                  "mx-1.5 flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent pr-2 text-left text-xs outline-none max-phone:mx-0 max-phone:h-11 max-phone:w-full max-phone:rounded-none max-phone:pr-4 max-phone:text-sm",
-                  "text-[var(--t1)] hover:bg-[var(--hover)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-ink)]",
-                  selected && "bg-[var(--sel)]",
-                )}
-                style={{
-                  paddingLeft: (isPhone ? 16 : 8) + depth * 14,
-                  opacity: entry.ignored ? 0.5 : undefined,
-                }}
-              >
-                <span className="flex w-[13px] shrink-0 items-center justify-center text-[var(--houston)]">
-                  {directory ? (
-                    isExpanded ? (
-                      <ChevronDown className="size-[13px]" aria-hidden />
-                    ) : (
-                      <ChevronRight className="size-[13px]" aria-hidden />
-                    )
-                  ) : null}
-                </span>
-                <PierreEntryIcon
-                  pathValue={entry.path}
-                  kind={directory ? "directory" : "file"}
-                  theme={resolvedTheme}
-                  className="size-[13px]"
-                />
-                <span className="min-w-0 flex-1 truncate">
-                  {entry.path.slice(entry.path.lastIndexOf("/") + 1)}
-                </span>
-                {renderStatus(entry)}
-              </button>
+              renderRow(entry, depth, "tree")
             )}
             {createRow}
           </div>

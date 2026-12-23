@@ -40,7 +40,6 @@ async function renderRow(entry: EnvironmentPullRequestEntry) {
     <PullRequestRow
       entry={entry}
       selected={false}
-      showProjectTitle
       showProvider={false}
       onSelect={() => {}}
       hostActions={new Set()}
@@ -59,7 +58,7 @@ it("says what an open pull request is waiting on", async () => {
   await conflicting.unmount();
 
   const review = await renderRow(pullRequest({ viewerReviewRequested: true }));
-  await expect.element(review.getByText("Review requested")).toBeVisible();
+  await expect.element(review.getByText("Your review is requested")).toBeVisible();
   await review.unmount();
 
   const ready = await renderRow(pullRequest());

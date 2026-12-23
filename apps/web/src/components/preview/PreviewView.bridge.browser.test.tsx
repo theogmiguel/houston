@@ -234,7 +234,8 @@ describe("preview toolbar with the desktop preview bridge", () => {
       expect.objectContaining({ _tag: "freeform" }),
     );
 
-    await userEvent.click(page.getByRole("button", { name: "Full screen" }));
+    await userEvent.click(page.getByRole("button", { name: "Preview menu" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Full screen" }));
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, TEST_THREAD_REF)
         .maximized,
@@ -291,6 +292,8 @@ const PANEL_WIDTH = 399;
 
 describe("preview toolbar in a narrow panel", () => {
   async function mountNarrow(url: string) {
+    // A desktop window: the narrow box is its right panel, not a phone.
+    await page.viewport(1440, 900);
     setup(url);
     const box = document.createElement("div");
     box.style.cssText = `width:${PANEL_WIDTH}px;height:600px;display:flex;flex-direction:column`;
@@ -329,20 +332,13 @@ describe("preview toolbar in a narrow panel", () => {
     expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);
   });
 
-  it("keeps navigation and two actions visible and lists the rest in the menu", async () => {
+  it("keeps navigation and annotate visible and lists the rest in the menu", async () => {
     const view = await mountNarrow("http://127.0.0.1:52341/");
     await using _screen = view.screen;
     const names = [...view.box.querySelectorAll("form button")].map((b) =>
       b.getAttribute("aria-label"),
     );
-    expect(names).toEqual([
-      "Back",
-      "Forward",
-      "Reload",
-      "Full screen",
-      "Annotate preview",
-      "Preview menu",
-    ]);
+    expect(names).toEqual(["Back", "Forward", "Reload", "Annotate preview", "Preview menu"]);
     // Each button stays inside the panel.
     for (const button of view.box.querySelectorAll("form button")) {
       expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(PANEL_WIDTH);
@@ -354,6 +350,7 @@ describe("preview toolbar in a narrow panel", () => {
       "Show device toolbar",
       "Capture screenshot",
       "Record screen",
+      "Full screen",
       "Float preview over chat",
     ]) {
       await expect.element(page.getByRole("menuitem", { name })).toBeVisible();

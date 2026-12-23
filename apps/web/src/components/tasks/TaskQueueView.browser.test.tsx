@@ -106,7 +106,7 @@ it("shows queue sections, rows and the folded done count", async () => {
   expect(screen.container.textContent).toContain("Backlog");
   expect(screen.container.textContent).toContain("HOU-45");
   expect(screen.container.textContent).toContain("Keep the old name in the palette as an alias?");
-  expect(screen.container.textContent).toContain("3/3");
+  expect(screen.container.textContent).toContain("3 of 3");
   expect(screen.container.textContent).toContain("Done and archived 1");
   expect(screen.container.textContent).not.toContain("HOU-40");
 
@@ -166,5 +166,14 @@ it("disables Plan on a backlog row that cannot be planned", async () => {
   await expect.element(plan).toHaveAttribute("aria-disabled", "true");
   await userEvent.hover(plan);
   await expect.element(page.getByText("Assign a workspace before planning.")).toBeVisible();
+  await userEvent.unhover(plan);
+  await expect
+    .element(page.getByText("Assign a workspace before planning."))
+    .not.toBeInTheDocument();
+  for (let step = 0; step < 6 && document.activeElement !== plan.element(); step++) {
+    await userEvent.tab();
+  }
+  await expect.element(page.getByText("Assign a workspace before planning.")).toBeVisible();
+  await userEvent.keyboard("{Enter}");
   expect(onAction).not.toHaveBeenCalled();
 });

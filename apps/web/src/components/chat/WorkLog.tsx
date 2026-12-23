@@ -1,16 +1,7 @@
-import {
-  createContext,
-  use,
-  useLayoutEffect,
-  useRef,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { NESTED_WORK_BLOCK_CLASS } from "../ui/work-log-recipes";
 import { IN_TURN_GAP_CLASS, PACKED_GAP_CLASS, TURN_GAP_CLASS } from "./timelineSpacing";
-
-const GroupedRows = createContext(false);
 
 /**
  * Groups may span virtualized timeline items. Each part owns its trailing space: the in-turn gap
@@ -20,15 +11,12 @@ const GroupedRows = createContext(false);
 export function WorkLogBlock({
   layout = "standalone",
   continues = false,
-  endsGroup = false,
   leadsToTurn = false,
   nested = false,
   children,
 }: {
   layout?: "standalone" | "group-header" | "group-content";
   continues?: boolean | undefined;
-  /** The last row of an expanded group: it leaves the same gap a message does. */
-  endsGroup?: boolean | undefined;
   /** A user message follows: the turn gap replaces the in-turn gap. */
   leadsToTurn?: boolean | undefined;
   /** A child of an expanded group's header: indented under a thin rail, set smaller and muted. */
@@ -37,13 +25,11 @@ export function WorkLogBlock({
 }) {
   const gap = leadsToTurn
     ? TURN_GAP_CLASS
-    : endsGroup
-      ? IN_TURN_GAP_CLASS
-      : continues || layout === "group-header"
-        ? "pb-0"
-        : layout === "group-content"
-          ? PACKED_GAP_CLASS
-          : IN_TURN_GAP_CLASS;
+    : continues || layout === "group-header"
+      ? "pb-0"
+      : layout === "group-content"
+        ? PACKED_GAP_CLASS
+        : IN_TURN_GAP_CLASS;
   return (
     <div className={gap}>
       {nested ? (
@@ -58,17 +44,13 @@ export function WorkLogBlock({
 }
 
 export function WorkLogList({ children }: { children: ReactNode }) {
-  return (
-    <GroupedRows value>
-      <div className="flex min-w-0 flex-col ps-4">{children}</div>
-    </GroupedRows>
-  );
+  return <div className="flex min-w-0 flex-col ps-4">{children}</div>;
 }
 
 type RowContent = {
   icon?: ReactNode;
   label: ReactNode;
-  /** Quiet detail (a timestamp) that sits right after the label instead of at the row's end. */
+  /** What sits right after the label instead of at the row's end: the chevron, a timestamp. */
   meta?: ReactNode;
   trailing?: ReactNode;
   wrapLabel?: boolean;
@@ -107,13 +89,11 @@ function WorkLogLine({ icon, label, meta, trailing, wrapLabel }: RowContent) {
 const interactionClassName =
   "cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
-function useRowClassName(interactive: boolean) {
-  const grouped = use(GroupedRows);
+function rowClassName(interactive: boolean) {
   return cn(
-    // The 4px inset puts the hover fill on the prose column's edges (messages use px-1); the 4px
-    // padding keeps the icon and label where an 8px-padded full-width row had them.
-    "group/timeline-row relative mx-1 w-[calc(100%-0.5rem)] min-w-0 rounded-(--r-ctl) px-1 text-left transition-colors max-phone:mx-0 max-phone:w-full max-phone:px-0",
-    grouped ? "py-0" : "py-0.5",
+    // The 4px inset matches the messages' padding, so everything the agent says or does shares
+    // one left edge.
+    "group/timeline-row relative mx-1 w-[calc(100%-0.5rem)] min-w-0 rounded-(--r-ctl) text-left transition-colors max-phone:mx-0 max-phone:w-full",
     interactive && "hover:bg-(--hover)",
     interactive && interactionClassName,
   );
@@ -127,7 +107,7 @@ export function WorkLogButton({
   wrapLabel = false,
   ...buttonProps
 }: RowContent & Omit<ComponentProps<"button">, "className" | "style" | "children">) {
-  const className = useRowClassName(true);
+  const className = rowClassName(true);
   return (
     <button {...buttonProps} type="button" className={className}>
       <WorkLogLine
@@ -151,7 +131,7 @@ export function WorkLogRow({
   children,
   ...rowProps
 }: RowContent & Omit<ComponentProps<"div">, "className" | "style">) {
-  const className = useRowClassName(rowProps.onClick !== undefined);
+  const className = rowClassName(rowProps.onClick !== undefined);
   return (
     <div {...rowProps} className={className}>
       <WorkLogLine

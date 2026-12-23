@@ -19,7 +19,8 @@ import {
   type LayoutTabDestination,
 } from "./layoutModel";
 import { reorderTabGroup } from "../lib/tabSelection";
-import { notePaneDrop } from "../motion/paneDrop";
+import { restingRect } from "../motion/slide";
+import { forgetTabDrop, noteTabDrop } from "../motion/tabDrop";
 import { useLayoutStore } from "./layoutStore";
 import { useThreadMembershipStore } from "./threadMembership";
 
@@ -138,10 +139,11 @@ function measure(): { panes: LayoutDragPane[]; strip: LayoutDragRect } | null {
   const panes = [...document.querySelectorAll<HTMLElement>("[data-layout-pane-id]")].flatMap(
     (element) => {
       const paneId = element.dataset.layoutPaneId;
-      const rect = element.getBoundingClientRect();
+      // Resting places: a tab or pane still sliding takes the drop where it will be.
+      const rect = restingRect(element);
       if (!paneId || rect.width === 0 || rect.height === 0) return [];
       const tabs = [...element.querySelectorAll<HTMLElement>("[data-layout-pane-tab]")].map(
-        (tab) => ({ id: tab.dataset.layoutPaneTab!, rect: toRect(tab.getBoundingClientRect()) }),
+        (tab) => ({ id: tab.dataset.layoutPaneTab!, rect: toRect(restingRect(tab)) }),
       );
       return [
         { paneId, rect: toRect(rect), tabs, companion: element.dataset.layoutCompanion != null },
@@ -416,9 +418,13 @@ export function dropLayoutDrag(): boolean {
   setDragState(null);
   if (!current?.target) return false;
   const before = useLayoutStore.getState().layout;
-  notePaneDrop(true);
+  // The chip is still on screen: React has not rendered the end of the drag yet.
+  const chip = document.querySelector("[data-layout-drag-ghost]")?.getBoundingClientRect();
+  if (current.source.kind === "tab" && current.target.kind === "into" && chip) {
+    noteTabDrop(current.source.tabId, chip);
+  }
   const committed = commitLayoutDrop(current.source, current.target);
-  if (!committed || useLayoutStore.getState().layout === before) notePaneDrop(false);
+  if (!committed || useLayoutStore.getState().layout === before) forgetTabDrop();
   return committed;
 }
 

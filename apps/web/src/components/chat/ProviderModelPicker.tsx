@@ -26,7 +26,11 @@ import { cn } from "~/lib/utils";
 import { ModelPickerContent, resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
-import { ModelEsque, getDisplayModelName } from "./providerIconUtils";
+import {
+  type ModelEsque,
+  getDisplayModelName,
+  getTriggerDisplayModelName,
+} from "./providerIconUtils";
 import { type ProviderInstanceEntry } from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
 import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
@@ -36,9 +40,11 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { traitsSplitTriggerClassName, type TraitsSplitPart } from "./modelTraits";
 import {
+  DOCKED_CONTROLS_CLASS,
   DOCKED_EFFORT_PANEL_CLASS,
   DOCKED_PICKER_FRAME_CLASS,
   MODEL_TRIGGER_GROUP_CLASS,
+  MODEL_TRIGGER_NAME_CLASS,
 } from "../ui/composer-picker-recipes";
 
 /** Holds the page still behind the open picker; its lifetime is the popup element's. */
@@ -93,6 +99,20 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
  */
 function composerCardOf(trigger: HTMLElement | null): HTMLElement | null {
   return trigger?.closest<HTMLElement>('[data-inline-resting-controls="true"]') ?? null;
+}
+
+/** The button's own horizontal edges, with the card's vertical ones when opening under it. */
+function dockAnchor(trigger: HTMLElement | null, side: "top" | "bottom") {
+  const card = composerCardOf(trigger);
+  if (trigger === null || card === null || side === "top") return trigger;
+  return {
+    contextElement: trigger,
+    getBoundingClientRect: () => {
+      const button = trigger.getBoundingClientRect();
+      const box = card.getBoundingClientRect();
+      return new DOMRect(button.x, box.y, button.width, box.height);
+    },
+  };
 }
 
 /** Space kept between a docked popup and the header it must not cross. */
@@ -220,6 +240,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const [dockSide, setDockSide] = useState<"top" | "bottom">("bottom");
   // The new-thread page pins the popup under the card; the positioner must not flip it.
   const [dockPinned, setDockPinned] = useState(false);
+  // The popup shares an edge with its button: the end edge when the button sits at the card's end.
+  const [dockAlign, setDockAlign] = useState<"start" | "end">("start");
   // The route header is a DOM node outside React, measured each time the popup opens (also when a
   // shortcut opens it through `props.open`, which no handler of this component sees).
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- measures the header's rect and the room under the card, which only the DOM knows
@@ -235,7 +257,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     const cardRect = card.getBoundingClientRect();
     const topLimit = headerClearanceOf(trigger) ?? 0;
     const bottomLimit = window.innerHeight;
-    const roomAbove = cardRect.top - topLimit;
+    // Upward the popup rests on the button, over the card; downward it clears the whole card.
+    const triggerRect = trigger!.getBoundingClientRect();
+    setDockAlign(
+      triggerRect.left + triggerRect.width / 2 > cardRect.left + cardRect.width / 2
+        ? "end"
+        : "start",
+    );
+    const roomAbove = triggerRect.top - topLimit;
     const roomBelow = bottomLimit - cardRect.bottom;
     const inDraftHero = card.closest("[data-draft-hero]") !== null;
     setDockPinned(inDraftHero);
@@ -267,7 +296,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     (activeEntry?.driverKind === "opencode" || activeEntry?.driverKind === "antigravity"
       ? undefined
       : selectedInstanceOptions[0]);
-  // The trigger names the model exactly as its row in the list does.
   const triggerModelName = selectedModel ? getDisplayModelName(selectedModel) : null;
   const triggerTitle = triggerModelName
     ? triggerModelName
@@ -335,7 +363,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     return {
       ...selection,
       entry,
-      label: model ? `${getDisplayModelName(model)}${unavailable}` : selection.model,
+      label: model
+        ? `${getTriggerDisplayModelName(model, entry?.driverKind)}${unavailable}`
+        : selection.model,
       fullLabel: model ? `${getDisplayModelName(model)}${unavailable}` : selection.model,
     };
   });
@@ -353,12 +383,17 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       ? activeEntry.snapshot.inferenceServerId
       : undefined;
   const localPlace = activeEntry?.snapshot.inference === "local" ? "local" : null;
+  // The provider's mark beside it already says whose model it is.
+  const visibleTitle =
+    selectedModel && !props.hideProviderIcon
+      ? getTriggerDisplayModelName(selectedModel, activeEntry?.driverKind)
+      : triggerTitle;
   const triggerText =
     props.triggerLabel ??
     multipleLabel ??
-    (localServerId !== undefined && triggerTitle.endsWith(` (${localServerId})`)
-      ? triggerTitle.slice(0, -` (${localServerId})`.length)
-      : triggerTitle);
+    (localServerId !== undefined && visibleTitle.endsWith(` (${localServerId})`)
+      ? visibleTitle.slice(0, -` (${localServerId})`.length)
+      : visibleTitle);
   const allModelNames = selectedEntries
     ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || "Choose models"
     : undefined;
@@ -492,7 +527,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             <TooltipTrigger
               render={
                 <span
-                  className={cn("min-w-0 flex-1 overflow-hidden truncate", iconOnly && "sr-only")}
+                  className={cn(
+                    "min-w-0 flex-1 overflow-hidden truncate",
+                    props.isComposerOwned && MODEL_TRIGGER_NAME_CLASS,
+                    iconOnly && "sr-only",
+                  )}
                   data-chat-provider-model-picker-label="true"
                 />
               }
@@ -519,7 +558,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               Unavailable
             </Badge>
           ) : null}
-          <ChevronDownIcon aria-hidden className="size-3.25 shrink-0 text-(--houston)" />
+          {props.isComposerOwned ? null : (
+            <ChevronDownIcon aria-hidden className="size-3.25 shrink-0 text-(--houston)" />
+          )}
         </span>
       </PopoverTrigger>
       <PopoverPopup
@@ -533,44 +574,46 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           };
         }}
         initialFocus={searchInputRef}
-        align="start"
+        align={docked ? dockAlign : "start"}
         {...(docked
           ? {
-              anchor: () => composerCardOf(triggerRef.current) ?? triggerRef.current,
+              anchor: () => dockAnchor(triggerRef.current, dockSide),
               // The side with more room; a tie opens downward.
               side: dockSide,
               ...(dockPinned ? { collisionAvoidance: { side: "none" } as const } : {}),
               ...(headerClearance === null
                 ? { collisionPadding: { top: 5, right: 5, bottom: 5, left: 5 } }
                 : { collisionPadding: { top: headerClearance, right: 5, bottom: 5, left: 5 } }),
-              sideOffset: 4,
+              sideOffset: 6,
             }
           : {})}
-        className="before:hidden"
+        variant="picker"
         padding="none"
         touchBackdrop
       >
         {props.effortPanel ? (
           <div className={DOCKED_PICKER_FRAME_CLASS}>
             {picker}
-            {props.showEffortPanel === false ? null : (
-              <div
-                data-model-picker-effort
-                className={DOCKED_EFFORT_PANEL_CLASS}
-                onKeyDown={(event) => {
-                  // Up and Left leave the panel for the search field; the panel's own rows handle
-                  // the moves that stay inside it.
-                  if (event.key !== "ArrowLeft" && event.key !== "ArrowUp") return;
-                  if (event.altKey || event.ctrlKey || event.metaKey) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  searchInputRef.current?.focus();
-                }}
-              >
-                {props.effortPanel}
-              </div>
-            )}
-            {props.footer}
+            <div className={DOCKED_CONTROLS_CLASS}>
+              {props.showEffortPanel === false ? null : (
+                <div
+                  data-model-picker-effort
+                  className={DOCKED_EFFORT_PANEL_CLASS}
+                  onKeyDown={(event) => {
+                    // Up and Left leave the panel for the search field; the panel's own rows handle
+                    // the moves that stay inside it.
+                    if (event.key !== "ArrowLeft" && event.key !== "ArrowUp") return;
+                    if (event.altKey || event.ctrlKey || event.metaKey) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  {props.effortPanel}
+                </div>
+              )}
+              {props.footer}
+            </div>
           </div>
         ) : (
           picker

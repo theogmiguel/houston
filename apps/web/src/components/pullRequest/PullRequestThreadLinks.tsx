@@ -29,7 +29,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useThreadSearch } from "~/state/queries";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { openCommandPalette } from "~/commandPaletteBus";
-import { Button } from "../ui/button";
+import { ThreadDetailsRowButton, ThreadDetailsRowContent } from "../ui/thread-details-row";
 import { Command, CommandInput, CommandItem, CommandList } from "../ui/command";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { MenuItem } from "../ui/menu";
@@ -41,7 +41,7 @@ interface PullRequestThreadLinksProps {
   reference: PullRequestRef;
   url: string;
   threadRef: ScopedThreadRef | null;
-  display: "count" | "menu-item" | "picker";
+  display: "row" | "menu-item" | "picker";
   onPickerOpenChange?: (open: boolean) => void;
 }
 
@@ -134,13 +134,11 @@ function EnabledPullRequestThreadLinks({
       : "Linked threads";
   return (
     <>
-      {display === "count" && (linkedThreads.length > 0 || relations.error !== null) ? (
+      {display === "row" && (linkedThreads.length > 0 || relations.error !== null) ? (
         <Tooltip>
           <TooltipTrigger
             render={
-              <Button
-                size="xs"
-                variant="ghost"
+              <ThreadDetailsRowButton
                 aria-label={linkedThreadsLabel}
                 onClick={() =>
                   openCommandPalette({
@@ -151,9 +149,15 @@ function EnabledPullRequestThreadLinks({
                   })
                 }
               >
-                <MessageSquareIcon aria-hidden className="size-3.5" />
-                <span aria-hidden>{linkedThreads.length || "?"}</span>
-              </Button>
+                <ThreadDetailsRowContent
+                  icon={<MessageSquareIcon aria-hidden />}
+                  label={
+                    linkedThreads.length === 1
+                      ? linkedThreads[0]?.title || "Untitled thread"
+                      : linkedThreadsLabel
+                  }
+                />
+              </ThreadDetailsRowButton>
             }
           />
           <TooltipPopup>{linkedThreadsLabel}. Search in the command palette.</TooltipPopup>

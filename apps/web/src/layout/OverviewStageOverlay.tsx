@@ -9,12 +9,20 @@ import { createPortal } from "react-dom";
 import {
   LayoutOverviewDragChip,
   LayoutOverviewEmptyRow,
-  LayoutOverviewFocusRing,
   LayoutOverviewInsertBar,
   LayoutOverviewNewWorkspace,
   LayoutOverviewPane,
+  LayoutOverviewPaneFace,
+  LayoutOverviewPaneLabel,
+  LayoutOverviewRing,
   LayoutOverviewRoot,
+  LayoutOverviewRowName,
+  LayoutOverviewScreenBox,
+  type LayoutOverviewRingTone,
 } from "../components/ui/layout-overlay";
+import { WorkspaceIconGlyph } from "../components/ui/workspace-icon";
+import { nowMinuteMs, useNowMinute } from "../hooks/useNowMinute";
+import { useT } from "../i18n/useT";
 import { chooseOverviewTab } from "./LayoutOverview";
 import {
   findLayoutTab,
@@ -25,6 +33,7 @@ import {
   type LayoutWorkspace,
 } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
+import { workspaceDisplayName } from "./layoutWorkspaces";
 import {
   endOverviewGesture,
   getOverviewCamera,
@@ -34,14 +43,27 @@ import {
   requestOverviewOpen,
   type OverviewPhase,
 } from "./overviewPhase";
-import { overviewRowBox, type OverviewRow, type OverviewStageLayout } from "./overviewStage";
+import {
+  OVERVIEW_COLUMN_GAP,
+  OVERVIEW_LABEL_ROOM,
+  OVERVIEW_NAME_LINE,
+  overviewRowBox,
+  overviewRowTopCss,
+  overviewSlotDepth,
+  type OverviewRow,
+  type OverviewStageLayout,
+} from "./overviewStage";
+import { overviewZoomTransition } from "./overviewZoom";
+import { overviewNote, useOverviewThreads, type OverviewThread } from "./overviewThreads";
 
 /** Pointer travel before a press on a pane becomes a drag. */
 const DRAG_THRESHOLD = 6;
 
-/** What the drag chip shows for a tab. */
+/** What a pane's label and the drag chip show for a tab. */
 export interface OverviewTabLabel {
-  readonly icon: ReactNode;
+  readonly icon?: ReactNode;
+  /** A chat's state glyph, only while the state says something. */
+  readonly barIcon?: ReactNode;
   readonly title: string;
 }
 
@@ -127,14 +149,54 @@ export function OverviewStageOverlay({
   resolveTabLabel: (tab: LayoutTab) => OverviewTabLabel;
 }) {
   const choose = (tabId: string | null) => chooseOverviewTab(tabId, onPick);
-  const { rows, scale, gap } = stage;
+  const { rows, scale } = stage;
   const [drag, setDrag] = useState<OverviewDrag | null>(null);
   const chipRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const open = phaseNow === "open" || phaseNow === "opening";
   // Unscaled px that show as `px` on screen once zoomed out.
   const px = (value: number) => `calc(${value}px / var(--overview-scale, ${scale}))`;
-  const focusRing = <LayoutOverviewFocusRing style={{ inset: px(-3), borderWidth: px(1.5) }} />;
+  const t = useT();
+  const threadOf = useOverviewThreads();
+  const nowMs = nowMinuteMs(useNowMinute());
+  // Drawn inside the pane, with the chrome colour outside it: neighbors sit too close to tell
+  // apart once scaled, and moving the live panes apart would reflow them.
+  const ring = (tone: LayoutOverviewRingTone) => (
+    <LayoutOverviewRing
+      tone={tone}
+      mask={px(8)}
+      style={{
+        inset: px(4),
+        borderWidth: px(tone === "plain" ? 1 : tone === "focused" ? 2 : 1.5),
+        borderRadius: px(8),
+      }}
+    />
+  );
+  // A box at screen size on the scaled stage.
+  const screenSize = (origin: "top left" | "bottom left"): CSSProperties => ({
+    ...overviewZoomTransition(),
+    transform: `scale(calc(1 / var(--overview-scale, ${scale})))`,
+    transformOrigin: origin,
+  });
+  const screenWidth = (share: string) => `calc(${share} * var(--overview-scale, ${scale}))`;
+  const resolveWorkspaceTitle = (workspace: LayoutWorkspace) => {
+    const lead = workspace.columns[0]?.panes[0]?.tabs[0];
+    return lead ? resolveTabLabel(lead).title : null;
+  };
+
+  /** The shown tab's note and ring; a hidden tab that waits speaks when the shown one does not. */
+  const paneState = (shown: LayoutTab, tabs: readonly LayoutTab[]) => {
+    const thread: OverviewThread | null = threadOf(shown);
+    if (thread?.tone) return { tone: thread.tone, note: overviewNote(thread, nowMs, t) };
+    for (const tab of tabs) {
+      const tone = tab.id === shown.id ? null : (threadOf(tab)?.tone ?? null);
+      if (tone) {
+        const note = tone === "failed" ? t("Another tab failed") : t("Another tab needs you");
+        return { tone, note };
+      }
+    }
+    return { tone: null, note: thread ? overviewNote(thread, nowMs, t) : null };
+  };
 
   const resolveTarget = (
     point: { x: number; y: number },
@@ -147,10 +209,20 @@ export function OverviewStageOverlay({
         : [];
     });
     if (measured.length === 0) return null;
+    // The column of the map nearest the pointer; its rows are the only ones it can mean.
+    const outside = ({ rect }: (typeof measured)[number]) =>
+      Math.max(0, rect.left - point.x, point.x - rect.right);
+    const nearest = measured.reduce((best, next) => (outside(next) < outside(best) ? next : best));
+    const inColumn = measured
+      .filter(({ row }) => row.column === nearest.row.column)
+      .map(({ row, rect }) => {
+        const bottom = rect.bottom + row.depth * OVERVIEW_LABEL_ROOM;
+        return { row, rect, bottom, height: bottom - rect.top };
+      });
     // Inside a row, away from its top and bottom: a new column there.
-    for (const { row, rect } of measured) {
-      const band = Math.min(20, rect.height / 5);
-      if (point.y < rect.top + band || point.y > rect.bottom - band) continue;
+    for (const { row, rect, bottom, height } of inColumn) {
+      const band = Math.min(20, height / 5);
+      if (point.y < rect.top + band || point.y > bottom - band) continue;
       const edges = columnEdges(row);
       const x = (point.x - rect.left) / rect.width;
       let index = 0;
@@ -167,9 +239,9 @@ export function OverviewStageOverlay({
     }
     // Between rows, above the first or below the last: a new workspace there.
     const stackIndexOf = (workspace: LayoutWorkspace) => layout.workspaces.indexOf(workspace);
-    let index = stackIndexOf(measured[0]!.row.workspace);
-    for (const { row, rect } of measured) {
-      if (point.y > rect.top + rect.height / 2) index = stackIndexOf(row.workspace) + 1;
+    let index = stackIndexOf(inColumn[0]!.row.workspace);
+    for (const { row, rect, height } of inColumn) {
+      if (point.y > rect.top + height / 2) index = stackIndexOf(row.workspace) + 1;
     }
     return { kind: "workspace", index };
   };
@@ -243,11 +315,13 @@ export function OverviewStageOverlay({
     : null;
   const focusedRowId = stage.focusedRow.workspace.id;
   const workspaceDropIndex = drag?.target?.kind === "workspace" ? drag.target.index : null;
-  const workspaceLineRow =
+  // The line sits above the row it would push down, or below the last one.
+  const lineBefore =
     workspaceDropIndex === null
       ? null
-      : (rows.find((row) => layout.workspaces.indexOf(row.workspace) === workspaceDropIndex)
-          ?.index ?? rows.length);
+      : (rows.find((row) => layout.workspaces.indexOf(row.workspace) === workspaceDropIndex) ??
+        null);
+  const lineRow = workspaceDropIndex === null ? null : (lineBefore ?? rows.at(-1)!);
 
   return (
     <LayoutOverviewRoot
@@ -259,11 +333,15 @@ export function OverviewStageOverlay({
       {rows.map((row) => {
         const focusedRow = row.workspace.id === focusedRowId;
         const tabsById = new Map<string, LayoutTab>();
+        const tabsByPane = new Map<string, readonly LayoutTab[]>();
         for (const column of row.workspace.columns) {
           for (const pane of column.panes) {
+            tabsByPane.set(pane.id, pane.tabs);
             for (const tab of pane.tabs) tabsById.set(tab.id, tab);
           }
         }
+        const blank = isBlankLayoutWorkspace(row.workspace);
+        const tabCount = blank ? 0 : tabsById.size;
         const insertIndex =
           drag?.target?.kind === "column" && drag.target.workspaceId === row.workspace.id
             ? drag.target.index
@@ -278,31 +356,84 @@ export function OverviewStageOverlay({
             }}
             data-overview-workspace={row.workspace.id}
             className="absolute"
-            style={overviewRowBox(row, gap)}
+            style={overviewRowBox(stage, row)}
           >
             {row.slots.map((slot) => {
               const tab = slot.activeTabId ? tabsById.get(slot.activeTabId) : undefined;
               if (!tab) return null;
               const focused = open && focusedRow && row.workspace.focusedPaneId === slot.paneId;
               const dragging = drag !== null && tab.id === drag.tabId;
+              const tabs = tabsByPane.get(slot.paneId) ?? [];
+              const label = resolveTabLabel(tab);
+              const spread = overviewSlotDepth(row.slots, slot) * stage.spread;
+              const state = paneState(tab, tabs);
               return (
                 <LayoutOverviewPane
                   key={slot.paneId}
                   data-overview-pane={slot.paneId}
                   data-overview-pane-focused={focused ? "true" : undefined}
+                  data-overview-spread={spread || undefined}
                   dragging={dragging}
                   style={paneBox(slot)}
                   onPointerDown={(event) => beginDrag(event, tab)}
                 >
-                  {focused ? focusRing : null}
+                  {open ? (
+                    <>
+                      <LayoutOverviewPaneFace placement={slot.hasAbove ? "pane" : "window"}>
+                        {ring(focused ? "focused" : (state.tone ?? "plain"))}
+                      </LayoutOverviewPaneFace>
+                      <LayoutOverviewScreenBox
+                        data-overview-label=""
+                        style={{
+                          ...screenSize("top left"),
+                          top: "100%",
+                          left: 0,
+                          width: screenWidth("100%"),
+                        }}
+                      >
+                        <LayoutOverviewPaneLabel
+                          mark={tab.content.kind === "chat" ? label.barIcon : label.icon}
+                          title={label.title}
+                          more={tabs.length - 1}
+                          note={state.note}
+                        />
+                      </LayoutOverviewScreenBox>
+                    </>
+                  ) : null}
                 </LayoutOverviewPane>
               );
             })}
-            {isBlankLayoutWorkspace(row.workspace) && open ? (
+            {blank && open ? (
               <>
                 <LayoutOverviewEmptyRow style={{ borderWidth: px(1) }} />
-                {focusedRow ? focusRing : null}
+                {focusedRow ? ring("focused") : null}
               </>
+            ) : null}
+            {open ? (
+              <LayoutOverviewScreenBox
+                data-overview-name=""
+                style={{
+                  ...screenSize("top left"),
+                  // Over the cropped tab strip, so the name sits on its first pane.
+                  top: `calc(var(--workspace-topbar-height) - ${px(OVERVIEW_NAME_LINE)})`,
+                  left: 0,
+                  width: screenWidth("100%"),
+                }}
+              >
+                <LayoutOverviewRowName
+                  icon={
+                    row.workspace.icon ? (
+                      <WorkspaceIconGlyph icon={row.workspace.icon} className="size-4" />
+                    ) : null
+                  }
+                  name={workspaceDisplayName(
+                    row.workspace,
+                    layout.workspaces.indexOf(row.workspace),
+                    resolveWorkspaceTitle,
+                  )}
+                  count={t("{count} open", { count: tabCount })}
+                />
+              </LayoutOverviewScreenBox>
             ) : null}
             {insertIndex !== null ? (
               <LayoutOverviewInsertBar
@@ -317,11 +448,19 @@ export function OverviewStageOverlay({
           </div>
         );
       })}
-      {workspaceLineRow !== null ? (
+      {lineRow !== null ? (
         <LayoutOverviewNewWorkspace
           style={{
-            top: `calc(${workspaceLineRow * 100}% + ${workspaceLineRow * gap - gap / 2}px)`,
-            transform: `translateY(-50%) scale(calc(1 / var(--overview-scale, ${scale})))`,
+            left: `${(lineRow.left + lineRow.stripWidth / 2) * 100}%`,
+            top: lineBefore
+              ? `calc(${overviewRowTopCss(stage, lineBefore)} - ${px(OVERVIEW_NAME_LINE + 4)})`
+              : `calc(${overviewRowTopCss(stage, lineRow)} + 100% + ${
+                  lineRow.depth * stage.spread
+                }px + ${px(OVERVIEW_LABEL_ROOM)})`,
+            width: screenWidth(
+              `calc(${lineRow.stripWidth * 100}% + ${px(OVERVIEW_COLUMN_GAP / 2)})`,
+            ),
+            transform: `translate(-50%, -50%) scale(calc(1 / var(--overview-scale, ${scale})))`,
           }}
         />
       ) : null}

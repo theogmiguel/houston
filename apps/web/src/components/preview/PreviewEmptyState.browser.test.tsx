@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@houston-app/contracts";
+import { EnvironmentId } from "@houston-app/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
@@ -12,17 +12,10 @@ vi.mock(import("./useDiscoveredLocalServers"), async (original) => ({
   ...(await original()),
   useDiscoveredLocalServers: () => mocks.servers,
 }));
-vi.mock(import("./PreviewFaviconIcon"), async (original) => ({
-  ...(await original()),
-  PreviewFaviconIcon: (() => <span />) as never,
-}));
 
 import { PreviewEmptyState } from "./PreviewEmptyState";
 
-const THREAD_REF = {
-  environmentId: EnvironmentId.make("environment-1"),
-  threadId: ThreadId.make("thread-1"),
-} as const;
+const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
 const SERVER = {
   host: "127.0.0.1",
@@ -37,8 +30,7 @@ async function renderEmptyState() {
   container.style.cssText = "width: 400px; height: 500px; position: relative;";
   return render(
     <PreviewEmptyState
-      threadRef={THREAD_REF}
-      environmentId={THREAD_REF.environmentId}
+      environmentId={ENVIRONMENT_ID}
       recentEntries={[]}
       onRemoveRecent={() => undefined}
       onOpenUrl={() => undefined}
@@ -48,21 +40,17 @@ async function renderEmptyState() {
 }
 
 describe("PreviewEmptyState with local servers", () => {
-  it("opens with a heading and one line of help, set clear of the panel's top edge", async () => {
+  it("lists the servers as plain rows under their heading, clear of the panel's top edge", async () => {
     mocks.servers = [SERVER];
     await using screen = await renderEmptyState();
-    const heading = [...screen.container.querySelectorAll<HTMLElement>("h2")].find(
-      (element) => element.textContent === "Open a page",
-    )!;
-    expect(heading).toBeDefined();
-    const help = heading.nextElementSibling as HTMLElement;
-    expect(help.tagName).toBe("P");
-    expect(help.textContent).toMatch(/type a URL above/);
+    const heading = screen.getByRole("heading", { name: "Running in this thread" }).element();
     const top = heading.getBoundingClientRect().top - screen.container.getBoundingClientRect().top;
     expect(top).toBeGreaterThanOrEqual(40);
-    // The heading leads the list: the first server row sits below the help line.
-    const row = screen.container.querySelector<HTMLElement>("button")!;
-    expect(row.getBoundingClientRect().top).toBeGreaterThan(help.getBoundingClientRect().bottom);
+    const row = screen.getByRole("button", { name: /127\.0\.0\.1:5173/ }).element();
+    expect(row.textContent).toContain("vite");
+    expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      heading.getBoundingClientRect().bottom,
+    );
   });
 });
 

@@ -5,7 +5,7 @@ import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { formatFilePathForClipboard } from "@houston-app/client-runtime/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
-import { ComposerContextLabel } from "./ComposerContextLabel";
+import { ComposerContextLabel, ContextChevron } from "./ComposerContextLabel";
 import { scopeProjectRef, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import type { EnvironmentId, ProjectId, ThreadId } from "@houston-app/contracts";
 import {
@@ -78,6 +78,7 @@ import {
   MenuTrigger,
 } from "./ui/menu";
 import { CornerIconBadge } from "./ui/corner-icon-badge";
+import { DETAILS_ROW_END_CLS } from "./ui/thread-details-recipes";
 import { Separator } from "./ui/separator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { MiddleTruncate } from "./ui/middle-truncate";
@@ -88,6 +89,7 @@ import {
   CONTEXT_CHIP_BRANCH_CLS,
   CONTEXT_CHIP_CHEVRON_CLS,
   CONTEXT_CHIP_BRANCH_MONO_CLS,
+  CONTEXT_CHIP_LOCKED_CLS,
   CONTEXT_RUN_HIDDEN_WIDE_CLS,
   CONTEXT_CHIP_PANEL_CLS,
   CONTEXT_CHIP_TRIGGER_CLS,
@@ -114,9 +116,11 @@ interface BranchToolbarProps {
   workspaceIconOnly?: boolean;
   /** The pull request chip shows its mark only. */
   prIconOnly?: boolean;
-  panelSection?: "all" | "machine" | "workspace" | "branch";
+  panelSection?: "all" | "machine" | "workspace" | "run" | "branch";
   /** The workspace row is hidden: the machine row's icon marks local checkout or worktree. */
   badgeWorkspaceMode?: boolean;
+  /** The screen already names the project next to the composer. */
+  hideProjectLabel?: boolean;
   forceNewWorktree?: boolean;
   ref?: Ref<BranchToolbarHandle>;
   environmentId: EnvironmentId;
@@ -184,8 +188,8 @@ function showWorkspaceContextMenu(
 }
 
 interface RunContextSelectorProps {
-  /** The toolbar chip holds both choices; the panel shows each on a row of its own. */
-  mode?: "toolbar" | "machine" | "workspace";
+  /** The toolbar chip and the `run` row hold both choices; the others show one each. */
+  mode?: "toolbar" | "machine" | "workspace" | "run";
   /** The workspace row is hidden, so the machine row's icon carries a small mark for it. */
   badgeWorkspaceMode?: boolean;
   workspaceRoot?: string;
@@ -265,8 +269,16 @@ const RunContextSelector = memo(function RunContextSelector({
   // The toolbar chip shows the machine when it is not a single one; the machine row always does.
   const showMachine = mode === "machine" || (mode === "toolbar" && showEnvironmentIndicator);
   const machineLabel = autoEnvironmentLabel ?? activeEnvironment?.label ?? t("Run on");
+  const runMachineLabel =
+    mode === "run" ? (autoEnvironmentLabel ?? activeEnvironment?.label) : null;
   const rowAriaLabel = isPanel
-    ? t("Run context: {context}", { context: showMachine ? machineLabel : workspaceLabel })
+    ? t("Run context: {context}", {
+        context: showMachine
+          ? machineLabel
+          : runMachineLabel
+            ? `${workspaceLabel}, ${runMachineLabel}`
+            : workspaceLabel,
+      })
     : undefined;
   const workspacePath =
     forceNewWorktree || (effectiveEnvMode === "worktree" && !activeWorktreePath)
@@ -326,6 +338,7 @@ const RunContextSelector = memo(function RunContextSelector({
       <ComposerContextLabel displayMode={isPanel ? "panel" : "toolbar"}>
         {rowLabel}
       </ComposerContextLabel>
+      {runMachineLabel ? <span className={DETAILS_ROW_END_CLS}>{runMachineLabel}</span> : null}
     </>
   );
 
@@ -333,9 +346,8 @@ const RunContextSelector = memo(function RunContextSelector({
     return (
       <span
         className={cn(
-          "inline-flex h-7 min-w-0 max-w-[48%] flex-initial items-center justify-start gap-1 rounded-md border border-transparent px-1.75 font-normal text-foreground/70 text-xs sm:h-6 dark:text-muted-foreground",
-          isPanel && "max-w-full",
-          isPanel && THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
+          "inline-flex min-w-0 flex-initial items-center justify-start",
+          isPanel ? THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS : CONTEXT_CHIP_LOCKED_CLS,
         )}
         onContextMenu={handleContextMenu}
         aria-label={rowAriaLabel}
@@ -349,7 +361,13 @@ const RunContextSelector = memo(function RunContextSelector({
   return (
     <Menu>
       <MenuTrigger
-        render={isPanel ? <ThreadDetailsControl part="select" /> : <ComposerControl size="xs" />}
+        render={
+          isPanel ? (
+            <ThreadDetailsControl part={mode === "run" ? "row" : "select"} />
+          ) : (
+            <ComposerControl size="xs" />
+          )
+        }
         className={isPanel ? undefined : "min-w-0 max-w-[48%] justify-start"}
         onContextMenu={handleContextMenu}
         onMouseDownCapture={
@@ -367,6 +385,7 @@ const RunContextSelector = memo(function RunContextSelector({
         ].join(" ")}
       >
         {triggerContent}
+        {isPanel ? null : <ContextChevron />}
       </MenuTrigger>
       <MenuPopup
         align="start"
@@ -569,6 +588,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   panelSection = "all",
   badgeWorkspaceMode = false,
   forceNewWorktree = false,
+  hideProjectLabel = false,
   ref,
   environmentId,
   threadId,
@@ -715,6 +735,9 @@ export const BranchToolbar = memo(function BranchToolbar({
       (!envLocked && addTargets.length > 0);
     return (
       <div className="flex w-full flex-col" data-thread-panel-run-context>
+        {panelSection === "run" ? (
+          <RunContextSelector {...runContextProps} mode={showMachine ? "run" : "workspace"} />
+        ) : null}
         {showMachine && (panelSection === "all" || panelSection === "machine") ? (
           <RunContextSelector
             {...runContextProps}
@@ -770,18 +793,19 @@ export const BranchToolbar = memo(function BranchToolbar({
       ? `Workspace: ${envModeAccessibleLabel}`
       : `Workspace: ${branchLabel}, ${envModeAccessibleLabel}`;
 
-  const projectChip = !isServerThread ? (
-    <span
-      className="inline-flex min-w-0 max-w-[7rem] shrink-0 items-center gap-1 font-normal"
-      data-composer-context-control
-      {...(workspaceIconOnly ? { title: activeProject.title } : {})}
-    >
-      <FolderIcon className="size-3 shrink-0" />
-      <span className={cn("min-w-0", workspaceIconOnly && CHIP_LABEL_ICON_ONLY_CLS)}>
-        <ComposerContextLabel>{activeProject.title}</ComposerContextLabel>
+  const projectChip =
+    !isServerThread && !hideProjectLabel ? (
+      <span
+        className="inline-flex min-w-0 max-w-[7rem] shrink-0 items-center gap-1 font-normal"
+        data-composer-context-control
+        {...(workspaceIconOnly ? { title: activeProject.title } : {})}
+      >
+        <FolderIcon className="size-3 shrink-0" />
+        <span className={cn("min-w-0", workspaceIconOnly && CHIP_LABEL_ICON_ONLY_CLS)}>
+          <ComposerContextLabel>{activeProject.title}</ComposerContextLabel>
+        </span>
       </span>
-    </span>
-  ) : null;
+    ) : null;
   const hideRunContextWide = isServerThread && variant !== "tray";
   const runContextNode = showGitControls ? (
     <div className={cn("contents", hideRunContextWide && CONTEXT_RUN_HIDDEN_WIDE_CLS)}>
@@ -949,13 +973,13 @@ export const BranchToolbar = memo(function BranchToolbar({
       <div
         ref={attachStrip}
         data-composer-context-tray-content
-        className="flex min-w-0 shrink items-center gap-1"
+        className="flex min-w-0 flex-1 items-center gap-1"
       >
         {projectChip}
         {runContextNode}
         {uploadsNode}
         {showGitControls ? branchSelector("all", "min-w-0") : null}
-        {trailing}
+        {trailing ? <div className="ms-auto flex shrink-0">{trailing}</div> : null}
       </div>
     );
   }

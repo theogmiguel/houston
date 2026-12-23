@@ -177,10 +177,11 @@ it("lists the queue with the workspace picker and opens the new task editor", as
   expect(screen.container.textContent).toContain("Cache usage totals per day");
   await screen.getByRole("button", { name: "New task" }).click();
   await expect.element(screen.getByRole("dialog")).toBeVisible();
-  expect(screen.container.textContent).toContain("New task");
+  expect(screen.getByRole("dialog").element().textContent).toContain("New task");
 });
 
-it("sizes every control of the header row to the control height", async () => {
+it("sizes the search field and the buttons beside it to their control heights", async () => {
+  await page.viewport(1280, 800);
   reset();
   await using screen = await render(<TasksPage />);
   const header = screen.container.querySelector("header")!;
@@ -189,20 +190,20 @@ it("sizes every control of the header row to the control height", async () => {
     header.querySelector('[aria-label="Workspace"]')!,
     Array.from(header.querySelectorAll("button")).find((b) => b.textContent === "New task")!,
   ].map((element) => Math.round(element.getBoundingClientRect().height));
-  expect(heights).toEqual([28, 28, 28]);
+  expect(heights).toEqual([28, 22, 22]);
 });
 
-it("keeps the title clear of the controls in a 320px pane and scrolls the rest sideways", async () => {
+it("keeps the page's action on screen in a 320px pane and scrolls the filters sideways", async () => {
+  await page.viewport(1280, 800);
   route.set({});
   const container = document.createElement("div");
   container.style.cssText = "width: 320px; height: 600px; display: flex;";
   await using screen = await render(<TasksPage />, { container });
   const header = container.querySelector("header")!;
-  const title = header.querySelector("h1")!.getBoundingClientRect();
-  const queue = [...header.querySelectorAll("button")]
-    .find((button) => button.textContent === "Queue")!
+  const create = [...header.querySelectorAll("button")]
+    .find((button) => button.textContent === "New task")!
     .getBoundingClientRect();
-  expect(title.right).toBeLessThanOrEqual(queue.left);
+  expect(create.right).toBeLessThanOrEqual(container.getBoundingClientRect().right);
   const row = [...header.querySelectorAll<HTMLElement>("div")].find(
     (element) => element.scrollWidth > element.clientWidth + 1,
   );
@@ -239,7 +240,8 @@ it("switches to the project view", async () => {
   reset();
   await using screen = await render(<TasksPage />);
 
-  await screen.getByRole("button", { name: "By project" }).click();
+  await screen.getByRole("button", { name: "View" }).click();
+  await page.getByRole("menuitemradio", { name: "By project" }).click();
   expect(screen.container.textContent).toContain("Houston");
   expect(screen.container.textContent).toContain("No project");
 });

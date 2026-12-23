@@ -1,9 +1,10 @@
 import type { ScopedThreadRef } from "@houston-app/contracts";
-import { type ComponentProps, useLayoutEffect } from "react";
+import { type ComponentProps, use, useLayoutEffect } from "react";
 import {
   mergeWorkflowEntries,
   useThreadWorkflowEntries,
 } from "../../hooks/useThreadWorkflowEntries";
+import { ChatShownContext, useValueWhileShown } from "../../hooks/useWhileShown";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useTimelineVisibleTurnItems } from "../../state/entities";
@@ -16,10 +17,9 @@ import {
 import { MessagesTimeline } from "./MessagesTimeline";
 
 /**
- * The timeline with the streamed text. ChatView reads the thread through its quiet
- * atoms, which hold through text deltas; this reads the live turn items, so a
- * reasoning delta re-renders the timeline without re-rendering ChatView. Streamed
- * assistant text reaches only its own row, through useAssistantMessageText.
+ * The timeline with the live turn items, so a reasoning delta re-renders it and not ChatView,
+ * whose atoms are quiet; assistant text reaches only its own row (useAssistantMessageText).
+ * While the chat is not shown the timeline is left as it was last drawn.
  */
 export function ThreadTimeline({
   threadDetailRef,
@@ -39,6 +39,7 @@ export function ThreadTimeline({
   syncing: boolean;
   detailLoading: boolean;
 }) {
+  const shown = use(ChatShownContext);
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const serverEntries = useIncrementalTimelineEntries(activeThreadKey, {
     ...entriesInput,
@@ -58,10 +59,19 @@ export function ThreadTimeline({
   });
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- stores the committed ready timeline in the module-level cache used during thread switches
   useLayoutEffect(() => {
-    if (detailLoading || entries.length === 0 || timelineHasEphemeralPreviewUrls(entries)) {
+    // A hidden chat's entries mix held rows with live ones.
+    if (
+      !shown ||
+      detailLoading ||
+      entries.length === 0 ||
+      timelineHasEphemeralPreviewUrls(entries)
+    ) {
       return;
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
-  }, [activeThreadKey, detailLoading, entries]);
-  return <MessagesTimeline {...timelineProps} timelineEntries={displayedEntries} />;
+  }, [activeThreadKey, detailLoading, entries, shown]);
+  // The same element again keeps React out of the timeline, so held rows never meet newer props.
+  return useValueWhileShown(
+    <MessagesTimeline {...timelineProps} timelineEntries={displayedEntries} />,
+  );
 }

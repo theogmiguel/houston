@@ -9,6 +9,21 @@ const animations = new Map<Element, ObservedAnimation>();
 let observer: IntersectionObserver | null = null;
 let stopWatchingReducedMotion: (() => void) | null = null;
 
+// Stepped spinners share display frames only when their steps fall on the same instants, so
+// each one counts from the timeline's origin instead of from when it mounted or resumed.
+function alignSpin(element: Element) {
+  for (const animation of element.getAnimations()) {
+    if ((animation as CSSAnimation).animationName !== "spin") continue;
+    // Setting the start time of a paused animation would resume it.
+    if (animation.playState === "running") animation.startTime = 0;
+  }
+}
+
+// A reordered node restarts its CSS animations without crossing the viewport edge.
+function alignRestartedSpin(event: Event) {
+  alignSpin(event.currentTarget as Element);
+}
+
 function updateAnimation(animation: ObservedAnimation) {
   const running =
     animation.intersecting && document.visibilityState === "visible" && !prefersReducedMotion();
@@ -17,6 +32,7 @@ function updateAnimation(animation: ObservedAnimation) {
     "--visible-animation-will-change",
     running ? "transform" : "auto",
   );
+  if (running) alignSpin(animation.element);
 }
 
 function updateAnimations() {
@@ -46,11 +62,13 @@ export function observeVisibleAnimation(element: HTMLElement | SVGElement | null
   const animation = { element, intersecting: false };
   animations.set(element, animation);
   observer.observe(element);
+  element.addEventListener("animationstart", alignRestartedSpin);
 
   return () => {
     if (animations.get(element) !== animation) return;
     animations.delete(element);
     observer?.unobserve(element);
+    element.removeEventListener("animationstart", alignRestartedSpin);
     element.style.setProperty("--visible-animation-state", "paused");
     element.style.setProperty("--visible-animation-will-change", "auto");
     if (animations.size === 0) {
