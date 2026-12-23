@@ -8,11 +8,11 @@ import {
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
 import { Profiler, type ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 import { useLauncherProjects } from "../components/chat/useLauncherProjects";
 import { useAutoCloseOnMergeToast } from "../hooks/useAutoCloseOnMergeToast";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -114,8 +114,6 @@ function streamTick(id: ThreadId, tick: number) {
   });
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
-
 /** Mounts `children` and returns how many times React has committed them since. */
 async function mountCounting(children: ReactNode) {
   let commits = 0;
@@ -126,7 +124,6 @@ async function mountCounting(children: ReactNode) {
       </Profiler>
     </RegistryContext>,
   );
-  await settle();
   commits = 0;
   return { screen, commits: () => commits };
 }
@@ -151,24 +148,26 @@ function ChatTabLauncherState() {
   return null;
 }
 
-describe("updates to a thread that is not on screen", () => {
-  beforeEach(() => {
-    threads = [shell(openId), shell(otherId)];
-    harness.publish({ threads, projects: [], archivedThreads: [] });
-    useLayoutStore.getState().reset();
-    useLayoutStore.getState().openTab({
-      kind: "chat",
-      target: { kind: "server", threadRef: openRef },
-    });
+/** Two listed threads, with a chat tab for the open one only. */
+function openSession(): Disposable {
+  threads = [shell(openId), shell(otherId)];
+  harness.publish({ threads, projects: [], archivedThreads: [] });
+  useLayoutStore.getState().reset();
+  useLayoutStore.getState().openTab({
+    kind: "chat",
+    target: { kind: "server", threadRef: openRef },
   });
+  return { [Symbol.dispose]: () => useLayoutStore.getState().reset() };
+}
 
+describe("updates to a thread that is not on screen", () => {
   it("do not re-render the layout host, which still follows its own tabs' threads", async () => {
+    using _session = openSession();
     const probe = await mountCounting(<LayoutHostSubscriptions />);
     await using screen = probe.screen;
     const title = () => screen.container.querySelector("[data-title]")?.textContent;
 
-    update(otherId, { title: "Renamed elsewhere" });
-    await settle();
+    await act(async () => update(otherId, { title: "Renamed elsewhere" }));
     expect(probe.commits()).toBe(0);
 
     update(openId, { title: "Renamed here" });
@@ -179,6 +178,7 @@ describe("updates to a thread that is not on screen", () => {
   });
 
   it("do not re-render the layout tour or the overview", async () => {
+    using _session = openSession();
     const probe = await mountCounting(
       <>
         <LayoutOnboarding />
@@ -187,27 +187,26 @@ describe("updates to a thread that is not on screen", () => {
     );
     await using _screen = probe.screen;
 
-    update(otherId, { title: "Renamed elsewhere" });
-    await settle();
+    await act(async () => update(otherId, { title: "Renamed elsewhere" }));
     expect(probe.commits()).toBe(0);
   });
 
   it("do not re-order the launcher's projects while a run streams", async () => {
+    using _session = openSession();
     update(otherId, { status: "running", activityRunStatus: "running" });
     const probe = await mountCounting(<LauncherOrder />);
     await using _screen = probe.screen;
 
-    streamTick(otherId, 1);
-    await settle();
+    await act(async () => streamTick(otherId, 1));
     expect(probe.commits()).toBe(0);
   });
 
   it("do not reach a chat tab, which lists no projects", async () => {
+    using _session = openSession();
     const probe = await mountCounting(<ChatTabLauncherState />);
     await using _screen = probe.screen;
 
-    update(otherId, { title: "Renamed elsewhere" });
-    await settle();
+    await act(async () => update(otherId, { title: "Renamed elsewhere" }));
     expect(probe.commits()).toBe(0);
   });
 });
