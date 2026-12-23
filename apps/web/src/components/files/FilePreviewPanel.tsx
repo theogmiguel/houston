@@ -47,7 +47,15 @@ import {
   squashAtomCommandFailure,
 } from "@houston-app/client-runtime/state/runtime";
 import { mediaFileReference } from "@houston-app/client-runtime/media-reference";
-import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
+import {
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  FolderRootIcon,
+  FolderTree,
+  Globe2,
+  RefreshCwIcon,
+  WrapTextIcon,
+} from "lucide-react";
 import { Code2, Eye, Table2 } from "lucide";
 import * as Schema from "effect/Schema";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -70,6 +78,14 @@ import type { ChatFileAttachment } from "~/types";
 import { isHostPath } from "@houston-app/shared/path";
 import { resolvePathLinkTarget } from "@houston-app/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
+import {
+  SurfaceBar,
+  SurfaceBarButton,
+  SurfaceBarMenuButton,
+  SurfaceBarPath,
+} from "~/components/ui/surface-bar";
+import { observeResize } from "~/lib/observeResize";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { buildFileReviewComment } from "~/reviewCommentContext";
@@ -87,7 +103,7 @@ import { AudioPreview } from "./AudioPreview";
 import { BrowserDocumentFrame, isPdfPreviewFile } from "./BrowserDocumentFrame";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import { PreviewImage } from "./PreviewImage";
-import FileBrowserPanel from "./FileBrowserPanel";
+import FileBrowserPanel, { type FileBrowserControls } from "./FileBrowserPanel";
 import { FileExplorerPane } from "./FileExplorerPane";
 import { FileBreadcrumbs } from "./FileBreadcrumbs";
 import { breadcrumbPathOf, retainedBreadcrumbTrail, trailChildOf } from "./filePath";
@@ -1040,6 +1056,8 @@ function renderedToggleLabel(
   return rendered ? "Show HTML source" : "Show rendered page";
 }
 
+/** Below this a tree beside the file leaves too little room for code. */
+const SIDE_TREE_MIN_PANE_WIDTH = 720;
 const MERMAID_SUFFIX = /\.(mmd|mermaid)$/i;
 const PATH_SEPARATOR = /[\\/]/;
 
@@ -1130,12 +1148,25 @@ export default function FilePreviewPanel({
     serverConfig?.shellRevealInFileManager === true;
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
-  const [explorerOpen, setExplorerOpen] = useState(false);
+  // Null follows the pane's width: beside the file when there is room, closed when not.
+  const [explorerChoice, setExplorerChoice] = useState<boolean | null>(null);
+  const [widePane, setWidePane] = useState(false);
+  const measurePane = (node: HTMLDivElement | null) => {
+    if (!node) return;
+    const measure = () => setWidePane(node.clientWidth >= SIDE_TREE_MIN_PANE_WIDTH);
+    measure();
+    return observeResize(node, measure);
+  };
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
-    explorerOpen,
+    explorerOpen: explorerChoice ?? widePane,
     attachmentOpen: attachment !== undefined,
   });
+  const treeControls = useRef<FileBrowserControls>(null);
+  const openFile = (path: string) => {
+    if (!widePane) setExplorerChoice(null);
+    onOpenFile(path);
+  };
   const [renderMarkdownPreferred, setRenderMarkdownPreferred] = useLocalStorage(
     RENDER_MARKDOWN_STORAGE_KEY,
     false,
@@ -1261,10 +1292,6 @@ export default function FilePreviewPanel({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A new path or trail re-renders the crumbs, so the current one scrolls back into view.
   }, [breadcrumbPath, breadcrumbTrail]);
 
-  const toggleExplorer = () => {
-    setExplorerOpen((current) => !current);
-  };
-
   const handleOpenInBrowser = () => {
     if (!canReadFiles || !canOperatePreview || !absolutePath || !environmentHttpBaseUrl) return;
     void (async () => {
@@ -1306,88 +1333,143 @@ export default function FilePreviewPanel({
     );
   }
 
+  const canOpenInEditor =
+    absolutePath !== null &&
+    (environmentId === primaryEnvironmentId || remoteOpenState.mode !== "local-exec");
+  const openInProps = {
+    environmentId,
+    keybindings,
+    availableEditors,
+    openInCwd: absolutePath,
+    openInCwdIsFile: file.isFile,
+    revealFileManager: revealsInFileManager,
+  };
+  const treeActions = showExplorer && hostFolderPath === null;
+  const canShowRoot = previewPath !== null && !isHostFile;
+  const hasMenu =
+    canOpenInEditor ||
+    canToggleRendered ||
+    showsRawText ||
+    canOpenInBrowser ||
+    showExplorer ||
+    canShowRoot;
+  const toggleRendered = () => {
+    const pressed = !rendered;
+    setRenderedPreferred(pressed);
+    setHandledReveal(
+      pressed && relativePath !== null ? { path: relativePath, requestId: revealRequestId } : null,
+    );
+  };
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      {breadcrumbPath !== null && breadcrumbTrail !== null ? (
-        <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
-          <ScrollArea
-            radius="none"
-            ref={breadcrumbRef}
-            hideScrollbars
-            scrollFade
-            className="min-w-0 flex-1"
-            data-file-breadcrumbs
-          >
-            <div className="flex h-full w-max min-w-full items-center text-xs">
-              <FileBreadcrumbs
-                cwd={cwd}
-                environmentId={environmentId}
-                onNavigateFolder={navigateToFolder}
-                onOpenFile={onOpenFile}
-                projectName={projectName}
-                relativePath={breadcrumbPath}
-                trail={breadcrumbTrail}
-                workspaceMutationId={workspaceMutationId}
-              />
-            </div>
-          </ScrollArea>
-          {absolutePath &&
-          (environmentId === primaryEnvironmentId || remoteOpenState.mode !== "local-exec") ? (
-            <OpenInPicker
-              environmentId={environmentId}
-              keybindings={keybindings}
-              availableEditors={availableEditors}
-              enableShortcut={openInShortcutEnabled}
-              openInCwd={absolutePath}
-              openInCwdIsFile={file.isFile}
-              compact
-              revealFileManager={revealsInFileManager}
-            />
-          ) : null}
-          {canToggleRendered && renderedMode ? (
-            <FileSurfaceAction
-              label={renderedToggleLabel(renderedMode, rendered)}
-              pressed={rendered}
-              onPress={() => {
-                const pressed = !rendered;
-                setRenderedPreferred(pressed);
-                setHandledReveal(
-                  pressed && relativePath !== null
-                    ? { path: relativePath, requestId: revealRequestId }
-                    : null,
-                );
-              }}
+    <div ref={measurePane} className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+      {attachment === undefined ? (
+        <SurfaceBar
+          start={
+            previewPath !== null && !isHostFile ? (
+              <SurfaceBarButton
+                label={showExplorer ? "Hide file explorer" : "Show file explorer"}
+                pressed={showExplorer}
+                onClick={() => setExplorerChoice(!showExplorer)}
+              >
+                <FolderTree />
+              </SurfaceBarButton>
+            ) : null
+          }
+          actions={
+            <>
+              {canOpenInEditor ? (
+                <OpenInPicker
+                  {...openInProps}
+                  presentation="bar"
+                  enableShortcut={openInShortcutEnabled}
+                />
+              ) : null}
+              {hasMenu ? (
+                <Menu>
+                  <MenuTrigger render={<SurfaceBarMenuButton label="File menu" />} />
+                  <MenuPopup align="end">
+                    {canToggleRendered && renderedMode ? (
+                      <MenuItem onClick={toggleRendered}>
+                        <MorphIcon
+                          className="size-4"
+                          icon={rendered ? Code2 : renderedMode === "table" ? Table2 : Eye}
+                        />
+                        {renderedToggleLabel(renderedMode, rendered)}
+                      </MenuItem>
+                    ) : null}
+                    {showsRawText ? (
+                      <MenuItem onClick={() => setWordWrapOverride(!wordWrap)}>
+                        <WrapTextIcon />
+                        {wordWrap ? "Disable word wrap" : "Enable word wrap"}
+                      </MenuItem>
+                    ) : null}
+                    {canOpenInBrowser ? (
+                      <MenuItem onClick={handleOpenInBrowser}>
+                        <Globe2 />
+                        Open file in preview browser
+                      </MenuItem>
+                    ) : null}
+                    {canShowRoot ? (
+                      <MenuItem onClick={() => navigateToFolder("")}>
+                        <FolderRootIcon />
+                        Go to project root
+                      </MenuItem>
+                    ) : null}
+                    {showExplorer ? (
+                      <MenuItem onClick={() => treeControls.current?.refresh()}>
+                        <RefreshCwIcon />
+                        Refresh files
+                      </MenuItem>
+                    ) : null}
+                    {treeActions ? (
+                      <>
+                        <MenuItem onClick={() => treeControls.current?.expandAll()}>
+                          <ChevronsUpDownIcon />
+                          Expand all folders
+                        </MenuItem>
+                        <MenuItem onClick={() => treeControls.current?.collapseAll()}>
+                          <ChevronsDownUpIcon />
+                          Collapse all folders
+                        </MenuItem>
+                      </>
+                    ) : null}
+                    {canOpenInEditor ? (
+                      <OpenInPicker {...openInProps} presentation="menu" omitPreferred />
+                    ) : null}
+                  </MenuPopup>
+                </Menu>
+              ) : null}
+            </>
+          }
+        >
+          {breadcrumbPath !== null && breadcrumbTrail !== null ? (
+            <ScrollArea
+              radius="none"
+              ref={breadcrumbRef}
+              hideScrollbars
+              scrollFade
+              className="min-w-0 flex-1"
+              data-file-breadcrumbs
             >
-              <MorphIcon
-                className="size-3.5"
-                icon={rendered ? Code2 : renderedMode === "table" ? Table2 : Eye}
-              />
-            </FileSurfaceAction>
-          ) : null}
-          {showsRawText ? (
-            <FileSurfaceAction
-              label={wordWrap ? "Disable word wrap" : "Enable word wrap"}
-              pressed={wordWrap}
-              onPress={() => setWordWrapOverride(!wordWrap)}
-            >
-              <WrapTextIcon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {canOpenInBrowser ? (
-            <FileSurfaceAction label="Open file in preview browser" onPress={handleOpenInBrowser}>
-              <Globe2 className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {!isHostFile && previewPath !== null ? (
-            <FileSurfaceAction
-              label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
-              pressed={explorerOpen}
-              onPress={toggleExplorer}
-            >
-              <FolderTree className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-        </div>
+              <SurfaceBarPath className="flex h-full w-max min-w-full items-center">
+                <FileBreadcrumbs
+                  cwd={cwd}
+                  environmentId={environmentId}
+                  hideRoot
+                  onNavigateFolder={navigateToFolder}
+                  onOpenFile={openFile}
+                  projectName={projectName}
+                  relativePath={breadcrumbPath}
+                  trail={breadcrumbTrail}
+                  workspaceMutationId={workspaceMutationId}
+                />
+              </SurfaceBarPath>
+            </ScrollArea>
+          ) : (
+            <SurfaceBarPath muted>{projectName}</SurfaceBarPath>
+          )}
+        </SurfaceBar>
       ) : null}
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (
         <div className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
@@ -1406,7 +1488,7 @@ export default function FilePreviewPanel({
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {showExplorer ? (
-          <FileExplorerPane resizable={Boolean(previewPath)}>
+          <FileExplorerPane resizable={widePane}>
             <FileBrowserPanel
               key={`${environmentId}:${hostFolderPath ?? cwd}`}
               environmentId={environmentId}
@@ -1419,7 +1501,8 @@ export default function FilePreviewPanel({
                   : trailChildOf(hostFolderPath, breadcrumbTrail ?? hostFolderPath)
               }
               selectedPathRevealId={revealRequestId}
-              onOpenFile={onOpenFile}
+              controls={treeControls}
+              onOpenFile={openFile}
               workspaceMutationId={workspaceMutationId}
               {...(previewPath && !isMedia && !isPdf
                 ? {
@@ -1433,7 +1516,10 @@ export default function FilePreviewPanel({
           </FileExplorerPane>
         ) : null}
         <div
-          className={cn("min-w-0 flex-1 flex-col overflow-hidden", previewPath ? "flex" : "hidden")}
+          className={cn(
+            "min-w-0 flex-1 flex-col overflow-hidden",
+            previewPath && (widePane || !showExplorer) ? "flex" : "hidden",
+          )}
         >
           {isFolder ? null : relativePath && attachment ? (
             <AttachmentFilePreview

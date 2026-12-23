@@ -95,3 +95,17 @@ export function SurfaceBarButton({
     </Tooltip>
   );
 }
+
+/** A path or other location named in the bar. */
+export function SurfaceBarPath({
+  muted,
+  className,
+  ...props
+}: ComponentProps<"div"> & { readonly muted?: boolean }) {
+  return (
+    <div
+      {...props}
+      className={cn("font-mono text-xs", muted && "truncate text-muted-foreground", className)}
+    />
+  );
+}

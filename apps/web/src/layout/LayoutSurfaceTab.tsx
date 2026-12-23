@@ -1,3 +1,4 @@
+import { Empty, EmptyDescription } from "../components/ui/empty";
 import { scopeProjectRef } from "@houston-app/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
 import { projectScriptCwd } from "@houston-app/shared/projectScripts";
@@ -48,9 +49,9 @@ function LayoutTerminalTab({
   const bridge = useThreadChatBridge(threadRef);
   if (projectRef === null) {
     return (
-      <p className="m-auto px-6 text-center text-body text-muted-foreground">
-        This thread has no project, so there is no terminal.
-      </p>
+      <Empty>
+        <EmptyDescription>This thread has no project, so there is no terminal.</EmptyDescription>
+      </Empty>
     );
   }
   const worktreePath = shell?.worktreePath ?? draftThread?.worktreePath ?? null;
