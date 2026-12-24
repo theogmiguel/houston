@@ -22,21 +22,22 @@ const SLACK = 1.05;
 const TOTAL_SLACK = 1.02;
 
 // Today's spans per 1,000 events at or above UNLISTED_CEILING. The ingestion path's
-// reportTurnTerminal, EventSink.write and MessageDeliveryWriter.observe run once per event.
+// reportTurnTerminal, EventSink.write and MessageDeliveryWriter.observe run once per provider
+// update, which can be several events.
 const CASES = [
   {
     fixture: "subagent",
     driver: "claudeAgent",
-    total: 17_249,
-    exported: 8_882,
+    total: 15_995,
+    exported: 8_433,
     ceilings: {
       sqlite: 4731,
-      "sql.transaction": 1299,
-      BEGIN: 1299,
-      COMMIT: 1299,
-      reportTurnTerminal: 1000,
-      "orchestrationV2.EventSink.write": 985,
-      "MessageDeliveryWriter.observe": 985,
+      "sql.transaction": 1104,
+      BEGIN: 1104,
+      COMMIT: 1104,
+      reportTurnTerminal: 791,
+      "orchestrationV2.EventSink.write": 776,
+      "MessageDeliveryWriter.observe": 776,
       "ProjectionStore.getThread": 358,
       "VcsProcess.run": 343,
       "VcsProcess.runUnbounded": 343,
@@ -55,16 +56,16 @@ const CASES = [
   {
     fixture: "subagent",
     driver: "codex",
-    total: 14_152,
-    exported: 7_569,
+    total: 12_610,
+    exported: 6_890,
     ceilings: {
       sqlite: 3064,
-      "sql.transaction": 1239,
-      BEGIN: 1239,
-      COMMIT: 1239,
-      "orchestrationV2.EventSink.write": 1009,
-      reportTurnTerminal: 1000,
-      "MessageDeliveryWriter.observe": 991,
+      "sql.transaction": 991,
+      BEGIN: 991,
+      COMMIT: 991,
+      "orchestrationV2.EventSink.write": 752,
+      reportTurnTerminal: 743,
+      "MessageDeliveryWriter.observe": 734,
       "ProjectionStore.isNodeStored": 275,
       "ProjectionStore.getThread": 229,
       "VcsProcess.run": 211,

@@ -110,6 +110,12 @@ export const ProviderAdapterV2SessionStatus = Schema.Literals([
 ]);
 export type ProviderAdapterV2SessionStatus = typeof ProviderAdapterV2SessionStatus.Type;
 
+/**
+ * Houston: the rest of this provider update is already queued behind the event, so its consumer
+ * writes them in one transaction. Only {@link asOneProviderUpdate} sets it.
+ */
+const moreInUpdate = Schema.optional(Schema.Literal(true));
+
 export const ProviderAdapterV2Event = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("app_thread.created"),
@@ -155,6 +161,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     type: Schema.Literal("node.updated"),
     driver: ProviderDriverKind,
     node: OrchestrationV2ExecutionNode,
+    moreInUpdate,
   }),
   Schema.Struct({
     type: Schema.Literal("subagent.updated"),
@@ -165,6 +172,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     type: Schema.Literal("message.updated"),
     driver: ProviderDriverKind,
     message: OrchestrationV2ConversationMessage,
+    moreInUpdate,
   }),
   Schema.Struct({
     type: Schema.Literal("turn_item.updated"),
@@ -172,6 +180,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     turnItem: OrchestrationV2TurnItem,
     /** Persist recovered activity independently of a run subscription. */
     sessionScoped: Schema.optional(Schema.Boolean),
+    moreInUpdate,
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -264,6 +273,23 @@ export const ProviderAdapterV2Event = Schema.Union([
   }),
 ]);
 export type ProviderAdapterV2Event = typeof ProviderAdapterV2Event.Type;
+
+/** The events a provider update can group: a turn item with the node and message it shows. */
+export type ProviderAdapterV2ItemEvent = Extract<
+  ProviderAdapterV2Event,
+  { readonly type: "node.updated" | "message.updated" | "turn_item.updated" }
+>;
+
+/**
+ * Houston: marks the events of one provider update, which are then stored together, in this order.
+ * Queue the result in one step: a marked event is held until the one after it arrives.
+ */
+export const asOneProviderUpdate = (
+  update: ReadonlyArray<ProviderAdapterV2ItemEvent>,
+): ReadonlyArray<ProviderAdapterV2Event> =>
+  update.map((event, index) =>
+    index === update.length - 1 ? event : { ...event, moreInUpdate: true as const },
+  );
 
 export class ProviderAdapterCapabilitiesError extends Schema.TaggedError<ProviderAdapterCapabilitiesError>()(
   "ProviderAdapterCapabilitiesError",
