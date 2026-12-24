@@ -8,11 +8,12 @@ import {
 } from "@houston-app/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@houston-app/client-runtime/state/runtime";
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
 import { isDesktopHost } from "~/env";
+import { preloadWhenIdle } from "~/lib/preloadWhenIdle";
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useDesktopHostedPreviewSessions } from "~/components/preview/usePreviewSession";
 import {
@@ -27,10 +28,31 @@ import { useEnvironmentScope } from "~/state/session";
 import { readPreviewAnnotationTheme } from "./annotationTheme";
 import { useBrowserDefaults } from "./browserDefaults";
 import { useBrowserPointerStore } from "./browserPointerStore";
-import { HostedBrowserWebview } from "./HostedBrowserWebview";
+import type { HostedBrowserWebview as HostedBrowserWebviewComponent } from "./HostedBrowserWebview";
 import { openUrlInPreview } from "./openFileInPreview";
 import { rendersServerTabNatively } from "./previewRuntime";
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
+
+// The webview and its toolbar, recording and resize code stay out of the boot chunk.
+const loadHostedBrowserWebview = () => import("./HostedBrowserWebview");
+
+// Not React.lazy: it suspends once even for a fetched chunk, and React holds back the reveal.
+function useHostedBrowserWebview(wanted: boolean) {
+  const [loaded, setLoaded] = useState<{
+    readonly Webview: typeof HostedBrowserWebviewComponent;
+  } | null>(null);
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- an idle callback that fetches the webview's chunk early; unmount cancels it.
+  useEffect(() => (isDesktopHost ? preloadWhenIdle(loadHostedBrowserWebview) : undefined), []);
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- loads the webview's chunk when the first tab appears
+  useEffect(() => {
+    if (!wanted || loaded) return;
+    // A failed chunk fetch raises vite:preloadError, which reloads the window.
+    void loadHostedBrowserWebview().then((module) =>
+      setLoaded({ Webview: module.HostedBrowserWebview }),
+    );
+  }, [wanted, loaded]);
+  return loaded?.Webview ?? null;
+}
 
 /** Every session this window renders as a hosted webview, in a fixed (non-display) order. */
 function hostedBrowserSessions(
@@ -130,46 +152,55 @@ export function ElectronBrowserHost() {
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
   useDesktopHostedPreviewSessions(primaryEnvironmentId);
   const sessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId);
+  const Webview = useHostedBrowserWebview(isDesktopHost && sessions.length > 0);
 
   if (!isDesktopHost) return null;
   return (
     <div className="contents" data-electron-browser-host>
-      {sessions.map(({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor }) => {
-        const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
-        return (
-          <AuthorizedBrowserWebview
-            key={runtimeTabId}
-            threadRef={threadRef}
-            tabId={snapshot.tabId}
-            runtimeTabId={runtimeTabId}
-            initialUrl={url}
-            viewport={snapshot.viewport ?? FILL_PREVIEW_VIEWPORT}
-            pictureInPicture={pictureInPicture}
-            profileId={snapshot.profileId}
-            zoomFactor={zoomFactor}
-            serverDriven={snapshot.runtime === "server"}
-            {...(snapshot.runtime === "server"
-              ? {
-                  serverRendering: {
-                    colorScheme: snapshot.colorScheme ?? "system",
-                    zoomFactor: snapshot.zoomFactor ?? 1,
-                  },
-                }
-              : {})}
-          />
-        );
-      })}
+      {Webview
+        ? sessions.map(({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor }) => {
+            const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
+            return (
+              <AuthorizedBrowserWebview
+                key={runtimeTabId}
+                Webview={Webview}
+                threadRef={threadRef}
+                tabId={snapshot.tabId}
+                runtimeTabId={runtimeTabId}
+                initialUrl={url}
+                viewport={snapshot.viewport ?? FILL_PREVIEW_VIEWPORT}
+                pictureInPicture={pictureInPicture}
+                profileId={snapshot.profileId}
+                zoomFactor={zoomFactor}
+                serverDriven={snapshot.runtime === "server"}
+                {...(snapshot.runtime === "server"
+                  ? {
+                      serverRendering: {
+                        colorScheme: snapshot.colorScheme ?? "system",
+                        zoomFactor: snapshot.zoomFactor ?? 1,
+                      },
+                    }
+                  : {})}
+              />
+            );
+          })
+        : null}
     </div>
   );
 }
 
-function AuthorizedBrowserWebview(props: ComponentProps<typeof HostedBrowserWebview>) {
+function AuthorizedBrowserWebview({
+  Webview,
+  ...props
+}: ComponentProps<typeof HostedBrowserWebviewComponent> & {
+  readonly Webview: typeof HostedBrowserWebviewComponent;
+}) {
   const canOperatePreview = useEnvironmentScope(
     props.threadRef.environmentId,
     AuthPreviewOperateScope,
   );
   const profileId = useTabProfileId(props.profileId);
-  return canOperatePreview ? <HostedBrowserWebview {...props} profileId={profileId} /> : null;
+  return canOperatePreview ? <Webview {...props} profileId={profileId} /> : null;
 }
 
 // Latch after hydration: Electron fixes the partition when the guest attaches.
