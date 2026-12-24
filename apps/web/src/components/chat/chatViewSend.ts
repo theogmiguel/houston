@@ -32,7 +32,10 @@ import {
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@houston-app/shared/composerContextReferences";
 import { createModelSelection } from "@houston-app/shared/model";
 import type { ProviderInstanceEntry } from "../../providerInstances";
-import { getComposerPromptInjectionState, getComposerProviderState } from "./composerProviderState";
+import {
+  getComposerPromptInjectionState,
+  getComposerProviderState,
+} from "./composerProviderState.logic";
 import {
   formatOutgoingPrompt,
   getAntigravitySendBlockReason,

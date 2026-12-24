@@ -240,11 +240,8 @@ import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { composerTopDrawerVariant } from "./composerTopDrawerVariant";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
-import {
-  getComposerPromptInjectionState,
-  getComposerReasoningStep,
-  resolveComposerTraitsInput,
-} from "./composerProviderState";
+import { getComposerReasoningStep, resolveComposerTraitsInput } from "./composerProviderState";
+import { getComposerPromptInjectionState } from "./composerProviderState.logic";
 import { AddSheet } from "../../mobile/AddSheet";
 import { ModelSheet } from "../../mobile/ModelSheet";
 import { useIsPhone } from "../../mobile/usePhone";

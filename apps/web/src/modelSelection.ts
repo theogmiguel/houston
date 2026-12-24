@@ -17,7 +17,7 @@ import {
   readCustomModelEntries,
   resolveSelectableModel,
 } from "@houston-app/shared/model";
-import { getComposerProviderState } from "./components/chat/composerProviderState";
+import { getComposerProviderState } from "./components/chat/composerProviderState.logic";
 import { type ClientSettings, UnifiedSettings } from "@houston-app/contracts/settings";
 import { resolveModelPreferences } from "@houston-app/shared/serverSettings";
 import * as Arr from "effect/Array";

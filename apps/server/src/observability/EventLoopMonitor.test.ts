@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - the monitor reads Node's spawn channels and thread CPU, which the tests drive.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
+import * as NodeFS from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -163,6 +164,32 @@ describe("EventLoopMonitor", () => {
       assert.isAtLeast((yield* sample).sqlite?.statements ?? 0, 2);
       assert.equal((yield* sample).sqlite?.statements, 0);
     }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it("reads the main thread's wait for a CPU from schedstat", () => {
+    assert.strictEqual(EventLoopMonitor.parseSchedstatWaitNs("1446554 480217 9\n"), 480_217);
+    assert.isUndefined(EventLoopMonitor.parseSchedstatWaitNs("0 0\n"));
+    assert.isUndefined(EventLoopMonitor.parseSchedstatWaitNs(""));
+  });
+
+  it.effect.runIf(NodeFS.existsSync("/proc/self/schedstat"))(
+    "samples the main thread's wait where the kernel reports it",
+    () =>
+      Effect.gen(function* () {
+        const sample = yield* EventLoopMonitor.makeNodeSampler;
+        assert.isAtLeast((yield* sample).threadWaitMs ?? -1, 0);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("logs the wait for a CPU beside the active time, and omits it where unknown", () =>
+    Effect.gen(function* () {
+      const idle = { ...stalled, delayMaxNs: 0 };
+      const [starved] = yield* stallLogFor([idle, { ...stalled, threadWaitMs: 4_321.6 }]);
+      assert.equal(starved?.activeMs, 6_200);
+      assert.equal(starved?.threadWaitMs, 4_322);
+      const [unknown] = yield* stallLogFor([idle, stalled]);
+      assert.notProperty(unknown!, "threadWaitMs");
+    }),
   );
 
   it.effect("leaves out a block well under the threshold, whatever its phase", () =>
