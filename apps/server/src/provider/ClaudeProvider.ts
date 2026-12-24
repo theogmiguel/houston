@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - the SDK's custom spawner is synchronous and returns a Node ChildProcess.
 import {
   type ClaudeSettings,
   type ModelCapabilities,
@@ -6,6 +7,7 @@ import {
   type ServerProviderSlashCommand,
   type ServerProviderResetCredits,
 } from "@houston-app/contracts";
+import * as NodeChildProcess from "node:child_process";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -26,6 +28,8 @@ import {
   type SDKControlGetUsageResponse,
   type SDKUserMessage,
   type SettingSource,
+  type SpawnedProcess as ClaudeSpawnedProcess,
+  type SpawnOptions as ClaudeSpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 
 import {
@@ -38,7 +42,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@houston-app/provider-core/server/snapshotProbe";
-import { spawnClaudeProcessGroup } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { envTrampoline } from "../houston/nonBlockingSpawner.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   hasClaudeManagedMcpConfig,
@@ -228,6 +232,21 @@ const CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES = [
   "local",
 ] as const satisfies ReadonlyArray<SettingSource>;
 
+/**
+ * Starts the probed CLI through `env`, which execs far sooner than the CLI and then becomes it,
+ * with the same pid, environment and folder. No process group, unlike a session's launcher: a
+ * sign-in the CLI started (`awsAuthRefresh`) has to outlive the probe's deadline.
+ */
+export function spawnClaudeProbeCli(options: ClaudeSpawnOptions): ClaudeSpawnedProcess {
+  const launch = envTrampoline(options.command, options.args, undefined) ?? options;
+  return NodeChildProcess.spawn(launch.command, launch.args, {
+    cwd: options.cwd,
+    env: options.env,
+    signal: options.signal,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+}
+
 export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly executablePath: string;
   readonly abortController: AbortController;
@@ -259,7 +278,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     ...(input.cwd ? { cwd: input.cwd } : {}),
     stderr: () => {},
     // The SDK's own spawn holds the server's main thread until the CLI has exec'd.
-    ...(input.platform === "win32" ? {} : { spawnClaudeCodeProcess: spawnClaudeProcessGroup }),
+    ...(input.platform === "win32" ? {} : { spawnClaudeCodeProcess: spawnClaudeProbeCli }),
   };
 }
 

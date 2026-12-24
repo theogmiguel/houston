@@ -19,12 +19,12 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { spawnClaudeProcessGroup } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import {
   buildClaudeCapabilitiesProbeQueryOptions,
   checkClaudeProviderStatus,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
+  spawnClaudeProbeCli,
 } from "./ClaudeProvider.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
@@ -43,13 +43,17 @@ const stubCli = Effect.fnUntraced(function* (body: string) {
   return { directory, cli };
 });
 
-const groupAlive = (leader: number) => {
-  try {
-    process.kill(-leader, 0);
-    return true;
-  } catch {
-    return false;
-  }
+// Everything a FIFO's writers send until the last of them is gone. `first` resolves on the first
+// data, so its writer is known to be running.
+const readFifo = (path: string) => {
+  const stream = NodeFS.createReadStream(path, "utf8");
+  let text = "";
+  const first = new Promise<string>((resolve) =>
+    stream.once("data", (chunk) => resolve(`${chunk}`)),
+  );
+  const all = new Promise<string>((resolve) => stream.once("end", () => resolve(text)));
+  stream.on("data", (chunk) => (text += `${chunk}`));
+  return { first, all };
 };
 
 it("drops strict MCP mode, and only that, next to an administrator's managed-mcp.json", () => {
@@ -197,7 +201,7 @@ it.effect("keeps slash commands whose argument hint Claude Code sends as an arra
 // Without a launcher of its own the SDK spawns the CLI itself, and the server's main thread
 // waits until that large binary has exec'd.
 it.effect.each(["linux", "darwin", "win32"] as const)(
-  "starts the probed CLI as Claude sessions do, on %s",
+  "picks the probed CLI's launcher on %s",
   (platform) =>
     Effect.gen(function* () {
       let launch: unknown = "query not called";
@@ -215,50 +219,78 @@ it.effect.each(["linux", "darwin", "win32"] as const)(
         false,
       ).pipe(Effect.provideService(HostProcess.Platform, platform));
       // Windows keeps the SDK's own spawn.
-      assert.strictEqual(launch, platform === "win32" ? false : spawnClaudeProcessGroup);
+      assert.strictEqual(launch, platform === "win32" ? false : spawnClaudeProbeCli);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.live.skipIf(windowsHost)("ends the CLI and what it started when a probe is abandoned", () =>
+it.live.skipIf(windowsHost)("gives the probed CLI its environment as it was", () =>
   Effect.gen(function* () {
-    // Never answers, and outlives a closed stdin: only a signal ends it. It and its child hold
-    // the pipe open, so the pipe ends once both are gone.
-    const { directory, cli } = yield* stubCli(
-      'exec 9>"$(dirname "$0")/alive"\nsleep 600 &\necho "$$ $!" >&9\nexec sleep 600',
-    );
-    NodeChildProcess.execFileSync("mkfifo", [`${directory}/alive`]);
-    const probe = yield* Effect.forkChild(
-      probeClaudeCapabilities(
-        yield* decodeClaudeSettings({ binaryPath: cli }),
-        { PATH: process.env.PATH, HOME: directory },
-        directory,
-        false,
-      ),
-    );
-    const alive = NodeFS.createReadStream(`${directory}/alive`, "utf8");
-    const started = new Promise<string>((resolve) =>
-      alive.once("data", (pids) => resolve(`${pids}`)),
-    );
-    const ended = new Promise<void>((resolve) => alive.once("end", resolve));
-    const pids = (yield* Effect.promise(() => started)).trim().split(" ").map(Number);
-    let stopped = false;
-    // A failed run must not leave the stub behind.
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        if (stopped) return;
-        for (const pid of pids) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {}
-        }
-      }),
-    );
-    // The launcher exec'd into the CLI, so the SDK signals the CLI itself.
-    assert.isTrue(groupAlive(pids[0]!));
-    yield* Fiber.interrupt(probe);
-    yield* Effect.promise(() => ended);
-    stopped = true;
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    // A shell in between would drop the dotted name and add PWD.
+    const child = spawnClaudeProbeCli({
+      command: "/usr/bin/env",
+      args: [],
+      env: { "with.dot": "kept" },
+      signal: yield* Effect.abortSignal,
+    });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    const output = yield* Effect.promise(async () => {
+      let text = "";
+      for await (const chunk of child.stdout) text += String(chunk);
+      // Until then the scope's abort would signal a child that is still there.
+      await exited;
+      return text;
+    });
+    assert.strictEqual(output, "with.dot=kept\n");
+  }),
+);
+
+it.live.skipIf(windowsHost)(
+  "ends an abandoned probe's CLI and lets the helper it started finish",
+  () =>
+    Effect.gen(function* () {
+      // The CLI never answers and outlives a closed stdin, so only a signal ends it. Its helper
+      // stands in for a sign-in command that is still working when the probe gives up.
+      const { directory, cli } = yield* stubCli(
+        [
+          'cd "$(dirname "$0")"',
+          "( exec 8>helper; echo ready >&8; read -r _ <release; sleep 1; echo finished >&8 ) </dev/null >/dev/null 2>&1 &",
+          "exec 9>cli",
+          'echo "$$" >&9',
+          "exec sleep 600",
+        ].join("\n"),
+      );
+      NodeChildProcess.execFileSync("mkfifo", ["cli", "helper", "release"], { cwd: directory });
+      // Open for reading too, so that writing never blocks, even once the helper is gone.
+      const release = NodeFS.openSync(`${directory}/release`, "r+");
+      const releaseHelper = () => NodeFS.writeSync(release, "go\n");
+      const probe = yield* Effect.forkChild(
+        probeClaudeCapabilities(
+          yield* decodeClaudeSettings({ binaryPath: cli }),
+          { PATH: process.env.PATH, HOME: directory },
+          directory,
+          false,
+        ),
+      );
+      const running = readFifo(`${directory}/cli`);
+      const helper = readFifo(`${directory}/helper`);
+      const pid = Number(yield* Effect.promise(() => running.first));
+      let cliEnded = false;
+      // A failed run must not leave the stub or its helper behind.
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (!cliEnded) process.kill(pid, "SIGKILL");
+          releaseHelper();
+          NodeFS.closeSync(release);
+        }),
+      );
+      yield* Effect.promise(() => helper.first);
+      yield* Fiber.interrupt(probe);
+      // The CLI holds this pipe, so it ending means the signal reached the CLI itself.
+      yield* Effect.promise(() => running.all);
+      cliEnded = true;
+      releaseHelper();
+      assert.strictEqual(yield* Effect.promise(() => helper.all), "ready\nfinished\n");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.live.skipIf(windowsHost)(
