@@ -56,6 +56,38 @@ describe("usage limit banner without a reported reset", () => {
   });
 });
 
+describe("usage limit banner recovery actions", () => {
+  it("offers the resume beside the message and holding the thread in its menu", async () => {
+    using _now = vi.spyOn(Date, "now").mockReturnValue(stoppedAt.getTime());
+    const onChange = vi.fn(async () => {});
+    const item = usageLimitRecoveryBannerItem({
+      runId,
+      errorCode: null,
+      resetAt: resetAt.toISOString(),
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      translate: (source, params) => translate("en", source, params),
+      onChange,
+    });
+    await page.viewport(1100, 300);
+    await using screen = await render(<div>{item.actions}</div>);
+
+    await expect.element(screen.getByRole("button", { name: "Resume at reset" })).toBeVisible();
+    await expect.element(page.getByText("Hold until reset")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "More limit actions" }).click();
+    await page.getByRole("menuitem", { name: "Hold until reset" }).click();
+    expect(onChange).toHaveBeenCalledWith({
+      runId,
+      resetAt: resetAt.toISOString(),
+      snooze: true,
+    });
+  });
+});
+
 describe("usage limit banner held-starts action", () => {
   it("disables while starting and ignores a second click", async () => {
     using _now = vi.spyOn(Date, "now").mockReturnValue(stoppedAt.getTime());

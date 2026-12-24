@@ -24,6 +24,7 @@ import {
   listLayoutWorkspaces,
   WORKSPACE_NAME_MAX_CHARS,
 } from "../../layout/layoutWorkspaces";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { act, render, type Screen } from "../../../test/render";
 import { SIDEBAR_GROUP_NAME_ON_SCREEN_CLS, SidebarOptionsMenu } from "../ui/sidebar-sections";
 import { SIDEBAR_ROW_SURFACE_CLS } from "../ui/sidebar-rail-recipes";
@@ -260,6 +261,8 @@ function session(): Disposable {
     },
   };
 }
+
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("workspace group", () => {
   it("lists workspaces by name, with no project tree above them", async () => {
@@ -867,7 +870,7 @@ describe("View options", () => {
       await using hidden = await render(group(workspace(), [thread()]), { router: "/" });
       expect(hidden.container.textContent).not.toContain("houston/split-drawer-state");
     } finally {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      __setClientSettingsForTests(FULL_ROW_SETTINGS);
     }
   });
 
@@ -904,7 +907,7 @@ describe("View options", () => {
       await using hidden = await render(group(workspace(), [thread({ pullRequests: [merged] })]));
       expect(hidden.container.querySelector("[data-thread-pull-request]")).toBeNull();
     } finally {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      __setClientSettingsForTests(FULL_ROW_SETTINGS);
     }
   });
 });

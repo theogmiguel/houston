@@ -63,6 +63,8 @@ export function shouldShowEnvironmentIndicator(input: {
 export function shouldShowComposerContextStrip(input: {
   isDraftHeroState: boolean;
   isDraftThread?: boolean;
+  /** A created thread with no message yet can still pick where it runs. */
+  canChooseRunContext?: boolean;
   persistInActiveThreads: boolean;
   hasActiveProject: boolean;
   isGitRepo: boolean;
@@ -73,6 +75,7 @@ export function shouldShowComposerContextStrip(input: {
     input.hasActiveProject &&
     (input.isDraftHeroState ||
       input.isDraftThread === true ||
+      (input.canChooseRunContext === true && input.isGitRepo) ||
       (input.persistInActiveThreads && (input.isGitRepo || input.showEnvironmentIndicator)))
   );
 }

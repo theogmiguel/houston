@@ -6324,6 +6324,112 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect.each([
+    {
+      name: "a description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "Run the layout tests" },
+      title: "Run the layout tests",
+    },
+    { name: "no description", tool: "Bash", input: { command: "pnpm test" }, title: null },
+    {
+      name: "a blank description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "  \n " },
+      title: null,
+    },
+    {
+      name: "a non-string description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: 7 },
+      title: null,
+    },
+    {
+      name: "a multi-line description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "  Run the tests \r\nthen report" },
+      title: "Run the tests",
+    },
+    {
+      name: "an oversized description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "a".repeat(200) },
+      title: `${"a".repeat(119)}…`,
+    },
+    {
+      name: "a tool that is not a shell",
+      tool: "WebFetch",
+      input: { url: "https://example.com", description: "Fetch the page" },
+      title: null,
+    },
+  ])("names a shell command from $name", ({ tool, input, title }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("command-title"),
+          text: "Run it",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "command-title-assistant",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "command-title-message",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [{ type: "tool_use", id: "command-title-call", name: tool, input }],
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          uuid: "command-title-result",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "command-title-call", content: "ok" }],
+          },
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "command-title-terminal", result: "Done" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const items = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === "command-title-call"
+          ? [event.turnItem]
+          : [],
+      );
+      assert.isAbove(items.length, 0);
+      const last = items.at(-1)!;
+      if (tool === "Bash") assert.equal(last.title, title);
+      else assert.notEqual(last.title, "Fetch the page");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
   it.effect.each([
     { isError: false, title: "Check weather" },

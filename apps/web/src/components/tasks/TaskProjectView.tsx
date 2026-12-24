@@ -17,7 +17,6 @@ import {
 } from "~/state/tasks";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Card } from "../ui/card";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Progress } from "../ui/progress";
@@ -25,6 +24,7 @@ import { Separator } from "../ui/separator";
 import { Text } from "../ui/text";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { ListEmpty } from "../ui/list-page";
 import { TaskRow } from "./TaskRow";
 import { useTaskCommands } from "./useTaskCommands";
 import type { ProjectTaskGroup, TaskNextActionKind } from "./tasks.logic";
@@ -281,11 +281,15 @@ export function TaskProjectPanel({
 
 export function TaskProjectView({
   groups,
+  selectedKey,
+  compact = false,
   onOpen,
   onAction,
   onOpenProject,
 }: {
   groups: ReadonlyArray<ProjectTaskGroup>;
+  selectedKey?: string | undefined;
+  compact?: boolean;
   onOpen: (summary: HoustonTaskSummary) => void;
   onAction: (kind: TaskNextActionKind, summary: HoustonTaskSummary) => void;
   onOpenProject: (group: ProjectTaskGroup) => void;
@@ -293,14 +297,7 @@ export function TaskProjectView({
   const [collapsed, setCollapsed] = useState<ReadonlySet<string | null>>(new Set());
   if (groups.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8">
-        <Text variant="headline" weight="semibold">
-          No projects with tasks
-        </Text>
-        <Text variant="callout" tone="muted">
-          Create a task, or choose another workspace.
-        </Text>
-      </div>
+      <ListEmpty title="No projects with tasks" body="Create a task, or choose another project." />
     );
   }
   const toggle = (projectId: string | null) => {
@@ -311,83 +308,80 @@ export function TaskProjectView({
       return next;
     });
   };
+  const row = (task: HoustonTaskSummary, progressLabel?: string) => (
+    <TaskRow
+      key={task.id}
+      summary={task}
+      {...(progressLabel === undefined ? {} : { progressLabel })}
+      selected={task.key === selectedKey}
+      compact={compact}
+      onOpen={onOpen}
+      onAction={onAction}
+    />
+  );
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col">
       {groups.map((group) => {
         const expanded = !collapsed.has(group.projectId);
         return (
-          <Card key={group.projectId ?? "none"}>
-            <div className="flex flex-col gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <Button
-                  size="icon-sm"
-                  variant="ghost-muted"
-                  aria-label={`${expanded ? "Collapse" : "Expand"} ${group.title}`}
-                  onClick={() => toggle(group.projectId)}
-                >
-                  {expanded ? <ChevronDownIcon aria-hidden /> : <ChevronRightIcon aria-hidden />}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="min-w-0"
-                  disabled={group.projectId === null}
-                  onClick={() => onOpenProject(group)}
-                >
-                  <Text as="span" variant="callout" weight="semibold" truncate>
-                    {group.title}
-                  </Text>
-                </Button>
-                {group.projectId === null || group.deliveries.length === 0 ? null : (
+          <section key={group.projectId ?? "none"} className="flex flex-col pt-4 first:pt-1">
+            <div className="flex min-w-0 items-center gap-1 pb-1.5 pe-3">
+              <Button
+                size="icon-sm"
+                variant="ghost-muted"
+                aria-label={`${expanded ? "Collapse" : "Expand"} ${group.title}`}
+                onClick={() => toggle(group.projectId)}
+              >
+                {expanded ? <ChevronDownIcon aria-hidden /> : <ChevronRightIcon aria-hidden />}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost-muted"
+                className="min-w-0"
+                disabled={group.projectId === null}
+                onClick={() => onOpenProject(group)}
+              >
+                <Text as="span" variant="caption" weight="medium" truncate>
+                  {group.title}
+                </Text>
+              </Button>
+              {group.projectId === null || group.deliveries.length === 0 ? null : (
+                <Text variant="caption" tone="muted">
+                  {group.deliveries.length} deliveries
+                </Text>
+              )}
+              <span className="flex-1" />
+              {group.sliceTotal === 0 ? null : (
+                <>
+                  <Progress
+                    className="w-24"
+                    value={group.sliceDone}
+                    max={group.sliceTotal}
+                    label={`${group.title} slices done`}
+                  />
                   <Text variant="caption" tone="muted">
-                    {group.deliveries.length} deliveries
+                    {group.sliceDone}/{group.sliceTotal}
                   </Text>
-                )}
-                <span className="flex-1" />
-                {group.sliceTotal === 0 ? null : (
-                  <>
-                    <Progress
-                      className="w-24"
-                      value={group.sliceDone}
-                      max={group.sliceTotal}
-                      label={`${group.title} slices done`}
-                    />
-                    <Text variant="caption" tone="muted">
-                      {group.sliceDone}/{group.sliceTotal}
-                    </Text>
-                  </>
-                )}
-              </div>
-              {expanded ? (
-                <div className="flex flex-col gap-1 pl-6">
-                  {group.deliveries.map((delivery, index) => (
-                    <div key={delivery.delivery.id} className="flex flex-col gap-1">
-                      {index === 0 ? null : <Separator className="my-1" />}
-                      <TaskRow
-                        summary={delivery.delivery}
-                        progressLabel={`${delivery.slices.filter((slice) => slice.status === "done").length}/${delivery.slices.length}`}
-                        onOpen={onOpen}
-                        onAction={onAction}
-                      />
-                      <div className="flex flex-col gap-1 pl-6">
-                        {delivery.slices.map((slice) => (
-                          <TaskRow
-                            key={slice.id}
-                            summary={slice}
-                            onOpen={onOpen}
-                            onAction={onAction}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                  {group.loose.map((task) => (
-                    <TaskRow key={task.id} summary={task} onOpen={onOpen} onAction={onAction} />
-                  ))}
-                </div>
-              ) : null}
+                </>
+              )}
             </div>
-          </Card>
+            {expanded ? (
+              <div className="flex flex-col">
+                {group.deliveries.map((delivery) => (
+                  <div key={delivery.delivery.id} className="flex flex-col">
+                    {row(
+                      delivery.delivery,
+                      `${delivery.slices.filter((slice) => slice.status === "done").length} of ${delivery.slices.length}`,
+                    )}
+                    <div className="flex flex-col ps-7">
+                      {delivery.slices.map((slice) => row(slice))}
+                    </div>
+                  </div>
+                ))}
+                {group.loose.map((task) => row(task))}
+              </div>
+            ) : null}
+          </section>
         );
       })}
     </div>

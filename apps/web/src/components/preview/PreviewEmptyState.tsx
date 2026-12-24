@@ -1,9 +1,9 @@
-import type { EnvironmentId, ScopedThreadRef } from "@houston-app/contracts";
-import { Globe, History, RadioTower } from "lucide-react";
+import type { EnvironmentId } from "@houston-app/contracts";
+import { Globe } from "lucide-react";
 
 import type { BrowserHistoryEntry } from "~/browserHistoryStore";
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "~/components/ui/empty";
-import { DiscoveryIntro, DiscoveryList } from "../ui/discovery-list";
+import { PreviewPageList } from "../ui/preview-page-list";
 
 import { PortForwardingPanel } from "./PortForwardingPanel";
 import { PreviewLocalServerCard } from "./PreviewLocalServerCard";
@@ -11,7 +11,6 @@ import { PreviewRecentUrlCard } from "./PreviewRecentUrlCard";
 import { useDiscoveredLocalServers } from "./useDiscoveredLocalServers";
 
 interface Props {
-  threadRef: ScopedThreadRef;
   environmentId: EnvironmentId;
   configuredUrls?: ReadonlyArray<string> | undefined;
   recentEntries: ReadonlyArray<BrowserHistoryEntry>;
@@ -20,7 +19,6 @@ interface Props {
 }
 
 export function PreviewEmptyState({
-  threadRef,
   environmentId,
   configuredUrls,
   recentEntries,
@@ -35,8 +33,8 @@ export function PreviewEmptyState({
   const empty = servers.length === 0 && recents.length === 0;
 
   return (
-    <div className="scrollbar-gutter-both flex h-full min-h-0 overflow-y-auto px-5 pt-10 pb-8">
-      <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
+    <div className="scrollbar-gutter-both flex h-full min-h-0 overflow-y-auto px-4 pt-14 pb-8">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-5">
         {empty ? (
           <Empty>
             <EmptyMedia variant="icon">
@@ -48,49 +46,31 @@ export function PreviewEmptyState({
               here automatically.
             </EmptyDescription>
           </Empty>
-        ) : (
-          <DiscoveryIntro title="Open a page">
-            Pick a recent page or a local server this thread started, or type a URL above.
-          </DiscoveryIntro>
-        )}
+        ) : null}
+        {servers.length > 0 ? (
+          <PreviewPageList title="Running in this thread">
+            {servers.map((server) => (
+              <PreviewLocalServerCard
+                key={`${server.host}:${server.port}`}
+                server={server}
+                onOpen={() => onOpenUrl(server.requestedUrl)}
+              />
+            ))}
+          </PreviewPageList>
+        ) : null}
         {recents.length > 0 ? (
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <History className="size-4 shrink-0" />
-              <h2 className="font-medium">Recently used</h2>
-            </div>
-            <DiscoveryList>
-              {recents.map((entry) => (
-                <PreviewRecentUrlCard
-                  key={entry.url}
-                  threadRef={threadRef}
-                  entry={entry}
-                  onOpen={() => onOpenUrl(entry.url)}
-                  onRemove={() => onRemoveRecent(entry.url)}
-                />
-              ))}
-            </DiscoveryList>
-          </div>
+          <PreviewPageList title="Recent">
+            {recents.map((entry) => (
+              <PreviewRecentUrlCard
+                key={entry.url}
+                entry={entry}
+                onOpen={() => onOpenUrl(entry.url)}
+                onRemove={() => onRemoveRecent(entry.url)}
+              />
+            ))}
+          </PreviewPageList>
         ) : null}
         <PortForwardingPanel environmentId={environmentId} />
-        {servers.length > 0 ? (
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <RadioTower className="size-4 shrink-0" />
-              <h2 className="font-medium">Local servers</h2>
-            </div>
-            <DiscoveryList>
-              {servers.map((server) => (
-                <PreviewLocalServerCard
-                  key={`${server.host}:${server.port}`}
-                  threadRef={threadRef}
-                  server={server}
-                  onOpen={() => onOpenUrl(server.requestedUrl)}
-                />
-              ))}
-            </DiscoveryList>
-          </div>
-        ) : null}
       </div>
     </div>
   );

@@ -15,7 +15,8 @@ import { useRef, useState } from "react";
 
 import { StartTruncatedPath } from "../StartTruncatedPath";
 import { ExpandableText } from "../settings/ExpandableText";
-import { Button } from "../ui/button";
+import { ComposerActionPill } from "../ui/composer-action-pill";
+import { ComposerRequestCard } from "../ui/composer-request-card";
 import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -109,15 +110,39 @@ function PendingProjectRequestForm(props: {
   return (
     <form
       data-v2-item-type={item.type}
-      className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
+      className="min-w-0"
       onSubmit={(event) => {
         event.preventDefault();
         void send("approve");
       }}
       autoComplete="off"
     >
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm font-medium text-foreground">Add project</span>
+      <ComposerRequestCard
+        title="Add project"
+        footnote={
+          <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <ShieldCheckIcon className="size-3.5 shrink-0" aria-hidden />
+            The thread keeps its current access. Only this folder is added.
+          </p>
+        }
+        actions={
+          <>
+            <ComposerActionPill tone="quiet" disabled={adding} onClick={() => void send("decline")}>
+              Decline
+            </ComposerActionPill>
+            <ComposerActionPill type="submit" disabled={adding || cannotRetry}>
+              {adding ? (
+                <>
+                  <Spinner size="xs" aria-hidden />
+                  Adding…
+                </>
+              ) : (
+                "Add project"
+              )}
+            </ComposerActionPill>
+          </>
+        }
+      >
         {item.reason.trim() ? (
           <ExpandableText
             text={item.reason}
@@ -125,9 +150,7 @@ function PendingProjectRequestForm(props: {
             expandLabel="Show more"
           />
         ) : null}
-      </div>
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0">
           <Tooltip>
             <TooltipTrigger render={<div className="min-w-0" />}>
               <Input
@@ -151,37 +174,12 @@ function PendingProjectRequestForm(props: {
             </TooltipPopup>
           </Tooltip>
         </div>
-        <Button type="submit" disabled={adding || cannotRetry}>
-          {adding ? (
-            <>
-              <Spinner size="xs" aria-hidden />
-              Adding…
-            </>
-          ) : (
-            "Add project"
-          )}
-        </Button>
-      </div>
-      {shownError !== null ? (
-        <p role="alert" className="text-xs text-destructive">
-          {shownError}
-        </p>
-      ) : null}
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheckIcon className="size-3.5 shrink-0" aria-hidden />
-          The thread keeps its current access. Only this folder is added.
-        </p>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost-muted"
-          disabled={adding}
-          onClick={() => void send("decline")}
-        >
-          Decline
-        </Button>
-      </div>
+        {shownError !== null ? (
+          <p role="alert" className="text-xs text-destructive">
+            {shownError}
+          </p>
+        ) : null}
+      </ComposerRequestCard>
     </form>
   );
 }

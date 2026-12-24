@@ -240,13 +240,27 @@ NodeTest.test("the Linux config builds the AppImage and deb", () => {
   NodeAssert.equal(config.asar, false);
 });
 
-NodeTest.test("only the Linux config runs the server compile cache hook", () => {
-  NodeAssert.equal(
-    buildConfig("linux", "AppImage").afterPack,
-    NodePath.join(REPO_ROOT, SERVER_COMPILE_CACHE_HOOK),
-  );
-  NodeAssert.equal(buildConfig("mac", "dmg").afterPack, undefined);
-  NodeAssert.equal(buildConfig("win", "nsis").afterPack, undefined);
+NodeTest.test("every platform runs the server compile cache hook", () => {
+  for (const [platform, target] of [
+    ["linux", "AppImage"],
+    ["mac", "dmg"],
+    ["win", "nsis"],
+  ]) {
+    NodeAssert.equal(
+      buildConfig(platform, target).afterPack,
+      NodePath.join(REPO_ROOT, SERVER_COMPILE_CACHE_HOOK),
+      platform,
+    );
+  }
+});
+
+NodeTest.test("macOS signing seals the compile cache without signing each entry", () => {
+  const ignored = buildConfig("mac", "dmg").mac.signIgnore.map((pattern) => new RegExp(pattern));
+  const skipped = (path) => ignored.some((pattern) => pattern.test(path));
+  const contents = "/out/mac-arm64/Houston.app/Contents";
+  NodeAssert.equal(skipped(`${contents}/Resources/${SERVER_COMPILE_CACHE_DIR}/abcdef12`), true);
+  NodeAssert.equal(skipped(`${contents}/MacOS/Houston`), false);
+  NodeAssert.equal(skipped(`${contents}/Resources/houston-v1-cleanup`), false);
 });
 
 NodeTest.test("the macOS config builds a DMG and the zip electron-updater installs", () => {
@@ -890,6 +904,38 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "Windows and macOS packages may skip the compile cache, never half of it",
+  async () => {
+    for (const [platform, resources] of [
+      ["win", "win-unpacked/resources"],
+      ["mac", "mac/Houston.app/Contents/Resources"],
+    ]) {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-compile-cache-"));
+      try {
+        const buildDir = NodePath.join(root, "dist-electron");
+        writeFiles(buildDir, BUILT_BUNDLES);
+        await writePackagedOutput(root, platform, BUILT_BUNDLES);
+        const options = {
+          platform,
+          arch: "x64",
+          target: platform === "win" ? "nsis" : "dmg",
+          outputDir: NodePath.join(root, "out"),
+        };
+        verifyPackagedOutput(options, buildDir);
+
+        writeFiles(NodePath.join(root, "out", resources, SERVER_COMPILE_CACHE_DIR), ["abcdef12"]);
+        NodeAssert.throws(
+          () => verifyPackagedOutput(options, buildDir),
+          /(Windows|macOS) package is missing the prepared server compile cache/,
+        );
+      } finally {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  },
+);
+
 NodeTest.test("a macOS build drops node-pty's Windows and Linux binaries", () => {
   const globs = resolveMacFileExclusions("arm64").map((glob) => glob.slice(1));
   for (const file of [
@@ -916,6 +962,9 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/vendor/node-api-headers/include/node_api.h",
       "node_modules/koffi/doc/start.md",
       "node_modules/undici/docs/docs/api/Client.md",
+      "node_modules/playwright-core/lib/vite/traceViewer/index.html",
+      "node_modules/playwright-core/lib/vite/dashboard/index.html",
+      "node_modules/playwright-core/lib/vite/htmlReport/report.js",
       "apps/server/dist/bin.mjs.map",
     ]) {
       NodeAssert.equal(isExcludedPath(file, globs), true, `${platform}: ${file}`);
@@ -929,6 +978,8 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/src/koffi/index.cjs",
       "node_modules/koffi/LICENSE.txt",
       "node_modules/undici/index.js",
+      "node_modules/playwright-core/lib/coreBundle.js",
+      "node_modules/playwright-core/lib/vite/recorder/index.html",
       "apps/desktop/dist-electron/main.cjs",
       "apps/desktop/dist-electron/main-AbC123xyz.cjs",
       "apps/desktop/dist-electron/Schema-B1OZltS-.cjs",
@@ -1214,4 +1265,10 @@ NodeTest.test("a Linux build drops the musl binaries a glibc Electron never load
     isExcludedPath("node_modules/@yuuang/ffi-rs-linux-x64-gnu/ffi-rs.linux-x64-gnu.node", globs),
     false,
   );
+  for (const arch of ["x64", "arm64"]) {
+    const koffi = `node_modules/@koromix/koffi-linux-${arch}`;
+    NodeAssert.equal(isExcludedPath(`${koffi}/musl_${arch}/koffi.node`, globs), true);
+    NodeAssert.equal(isExcludedPath(`${koffi}/linux_${arch}/koffi.node`, globs), false);
+    NodeAssert.equal(isExcludedPath(`${koffi}/index.js`, globs), false);
+  }
 });

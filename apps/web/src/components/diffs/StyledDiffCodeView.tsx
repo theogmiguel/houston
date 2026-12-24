@@ -303,6 +303,8 @@ type StyledDiffCodeViewProps<LAnnotation> = (
   readonly unsafeCSSExtra?: string;
   /** The host hides the viewer's file headers, so none of them reserves its 32px. */
   readonly hiddenFileHeaders?: boolean;
+  /** Space between files, for a host that draws each one as its own card. */
+  readonly fileGap?: number;
 };
 
 export function StyledDiffCodeView<LAnnotation = undefined>({
@@ -311,6 +313,7 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
   className,
   unsafeCSSExtra,
   hiddenFileHeaders = false,
+  fileGap = 0,
   ...props
 }: StyledDiffCodeViewProps<LAnnotation>) {
   return (
@@ -353,7 +356,7 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
             // row.
             paddingBottom: 8,
           },
-          layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
+          layout: { paddingTop: 0, paddingBottom: 0, gap: fileGap },
         }}
       />
     </DiffWorkerPoolProvider>

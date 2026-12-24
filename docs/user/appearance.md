@@ -73,7 +73,8 @@ Ask it to switch back to the default look to undo a change, or use the steps abo
 
 The Look screen sets **Contrast**, **Glass opacity**, **Animations**, **Environment
 identification**, **Chat width**, **Effort display**, **Render math**, **Word wrap** and whether
-branch and worktree controls stay visible below the composer in active threads. **Thread
+branch and worktree controls also stay below the composer once a thread has started (off by
+default; the tab bar and thread details name both). **Thread
 rows** opens an editor for what each sidebar thread card shows; see
 [Threads and workspaces](threads-and-workspaces.md).
 

@@ -61,10 +61,19 @@ function CommandInput({
   );
 }
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof AutocompleteList>) {
+function CommandList({
+  className,
+  variant = "default",
+  ...props
+}: React.ComponentProps<typeof AutocompleteList> & { variant?: "default" | "menu" }) {
   return (
     <AutocompleteList
-      className={cn("not-empty:scroll-py-2 not-empty:p-2", className)}
+      className={cn(
+        variant === "menu"
+          ? "not-empty:scroll-py-1.5 not-empty:p-1.5"
+          : "not-empty:scroll-py-2 not-empty:p-2",
+        className,
+      )}
       data-slot="command-list"
       {...props}
     />
@@ -111,10 +120,18 @@ function CommandGroup({ className, ...props }: React.ComponentProps<typeof Autoc
 
 function CommandGroupLabel({
   className,
+  variant = "default",
   ...props
-}: React.ComponentProps<typeof AutocompleteGroupLabel>) {
+}: React.ComponentProps<typeof AutocompleteGroupLabel> & { variant?: "default" | "menu" }) {
   return (
-    <AutocompleteGroupLabel className={className} data-slot="command-group-label" {...props} />
+    <AutocompleteGroupLabel
+      className={cn(
+        variant === "menu" && "px-2 py-1 font-normal text-muted-foreground text-xs",
+        className,
+      )}
+      data-slot="command-group-label"
+      {...props}
+    />
   );
 }
 

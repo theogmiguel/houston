@@ -6,15 +6,14 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 
-function row(showNavigation: boolean) {
+function row(loaded: boolean, url = "") {
   return (
     <PreviewChromeRow
-      url=""
+      url={url}
       loading={false}
-      canGoBack={false}
+      canGoBack={loaded}
       canGoForward={false}
-      refreshDisabled={false}
-      showNavigation={showNavigation}
+      refreshDisabled={!loaded}
       urlInputRef={createRef<HTMLInputElement>()}
       onBack={() => {}}
       onForward={() => {}}
@@ -24,17 +23,23 @@ function row(showNavigation: boolean) {
   );
 }
 
-it("hides back, forward and reload until a page has loaded", async () => {
+it("keeps back, forward and reload in place, disabled until a page has loaded", async () => {
   await using empty = await render(row(false));
   for (const name of ["Back", "Forward", "Reload"]) {
-    expect(empty.container.querySelector(`[aria-label="${name}"]`)).toBeNull();
+    expect(
+      empty.container.querySelector(`[aria-label="${name}"]`)?.getAttribute("aria-disabled"),
+    ).toBe("true");
   }
   expect(empty.container.querySelector("input")).not.toBeNull();
 });
 
-it("shows back, forward and reload once a page is loaded", async () => {
-  await using loaded = await render(row(true));
-  for (const name of ["Back", "Forward", "Reload"]) {
-    expect(loaded.container.querySelector(`[aria-label="${name}"]`)).not.toBeNull();
+it("says so only when the address is not secure", async () => {
+  for (const [url, label] of [
+    ["https://example.com/a", null],
+    ["http://localhost:5173/a", null],
+    ["http://example.com/a", "Not secure"],
+  ] as const) {
+    await using screen = await render(row(true, url));
+    expect(screen.container.textContent?.includes("Not secure")).toBe(label !== null);
   }
 });

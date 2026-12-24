@@ -1,123 +1,108 @@
 import type { HoustonTaskSummary } from "@houston-app/contracts/houston/tasks";
+import { taskQueueSection } from "@houston-app/client-runtime/state/tasks";
 
-import { RelativeTime } from "~/components/RelativeTime";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Text } from "../ui/text";
-import { ThreadDetailsRowInteractive } from "../ui/thread-details-row";
-import { ThreadStateGlyph, type ThreadState } from "../ui/thread-state-glyph";
+import { ListDot, ListFact, ListItem } from "../ui/list-page";
+import { ThreadStatusKindInkGlyph } from "../ui/thread-state-glyph";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   taskNextAction,
   taskPlanBlocker,
-  taskProgressLabel,
   taskStatusLine,
   type TaskNextActionKind,
 } from "./tasks.logic";
 
-function rowState(summary: HoustonTaskSummary): ThreadState {
-  switch (summary.queue) {
+function rowGlyph(summary: HoustonTaskSummary) {
+  if (summary.status === "done") return <ThreadStatusKindInkGlyph kind="ready" />;
+  if (summary.status === "canceled") return <ThreadStatusKindInkGlyph kind="closed" />;
+  switch (taskQueueSection(summary)) {
     case "your_turn":
-      return summary.openRun?.state === "waiting_for_input" ? "needs" : "ready";
+      return (
+        <ThreadStatusKindInkGlyph
+          kind={summary.openRun?.state === "waiting_for_input" ? "input" : "ready"}
+        />
+      );
     case "working":
-      return "running";
+      return <ThreadStatusKindInkGlyph kind="running" />;
     case "stopped":
-      return "back";
+      return <ThreadStatusKindInkGlyph kind="failed" />;
     default:
-      return "back";
+      return <ListDot />;
   }
 }
 
 export function TaskRow({
   summary,
+  projectTitle,
   progressLabel,
+  selected = false,
+  compact = false,
   onOpen,
   onAction,
 }: {
   summary: HoustonTaskSummary;
+  projectTitle?: string | undefined;
   progressLabel?: string | null;
+  selected?: boolean;
+  compact?: boolean;
   onOpen: (summary: HoustonTaskSummary) => void;
   onAction: (kind: TaskNextActionKind, summary: HoustonTaskSummary) => void;
 }) {
-  const state = rowState(summary);
   const action = taskNextAction(summary);
   const planBlocker = action?.kind === "plan" ? taskPlanBlocker(summary) : null;
-  const line = taskStatusLine(summary);
-  const progress = progressLabel === undefined ? taskProgressLabel(summary) : progressLabel;
+  const note = taskStatusLine(summary);
+  const progress =
+    progressLabel ??
+    (summary.acceptanceChecked > 0
+      ? `${summary.acceptanceChecked} of ${summary.acceptanceTotal}`
+      : null);
   const actionButton =
     action === null ? null : (
       <Button
-        size="xs"
-        variant={action.kind === "answer" ? "default" : "outline"}
+        size="sm"
+        variant="outline"
         aria-disabled={planBlocker !== null}
-        onClick={(event) => {
-          event.stopPropagation();
+        onClick={() => {
           if (planBlocker === null) onAction(action.kind, summary);
         }}
       >
-        {action.label}
+        {action.kind === "review" ? "Review" : action.label}
       </Button>
     );
   return (
-    <ThreadDetailsRowInteractive
-      role="button"
-      tabIndex={0}
+    <ListItem
       data-task-row={summary.key}
-      aria-label={`${summary.key} ${summary.title}`}
-      onClick={() => onOpen(summary)}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen(summary);
-        }
+      selected={selected}
+      compact={compact}
+      buttonProps={{
+        "aria-label": `${summary.key} ${summary.title}`,
+        onClick: () => onOpen(summary),
       }}
-      className="flex items-start"
-    >
-      <span className="flex size-4 shrink-0 items-center justify-center pt-0.5">
-        <ThreadStateGlyph state={state} colored />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-2">
-          <Text as="span" variant="caption" mono tone="muted">
-            {summary.key}
-          </Text>
-          <Text as="span" variant="callout" weight="medium" truncate className="flex-1">
-            {summary.title}
-          </Text>
-          <Text as="span" variant="caption" tone="muted">
-            <RelativeTime timestamp={summary.updatedAt} />
-          </Text>
-          {actionButton === null ? null : planBlocker === null ? (
-            actionButton
-          ) : (
-            <Tooltip>
-              <TooltipTrigger render={actionButton} />
-              <TooltipPopup>{planBlocker}</TooltipPopup>
-            </Tooltip>
-          )}
-        </span>
-        <span className="flex min-w-0 items-center gap-2 overflow-hidden">
+      glyph={rowGlyph(summary)}
+      title={summary.title}
+      note={note?.text}
+      noteTone={note?.tone ?? "muted"}
+      time={summary.updatedAt}
+      meta={
+        <>
+          <ListFact>{summary.key}</ListFact>
+          {projectTitle ? <span className="min-w-0 truncate">{projectTitle}</span> : null}
+          {progress === null ? null : <ListFact>{progress}</ListFact>}
           {summary.priority === "high" || summary.priority === "urgent" ? (
-            <Badge variant="warning" size="sm">
-              {summary.priority === "urgent" ? "Urgent" : "High"}
-            </Badge>
+            <ListFact warning>{summary.priority === "urgent" ? "Urgent" : "High"}</ListFact>
           ) : null}
-          <Text
-            as="span"
-            variant="caption"
-            truncate
-            tone={line.tone === "default" ? "secondary" : line.tone}
-          >
-            {line.text}
-          </Text>
-          {progress === null ? null : (
-            <Text as="span" variant="caption" tone="muted" className="shrink-0">
-              {progress}
-            </Text>
-          )}
-        </span>
-      </span>
-    </ThreadDetailsRowInteractive>
+        </>
+      }
+      action={
+        compact || actionButton === null ? null : planBlocker === null ? (
+          actionButton
+        ) : (
+          <Tooltip>
+            <TooltipTrigger render={actionButton} />
+            <TooltipPopup>{planBlocker}</TooltipPopup>
+          </Tooltip>
+        )
+      }
+    />
   );
 }

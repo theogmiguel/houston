@@ -12,6 +12,7 @@ import {
 import { threadSearchSubject } from "@houston-app/client-runtime/state/thread-search";
 import type { AuthMcpClientAccess } from "@houston-app/contracts";
 import type { PeerLinkSearchMatch } from "@houston-app/contracts/houston/peerLinkSearch";
+import type { ThreadStatusKind } from "../threads/statusWord";
 import type { AddProjectFlowRequest } from "../addProjectFlow";
 import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import {
@@ -301,6 +302,17 @@ export interface CommandPaletteItem {
   readonly secondary?: boolean;
   /** A thread row can be dragged into the layout, which opens this thread's chat. */
   readonly dragThread?: { readonly threadRef: ScopedThreadRef; readonly title: string };
+  /** Set on a one-line thread row: its state and where it lives. */
+  readonly rowMeta?: CommandPaletteRowMeta;
+}
+
+export interface CommandPaletteRowMeta {
+  /** The word beside the title; `kind` paints it, and without one it is muted. */
+  readonly word?: { readonly label: string; readonly kind?: ThreadStatusKind };
+  /** The project, and the machine when there is more than one. */
+  readonly context: string;
+  /** True for a thread that waits for the person or failed. */
+  readonly needsYou: boolean;
 }
 
 export interface CommandPaletteActionItem extends CommandPaletteItem {
@@ -529,6 +541,11 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
   renderLeadingContent?: (thread: TThread) => ReactNode;
   renderTrailingContent?: (thread: TThread) => ReactNode;
   renderDescription?: (thread: TThread, meta: { projectTitle: string | undefined }) => ReactNode;
+  /** Draws the row on one line; its state and context replace the description. */
+  renderRowMeta?: (
+    thread: TThread,
+    meta: { projectTitle: string | undefined; isCurrent: boolean },
+  ) => CommandPaletteRowMeta;
   runThread: (thread: TThread) => Promise<void>;
   /** Makes the environment searchable; pass it only with two or more environments. */
   environmentLabelOf?: (thread: TThread) => string | null;
@@ -559,9 +576,12 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
 
     const leadingContent = input.renderLeadingContent?.(thread);
     const trailingContent = input.renderTrailingContent?.(thread);
-    const description = input.renderDescription
-      ? input.renderDescription(thread, { projectTitle })
-      : descriptionParts.join(` · `);
+    const rowMeta = input.renderRowMeta?.(thread, { projectTitle, isCurrent });
+    const description = rowMeta
+      ? undefined
+      : input.renderDescription
+        ? input.renderDescription(thread, { projectTitle })
+        : descriptionParts.join(` · `);
 
     return Object.assign(
       {
@@ -582,7 +602,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
           threadRef: scopeThreadRef(thread.environmentId, thread.id),
           title: thread.title,
         },
-        description,
+        ...(rowMeta ? { rowMeta } : { description }),
         timestamp: formatRelativeTimeLabel(
           thread.latestUserMessageAt ?? thread.updatedAt ?? thread.createdAt,
         ),
@@ -695,7 +715,10 @@ export function filterCommandPaletteGroups(input: {
     baseGroups = baseGroups.filter(isActionGroup);
   } else if (!input.isInSubmenu) {
     baseGroups = baseGroups.filter(
-      (group) => group.value !== "recent-threads" && group.value !== "projects",
+      (group) =>
+        group.value !== "needs-you" &&
+        group.value !== "recent-threads" &&
+        group.value !== "projects",
     );
   }
 
@@ -984,21 +1007,21 @@ export function buildRootGroups(input: {
   actionItems: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
   projectItems: ReadonlyArray<CommandPaletteActionItem>;
   recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
+  needsYouItems?: ReadonlyArray<CommandPaletteActionItem>;
 }): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
+  if (input.needsYouItems && input.needsYouItems.length > 0) {
+    groups.push({ value: "needs-you", label: "Needs you", items: input.needsYouItems });
+  }
   const commandItems = ROOT_COMMAND_VALUES.flatMap((value) =>
     input.actionItems.filter((item) => item.value === value),
   );
   const otherActions = input.actionItems.filter((item) => !commandItems.includes(item));
+  if (input.recentThreadItems.length > 0) {
+    groups.push({ value: "recent-threads", label: "Threads", items: input.recentThreadItems });
+  }
   if (commandItems.length > 0) {
     groups.push({ value: "commands", label: "Commands", items: commandItems });
-  }
-  if (input.recentThreadItems.length > 0) {
-    groups.push({
-      value: "recent-threads",
-      label: "Recent threads",
-      items: input.recentThreadItems,
-    });
   }
   if (input.projectItems.length > 0) {
     groups.push({ value: "projects", label: "Projects", items: input.projectItems });

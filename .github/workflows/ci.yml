@@ -257,6 +257,11 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Workspace package tests (web, server and scripts excluded)
         run: pnpm -r --no-bail --no-sort --filter "!@houston-app/web" --filter "!@houston-app/cli" --filter "!@houston-app/scripts" test
+      - name: Desktop scripts are ASCII-only
+        run: |
+          pnpm --filter @houston-app/desktop exec vp pack
+          node apps/desktop/scripts/verify-preload-bundle.mjs
+          node scripts/check-bundle-ascii.mjs apps/desktop/dist-electron
       - name: Script tests (every scripts/**/*.test.mjs)
         run: node --test "scripts/*.test.mjs" "scripts/ci/*.test.mjs"
       - name: Report job timing
@@ -313,6 +318,12 @@ jobs:
           fi
       - name: Server tests (src and scripts)
         run: pnpm --filter @houston-app/cli exec vp test run src/ scripts/ --shard=${{ matrix.shard }}/6
+      # One shard is enough: the build does not vary between them.
+      - name: Server bundle is ASCII-only
+        if: matrix.shard == 1
+        run: |
+          pnpm --filter @houston-app/cli run build:bundle
+          node scripts/check-server-bundle.mjs
       - name: Report job timing
         if: always()
         continue-on-error: true

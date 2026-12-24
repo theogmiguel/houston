@@ -1,3 +1,4 @@
+import { cn } from "~/lib/utils";
 import { ArrowLeftIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -10,14 +11,16 @@ export function PhonePageBar({
   onBack,
   backLabel = "Back",
   children,
+  className,
 }: {
   title: string;
   onBack?: () => void;
   backLabel?: string;
   children?: ReactNode;
+  className?: string;
 }) {
   return (
-    <header data-phone-page-bar="" className={PHONE_PAGE_BAR_CLS}>
+    <header data-phone-page-bar="" className={cn(PHONE_PAGE_BAR_CLS, className)}>
       {onBack === undefined ? null : (
         <Button
           variant="ghost"

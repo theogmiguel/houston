@@ -66,6 +66,7 @@ export function diffFileTreeModel(paths: ReadonlyArray<string>) {
   });
   return {
     paths: modelBySelectionPath.size === 0 ? paths : modelPaths,
+    directoryPaths: [...directories],
     selectionPath: (modelPath: string) => selectionByModelPath.get(modelPath) ?? modelPath,
     modelPath: (path: string) => modelBySelectionPath.get(path) ?? path,
     icons:

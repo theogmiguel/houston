@@ -1027,7 +1027,6 @@ export function PreviewView({
         canGoBack={canGoBack && !serverInputDisabled}
         canGoForward={canGoForward && !serverInputDisabled}
         refreshDisabled={refreshDisabled || serverInputDisabled}
-        showNavigation={!showEmptyState}
         inputDisabled={serverInputDisabled}
         urlInputRef={urlInputRef}
         onBack={handleBack}
@@ -1053,7 +1052,9 @@ export function PreviewView({
             : undefined
         }
         fullScreen={panelMaximized}
-        onPickElement={tabId && (isServerTab || previewBridge) ? handlePickElement : undefined}
+        onPickElement={
+          tabId && !showEmptyState && (isServerTab || previewBridge) ? handlePickElement : undefined
+        }
         pickActive={pickActive}
         pickDisabled={
           !tabId || isUnreachable || (isServerTab && (!canSendAnnotation || serverInputDisabled))
@@ -1181,7 +1182,6 @@ export function PreviewView({
         ) : null}
         {showEmptyState ? (
           <PreviewEmptyState
-            threadRef={threadRef}
             environmentId={threadRef.environmentId}
             configuredUrls={configuredUrls}
             recentEntries={recentHistoryEntries}

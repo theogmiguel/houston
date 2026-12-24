@@ -127,3 +127,17 @@ export function ThreadDetailsRowLabelButton({ className, ...props }: ComponentPr
     />
   );
 }
+
+/** The delivery block's title, which opens what it names. */
+export function ThreadDetailsTitleButton({ className, ...props }: ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "line-clamp-2 min-w-0 cursor-pointer rounded-sm text-left text-body font-medium wrap-break-word text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        className,
+      )}
+      {...props}
+    />
+  );
+}

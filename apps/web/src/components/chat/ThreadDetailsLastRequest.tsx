@@ -20,11 +20,7 @@ export function ThreadDetailsLastRequest({
   const fallback =
     last.fallbackFrom === undefined ? null : ` · fell back from ${last.fallbackFrom}`;
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-last-request-heading"
-      title="Last request"
-      showHeading={false}
-    >
+    <ThreadDetailsSection title="Last request">
       <ThreadDetailsRow>
         <ThreadDetailsRowContent
           label="Last request"

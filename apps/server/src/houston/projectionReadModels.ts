@@ -412,6 +412,17 @@ const MESSAGE_ORDINAL_INDEXES: ReadonlyArray<ReadIndex> = [
   ],
 ];
 
+// Every write of their table maintains these, and no read needs one: two are prefixes of wider
+// indexes, nothing filters nodes by parent or provider turn, and the one read of turn items by
+// provider turn names the conversation index, which seeks the thread's conversation alone.
+const REDUNDANT_PROJECTION_INDEXES: ReadonlyArray<string> = [
+  "orchestration_v2_projection_turn_items_provider_turn_idx",
+  "orchestration_v2_projection_turn_items_thread_ordinal_idx",
+  "orchestration_v2_projection_nodes_provider_turn_idx",
+  "orchestration_v2_projection_nodes_parent_idx",
+  "orchestration_v2_projection_run_attempts_thread_idx",
+];
+
 const createReadIndexes = Effect.fn("createHoustonReadIndexes")(function* (
   indexes: ReadonlyArray<ReadIndex>,
 ) {
@@ -433,6 +444,14 @@ export const createCommandReadIndexes = createReadIndexes(COMMAND_READ_INDEXES);
 
 /** Houston migration 37: the message-ordinal read's index. */
 export const createMessageOrdinalIndexes = createReadIndexes(MESSAGE_ORDINAL_INDEXES);
+
+/** Houston migration 43: drops the indexes that cost every write and serve no read. */
+export const dropRedundantProjectionIndexes = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  for (const index of REDUNDANT_PROJECTION_INDEXES) {
+    yield* sql`DROP INDEX IF EXISTS ${sql(index)}`;
+  }
+});
 
 // The read models' own tables and indexes, created if missing by the migration and at every open.
 const READ_MODEL_TABLES: ReadonlyArray<readonly [name: string, ddl: ReadonlyArray<string>]> = [
