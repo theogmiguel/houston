@@ -12,7 +12,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { parseProcStat, type ProcStat, type TickReading } from "./stats.ts";
+import { parseProcStat, type PowerSupply, type ProcStat, type TickReading } from "./stats.ts";
 
 export const repoRoot = NodePath.resolve(
   NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
@@ -411,6 +411,32 @@ export function readProcStat(pid: number): ProcStat | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The power supplies the kernel lists; undefined where it lists none, such as outside Linux. */
+export function readPowerSupplies(): PowerSupply[] | undefined {
+  const directory = "/sys/class/power_supply";
+  let names: string[];
+  try {
+    names = NodeFS.readdirSync(directory);
+  } catch {
+    return undefined;
+  }
+  return names.map((name) => {
+    const read = (attribute: string) => {
+      try {
+        return NodeFS.readFileSync(NodePath.join(directory, name, attribute), "utf8").trim();
+      } catch {
+        return undefined;
+      }
+    };
+    return {
+      type: read("type"),
+      online: read("online"),
+      status: read("status"),
+      scope: read("scope"),
+    };
+  });
 }
 
 export function childPids(parent: number): number[] {
