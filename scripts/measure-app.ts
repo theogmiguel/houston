@@ -47,9 +47,12 @@ import {
   chunkReply,
   DELTAS_PER_SECOND,
   REPLY_END_MARK,
+  ITEMS_PER_SECOND,
   streamDirective,
+  toolsDirective,
 } from "./measure-app/scenario.ts";
 import {
+  cpuMedianByQuarter,
   cpuPercentSamples,
   summarizeEventTiming,
   summarizeSamples,
@@ -65,6 +68,9 @@ const HELP = `usage: node scripts/measure-app.ts <p2|p3|p4|p5> [options]
 
   --out FILE     also write the JSON report to FILE
   --replies N    30 KB replies per stream, about 31 s each (p2, p3: 1; p4: 2)
+  --items N      one turn of N commands, edits, reasoning and messages at 4 a second, instead
+                 of the reply (p2, p3, p4): how agents really work, and it shows whether a
+                 long turn gets slower (a long one has over 1,000 items)
   --samples N    opens to time, cold and again warm (p5: 15)
   --data-dir DIR where p5's generated database is cached (db-load's default)
 
@@ -76,6 +82,7 @@ const { positionals, values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
     replies: { type: "string" },
+    items: { type: "string" },
     samples: { type: "string", default: "15" },
     "data-dir": { type: "string", default: NodePath.join(NodeOS.tmpdir(), "houston-db-load") },
     help: { type: "boolean", default: false },
@@ -97,6 +104,11 @@ function positive(name: string, raw: string): number {
   return value;
 }
 const replies = positive("replies", values.replies ?? (gate === "p4" ? "2" : "1"));
+const items = values.items === undefined ? undefined : positive("items", values.items);
+if (items !== undefined && (gate === "p5" || values.replies !== undefined)) {
+  console.error("measure-app: --items works with p2, p3 and p4, and replaces --replies");
+  process.exit(1);
+}
 const openSamples = positive("samples", values.samples);
 
 const refusal =
@@ -119,18 +131,23 @@ const git = (...args: string[]) =>
   NodeChildProcess.spawnSync("git", args, { cwd: repoRoot, encoding: "utf8" }).stdout.trim();
 
 const reply = buildReply();
-const replyInputs = {
-  replyBytes: reply.length,
-  deltasPerSecond: DELTAS_PER_SECOND,
-  deltasPerReply: chunkReply(reply).length,
-  replies,
-  responseStreamingMode: "paragraph (default)",
-};
+const prompt = items === undefined ? streamDirective(replies) : toolsDirective(items);
+const streamInputs =
+  items === undefined
+    ? {
+        replyBytes: reply.length,
+        deltasPerSecond: DELTAS_PER_SECOND,
+        deltasPerReply: chunkReply(reply).length,
+        replies,
+        responseStreamingMode: "paragraph (default)",
+      }
+    : { items, itemsPerSecond: ITEMS_PER_SECOND };
 
 interface StreamMark {
   readonly startedAt: number;
   readonly endedAt?: number;
-  readonly deltas: number;
+  readonly deltas?: number;
+  readonly items?: number;
   readonly maxLateMs: number;
 }
 
@@ -139,12 +156,13 @@ const marks = (root: Root): StreamMark[] =>
     .filter((name) => name.endsWith(".json"))
     .flatMap((name) => readJson<StreamMark>(NodePath.join(root.marksDir, name)) ?? []);
 
-const STREAM_TIMEOUT_MS = 60_000 + replies * 60_000;
+const STREAM_TIMEOUT_MS =
+  60_000 + (items === undefined ? replies * 60_000 : (items / ITEMS_PER_SECOND) * 2_000);
 
 /** What the agents really sent, so a run whose pacing slipped under load is visible. */
 function achieved(streams: ReadonlyArray<StreamMark>) {
   return streams.map((stream) => ({
-    deltas: stream.deltas,
+    ...(stream.items === undefined ? { deltas: stream.deltas } : { items: stream.items }),
     seconds: Math.round((stream.endedAt! - stream.startedAt) / 100) / 10,
     maxLateMs: stream.maxLateMs,
   }));
@@ -169,6 +187,8 @@ async function openPerfThread(root: Root, desktop: Desktop) {
 }
 
 const TYPED = "the quick brown fox jumps over the lazy dog ";
+/** More than one reply types. Past it the draft is erased, then typed again: a long draft is slow by itself. */
+const DRAFT_KEYS = 800;
 
 /**
  * Sends 20 keys a second until `done`, on a fixed clock: waiting for the renderer to take
@@ -178,7 +198,10 @@ async function type(desktop: Desktop, done: (keys: number) => boolean): Promise<
   const start = Date.now();
   const sent: Array<Promise<unknown>> = [];
   while (!done(sent.length)) {
-    const press = desktop.page.keyboard.press(TYPED[sent.length % TYPED.length]!);
+    const typing = Math.floor(sent.length / DRAFT_KEYS) % 2 === 0;
+    const press = desktop.page.keyboard.press(
+      typing ? TYPED[sent.length % TYPED.length]! : "Backspace",
+    );
     // Promise.all below reports a failure; unhandled, it would end the run before cleanup.
     press.catch(() => {});
     sent.push(press);
@@ -223,7 +246,7 @@ async function streamGate(root: Root, typing: boolean) {
 
   const processes = await desktop.pids();
   const server = (await waitForRuntime(root)).pid;
-  await sendMessage(root, threadId, streamDirective(replies));
+  await sendMessage(root, threadId, prompt);
   const streaming = () => marks(root)[0];
   await waitFor("the reply to start", streaming, 60_000, 20);
   let done = false;
@@ -253,7 +276,7 @@ async function streamGate(root: Root, typing: boolean) {
 
   const renderer = cpu(readings.renderer);
   const common = {
-    inputs: { ...replyInputs, window },
+    inputs: { ...streamInputs, window },
     stream: achieved([streaming()!]),
     cpuPercentOfOneCore: {
       renderer,
@@ -261,6 +284,7 @@ async function streamGate(root: Root, typing: boolean) {
       main: cpu(readings.main),
       server: cpu(readings.server),
     },
+    rendererMedianByQuarter: cpuMedianByQuarter(readings.renderer),
   };
   if (!typed) {
     return {
@@ -291,7 +315,7 @@ async function serverGate(root: Root) {
   }
   await wait(3_000);
   log("starting four streams");
-  await Promise.all(threads.map((id) => sendMessage(root, id, streamDirective(replies))));
+  await Promise.all(threads.map((id) => sendMessage(root, id, prompt)));
   await waitFor("four streams", () => marks(root).length === 4, 60_000, 20);
   const agents = childPids(server.pid!).filter((pid) => {
     try {
@@ -330,7 +354,8 @@ async function serverGate(root: Root) {
     median: summary.median,
     p95: summary.p95,
     max: summary.max,
-    inputs: { ...replyInputs, streams: 4 },
+    medianByQuarter: cpuMedianByQuarter(readings.server),
+    inputs: { ...streamInputs, streams: 4 },
     stream: achieved(marks(root)),
     scriptedAgentsMeanPercent: Math.round(agentsPercent! * 100) / 100,
   };

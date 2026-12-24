@@ -70,3 +70,63 @@ export function parseStreamDirective(prompt: string): number | undefined {
   const replies = match === undefined ? 0 : Number(match[1]);
   return replies >= 1 ? replies : undefined;
 }
+
+/** What a tool-heavy turn sends, one item after another at a fixed rate. */
+export type TurnItem =
+  | { readonly kind: "thought"; readonly text: string }
+  | { readonly kind: "message"; readonly text: string }
+  | { readonly kind: "command"; readonly command: string; readonly output: string }
+  | {
+      readonly kind: "edit";
+      readonly path: string;
+      readonly oldText: string;
+      readonly newText: string;
+    };
+
+export const ITEMS_PER_SECOND = 4;
+
+/**
+ * A turn as agents really work: mostly commands, then reasoning, edits and short messages, in
+ * these shares of 100. One command in ten prints a long output. The same items on every call.
+ */
+const ITEM_SHARES = { command: 52, thought: 21, edit: 15, message: 12 } as const;
+
+export function buildToolTurn(count: number): TurnItem[] {
+  const random = makeRandom(0x51ab);
+  const words = (length: number) =>
+    Array.from({ length }, () => WORDS[random.int(0, WORDS.length - 1)]!).join(" ");
+  const lines = (length: number) =>
+    Array.from({ length }, (_, line) => `src/file${line % 40}.ts:${line}: ${words(9)}`).join("\n");
+  return Array.from({ length: count }, (_, index): TurnItem => {
+    let share = random.int(0, 99);
+    if ((share -= ITEM_SHARES.command) < 0) {
+      return {
+        kind: "command",
+        command: `rg -n "${words(2)}" src | head -${random.int(20, 80)}`,
+        output: lines(random.int(1, 10) === 1 ? 350 : 60),
+      };
+    }
+    if ((share -= ITEM_SHARES.thought) < 0) return { kind: "thought", text: words(45) };
+    if ((share -= ITEM_SHARES.edit) < 0) {
+      return {
+        kind: "edit",
+        path: `src/file${index % 40}.ts`,
+        oldText: lines(8),
+        newText: lines(12),
+      };
+    }
+    return {
+      kind: "message",
+      text: `${words(30)}.\n\nNext, \`file${index}.ts\`: ${words(20)}.\n\n`,
+    };
+  });
+}
+
+/** Asks the scripted agent for a tool-heavy turn of this many items. */
+export const toolsDirective = (items: number) => `[[perf-tools items=${items}]]`;
+
+export function parseToolsDirective(prompt: string): number | undefined {
+  const match = [...prompt.matchAll(/\[\[perf-tools items=(\d+)\]\]/gu)].at(-1);
+  const items = match === undefined ? 0 : Number(match[1]);
+  return items >= 1 ? items : undefined;
+}

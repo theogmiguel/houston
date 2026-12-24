@@ -138,12 +138,14 @@ command and prints a JSON report with the commit, load, sample count, median and
 
 CPU is percent of one core over one-second samples of one process, so P2 excludes the GPU and
 main processes (reported beside it) and P4 excludes the agents and any git child. The server
-forwards assistant text in the default `paragraph` mode, so the renderer updates less often
-than the agent sends. P5 reuses the [SQLite load test](#sqlite-load-test)'s 1x database, which
-takes about two minutes to build the first time. The desktop gates open a window on the live
-display; a window that is hidden or not 1440x900 fails the run. Every run uses a new temporary
-root and an environment built from nothing. Run one gate at a time: they share the CPU and scan
-the same ports. A run at a load of 6 or more says
+forwards assistant text in the default `paragraph` mode, so the renderer updates less often than
+the agent sends. P5 reuses the [SQLite load test](#sqlite-load-test)'s 1x database, which takes
+about two minutes to build the first time. The desktop gates open a window on the live display;
+a window that is hidden or not 1440x900 fails the run. `--items 1200` replaces the reply of P2,
+P3 and P4 with one long turn, about five minutes, of commands, edits, reasoning and short
+messages, and the report gives the median CPU of each quarter, so a turn that gets slower as it
+grows shows. Every run uses a new temporary root and an environment built from nothing. Run one
+gate at a time: they share the CPU and scan the same ports. A run at a load of 6 or more says
 `directionalOnly` and is not a baseline.
 
 ## SQLite load test
