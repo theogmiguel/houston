@@ -127,7 +127,8 @@ benchmark instead of being stripped with provider credentials.
 
 `scripts/measure-app.ts` measures the built app (`pnpm build:desktop`) while a scripted local
 ACP agent stands in for the provider: no account, network or real agent CLI. Each gate is one
-command and prints a JSON report with the commit, load, sample count, median and p95. Linux only.
+command and prints a JSON report with the commit, load, power source, sample count, median and
+p95. Linux only.
 
 | Gate | Command                                                       | Reports                                                                                  | About   |
 | ---- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------- |
@@ -146,8 +147,9 @@ a window that is hidden or not 1440x900 fails the run. `--items 1200` replaces t
 P3 and P4 with one long turn, about five minutes, of commands, edits, reasoning and short
 messages, and the report gives the median CPU of each quarter, so a turn that gets slower as it
 grows shows. Every run uses a new temporary root and an environment built from nothing. Run one
-gate at a time: they share the CPU and scan the same ports. A run at a load of 6 or more says
-`directionalOnly` and is not a baseline.
+gate at a time: they share the CPU and scan the same ports. A run at a load of 6 or more, or on
+battery at its start or its end, says `directionalOnly` and is not a baseline: on one laptop,
+the gates read 1.3 to 2.3 times worse on battery.
 
 P7 forces a collection before each reading and reports the DOM nodes alive against those in
 the document, listeners, JavaScript and embedder heap, and the renderer's PSS plus swap by

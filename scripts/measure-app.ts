@@ -23,6 +23,7 @@ import {
   dismissLayoutTour,
   launchDesktop,
   readJson,
+  readPowerSupplies,
   readProcStat,
   repoRoot,
   sampleCpu,
@@ -57,6 +58,7 @@ import {
 import {
   cpuMedianByQuarter,
   cpuPercentSamples,
+  powerSource,
   summarizeEventTiming,
   summarizeSamples,
   parseSmaps,
@@ -91,7 +93,9 @@ what they removed read about 1,100 in one run at the default --items. Compare ru
 same --items.
 
 Needs Linux (/proc) and a build: pnpm build:desktop. The desktop gates open a window on the
-live display and run only under scripts/with-test-keyring.sh.`;
+live display and run only under scripts/with-test-keyring.sh.
+
+A run at a load of 6 or more, or on battery at its start or its end, says directionalOnly.`;
 
 const { positionals, values } = NodeUtil.parseArgs({
   allowPositionals: true,
@@ -148,6 +152,7 @@ if (refusal !== undefined) {
 
 const log = (line: string) => console.error(`measure-app: ${line}`);
 const load = () => Number(NodeFS.readFileSync("/proc/loadavg", "utf8").split(" ")[0]);
+const power = () => powerSource(readPowerSupplies());
 const git = (...args: string[]) =>
   NodeChildProcess.spawnSync("git", args, { cwd: repoRoot, encoding: "utf8" }).stdout.trim();
 
@@ -625,6 +630,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 try {
   const startedAt = new Date().toISOString();
   const loadStart = load();
+  const powerStart = power();
   const result =
     gate === "p4"
       ? await serverGate(root)
@@ -634,6 +640,7 @@ try {
           ? await memoryGate(root)
           : await streamGate(root, gate === "p3");
   const loadEnd = load();
+  const powerEnd = power();
   const report = {
     gate: gate.toUpperCase(),
     startedAt,
@@ -641,7 +648,10 @@ try {
     dirty: git("status", "--porcelain") !== "",
     builtAt: NodeFS.statSync(serverEntry).mtime.toISOString(),
     load: { start: loadStart, end: loadEnd, cores: NodeOS.cpus().length },
-    directionalOnly: loadStart >= 6 || loadEnd >= 6,
+    power: { start: powerStart, end: powerEnd },
+    // On battery a laptop may run much slower at a similar load.
+    directionalOnly:
+      loadStart >= 6 || loadEnd >= 6 || powerStart === "battery" || powerEnd === "battery",
     ...result,
   };
   const text = `${JSON.stringify(report, null, 2)}\n`;
