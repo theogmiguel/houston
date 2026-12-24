@@ -9,7 +9,7 @@ import {
   reviewerCandidateView,
   type ReviewerTruncation,
 } from "@houston-app/client-runtime/pull-request-reviewers";
-import { CheckIcon, UserPlusIcon } from "lucide-react";
+import { CheckIcon, PlusIcon, UserPlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { pullRequestEnvironment } from "~/state/pullRequests";
@@ -39,11 +39,13 @@ export function PullRequestReviewerPicker({
   reference,
   allowed,
   searchable,
+  row,
 }: {
   environmentId: EnvironmentId;
   reference: PullRequestRef;
   allowed: boolean;
   searchable: boolean;
+  row?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -119,7 +121,8 @@ export function PullRequestReviewerPicker({
 
   return (
     <PullRequestCandidatePicker
-      icon={<UserPlusIcon className="size-3.5" />}
+      row={row}
+      icon={row === undefined ? <UserPlusIcon className="size-3.5" /> : <PlusIcon />}
       label="Request a review"
       allowed={allowed}
       disabledReason="Asking someone to review needs write access on this repository"

@@ -32,9 +32,7 @@ import {
   buildFixFindingHandoff,
   canDeletePullRequestBranch,
   buildFixFindingsHandoff,
-  groupPullRequestTimelineConversations,
   filterPullRequestConversationItems,
-  pagePullRequestConversationItems,
   pullRequestConversationItemComments,
   pullRequestConversationItems,
   appendHandoff,
@@ -46,7 +44,6 @@ import {
   latestPullRequestReviewOutcomes,
   newestPullRequestCommitAt,
   mergePullRequestThreadComments,
-  orderPullRequestComments,
   pullRequestCheckoutCommand,
   checkoutFailureDescription,
   resolvePullRequestPrimaryControl,
@@ -376,90 +373,6 @@ describe("pull request timeline", () => {
     expect(titles("github")).toEqual(["Pull request closed", "opened this pull request"]);
     expect(titles("gitlab")).toEqual(["Merge request closed", "opened this merge request"]);
   });
-
-  it("groups conversation sections without crossing commits or PR updates", () => {
-    const events = buildPullRequestTimeline({
-      ...TIMELINE_SOURCE,
-      comments: [
-        {
-          ...TIMELINE_SOURCE.comments[0]!,
-          id: "new-comment-1",
-          createdAt: "2026-07-04T00:00:00Z",
-        },
-        {
-          ...TIMELINE_SOURCE.comments[0]!,
-          id: "new-comment-2",
-          createdAt: "2026-07-03T00:00:00Z",
-        },
-        {
-          ...TIMELINE_SOURCE.comments[0]!,
-          id: "old-comment-1",
-          createdAt: "2026-07-01T12:00:00Z",
-        },
-        {
-          ...TIMELINE_SOURCE.comments[0]!,
-          id: "old-comment-2",
-          createdAt: "2026-07-01T06:00:00Z",
-        },
-      ],
-      mergedAt: "2026-07-05T00:00:00Z",
-    });
-
-    const rows = groupPullRequestTimelineConversations(events);
-    expect(
-      rows.map((row) =>
-        row.kind === "comments"
-          ? [row.kind, ...row.events.map((event) => event.id)]
-          : [row.kind, row.event.id],
-      ),
-    ).toEqual([
-      ["event", "merged"],
-      ["comments", "new-comment-1", "new-comment-2"],
-      ["event", "1baf7bdcafe"],
-      ["comments", "old-comment-1", "old-comment-2"],
-      ["event", "created"],
-    ]);
-  });
-
-  it("keeps a verdict out of the collapsed conversation it was submitted in", () => {
-    const events = buildPullRequestTimeline({
-      ...TIMELINE_SOURCE,
-      comments: [
-        { ...TIMELINE_SOURCE.comments[0]!, id: "chatter-1", createdAt: "2026-07-05T00:00:00Z" },
-        {
-          ...TIMELINE_SOURCE.comments[0]!,
-          id: "approval",
-          kind: "review",
-          body: "",
-          reviewState: "APPROVED",
-          createdAt: "2026-07-04T00:00:00Z",
-        },
-        { ...TIMELINE_SOURCE.comments[0]!, id: "chatter-2", createdAt: "2026-07-03T00:00:00Z" },
-        {
-          ...TIMELINE_SOURCE.comments[0]!,
-          id: "remark",
-          kind: "review",
-          reviewState: "COMMENTED",
-          createdAt: "2026-07-02T12:00:00Z",
-        },
-      ],
-    });
-
-    const rows = groupPullRequestTimelineConversations(events);
-    expect(
-      rows.map((row) =>
-        row.kind === "comments"
-          ? [row.kind, ...row.events.map((event) => event.id)]
-          : [row.kind, row.event.id],
-      ),
-    ).toEqual([
-      ["comments", "chatter-1"],
-      ["event", "approval"],
-      ["comments", "chatter-2", "remark"],
-      ["event", "1baf7bdcafe"],
-      ["event", "created"],
-    ]);
-  });
 });
 
 describe("review thread conversations", () => {
@@ -515,36 +428,17 @@ describe("review thread conversations", () => {
         ],
       },
     });
-    expect(groupPullRequestTimelineConversations(events).map((row) => row.kind)).toEqual([
-      "comments",
-      "event",
-      "event",
-      "event",
-    ]);
     expect(events[0]).toEqual(buildPullRequestTimeline(TIMELINE_SOURCE)[0]);
   });
 
-  it("orders and pages whole Summary conversations while retaining editable comment copies", () => {
+  it("keeps whole conversations while retaining editable comment copies", () => {
     const earlier = { ...loose, id: "earlier", createdAt: "2026-07-01T00:00:00Z" };
     const items = pullRequestConversationItems([earlier, ...comments], [thread]);
-    expect(orderPullRequestComments(items, "oldest").map((item) => item.id)).toEqual([
-      "earlier",
-      "thread",
-      "c1",
-    ]);
-    expect(orderPullRequestComments(items, "newest").map((item) => item.id)).toEqual([
-      "c1",
-      "thread",
-      "earlier",
-    ]);
-    const page = pagePullRequestConversationItems(items, 2);
-    expect(page.hidden).toBe(1);
-    const grouped = page.shown[0]!;
+    const grouped = items[1]!;
     expect(grouped.createdAt).toBe(finding.createdAt);
     expect(pullRequestConversationItemComments(grouped)).toEqual([finding, reply, lastReply]);
     expect(pullRequestConversationItemComments(grouped)[0]).toBe(finding);
     expect(pullRequestConversationItemComments(grouped)[1]).toBe(reply);
-    expect(pagePullRequestConversationItems(items, 1)).toEqual({ shown: [items[2]], hidden: 2 });
     expect(pullRequestConversationItemComments(items[2]!)).toEqual([loose]);
     expect(pullRequestConversationItems(comments, []).map((item) => item.id)).toEqual(
       comments.map((entry) => entry.id),

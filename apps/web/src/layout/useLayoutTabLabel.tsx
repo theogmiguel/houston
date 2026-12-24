@@ -4,6 +4,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@houston-app/client-runtime/state/models";
+import type { ScopedThreadRef } from "@houston-app/contracts";
 import {
   CircleDotIcon,
   ListChecksIcon,
@@ -11,6 +12,7 @@ import {
   FolderTreeIcon,
   GitCompareIcon,
   GlobeIcon,
+  MessagesSquareIcon,
   SmartphoneIcon,
   SquareDashedIcon,
   SquarePenIcon,
@@ -18,7 +20,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
+import {
+  PULL_REQUEST_PRESENTATION,
+  PullRequestGlyph,
+} from "../components/pullRequest/pullRequestIcons";
 import {
   EMPTY_PROVIDER_ENTRIES,
   sidebarProviderEntriesAtom,
@@ -30,12 +35,18 @@ import {
 import { ThreadStatusGlyph } from "../components/sidebar/threadStatusMark";
 import { type DraftThreadState, useComposerDraftStore } from "../composerDraftStore";
 import { nowMinuteMs, useNowMinute } from "../hooks/useNowMinute";
+import { cn } from "../lib/utils";
 import { usePreviewTabNavigation } from "../previewStateStore";
-import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
-import { useProjects, useQuietThreadShells } from "../state/entities";
+import {
+  type PullRequestSurface,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../rightPanelStore";
+import { readQuietThreadShell, useProjects, useQuietThreadShellsOf } from "../state/entities";
 import { resolveThreadRowState } from "../threads/sidebarModel";
 import { threadStatusKind, type ThreadStatusKind } from "../threads/statusWord";
-import { chatTargetThreadRef } from "./layoutThreadRef";
+import { chatTargetThreadRef, layoutThreadKeys } from "./layoutThreadRef";
+import { useLayoutStore } from "./layoutStore";
 import { THREAD_TERMINAL_SURFACE_ID, type LayoutTab } from "./layoutModel";
 import type { LayoutTabLabel } from "./PaneTabBar";
 import { surfaceTabTitle } from "./surfaceTabLabels";
@@ -77,9 +88,30 @@ function surfaceIcon(kind: string): LucideIcon {
       return CircleDotIcon;
     case "task":
       return ListChecksIcon;
+    case "pull-request":
+    case "pull-requests":
+      return PullRequestGlyph.pullRequest;
+    case "side-chat":
+      return MessagesSquareIcon;
     default:
       return SquareDashedIcon;
   }
+}
+
+/** The pull request's glyph in its state's colour, when the thread has that pull request linked. */
+function pullRequestTabIcon(shell: EnvironmentThreadShell | null, surface: PullRequestSurface) {
+  const snapshot = shell?.pullRequests?.find(
+    (link) =>
+      link.number === surface.number &&
+      link.repository.toLowerCase() === surface.repository.toLowerCase() &&
+      (surface.host === undefined || link.host === surface.host),
+  )?.snapshot;
+  if (!snapshot) return iconOf(PullRequestGlyph.pullRequest);
+  const { Icon, toneClassName, label } =
+    PULL_REQUEST_PRESENTATION[
+      snapshot.state === "open" && snapshot.isDraft ? "draft" : snapshot.state
+    ];
+  return <Icon role="img" aria-label={label} className={cn("size-3.5 shrink-0", toneClassName)} />;
 }
 
 /**
@@ -138,7 +170,8 @@ function draftTabTitle(
  * returned function once per tab while it renders, so the stores it reads are subscribed here.
  */
 export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
-  const shells = useQuietThreadShells();
+  const tabKeys = useLayoutStore((state) => layoutThreadKeys(state.layout));
+  const shells = useQuietThreadShellsOf(tabKeys);
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
   const panels = useRightPanelStore((state) => state.byThreadKey);
   const draftSessions = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
@@ -150,12 +183,15 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
       (shell) => [scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id)), shell] as const,
     ),
   );
+  // A tab the layout does not hold, such as a dragged thread, reads the shell as it is now.
+  const shellOf = (ref: ScopedThreadRef) =>
+    shellByKey.get(scopedThreadKey(ref)) ?? readQuietThreadShell(ref);
   return (tab) => {
     const content = tab.content;
     switch (content.kind) {
       case "chat": {
         const ref = chatTargetThreadRef(content.target);
-        const shell = ref === null ? null : (shellByKey.get(scopedThreadKey(ref)) ?? null);
+        const shell = ref === null ? null : shellOf(ref);
         const draftTitle =
           shell === null && content.target.kind === "draft"
             ? draftTabTitle(draftSessions[content.target.draftId], projects)
@@ -177,7 +213,7 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
         };
       }
       case "surface": {
-        const shell = shellByKey.get(scopedThreadKey(content.threadRef)) ?? null;
+        const shell = shellOf(content.threadRef);
         const owner = shell?.title || NEW_THREAD_TITLE;
         if (content.surfaceId === THREAD_TERMINAL_SURFACE_ID) {
           return {
@@ -198,7 +234,10 @@ export function useLayoutTabLabel(): (tab: LayoutTab) => LayoutTabLabel {
             : undefined;
         const title = surfaceTabTitle(surface, navStatus ? { navStatus } : null);
         return {
-          icon: iconOf(surfaceIcon(surface.kind)),
+          icon:
+            surface.kind === "pull-request"
+              ? pullRequestTabIcon(shell, surface)
+              : iconOf(surfaceIcon(surface.kind)),
           title,
           tooltip: `${title} · ${owner}`,
         };

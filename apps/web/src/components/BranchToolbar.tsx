@@ -119,6 +119,8 @@ interface BranchToolbarProps {
   panelSection?: "all" | "machine" | "workspace" | "run" | "branch";
   /** The workspace row is hidden: the machine row's icon marks local checkout or worktree. */
   badgeWorkspaceMode?: boolean;
+  /** The screen already names the project next to the composer. */
+  hideProjectLabel?: boolean;
   forceNewWorktree?: boolean;
   ref?: Ref<BranchToolbarHandle>;
   environmentId: EnvironmentId;
@@ -586,6 +588,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   panelSection = "all",
   badgeWorkspaceMode = false,
   forceNewWorktree = false,
+  hideProjectLabel = false,
   ref,
   environmentId,
   threadId,
@@ -790,18 +793,19 @@ export const BranchToolbar = memo(function BranchToolbar({
       ? `Workspace: ${envModeAccessibleLabel}`
       : `Workspace: ${branchLabel}, ${envModeAccessibleLabel}`;
 
-  const projectChip = !isServerThread ? (
-    <span
-      className="inline-flex min-w-0 max-w-[7rem] shrink-0 items-center gap-1 font-normal"
-      data-composer-context-control
-      {...(workspaceIconOnly ? { title: activeProject.title } : {})}
-    >
-      <FolderIcon className="size-3 shrink-0" />
-      <span className={cn("min-w-0", workspaceIconOnly && CHIP_LABEL_ICON_ONLY_CLS)}>
-        <ComposerContextLabel>{activeProject.title}</ComposerContextLabel>
+  const projectChip =
+    !isServerThread && !hideProjectLabel ? (
+      <span
+        className="inline-flex min-w-0 max-w-[7rem] shrink-0 items-center gap-1 font-normal"
+        data-composer-context-control
+        {...(workspaceIconOnly ? { title: activeProject.title } : {})}
+      >
+        <FolderIcon className="size-3 shrink-0" />
+        <span className={cn("min-w-0", workspaceIconOnly && CHIP_LABEL_ICON_ONLY_CLS)}>
+          <ComposerContextLabel>{activeProject.title}</ComposerContextLabel>
+        </span>
       </span>
-    </span>
-  ) : null;
+    ) : null;
   const hideRunContextWide = isServerThread && variant !== "tray";
   const runContextNode = showGitControls ? (
     <div className={cn("contents", hideRunContextWide && CONTEXT_RUN_HIDDEN_WIDE_CLS)}>

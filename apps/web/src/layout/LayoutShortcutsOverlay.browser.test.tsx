@@ -24,9 +24,35 @@ describe("LayoutShortcutsOverlay", () => {
     using _session = openSession();
     await using _screen = await render(<LayoutShortcutsOverlay />);
     toggleLayoutShortcutSheet();
-    await expect.element(page.getByRole("heading", { name: "Keyboard shortcuts" })).toBeVisible();
+    await expect.element(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
     await userEvent.keyboard("{Escape}");
     expect(useLayoutOverlayStore.getState().mode).toBeNull();
+  });
+
+  it("filters by name, and by the keys pressed in the field", async () => {
+    using _session = openSession();
+    await using _screen = await render(<LayoutShortcutsOverlay />);
+    toggleLayoutShortcutSheet();
+    const search = page.getByRole("textbox", { name: "Search shortcuts" });
+    await expect.element(page.getByText("Split right")).toBeVisible();
+    await search.fill("split below");
+    await expect.element(page.getByText("Split below")).toBeVisible();
+    expect(page.getByText("Split right").elements()).toHaveLength(0);
+    await search.fill("");
+    await userEvent.click(search);
+    await userEvent.keyboard("{Control>}k{/Control}");
+    await expect.element(search).toHaveValue("Ctrl+K");
+    await expect.element(page.getByText("Search everything")).toBeVisible();
+    expect(page.getByText("Split right").elements()).toHaveLength(0);
+    await search.fill("nothing by this name");
+    await expect.element(page.getByText("No shortcuts match.")).toBeVisible();
+  });
+
+  it("lists a bound command outside the three columns", async () => {
+    using _session = openSession();
+    await using _screen = await render(<LayoutShortcutsOverlay />);
+    toggleLayoutShortcutSheet();
+    await expect.element(page.getByText("Layout: Focus Pane on the Left")).toBeInTheDocument();
   });
 
   it("shows the hold menu while the layout modifier is held and drops it on release", async () => {

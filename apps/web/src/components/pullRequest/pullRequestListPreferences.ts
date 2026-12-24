@@ -39,7 +39,7 @@ export type PullRequestListPreferencePatch = {
 };
 
 const DEFAULT_PULL_REQUEST_LIST_PREFERENCES = {
-  involvement: "authored",
+  involvement: "all",
   state: "open",
 } as const satisfies PullRequestListPreferences;
 
@@ -75,8 +75,7 @@ export function pullRequestListPreferences(
   search: PullRequestListPreferences | Schema.Schema.Type<typeof PullRequestListPreferencesSchema>,
 ): PullRequestListPreferences {
   return {
-    // No tab lists every pull request, so a remembered `all` opens on Mine.
-    involvement: search.involvement === "all" ? "authored" : search.involvement,
+    involvement: search.involvement,
     state: search.state,
     ...(search.environmentId ? { environmentId: search.environmentId } : {}),
     ...(search.projectId ? { projectId: search.projectId } : {}),

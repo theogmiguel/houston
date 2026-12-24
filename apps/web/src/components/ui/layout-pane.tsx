@@ -22,7 +22,7 @@ import { TooltipPopup } from "./tooltip";
 export type LayoutBarPlacement = "pane" | "window";
 
 /** The window bar shares its row with the window buttons and the sidebar's header. */
-const BAR_HEIGHT_CLS: Record<LayoutBarPlacement, string> = {
+export const BAR_HEIGHT_CLS: Record<LayoutBarPlacement, string> = {
   window: "h-(--workspace-topbar-height)",
   pane: "h-8",
 };
@@ -95,6 +95,7 @@ export function LayoutPaneBody({
         className,
       )}
       data-layout-pane-body=""
+      data-layout-pane-hidden={hidden ? "" : undefined}
       inert={hidden || inert}
       {...props}
     >
@@ -110,12 +111,34 @@ export function LayoutPaneBody({
 }
 
 /**
+ * Chromium keeps the nodes removed from a `content-visibility: hidden` subtree until it has boxes
+ * again, so drops the hidden body's boxes once. It all happens in one task: nothing paints, and no
+ * window drag region is read.
+ */
+function freeContentRemovedUnder(element: HTMLElement | null): void {
+  const body = element?.closest<HTMLElement>("[data-layout-pane-hidden]");
+  if (!body) return;
+  body.style.display = "none";
+  // Reading a layout property applies the change before it is undone.
+  void body.offsetHeight;
+  body.style.display = "";
+}
+
+/**
  * What a tab shows while its content is not drawn: a quiet block with a few lines where the
  * content will be, so the pane reads as present in the overview and as it comes near.
  */
-export function LayoutStandIn({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+export function LayoutStandIn({
+  released = false,
+  className,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & {
+  /** It replaces content that was drawn: under a hidden pane body, that content is freed. */
+  released?: boolean;
+}) {
   return (
     <div
+      ref={released ? freeContentRemovedUnder : undefined}
       aria-hidden
       data-layout-stand-in=""
       className={cn("flex min-h-0 min-w-0 flex-1 flex-col gap-3 bg-(--pane) p-6", className)}
@@ -138,8 +161,10 @@ export function LayoutTabBar({
   trailingInset,
   className,
   children,
+  ref,
   ...props
 }: HTMLAttributes<HTMLDivElement> & {
+  ref?: Ref<HTMLDivElement>;
   placement: LayoutBarPlacement;
   leadingInset?: string | undefined;
   trailingInset?: string | undefined;
@@ -150,6 +175,7 @@ export function LayoutTabBar({
   };
   return (
     <div
+      ref={ref}
       data-layout-tab-bar={placement}
       style={style}
       className={cn(
@@ -178,7 +204,7 @@ export function LayoutTabStrip({
       data-layout-tab-strip=""
       data-overflowing={overflowing ? "" : undefined}
       className={cn(
-        "flex min-w-0 shrink-[1000] items-center gap-0.5 overflow-x-auto overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflow=end]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)] data-[overflow=start]:[mask-image:linear-gradient(90deg,transparent,black_28px)] data-[overflow=both]:[mask-image:linear-gradient(90deg,transparent,black_28px,black_calc(100%-28px),transparent)]",
+        "relative z-[1] flex min-w-0 shrink-[1000] items-center gap-0.5 overflow-x-auto overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflow=end]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)] data-[overflow=start]:[mask-image:linear-gradient(90deg,transparent,black_28px)] data-[overflow=both]:[mask-image:linear-gradient(90deg,transparent,black_28px,black_calc(100%-28px),transparent)] data-[sliding]:overflow-visible",
         className,
       )}
       {...props}
@@ -239,7 +265,7 @@ export function LayoutTabShell({
       data-ghost={ghost ? "" : undefined}
       data-selected-tab={selected ? "" : undefined}
       className={cn(
-        "relative flex h-7.5 w-full min-w-0 items-center gap-2 rounded-(--r-ctl) px-2.5 text-xs outline-none transition-colors duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
+        "relative flex h-7.5 w-full min-w-0 items-center gap-2 rounded-(--r-ctl) px-2.5 text-xs outline-none transition-[color] duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
         active
           ? "bg-(--pane) pe-7 font-medium text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground"
           : "text-muted-foreground hover:bg-hover hover:text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground/70 group-data-[pane-dimmed]/pane:hover:text-foreground",
@@ -327,6 +353,7 @@ export function LayoutTabAdd({
       type="button"
       aria-label={label}
       data-layout-tab-add=""
+      data-layout-tab-key="+"
       onClick={onClick}
       onPointerDown={onPointerDown}
       className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-(--r-ctl) text-muted-foreground outline-none transition-colors duration-(--motion-feedback) ease-standard hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none [-webkit-app-region:no-drag]"

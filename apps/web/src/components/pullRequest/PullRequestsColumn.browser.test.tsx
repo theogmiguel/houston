@@ -22,16 +22,8 @@ it("keeps the open detail panel against the row's right edge and resizes it from
       <PullRequestsColumn
         refreshing={false}
         onRefresh={() => {}}
-        involvement="authored"
-        state="open"
-        host={undefined}
-        hostMenuOptions={[]}
-        onInvolvement={() => {}}
-        onState={() => {}}
-        onHost={() => {}}
         searchInput={null}
-        sortMenu={null}
-        filtersMenu={null}
+        filters={null}
         rightPanelControl={null}
         titlebarControls={null}
         rightPanelOpen

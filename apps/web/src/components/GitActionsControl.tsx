@@ -158,6 +158,8 @@ interface GitActionsControlProps {
   showDelivery?: boolean;
   showActions?: boolean;
   showChanges?: boolean;
+  /** Renders only a Commit button for `gitCwd`, with the dialogs it opens. */
+  commitButtonOnly?: boolean;
   onOpenChanges?: () => void;
   onComposerFocusRequest?: (() => void) | undefined;
   /** Drawn between the delivery block and the changes rows. */
@@ -1014,6 +1016,7 @@ export default function GitActionsControl({
   onOpenChanges,
   onComposerFocusRequest,
   between,
+  commitButtonOnly = false,
 }: GitActionsControlProps) {
   const t = useT();
   const { visible: paneVisible } = useLayoutPane();
@@ -1069,7 +1072,7 @@ export default function GitActionsControl({
   const selectedRepository = multiRepository
     ? resolveGitActionsRepository(repositories, activeRepositoryKey)
     : null;
-  const gitCwd = selectedRepository?.root ?? requestedGitCwd;
+  const gitCwd = commitButtonOnly ? requestedGitCwd : (selectedRepository?.root ?? requestedGitCwd);
   const successScopeKey = `${activeEnvironmentId ?? ""}\u0000${gitCwd ?? ""}`;
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [isAmendDialog, setIsAmendDialog] = useState(false);
@@ -1574,6 +1577,13 @@ export default function GitActionsControl({
     }
   };
 
+  const openCommitDialog = () => {
+    setExcludedFiles(new Set());
+    setIsEditingFiles(false);
+    setIsAmendDialog(false);
+    setIsCommitDialogOpen(true);
+  };
+
   const openDialogForMenuItem = (item: GitActionMenuItem) => {
     if (item.disabled) return;
     if (item.dialogAction === "push") {
@@ -1584,10 +1594,7 @@ export default function GitActionsControl({
       void runGitActionWithToast({ action: "create_pr" });
       return;
     }
-    setExcludedFiles(new Set());
-    setIsEditingFiles(false);
-    setIsAmendDialog(false);
-    setIsCommitDialogOpen(true);
+    openCommitDialog();
   };
 
   const runDialogAction = () => {
@@ -1888,6 +1895,257 @@ export default function GitActionsControl({
   const tree = gitStatusForActions?.workingTree;
   const against = gitStatusForActions?.branchChanges;
 
+  const commitDialog = (
+    <Dialog
+      open={isCommitDialogOpen}
+      onOpenChange={(open) => {
+        if (!open) closeCommitDialog();
+      }}
+    >
+      <DialogPopup>
+        <DialogHeader>
+          <DialogTitle>
+            {isAmendDialog ? t("Amend last commit") : t(COMMIT_DIALOG_TITLE)}
+          </DialogTitle>
+          <DialogDescription>
+            {isAmendDialog
+              ? t(
+                  "Amending rewrites the most recent commit. It is refused once that commit is on the branch's remote.",
+                )
+              : t(COMMIT_DIALOG_DESCRIPTION)}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="space-y-3 rounded-xl bg-muted/40 p-3 text-sm ring-1 ring-foreground/5 dark:bg-foreground/[0.035] dark:ring-foreground/5">
+            <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
+              <span className="text-muted-foreground">{t("Branch")}</span>
+              <span className="flex items-center justify-between gap-2">
+                <span className="font-medium">
+                  {gitStatusForActions?.refName ?? "(detached HEAD)"}
+                </span>
+                {isDefaultRef && (
+                  <span className="text-right text-warning">{t("Default branch")}</span>
+                )}
+              </span>
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  {isEditingFiles && allFiles.length > 0 && (
+                    <Checkbox
+                      checked={allSelected}
+                      indeterminate={!allSelected && !noneSelected}
+                      onCheckedChange={() => {
+                        setExcludedFiles(
+                          allSelected ? new Set(allFiles.map((f) => f.path)) : new Set(),
+                        );
+                      }}
+                    />
+                  )}
+                  <span className="text-muted-foreground">Files</span>
+                  {!allSelected && !isEditingFiles && (
+                    <span className="text-muted-foreground">
+                      ({selectedFiles.length} of {allFiles.length})
+                    </span>
+                  )}
+                </div>
+                {allFiles.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setIsEditingFiles((prev) => !prev)}
+                  >
+                    {isEditingFiles ? "Done" : "Edit"}
+                  </Button>
+                )}
+              </div>
+              {!gitStatusForActions || allFiles.length === 0 ? (
+                <p className="font-medium">none</p>
+              ) : (
+                <div className="space-y-2">
+                  <div className="h-44 rounded-lg bg-card ring-1 ring-foreground/5 dark:bg-white/[0.025] dark:ring-foreground/5">
+                    <ScrollArea>
+                      <div className="space-y-1 p-1">
+                        {allFiles.map((file) => {
+                          const isExcluded = excludedFiles.has(file.path);
+                          return (
+                            <div
+                              key={file.path}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1 font-mono hover:bg-hover/50"
+                            >
+                              {isEditingFiles && (
+                                <Checkbox
+                                  checked={!excludedFiles.has(file.path)}
+                                  onCheckedChange={() => {
+                                    setExcludedFiles((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(file.path)) {
+                                        next.delete(file.path);
+                                      } else {
+                                        next.add(file.path);
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                />
+                              )}
+                              <button
+                                type="button"
+                                className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left enabled:cursor-pointer"
+                                disabled={!canOperateThread || workingTreeRoot === null}
+                                aria-label={`Open ${file.path} in editor`}
+                                onClick={() => openChangedFileInEditor(file.path)}
+                              >
+                                <StartTruncatedPath
+                                  path={file.path}
+                                  className={`flex-1${isExcluded ? " text-muted-foreground" : ""}`}
+                                />
+                                <span className="shrink-0">
+                                  {isExcluded ? (
+                                    <span className="text-muted-foreground">Excluded</span>
+                                  ) : (
+                                    <>
+                                      <span className="text-diff-addition">
+                                        +{formatDiffCount(file.insertions)}
+                                      </span>
+                                      <span className="text-muted-foreground"> / </span>
+                                      <span className="text-diff-deletion">
+                                        -{formatDiffCount(file.deletions)}
+                                      </span>
+                                    </>
+                                  )}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </ScrollArea>
+                  </div>
+                  <div className="flex justify-end font-mono">
+                    <span className="text-diff-addition">
+                      +{formatDiffCount(selectedFiles.reduce((sum, f) => sum + f.insertions, 0))}
+                    </span>
+                    <span className="text-muted-foreground"> / </span>
+                    <span className="text-diff-deletion">
+                      -{formatDiffCount(selectedFiles.reduce((sum, f) => sum + f.deletions, 0))}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-medium">
+              {isAmendDialog ? "Commit message" : "Commit message (optional)"}
+            </p>
+            <Textarea
+              value={dialogCommitMessage}
+              onChange={(event) => setDialogCommitMessage(event.target.value)}
+              placeholder={
+                isAmendDialog ? "Describe the amended commit" : "Leave empty to auto-generate"
+              }
+              size="sm"
+            />
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={closeCommitDialog}>
+            Cancel
+          </Button>
+          {isAmendDialog ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canChangeThreadBranch || noneSelected}
+              onClick={runDialogActionOnNewBranch}
+            >
+              Commit on new branch
+            </Button>
+          )}
+          <Button
+            size="sm"
+            disabled={
+              !canWriteSourceControl ||
+              (isAmendDialog ? dialogCommitMessage.trim().length === 0 : noneSelected)
+            }
+            onClick={isAmendDialog ? runAmendAction : runDialogAction}
+          >
+            {isAmendDialog ? "Amend" : "Commit"}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+
+  const defaultBranchDialog = (
+    <Dialog
+      open={pendingDefaultBranchAction !== null}
+      onOpenChange={(open) => {
+        if (!open) setPendingDefaultBranchAction(null);
+      }}
+    >
+      <DialogPopup className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>
+            {pendingDefaultBranchActionCopy?.title ?? "Run action on default branch?"}
+          </DialogTitle>
+          <DialogDescription>{pendingDefaultBranchActionCopy?.description}</DialogDescription>
+          {featureBranchUnavailableReason && (
+            <p className="text-xs text-muted-foreground">{featureBranchUnavailableReason}</p>
+          )}
+        </DialogHeader>
+        <DialogFooter className="sm:flex-wrap sm:items-center">
+          <Button
+            className="w-full sm:mr-auto sm:w-auto"
+            variant="outline"
+            size="sm"
+            onClick={() => setPendingDefaultBranchAction(null)}
+          >
+            Abort
+          </Button>
+          <Button
+            className="w-full max-w-full sm:w-auto"
+            variant="outline"
+            size="sm-multiline"
+            onClick={() => continuePendingDefaultBranchAction(false)}
+            disabled={!canWriteSourceControl}
+          >
+            {pendingDefaultBranchActionCopy?.continueLabel ?? "Continue"}
+          </Button>
+          <Button
+            className="w-full max-w-full sm:w-auto"
+            size="sm-multiline"
+            onClick={() => continuePendingDefaultBranchAction(true)}
+            disabled={!canChangeThreadBranch || featureBranchUnavailableReason !== null}
+          >
+            Check out feature branch & continue
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+
+  if (commitButtonOnly) {
+    return (
+      <>
+        {hasLocalChanges && isRepo ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!canWriteSourceControl || isGitActionRunning}
+            onClick={openCommitDialog}
+          >
+            {t("Commit")}
+          </Button>
+        ) : null}
+        {commitDialog}
+        {defaultBranchDialog}
+      </>
+    );
+  }
+
   return (
     <>
       <ThreadDetailsGroup>
@@ -1971,186 +2229,7 @@ export default function GitActionsControl({
         ) : null}
       </ThreadDetailsGroup>
 
-      <Dialog
-        open={isCommitDialogOpen}
-        onOpenChange={(open) => {
-          if (!open) closeCommitDialog();
-        }}
-      >
-        <DialogPopup>
-          <DialogHeader>
-            <DialogTitle>
-              {isAmendDialog ? t("Amend last commit") : t(COMMIT_DIALOG_TITLE)}
-            </DialogTitle>
-            <DialogDescription>
-              {isAmendDialog
-                ? t(
-                    "Amending rewrites the most recent commit. It is refused once that commit is on the branch's remote.",
-                  )
-                : t(COMMIT_DIALOG_DESCRIPTION)}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="space-y-3 rounded-xl bg-muted/40 p-3 text-sm ring-1 ring-foreground/5 dark:bg-foreground/[0.035] dark:ring-foreground/5">
-              <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
-                <span className="text-muted-foreground">{t("Branch")}</span>
-                <span className="flex items-center justify-between gap-2">
-                  <span className="font-medium">
-                    {gitStatusForActions?.refName ?? "(detached HEAD)"}
-                  </span>
-                  {isDefaultRef && (
-                    <span className="text-right text-warning">{t("Default branch")}</span>
-                  )}
-                </span>
-              </div>
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    {isEditingFiles && allFiles.length > 0 && (
-                      <Checkbox
-                        checked={allSelected}
-                        indeterminate={!allSelected && !noneSelected}
-                        onCheckedChange={() => {
-                          setExcludedFiles(
-                            allSelected ? new Set(allFiles.map((f) => f.path)) : new Set(),
-                          );
-                        }}
-                      />
-                    )}
-                    <span className="text-muted-foreground">Files</span>
-                    {!allSelected && !isEditingFiles && (
-                      <span className="text-muted-foreground">
-                        ({selectedFiles.length} of {allFiles.length})
-                      </span>
-                    )}
-                  </div>
-                  {allFiles.length > 0 && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => setIsEditingFiles((prev) => !prev)}
-                    >
-                      {isEditingFiles ? "Done" : "Edit"}
-                    </Button>
-                  )}
-                </div>
-                {!gitStatusForActions || allFiles.length === 0 ? (
-                  <p className="font-medium">none</p>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="h-44 rounded-lg bg-card ring-1 ring-foreground/5 dark:bg-white/[0.025] dark:ring-foreground/5">
-                      <ScrollArea>
-                        <div className="space-y-1 p-1">
-                          {allFiles.map((file) => {
-                            const isExcluded = excludedFiles.has(file.path);
-                            return (
-                              <div
-                                key={file.path}
-                                className="flex w-full items-center gap-2 rounded-md px-2 py-1 font-mono hover:bg-hover/50"
-                              >
-                                {isEditingFiles && (
-                                  <Checkbox
-                                    checked={!excludedFiles.has(file.path)}
-                                    onCheckedChange={() => {
-                                      setExcludedFiles((prev) => {
-                                        const next = new Set(prev);
-                                        if (next.has(file.path)) {
-                                          next.delete(file.path);
-                                        } else {
-                                          next.add(file.path);
-                                        }
-                                        return next;
-                                      });
-                                    }}
-                                  />
-                                )}
-                                <button
-                                  type="button"
-                                  className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left enabled:cursor-pointer"
-                                  disabled={!canOperateThread || workingTreeRoot === null}
-                                  aria-label={`Open ${file.path} in editor`}
-                                  onClick={() => openChangedFileInEditor(file.path)}
-                                >
-                                  <StartTruncatedPath
-                                    path={file.path}
-                                    className={`flex-1${isExcluded ? " text-muted-foreground" : ""}`}
-                                  />
-                                  <span className="shrink-0">
-                                    {isExcluded ? (
-                                      <span className="text-muted-foreground">Excluded</span>
-                                    ) : (
-                                      <>
-                                        <span className="text-diff-addition">
-                                          +{formatDiffCount(file.insertions)}
-                                        </span>
-                                        <span className="text-muted-foreground"> / </span>
-                                        <span className="text-diff-deletion">
-                                          -{formatDiffCount(file.deletions)}
-                                        </span>
-                                      </>
-                                    )}
-                                  </span>
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </ScrollArea>
-                    </div>
-                    <div className="flex justify-end font-mono">
-                      <span className="text-diff-addition">
-                        +{formatDiffCount(selectedFiles.reduce((sum, f) => sum + f.insertions, 0))}
-                      </span>
-                      <span className="text-muted-foreground"> / </span>
-                      <span className="text-diff-deletion">
-                        -{formatDiffCount(selectedFiles.reduce((sum, f) => sum + f.deletions, 0))}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="space-y-1">
-              <p className="text-sm font-medium">
-                {isAmendDialog ? "Commit message" : "Commit message (optional)"}
-              </p>
-              <Textarea
-                value={dialogCommitMessage}
-                onChange={(event) => setDialogCommitMessage(event.target.value)}
-                placeholder={
-                  isAmendDialog ? "Describe the amended commit" : "Leave empty to auto-generate"
-                }
-                size="sm"
-              />
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={closeCommitDialog}>
-              Cancel
-            </Button>
-            {isAmendDialog ? null : (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!canChangeThreadBranch || noneSelected}
-                onClick={runDialogActionOnNewBranch}
-              >
-                Commit on new branch
-              </Button>
-            )}
-            <Button
-              size="sm"
-              disabled={
-                !canWriteSourceControl ||
-                (isAmendDialog ? dialogCommitMessage.trim().length === 0 : noneSelected)
-              }
-              onClick={isAmendDialog ? runAmendAction : runDialogAction}
-            >
-              {isAmendDialog ? "Amend" : "Commit"}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+      {commitDialog}
 
       {/* Its discovery query should stop when the Git actions row that opens it is hidden. */}
       {activeEnvironmentId !== null && gitCwd !== null ? (
@@ -2172,51 +2251,7 @@ export default function GitActionsControl({
         />
       ) : null}
 
-      <Dialog
-        open={pendingDefaultBranchAction !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingDefaultBranchAction(null);
-        }}
-      >
-        <DialogPopup className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>
-              {pendingDefaultBranchActionCopy?.title ?? "Run action on default branch?"}
-            </DialogTitle>
-            <DialogDescription>{pendingDefaultBranchActionCopy?.description}</DialogDescription>
-            {featureBranchUnavailableReason && (
-              <p className="text-xs text-muted-foreground">{featureBranchUnavailableReason}</p>
-            )}
-          </DialogHeader>
-          <DialogFooter className="sm:flex-wrap sm:items-center">
-            <Button
-              className="w-full sm:mr-auto sm:w-auto"
-              variant="outline"
-              size="sm"
-              onClick={() => setPendingDefaultBranchAction(null)}
-            >
-              Abort
-            </Button>
-            <Button
-              className="w-full max-w-full sm:w-auto"
-              variant="outline"
-              size="sm-multiline"
-              onClick={() => continuePendingDefaultBranchAction(false)}
-              disabled={!canWriteSourceControl}
-            >
-              {pendingDefaultBranchActionCopy?.continueLabel ?? "Continue"}
-            </Button>
-            <Button
-              className="w-full max-w-full sm:w-auto"
-              size="sm-multiline"
-              onClick={() => continuePendingDefaultBranchAction(true)}
-              disabled={!canChangeThreadBranch || featureBranchUnavailableReason !== null}
-            >
-              Check out feature branch & continue
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+      {defaultBranchDialog}
     </>
   );
 }

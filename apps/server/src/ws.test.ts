@@ -1548,16 +1548,21 @@ it.effect("thread memory streams the machine's memory left for the requested thr
         }),
       );
     const fs = FileSystem.makeNoop({
-      readDirectory: (path: string) =>
-        path === "/proc"
-          ? Effect.succeed([String(serverPid), String(childPid)])
-          : missing(path, "readDirectory"),
       readFileString: (path: string) => {
         const contents = files.get(path);
         return contents === undefined ? missing(path, "readFileString") : Effect.succeed(contents);
       },
     });
     const threadMemoryLayer = ThreadMemory.layer.pipe(
+      Layer.provide(
+        Layer.succeed(ThreadMemory.ProcReader, {
+          list: () => [String(serverPid), String(childPid)],
+          read: (path) => {
+            const contents = files.get(path);
+            return contents === undefined ? null : Buffer.from(contents);
+          },
+        }),
+      ),
       Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
       Layer.provide(Layer.succeed(FileSystem.FileSystem, fs)),
     );
@@ -1605,6 +1610,8 @@ it.effect("thread memory streams the machine's memory left for the requested thr
           }),
       }),
     );
+    // The sampler outlives this request's handlers, as the server-lifetime layer does.
+    const threadMemoryContext = yield* Layer.build(threadMemoryLayer);
     const responses = yield* Queue.unbounded<unknown>();
     const server = yield* RpcServer.makeNoSerialization(
       RpcGroup.make(WsHoustonThreadMemorySubscribeRpc),
@@ -1635,7 +1642,9 @@ it.effect("thread memory streams the machine's memory left for the requested thr
           },
           yield* ServerBrowser.ServerBrowser,
           () => Effect.void,
-        ).pipe(Layer.provide(Layer.mergeAll(rpcServices, threadMemoryLayer))),
+        ).pipe(
+          Layer.provide(Layer.mergeAll(rpcServices, Layer.succeedContext(threadMemoryContext))),
+        ),
       ),
     );
     const requestId = RpcMessage.RequestId("thread-memory");

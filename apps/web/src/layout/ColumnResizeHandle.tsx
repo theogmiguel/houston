@@ -25,6 +25,7 @@ import {
   findLayoutPane,
   resizeLayoutColumnEdge,
   resizeLayoutPane,
+  shrinkLayoutColumnFloor,
   type LayoutColumn,
   type LayoutPaneSlot,
   type LayoutState,
@@ -348,10 +349,19 @@ export function LayoutResizeHandles({
     };
   });
   // No wider than the strip, so a column can always be wholly on screen.
-  const columnBounds = (unit: number) => ({
-    ...edgeBounds(MIN_COLUMN_PX, unit, null, LAYOUT_MIN_COLUMN_WIDTH),
-    max: (scrollerRef.current?.clientWidth ?? unit) / unit,
-  });
+  const columnBounds = (columnIndex: number, unit: number, scale: number) => {
+    const neighbor = columns[columnIndex + 1];
+    // Always shrink gives the edge the room its two columns share, down to their own floors.
+    if (getLayoutBehavior().whenNoRoom === "always-shrink" && neighbor) {
+      const own = columns[columnIndex]!.width * scale;
+      const next = neighbor.width * scale;
+      return { min: shrinkLayoutColumnFloor(own), max: own + next - shrinkLayoutColumnFloor(next) };
+    }
+    return {
+      ...edgeBounds(MIN_COLUMN_PX, unit, null, LAYOUT_MIN_COLUMN_WIDTH),
+      max: (scrollerRef.current?.clientWidth ?? unit) / unit,
+    };
+  };
   const paneBounds = (panes: LayoutColumn["panes"], index: number, heightPx: number) =>
     edgeBounds(
       MIN_PANE_PX,
@@ -477,7 +487,7 @@ export function LayoutResizeHandles({
             startX: event.clientX,
             startValue: width * scale,
             scrollLeft: scrollerRef.current?.scrollLeft ?? 0,
-            bounds: columnBounds(metrics.width),
+            bounds: columnBounds(columnIndex, metrics.width, scale),
             value: width * scale,
             snapped: null,
           });
@@ -494,7 +504,7 @@ export function LayoutResizeHandles({
           const step = stepPreset(
             width,
             event.key === "ArrowRight" ? 1 : -1,
-            columnBounds(unitWidth),
+            columnBounds(columnIndex, unitWidth, 1),
             unitWidth,
           );
           useLayoutStore.getState().resizeColumnEdge(column.id, step, unitWidth);
