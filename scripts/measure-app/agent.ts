@@ -10,7 +10,17 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
-import { buildReply, chunkReply, DELTAS_PER_SECOND, parseStreamDirective } from "./scenario.ts";
+import {
+  buildReply,
+  buildToolTurn,
+  chunkReply,
+  DELTAS_PER_SECOND,
+  ITEMS_PER_SECOND,
+  parseStreamDirective,
+  parseToolsDirective,
+  REPLY_END_MARK,
+  type TurnItem,
+} from "./scenario.ts";
 
 const MODEL = { modelId: "scripted", name: "Scripted" };
 
@@ -74,6 +84,56 @@ async function stream(sessionId: string, replies: number): Promise<void> {
   mark(sessionId, { ...stats, endedAt: Date.now() });
 }
 
+/** Text arrives in small chunks; a tool starts, runs for a moment and reports its result. */
+async function sendItem(sessionId: string, item: TurnItem, toolCallId: string): Promise<void> {
+  if (item.kind === "thought" || item.kind === "message") {
+    const sessionUpdate = item.kind === "thought" ? "agent_thought_chunk" : "agent_message_chunk";
+    for (const text of chunkReply(item.text, 60)) {
+      update(sessionId, { sessionUpdate, content: { type: "text", text } });
+      await sleep(10);
+    }
+    return;
+  }
+  const started =
+    item.kind === "command"
+      ? { kind: "execute", title: item.command, rawInput: { command: item.command } }
+      : { kind: "edit", title: `Edit ${item.path}`, locations: [{ path: item.path }] };
+  update(sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId,
+    status: "in_progress",
+    ...started,
+  });
+  await sleep(60);
+  update(sessionId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    status: "completed",
+    content: [
+      item.kind === "command"
+        ? { type: "content", content: { type: "text", text: item.output } }
+        : { type: "diff", path: item.path, oldText: item.oldText, newText: item.newText },
+    ],
+  });
+}
+
+async function toolTurn(sessionId: string, count: number): Promise<void> {
+  const startedAt = Date.now();
+  const stats = { startedAt, items: 0, maxLateMs: 0 };
+  mark(sessionId, stats);
+  for (const item of buildToolTurn(count)) {
+    const due = startedAt + (stats.items * 1000) / ITEMS_PER_SECOND;
+    const wait = due - Date.now();
+    if (wait > 0) await sleep(wait);
+    if (cancelled.has(sessionId)) return;
+    stats.maxLateMs = Math.max(stats.maxLateMs, Date.now() - due);
+    await sendItem(sessionId, item, `${sessionId}-${stats.items}`);
+    stats.items += 1;
+  }
+  textUpdate(sessionId, `${REPLY_END_MARK}\n`);
+  mark(sessionId, { ...stats, endedAt: Date.now() });
+}
+
 async function handle(message: Message): Promise<object> {
   const sessionId = message.params?.sessionId ?? "";
   switch (message.method) {
@@ -94,8 +154,10 @@ async function handle(message: Message): Promise<object> {
       cancelled.delete(sessionId);
       const text = (message.params?.prompt ?? []).map((block) => block.text ?? "").join("\n");
       const replies = parseStreamDirective(text);
-      if (replies === undefined) textUpdate(sessionId, "Ready.\n");
-      else await stream(sessionId, replies);
+      const items = parseToolsDirective(text);
+      if (items !== undefined) await toolTurn(sessionId, items);
+      else if (replies !== undefined) await stream(sessionId, replies);
+      else textUpdate(sessionId, "Ready.\n");
       return { stopReason: cancelled.has(sessionId) ? "cancelled" : "end_turn" };
     }
     case "session/set_model":

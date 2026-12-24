@@ -65,6 +65,17 @@ export function cpuPercentSamples(readings: ReadonlyArray<TickReading>): number[
   return samples;
 }
 
+/** Median CPU of each quarter of the window: a turn that costs more as it grows climbs. */
+export function cpuMedianByQuarter(readings: ReadonlyArray<TickReading>): number[] {
+  // The first second is the ramp-up.
+  const samples = cpuPercentSamples(readings.slice(1));
+  const edge = (quarter: number) => Math.floor((quarter * samples.length) / 4);
+  return [0, 1, 2, 3]
+    .map((quarter) => samples.slice(edge(quarter), edge(quarter + 1)))
+    .filter((part) => part.length > 0)
+    .map((part) => summarizeSamples(part).median);
+}
+
 /** Event Timing never reports an event faster than this, the smallest threshold it accepts. */
 export const EVENT_TIMING_FLOOR_MS = 16;
 
