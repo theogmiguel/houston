@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, ThreadId, type OrchestrationV2ThreadProjection } from "@houston-app/contracts";
+import {
+  CommandId,
+  EventId,
+  ThreadId,
+  type OrchestrationV2ThreadProjection,
+} from "@houston-app/contracts";
 import {
   HoustonTaskError,
   type HoustonTask,
@@ -20,6 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
 import * as IssueService from "../../issue/IssueService.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import { briefMessageId } from "./TaskRuns.ts";
 import {
   ANTIGRAVITY,
@@ -32,6 +38,7 @@ import {
   selection,
   threadOf,
   withThreadsOnly,
+  yieldToRuntime,
   type RunsContext,
 } from "./taskRuns.testkit.ts";
 import { issueDetailFor } from "./tasks.testkit.ts";
@@ -106,6 +113,15 @@ const waitForRunState = (
       Effect.map((detail) => detail.runs.find((run) => run.kind === kind)?.state === state),
     ),
   );
+
+/** Lets published events reach task runs without `catchUp`, until `done` holds or turns run out. */
+const liveTurns = <E = never, R = never>(done?: Effect.Effect<boolean, E, R>) =>
+  Effect.gen(function* () {
+    for (let turn = 0; turn < (done === undefined ? 200 : 20_000); turn += 1) {
+      yield* yieldToRuntime;
+      if (done !== undefined && (yield* done)) return;
+    }
+  });
 
 const historyActions = (detail: HoustonTaskDetail) => detail.history.map((entry) => entry.action);
 
@@ -887,8 +903,6 @@ describe("a lost thread interrupts the run and a live one restores it", () => {
               CREATE TRIGGER count_cursor_writes AFTER UPDATE ON houston_task_runs_cursor
               BEGIN INSERT INTO cursor_writes VALUES (NEW.sequence); END
             `;
-            // No catchUp from here on: only the live events reach task runs.
-            const live = Effect.promise(() => new Promise<void>((done) => setTimeout(done, 20)));
             for (let index = 0; index < 20; index += 1) {
               yield* context.orchestrator.dispatch({
                 type: "thread.visit",
@@ -896,8 +910,8 @@ describe("a lost thread interrupts the run and a live one restores it", () => {
                 threadId,
                 visitedAt: `2030-01-01T00:00:${10 + index}.000Z`,
               } as never);
-              yield* live;
             }
+            yield* liveTurns();
             assert.deepStrictEqual(yield* sql`SELECT sequence FROM cursor_writes`, []);
 
             yield* context.orchestrator.dispatch({
@@ -909,13 +923,66 @@ describe("a lost thread interrupts the run and a live one restores it", () => {
               SELECT MAX(sequence) AS sequence FROM orchestration_events
               WHERE stream_id = ${threadId} AND event_type = 'thread.deleted'
             `;
-            let writes: ReadonlyArray<unknown> = [];
-            for (let turn = 0; turn < 500 && writes.length === 0; turn += 1) {
-              yield* live;
-              writes = yield* sql`SELECT sequence FROM cursor_writes`;
-            }
+            const savedPositions = sql`SELECT sequence FROM cursor_writes`;
+            yield* liveTurns(Effect.map(savedPositions, (rows) => rows.length > 0));
+            const writes = yield* savedPositions;
             assert.deepStrictEqual(writes[0], deleted);
             assert.strictEqual(newestRun(yield* detailOf(context, task)).state, "interrupted");
+          }),
+        );
+      }),
+    TIMEOUT,
+  );
+
+  it.effect(
+    "a write its caller rolls back does not hide the events that reuse its sequences",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeRunsHarness("rolled-back");
+        yield* runWith(harness, (context) =>
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const eventSink = yield* EventSink.EventSinkV2;
+            const task = yield* context.readyTask("Rolled back");
+            const threadId = yield* threadOf(yield* startAndPrepare(context, task));
+            yield* waitForRunState(context, task, "waiting_for_input");
+            const { thread } = yield* projectionOf(context, threadId);
+            const headOf = (table: "orchestration_events" | "houston_task_runs_cursor") =>
+              sql<{ readonly sequence: number }>`
+                SELECT MAX(sequence) AS sequence FROM ${sql(table)}
+              `.pipe(Effect.map(([row]) => row?.sequence ?? 0));
+
+            // Inside a caller's transaction the sink publishes before that transaction ends.
+            yield* sql
+              .withTransaction(
+                eventSink
+                  .write({
+                    events: Array.from({ length: 5 }, (_, index) => ({
+                      id: EventId.make(`rolled-back:${index}`),
+                      type: "thread.metadata-updated" as const,
+                      threadId,
+                      providerInstanceId: thread.providerInstanceId,
+                      occurredAt: thread.updatedAt,
+                      payload: thread,
+                    })),
+                  })
+                  .pipe(Effect.andThen(Effect.fail("rolled back" as const))),
+              )
+              .pipe(Effect.ignore);
+            yield* liveTurns();
+            assert.isAtMost(
+              yield* headOf("houston_task_runs_cursor"),
+              yield* headOf("orchestration_events"),
+            );
+
+            yield* context.orchestrator.dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make(`delete:${threadId}`),
+              threadId,
+            } as never);
+            const state = Effect.map(detailOf(context, task), (detail) => newestRun(detail).state);
+            yield* liveTurns(Effect.map(state, (current) => current === "interrupted"));
+            assert.strictEqual(yield* state, "interrupted");
           }),
         );
       }),

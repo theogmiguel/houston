@@ -2101,7 +2101,8 @@ const make = Effect.gen(function* () {
   const saveCursor = Effect.suspend(() => {
     savedCursor = cursor;
     return run(sql`
-      INSERT INTO houston_task_runs_cursor (id, sequence) VALUES (1, ${cursor})
+      INSERT INTO houston_task_runs_cursor (id, sequence)
+      VALUES (1, MIN(${cursor}, (SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events)))
       ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence
     `);
   });
@@ -2172,10 +2173,17 @@ const make = Effect.gen(function* () {
 
   // Events arrive in sequence order, first any stored since the catch-up above. One that catchUp
   // has applied meanwhile is skipped.
+  let newestLive = cursor;
   yield* eventSink.stream({ afterSequence: cursor }).pipe(
     Stream.runForEach((stored) =>
       followLock.withPermits(1)(
-        Effect.suspend(() => (stored.sequence <= cursor ? Effect.void : follow(stored))),
+        Effect.suspend(() => {
+          // A write inside a caller's transaction publishes before that transaction commits. A
+          // sequence seen twice means it rolled back, so what the cursor passed was never stored.
+          if (stored.sequence <= newestLive) cursor = Math.min(cursor, stored.sequence - 1);
+          newestLive = stored.sequence;
+          return stored.sequence <= cursor ? Effect.void : follow(stored);
+        }),
       ),
     ),
     Effect.catchCause((cause) =>
