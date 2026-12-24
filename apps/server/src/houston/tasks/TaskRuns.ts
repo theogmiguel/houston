@@ -8,6 +8,7 @@ import {
   OrchestratorMcpFailure,
   PROVIDER_DISPLAY_NAMES,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2Run,
   type ProjectId,
   type ProviderInteractionMode,
@@ -285,6 +286,11 @@ const decodeDecisions = Schema.decodeUnknownSync(
 const encodePlan = Schema.encodeSync(Schema.fromJsonString(HoustonTaskPlan));
 
 const runningAfterUserStatus = (row: TaskRow) => row.status === "todo" || row.status === "backlog";
+
+// A streaming thread stores several events a second that task runs do not follow. Saving after each
+// would double its writes, so those move the saved cursor only once this many have passed: the most
+// a restart reads again for nothing.
+const UNFOLLOWED_EVENTS_PER_SAVE = 1_000;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -2061,7 +2067,8 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const apply = (event: OrchestrationV2DomainEvent): Effect.Effect<void> => {
+  /** What an event asks of task runs; undefined for the types they do not follow. */
+  const reactionTo = (event: OrchestrationV2DomainEvent): Effect.Effect<void> | undefined => {
     switch (event.type) {
       case "run.created":
       case "run.updated":
@@ -2080,7 +2087,7 @@ const make = Effect.gen(function* () {
       case "thread.pull-request-synced":
         return watchLinkedPullRequests(event.threadId, event.payload.pullRequests ?? []);
       default:
-        return Effect.void;
+        return undefined;
     }
   };
 
@@ -2090,14 +2097,37 @@ const make = Effect.gen(function* () {
     sql<{ readonly sequence: number }>`SELECT sequence FROM houston_task_runs_cursor WHERE id = 1`,
   );
   let cursor = storedCursor?.sequence ?? (yield* eventSink.latestSequence().pipe(Effect.orDie));
-  const saveCursor = (sequence: number) =>
-    run(sql`
-      INSERT INTO houston_task_runs_cursor (id, sequence) VALUES (1, ${sequence})
+  let savedCursor = cursor;
+  const saveCursor = Effect.suspend(() => {
+    savedCursor = cursor;
+    return run(sql`
+      INSERT INTO houston_task_runs_cursor (id, sequence) VALUES (1, ${cursor})
       ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence
     `);
-  if (storedCursor === undefined) yield* saveCursor(cursor);
-  const catchUpLock = yield* Semaphore.make(1);
-  const catchUp: HoustonTaskRuns["Service"]["catchUp"] = catchUpLock.withPermits(1)(
+  });
+  if (storedCursor === undefined) yield* saveCursor;
+  const follow = (stored: OrchestrationV2StoredEvent) => {
+    const reaction = reactionTo(stored.event);
+    return (reaction ?? Effect.void).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Houston task runs could not follow a thread event", {
+          sequence: stored.sequence,
+          type: stored.event.type,
+          cause,
+        }),
+      ),
+      Effect.andThen(
+        Effect.suspend(() => {
+          cursor = stored.sequence;
+          return reaction !== undefined || cursor - savedCursor >= UNFOLLOWED_EVENTS_PER_SAVE
+            ? saveCursor
+            : Effect.void;
+        }),
+      ),
+    );
+  };
+  const followLock = yield* Semaphore.make(1);
+  const catchUp: HoustonTaskRuns["Service"]["catchUp"] = followLock.withPermits(1)(
     Effect.gen(function* () {
       const latest = yield* eventSink.latestSequence().pipe(Effect.orDie);
       if (latest <= cursor) return;
@@ -2106,19 +2136,7 @@ const make = Effect.gen(function* () {
         Stream.runCollect,
         Effect.orDie,
       );
-      for (const stored of events) {
-        yield* apply(stored.event).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Houston task runs could not follow a thread event", {
-              sequence: stored.sequence,
-              type: stored.event.type,
-              cause,
-            }),
-          ),
-        );
-        cursor = stored.sequence;
-        yield* saveCursor(cursor);
-      }
+      for (const stored of events) yield* follow(stored);
     }),
   );
 
@@ -2152,8 +2170,14 @@ const make = Effect.gen(function* () {
   // Then replay what was stored but not applied: a thread deleted in that gap closes its run.
   yield* catchUp;
 
-  yield* orchestrator.streamDomainEvents.pipe(
-    Stream.runForEach(() => catchUp),
+  // Events arrive in sequence order, first any stored since the catch-up above. One that catchUp
+  // has applied meanwhile is skipped.
+  yield* eventSink.stream({ afterSequence: cursor }).pipe(
+    Stream.runForEach((stored) =>
+      followLock.withPermits(1)(
+        Effect.suspend(() => (stored.sequence <= cursor ? Effect.void : follow(stored))),
+      ),
+    ),
     Effect.catchCause((cause) =>
       Effect.logWarning("Houston task runs stopped following threads", { cause }),
     ),

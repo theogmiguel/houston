@@ -872,6 +872,57 @@ describe("a lost thread interrupts the run and a live one restores it", () => {
   );
 
   it.effect(
+    "events task runs do not follow cost no write each, and the next followed one still applies",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeRunsHarness("ignored");
+        yield* runWith(harness, (context) =>
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const task = yield* context.readyTask("Followed live");
+            const threadId = yield* threadOf(yield* startAndPrepare(context, task));
+            yield* waitForRunState(context, task, "waiting_for_input");
+            yield* sql`CREATE TABLE cursor_writes (sequence INTEGER)`;
+            yield* sql`
+              CREATE TRIGGER count_cursor_writes AFTER UPDATE ON houston_task_runs_cursor
+              BEGIN INSERT INTO cursor_writes VALUES (NEW.sequence); END
+            `;
+            // No catchUp from here on: only the live events reach task runs.
+            const live = Effect.promise(() => new Promise<void>((done) => setTimeout(done, 20)));
+            for (let index = 0; index < 20; index += 1) {
+              yield* context.orchestrator.dispatch({
+                type: "thread.visit",
+                commandId: CommandId.make(`visit:${threadId}:${index}`),
+                threadId,
+                visitedAt: `2030-01-01T00:00:${10 + index}.000Z`,
+              } as never);
+              yield* live;
+            }
+            assert.deepStrictEqual(yield* sql`SELECT sequence FROM cursor_writes`, []);
+
+            yield* context.orchestrator.dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make(`delete:${threadId}`),
+              threadId,
+            } as never);
+            const [deleted] = yield* sql`
+              SELECT MAX(sequence) AS sequence FROM orchestration_events
+              WHERE stream_id = ${threadId} AND event_type = 'thread.deleted'
+            `;
+            let writes: ReadonlyArray<unknown> = [];
+            for (let turn = 0; turn < 500 && writes.length === 0; turn += 1) {
+              yield* live;
+              writes = yield* sql`SELECT sequence FROM cursor_writes`;
+            }
+            assert.deepStrictEqual(writes[0], deleted);
+            assert.strictEqual(newestRun(yield* detailOf(context, task)).state, "interrupted");
+          }),
+        );
+      }),
+    TIMEOUT,
+  );
+
+  it.effect(
     "a thread deleted after the last applied event closes its run at the next boot",
     () =>
       Effect.gen(function* () {
