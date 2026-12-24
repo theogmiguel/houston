@@ -154,7 +154,8 @@ the document, listeners, JavaScript and embedder heap, and the renderer's PSS pl
 mapping: `domAndLayout` is Blink's heap, `javascriptAndBuffers` the JavaScript heap with its
 array buffers and wasm. Its headline is the nodes alive and not in the document that were
 gained per 1,000 items streamed while hidden. It has no threshold: a healthy build stays near 0
-and a leak grows with the items. `--items` sets how many each hidden chat gets (1000). P7
+and a leak grows with the items, though not in proportion, so compare runs only at the same
+`--items`, which sets how many each hidden chat gets (1000). P7
 prints its readings and headline in place of a median and p95.
 
 ## SQLite load test

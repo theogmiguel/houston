@@ -87,7 +87,8 @@ many more DOM nodes are alive but not in the document than before the agents sta
 each 1,000 items. There is no threshold. A healthy build stays near 0, with nodesAlive about
 level from the first reading to the last hidden one. A leak climbs reading after reading and
 falls back once the chats are shown again: a build whose hidden chats kept redrawing and held
-what they removed read about 1,100.
+what they removed read about 1,100 in one run at the default --items. Compare runs only at the
+same --items.
 
 Needs Linux (/proc) and a build: pnpm build:desktop. The desktop gates open a window on the
 live display and run only under scripts/with-test-keyring.sh.`;
@@ -531,6 +532,15 @@ async function memoryGate(root: Root) {
     const counters = await devtools.send("Memory.getDOMCounters");
     const heap = await devtools.send("Runtime.getHeapUsage");
     const mappings = parseSmaps(NodeFS.readFileSync(`/proc/${renderer}/smaps`, "utf8"));
+    for (const [name, value] of [
+      ["[anon:v8]", mappings.domAndLayout],
+      ["[anon:v8-sandbox]", mappings.javascriptAndBuffers],
+    ] as const) {
+      if (value > 0) continue;
+      throw new Error(
+        `/proc/${renderer}/smaps shows ${value} MB for ${name}; expected a renderer's named mappings`,
+      );
+    }
     const inDocument = (await page.evaluate(documentCounts)) as {
       nodes: number;
       elements: number;
@@ -567,18 +577,20 @@ async function memoryGate(root: Root) {
     readings.push(await read(`hidden, ${quarter} of 4 through`));
   }
   await waitFor("the hidden streams to end", ended, STREAM_TIMEOUT_MS, 1_000);
-  await wait(5_000);
-  await drawn();
-  const after = await read("hidden, the agents done");
-  readings.push(after);
-  const streams = marks(root);
-
   // The run counts only if every hidden chat took its whole turn and draws it when shown.
   for (const threadId of hidden) {
     const stored = await cli(root, ["thread", "show", threadId, "--messages", "1", "--json"]);
     if (!stored.includes(REPLY_END_MARK)) {
       throw new Error(`thread ${threadId} lost the end of its turn`);
     }
+  }
+  await wait(5_000);
+  await drawn();
+  const after = await read("hidden, the agents done");
+  readings.push(after);
+  const streams = marks(root);
+
+  for (const threadId of hidden) {
     await show(threadId);
     await page
       .locator(`${shownTab} [data-message-role="assistant"]`, { hasText: REPLY_END_MARK })
