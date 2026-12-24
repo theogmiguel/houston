@@ -738,6 +738,8 @@ export interface TimelineLiveActivity {
 }
 
 export interface StableMessagesTimelineRowsState {
+  /** The rows `result` was made from; one that is still in place needs no comparison. */
+  source?: ReadonlyArray<MessagesTimelineRow>;
   byId: Map<string, MessagesTimelineRow>;
   result: MessagesTimelineRow[];
 }
@@ -2726,12 +2728,13 @@ function sameCheckpointSummaries(
   return true;
 }
 
-function replaceStreamingMessageRows(
+/** Whether everything the rows depend on besides the entries is the same. */
+function sameRowsContext(
   input: MessagesTimelineRowsInput,
-  previous: MessagesTimelineRowsProjection,
-): MessagesTimelineRow[] | null {
+  previous: MessagesTimelineRowsInput,
+): boolean {
   const {
-    timelineEntries: previousEntries,
+    timelineEntries: _previousEntries,
     latestRun: previousRun,
     turnDiffSummaries: previousCheckpoints,
     expandedRunIds: previousExpandedRuns,
@@ -2740,9 +2743,9 @@ function replaceStreamingMessageRows(
     pendingApprovalRequestIds: previousPendingApprovalRequestIds,
     availableRevertTurnCounts: previousAvailableRevertTurnCounts,
     ...previousContext
-  } = previous.input;
+  } = previous;
   const {
-    timelineEntries,
+    timelineEntries: _entries,
     latestRun,
     turnDiffSummaries,
     expandedRunIds,
@@ -2753,19 +2756,24 @@ function replaceStreamingMessageRows(
     ...context
   } = input;
   // Shell/checkpoint selectors rebuild summaries per event; compare contents.
-  if (
-    timelineEntries.length !== previousEntries.length ||
-    !shallow(previousContext, context) ||
-    !shallow(previousRun, latestRun) ||
-    !shallow(previousExpandedRuns, expandedRunIds) ||
-    !shallow(previousExpandedAttempts, expandedAttemptIds) ||
-    !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
-    !shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) ||
-    !shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) ||
-    !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
-  ) {
-    return null;
-  }
+  return (
+    shallow(previousContext, context) &&
+    shallow(previousRun, latestRun) &&
+    shallow(previousExpandedRuns, expandedRunIds) &&
+    shallow(previousExpandedAttempts, expandedAttemptIds) &&
+    shallow(previousExpandedGroups, expandedWorkGroupIds) &&
+    shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) &&
+    shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) &&
+    sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
+  );
+}
+
+function replaceStreamingMessageRows(
+  { timelineEntries }: MessagesTimelineRowsInput,
+  previous: MessagesTimelineRowsProjection,
+): MessagesTimelineRow[] | null {
+  const previousEntries = previous.input.timelineEntries;
+  if (timelineEntries.length !== previousEntries.length) return null;
   const replacements = new Map<ChatMessage, Extract<TimelineEntry, { kind: "message" }>>();
   for (let index = 0; index < timelineEntries.length; index += 1) {
     const entry = timelineEntries[index]!;
@@ -2810,16 +2818,125 @@ function replaceStreamingMessageRows(
   });
 }
 
+/** Calls and thoughts: outside their own rows they only matter while in flight. */
+const LOCAL_ITEM_TYPES: ReadonlySet<WorkLogEntry["itemType"]> = new Set([
+  "command_execution",
+  "dynamic_tool",
+  "file_change",
+  "file_search",
+  "reasoning",
+  "todo_list",
+  "web_search",
+] as const);
+const RUNLESS = RunId.make("runless");
+
+/** Whether an entry of the open run shapes no row but its own and the ones grouped with it. */
+function entryIsLocal(entry: TimelineEntry): boolean {
+  if (entry.attempt?.status === "superseded") return false;
+  return entry.kind === "work"
+    ? LOCAL_ITEM_TYPES.has(entry.entry.itemType) && entry.entry.questionAnswer === undefined
+    : entry.kind === "message" && entry.message.role === "assistant";
+}
+
+/** The run an entry folds with; steers fold too. Null for one that never does. */
+function foldingRunId(entry: TimelineEntry): RunId | null {
+  return entry.kind === "message"
+    ? (entry.message.runId ?? RUNLESS)
+    : timelineEntryFoldRunId(entry, RUNLESS);
+}
+
+function entryIsInFlight(entry: TimelineEntry): boolean {
+  return entry.kind === "work" && entry.entry.toolLifecycleStatus === "inProgress";
+}
+
+/** The entry a message, a lone call or a group of calls starts with. */
+function rowStartEntryId(row: MessagesTimelineRow): string | null {
+  if (row.kind === "work-toggle") return row.groupId.slice(workGroupId("").length);
+  if (row.kind === "work") return row.isExpandedToolGroup ? null : row.id;
+  return row.kind === "message" ? row.id : null;
+}
+
+/**
+ * While a turn runs, its finished rows hold: they end at the last row whose first entry did not
+ * change. Only the rows from there on are derived again, from the entries after that point and
+ * the earlier ones that reach past their own rows. Null when a change could reach further back.
+ */
+function replaceOpenTurnTail(
+  input: MessagesTimelineRowsInput,
+  previous: MessagesTimelineRowsProjection,
+): MessagesTimelineRow[] | null {
+  const openRunId = deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null);
+  // Zen shows an answer by what follows it, so its rows are always derived in full.
+  if (!input.isWorking || openRunId === null || input.toolCallVisibility === "zen") return null;
+  const entries = input.timelineEntries;
+  const previousEntries = previous.input.timelineEntries;
+  let changedFrom = 0;
+  while (changedFrom < entries.length && entries[changedFrom] === previousEntries[changedFrom]) {
+    changedFrom += 1;
+  }
+  const changeIsLocal = (entry: TimelineEntry) =>
+    entryIsLocal(entry) && foldingRunId(entry) === openRunId;
+  if (
+    !entries.slice(changedFrom).every(changeIsLocal) ||
+    !previousEntries.slice(changedFrom).every(changeIsLocal)
+  ) {
+    return null;
+  }
+  // An entry of another run here can fold, and a fold reaches over the rows between its ends.
+  const turnStart = lastResponseBoundaryIndex(entries) + 1;
+  for (let index = turnStart; index < changedFrom; index += 1) {
+    const runId = foldingRunId(entries[index]!);
+    if (runId !== null && runId !== openRunId) return null;
+  }
+  // What the open run did before its own prompt folds with the turn it landed in.
+  const promptIndex = entries.findIndex(
+    (entry) => timelineEntryStartsResponse(entry) && responseBoundaryRunId(entry) === openRunId,
+  );
+  const beforePrompt = entries.slice(entries.findIndex(timelineEntryStartsResponse), promptIndex);
+  if (promptIndex > 0 && beforePrompt.some((entry) => foldingRunId(entry) === openRunId)) {
+    return null;
+  }
+
+  const { rows } = previous;
+  for (let rowIndex = rows.length - 1; rowIndex >= 0; rowIndex -= 1) {
+    const entryId = rowStartEntryId(rows[rowIndex]!);
+    if (entryId === null) continue;
+    const cut = entries.findLastIndex((entry) => entry.id === entryId);
+    if (cut === -1 || cut >= changedFrom) continue;
+    if (cut < turnStart) return null;
+    const first = entries[cut]!;
+    if (!entryIsLocal(first) || entryIsInFlight(first)) continue;
+    // An answer shows its model when the run behind the answer above it is another one.
+    let answerRunId: RunId | null | undefined;
+    const reaching = entries.slice(0, cut).filter((entry) => {
+      if (!entryIsLocal(entry) || entryIsInFlight(entry)) {
+        // A superseded answer can be folded away, so the next answer stays too.
+        if (entry.kind === "message") answerRunId = undefined;
+        return true;
+      }
+      if (entry.kind !== "message" || entry.message.runId === answerRunId) return false;
+      answerRunId = entry.message.runId;
+      return true;
+    });
+    const derived = deriveMessagesTimelineRows({
+      ...input,
+      timelineEntries: [...reaching, ...entries.slice(cut)],
+    });
+    const start = derived.findIndex((row) => rowStartEntryId(row) === entryId);
+    return start === -1 ? null : [...rows.slice(0, rowIndex), ...derived.slice(start)];
+  }
+  return null;
+}
+
 export function deriveMessagesTimelineRowsWithState(
   input: MessagesTimelineRowsInput,
   previous: MessagesTimelineRowsProjection | null = null,
 ): MessagesTimelineRowsProjection {
-  return {
-    input,
-    rows:
-      (previous === null ? null : replaceStreamingMessageRows(input, previous)) ??
-      deriveMessagesTimelineRows(input),
-  };
+  const reused =
+    previous !== null && sameRowsContext(input, previous.input)
+      ? (replaceStreamingMessageRows(input, previous) ?? replaceOpenTurnTail(input, previous))
+      : null;
+  return { input, rows: reused ?? deriveMessagesTimelineRows(input) };
 }
 
 export function computeStableMessagesTimelineRows(
@@ -2830,6 +2947,11 @@ export function computeStableMessagesTimelineRows(
   let anyChanged = rows.length !== previous.byId.size;
 
   const result = rows.map((row, index) => {
+    if (previous.source?.[index] === row) {
+      const kept = previous.result[index]!;
+      next.set(row.id, kept);
+      return kept;
+    }
     const prevRow = previous.byId.get(row.id);
     const nextRow = prevRow && isRowUnchanged(prevRow, row) ? prevRow : row;
     next.set(row.id, nextRow);
@@ -2839,7 +2961,7 @@ export function computeStableMessagesTimelineRows(
     return nextRow;
   });
 
-  return anyChanged ? { byId: next, result } : previous;
+  return anyChanged ? { byId: next, result, source: rows } : previous;
 }
 
 function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {
