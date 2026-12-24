@@ -498,7 +498,7 @@ try {
     builtAt: NodeFS.statSync(serverEntry).mtime.toISOString(),
     load: { start: loadStart, end: loadEnd, cores: NodeOS.cpus().length },
     power: { start: powerStart, end: powerEnd },
-    // A laptop on battery is about twice as slow at the same load.
+    // On battery a laptop may run much slower at a similar load.
     directionalOnly:
       loadStart >= 6 || loadEnd >= 6 || powerStart === "battery" || powerEnd === "battery",
     ...result,

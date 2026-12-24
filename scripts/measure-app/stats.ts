@@ -140,8 +140,10 @@ export function powerSource(supplies: ReadonlyArray<PowerSupply> | undefined): P
   const adapters = own.filter((supply) => supply.type !== "Battery" && supply.online !== undefined);
   // 1 is a fixed supply and 2 a programmable one (USB PD); only 0 is offline.
   if (adapters.some((supply) => supply.online !== "0")) return "mains";
+  // Some firmware leaves an adapter's `online` stale; a battery that charges has external power.
+  if (batteries.some((supply) => supply.status === "Charging")) return "mains";
   if (adapters.length > 0) return "battery";
   if (batteries.some((supply) => supply.status === "Discharging")) return "battery";
-  const charged = ["Charging", "Full", "Not charging"];
+  const charged = ["Full", "Not charging"];
   return batteries.some((supply) => charged.includes(supply.status ?? "")) ? "mains" : null;
 }

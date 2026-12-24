@@ -147,8 +147,8 @@ P3 and P4 with one long turn, about five minutes, of commands, edits, reasoning 
 messages, and the report gives the median CPU of each quarter, so a turn that gets slower as it
 grows shows. Every run uses a new temporary root and an environment built from nothing. Run one
 gate at a time: they share the CPU and scan the same ports. A run at a load of 6 or more, or on
-battery at its start or its end, says `directionalOnly` and is not a baseline: on a laptop,
-battery power alone makes a run about twice as slow.
+battery at its start or its end, says `directionalOnly` and is not a baseline: on one laptop,
+the gates read 1.3 to 2.3 times worse on battery.
 
 ## SQLite load test
 

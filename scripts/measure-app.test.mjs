@@ -49,6 +49,8 @@ NodeTest.test("powerSource tells a laptop on mains from one on battery", () => {
   const laptop = (online, status) => [supply("Mains", { online }), supply("Battery", { status })];
   NodeAssert.equal(powerSource(laptop("1", "Charging")), "mains");
   NodeAssert.equal(powerSource(laptop("0", "Discharging")), "battery");
+  // Firmware can leave `online` stale.
+  NodeAssert.equal(powerSource(laptop("0", "Charging")), "mains");
   // An adapter too weak for the load is still mains.
   NodeAssert.equal(powerSource(laptop("1", "Discharging")), "mains");
 });
@@ -80,6 +82,7 @@ NodeTest.test("powerSource says null when the supplies cannot be read", () => {
   NodeAssert.equal(powerSource([supply("Battery")]), null);
   // With no adapter to ask, the battery's status answers.
   NodeAssert.equal(powerSource([supply("Battery", { status: "Discharging" })]), "battery");
+  NodeAssert.equal(powerSource([supply("Battery", { status: "Charging" })]), "mains");
   NodeAssert.equal(powerSource([supply("Battery", { status: "Full" })]), "mains");
 });
 
