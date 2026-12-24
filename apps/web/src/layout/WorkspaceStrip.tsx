@@ -864,6 +864,7 @@ export function LayoutWorkspaceStrip({
         <LayoutStage
           ref={stageRef}
           staged={staged}
+          stacked={stacked}
           style={
             staged
               ? undefined
