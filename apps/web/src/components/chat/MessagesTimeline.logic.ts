@@ -2904,6 +2904,8 @@ function replaceOpenTurnTail(
     const cut = entries.findLastIndex((entry) => entry.id === entryId);
     if (cut === -1 || cut >= changedFrom) continue;
     if (cut < turnStart) return null;
+    // Superseded work after the cut folds with work before it, which the entries dropped below can change.
+    if (entries.slice(cut).some((entry) => entry.attempt?.status === "superseded")) return null;
     const first = entries[cut]!;
     if (!entryIsLocal(first) || entryIsInFlight(first)) continue;
     // An answer shows its model when the run behind the answer above it is another one.
@@ -2944,7 +2946,7 @@ export function computeStableMessagesTimelineRows(
   previous: StableMessagesTimelineRowsState,
 ): StableMessagesTimelineRowsState {
   const next = new Map<string, MessagesTimelineRow>();
-  let anyChanged = rows.length !== previous.byId.size;
+  let anyChanged = rows.length !== previous.result.length;
 
   const result = rows.map((row, index) => {
     if (previous.source?.[index] === row) {

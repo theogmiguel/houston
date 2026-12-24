@@ -724,6 +724,20 @@ const prompt = (index: number, runId: RunId): OrchestrationV2TurnItem =>
     ordinal: index,
   }) as OrchestrationV2TurnItem;
 
+const subagentOf = (
+  index: number,
+  status: "running" | "completed",
+  nodeId: string,
+): OrchestrationV2TurnItem =>
+  ({
+    ...replayItem(index, "command", status, 0, nodeId),
+    type: "subagent",
+    subagentId: `subagent-${index}`,
+    origin: "provider_native",
+    prompt: "Look",
+    result: null,
+  }) as unknown as OrchestrationV2TurnItem;
+
 describe("rows of an open turn against a full derivation", () => {
   const openView: Thread["view"] = {
     isWorking: true,
@@ -820,6 +834,18 @@ describe("rows of an open turn against a full derivation", () => {
       then: replayItemOf(5, "command", REPLAY_RUN_ID, "node-old"),
     },
     {
+      name: "late work of a superseded attempt after a subagent that is still running",
+      items: [
+        prompt(1, REPLAY_RUN_ID),
+        subagentOf(2, "completed", "node-old"),
+        replayItemOf(3, "command"),
+        subagentOf(4, "running", "node-a"),
+        replayItemOf(5, "command"),
+        replayItemOf(6, "command", REPLAY_RUN_ID, "node-old"),
+      ],
+      then: replayItemOf(7, "command"),
+    },
+    {
       name: "answers of two finished runs in turns",
       items: [
         prompt(1, RUNS[1]!),
@@ -886,6 +912,14 @@ describe("rows of an open turn against a full derivation", () => {
         deriveMessagesTimelineRows(input),
       );
     });
+  });
+
+  it("drops a removed row when two of the rows before it shared an id", () => {
+    const entries = deriveTimelineEntriesFromVisibleTurnItemsWithState(inputOf(startReplayTurn()));
+    const [row] = deriveMessagesTimelineRows({ ...openView, timelineEntries: entries.entries });
+    const twice = [row!, { ...row! }];
+    const before = computeStableMessagesTimelineRows(twice, { byId: new Map(), result: [] });
+    expect(computeStableMessagesTimelineRows([twice[0]!], before).result).toHaveLength(1);
   });
 
   it("builds only the last rows for a new call, however long the turn is", () => {
