@@ -9,13 +9,17 @@ import * as NodeURL from "node:url";
 
 import {
   buildReply,
+  buildToolTurn,
   chunkReply,
   parseStreamDirective,
+  parseToolsDirective,
   REPLY_BYTES,
   REPLY_END_MARK,
   streamDirective,
+  toolsDirective,
 } from "./measure-app/scenario.ts";
 import {
+  cpuMedianByQuarter,
   cpuPercentSamples,
   parseProcStat,
   summarizeEventTiming,
@@ -39,6 +43,18 @@ NodeTest.test("cpuPercentSamples turns tick deltas into percent of one core per 
     { atMs: 4_000, ticks: 450 },
   ]);
   NodeAssert.deepEqual(samples, [50, 150]);
+});
+
+NodeTest.test("cpuMedianByQuarter splits a short run evenly", () => {
+  // 13 samples after the ramp-up second: 3, 3, 3 and 4 of them, at 10% to 40% of a core.
+  const perSecond = [99, 10, 10, 10, 20, 20, 20, 30, 30, 30, 40, 40, 40, 40];
+  let ticks = 0;
+  const readings = [{ atMs: 0, ticks }];
+  for (const [index, used] of perSecond.entries()) {
+    ticks += used;
+    readings.push({ atMs: (index + 1) * 1_000, ticks });
+  }
+  NodeAssert.deepEqual(cpuMedianByQuarter(readings), [10, 20, 30, 40]);
 });
 
 NodeTest.test("summarizeSamples interpolates the percentiles and refuses an empty run", () => {
@@ -71,6 +87,17 @@ NodeTest.test("the reply is the same 30 KB every time, split into 615 deltas", (
   const chunks = chunkReply(reply);
   NodeAssert.equal(chunks.length, 615);
   NodeAssert.equal(chunks.join(""), reply);
+});
+
+NodeTest.test("a tool turn is the same every time and mostly commands", () => {
+  const turn = buildToolTurn(400);
+  NodeAssert.deepEqual(turn, buildToolTurn(400));
+  const share = (kind) => turn.filter((item) => item.kind === kind).length / turn.length;
+  NodeAssert.ok(share("command") > 0.45 && share("command") < 0.6);
+  for (const kind of ["thought", "edit", "message"]) NodeAssert.ok(share(kind) > 0.05);
+  NodeAssert.equal(parseToolsDirective(`context\n${toolsDirective(12)}`), 12);
+  NodeAssert.equal(parseToolsDirective(streamDirective(1)), undefined);
+  NodeAssert.equal(parseStreamDirective(toolsDirective(12)), undefined);
 });
 
 NodeTest.test("only the stream directive asks the agent for the long reply", () => {
