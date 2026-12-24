@@ -316,8 +316,9 @@ patchedDependencies:
   "@effect/vitest@4.2.0": patches/@effect__vitest@4.2.0.patch
   "@ff-labs/fff-node@0.11.0": patches/@ff-labs__fff-node@0.11.0.patch
   "@legendapp/list@3.3.5": patches/@legendapp__list@3.3.5.patch
-  # Exports the dependency-light subpaths mobile and the web diff parser import, and keeps
-  # measured wrapped-row heights above an edit (fileEditorVirtualization.test.ts).
+  # Exports the dependency-light subpaths mobile and the web diff parser import, keeps
+  # measured wrapped-row heights above an edit (fileEditorVirtualization.test.ts), and reads a
+  # streaming block's open line as a line break would leave it (incrementalHighlighting.test.ts).
   "@pierre/diffs@1.6.1": patches/@pierre%2Fdiffs@1.6.1.patch
   node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
   # Observe the owned host exit independently of descendants retaining its stdio.

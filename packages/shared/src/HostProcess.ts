@@ -23,13 +23,19 @@ export const LinuxLibc = Context.Reference<"gnu" | "musl">(
   "@houston-app/shared/HostProcess/LinuxLibc",
   {
     defaultValue: () => {
+      // The Node types do not list this setting yet.
+      const diagnostics = process.report as NodeJS.ProcessReport & { excludeNetwork: boolean };
+      const { excludeNetwork } = diagnostics;
       try {
-        const report = process.report?.getReport() as
-          | { header?: { glibcVersionRuntime?: unknown } }
-          | undefined;
-        return typeof report?.header?.glibcVersionRuntime === "string" ? "gnu" : "musl";
+        // The report otherwise resolves the peer of every open socket, one at a time and on this
+        // thread: a DNS server that does not answer holds it for many seconds.
+        diagnostics.excludeNetwork = true;
+        const report = diagnostics.getReport() as { header?: { glibcVersionRuntime?: unknown } };
+        return typeof report.header?.glibcVersionRuntime === "string" ? "gnu" : "musl";
       } catch {
         return "musl";
+      } finally {
+        diagnostics.excludeNetwork = excludeNetwork;
       }
     },
   },
