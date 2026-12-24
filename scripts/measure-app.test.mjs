@@ -25,6 +25,8 @@ import {
   powerSource,
   summarizeEventTiming,
   summarizeSamples,
+  parseSmaps,
+  unexplainedNodesPer1000Items,
 } from "./measure-app/stats.ts";
 
 NodeTest.test("parseProcStat reads past a process name that holds spaces and parentheses", () => {
@@ -128,6 +130,49 @@ NodeTest.test("Event Timing percentiles count the keys too fast to be reported",
   NodeAssert.equal(fast.max, 24);
   NodeAssert.throws(() => summarizeEventTiming([16, 16], 1), /2 of 1 keys/u);
 });
+
+NodeTest.test("parseSmaps names each mapping by what it holds, in MB of PSS and swap", () => {
+  const mapping = (permissions, name, pss, swap) =>
+    [
+      `559a1000-559b2000 ${permissions} 00000000 00:00 0                  ${name}`,
+      "Size:               9999 kB",
+      `Pss:                ${pss} kB`,
+      "Pss_Dirty:          9999 kB",
+      `SwapPss:            ${swap} kB`,
+      "VmFlags: rd wr",
+    ].join("\n");
+  const smaps = [
+    mapping("rw-p", "[anon:v8]", 2048, 1024),
+    mapping("r-xp", "[anon:v8]", 512, 0),
+    mapping("rw-p", "[anon:v8-sandbox]", 4096, 0),
+    mapping("rw-p", "[anon:v8]", 1024, 0),
+    mapping("rw-p", "[anon:partition_alloc]", 1536, 0),
+    mapping("r-xp", "/opt/app/electron", 1024, 0),
+    mapping("rw-p", "[heap]", 256, 0),
+    mapping("rw-p", "", 256, 0),
+  ].join("\n");
+  NodeAssert.deepEqual(parseSmaps(`${smaps}\n`), {
+    domAndLayout: 4,
+    javascriptAndBuffers: 4,
+    compiledCode: 0.5,
+    partitionAlloc: 1.5,
+    files: 1,
+    other: 0.5,
+    total: 11.5,
+  });
+});
+
+NodeTest.test(
+  "unexplained nodes count only what the document does not hold, per 1,000 items",
+  () => {
+    const before = { nodesAlive: 3_000, nodesInDocument: 2_900 };
+    // The document grew by 500 nodes, which explains 500 of the 5,500 new ones.
+    const after = { nodesAlive: 8_500, nodesInDocument: 3_400 };
+    NodeAssert.equal(unexplainedNodesPer1000Items(before, after, 5_000), 1_000);
+    NodeAssert.equal(unexplainedNodesPer1000Items(before, before, 5_000), 0);
+    NodeAssert.throws(() => unexplainedNodesPer1000Items(before, after, 0), /no items/u);
+  },
+);
 
 NodeTest.test("the reply is the same 30 KB every time, split into 615 deltas", () => {
   const reply = buildReply();
