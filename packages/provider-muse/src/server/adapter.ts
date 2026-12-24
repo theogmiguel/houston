@@ -349,6 +349,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         | undefined;
       const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
         Queue.offer(events, event).pipe(Effect.asVoid);
+      const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+        Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
       const decode = <A, I>(schema: Schema.Codec<A, I>, data: unknown) =>
         Schema.decodeUnknownEffect(schema)(data).pipe(
           Effect.mapError((cause) => protocolError("Invalid Muse protocol response", cause)),
@@ -512,12 +514,14 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           ordinal: suffix === "prompt" ? 1 : 2,
           now: time,
         });
-        yield* emit({ type: "message.updated", driver: MUSE_PROVIDER, message: artifacts.message });
-        yield* emit({
-          type: "turn_item.updated",
-          driver: MUSE_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitUpdate([
+          { type: "message.updated", driver: MUSE_PROVIDER, message: artifacts.message },
+          {
+            type: "turn_item.updated",
+            driver: MUSE_PROVIDER,
+            turnItem: artifacts.turnItem,
+          },
+        ]);
       });
       const ensureChildContext = Effect.fnUntraced(function* (
         turn: ActiveTurn,
@@ -630,46 +634,48 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           updatedAt: time,
         };
         yield* emit({ type: "subagent.updated", driver: MUSE_PROVIDER, subagent });
-        yield* emit({
-          type: "node.updated",
-          driver: MUSE_PROVIDER,
-          node: {
-            id: base.nodeId,
-            threadId: base.threadId,
-            runId: base.runId,
-            parentNodeId: turn.input.rootNodeId,
-            rootNodeId: turn.input.rootNodeId,
-            kind: "subagent",
-            status,
-            countsForRun: false,
-            providerThreadId: base.providerThreadId,
-            providerTurnId: base.providerTurnId,
-            nativeItemRef: nativeTaskRef,
-            runtimeRequestId: null,
-            checkpointScopeId: null,
-            startedAt: base.startedAt,
-            completedAt,
-          },
-        });
-        yield* emit({
-          type: "turn_item.updated",
-          driver: MUSE_PROVIDER,
-          turnItem: {
-            ...base,
-            nativeItemRef: nativeTaskRef,
-            type: "subagent",
-            status,
-            title,
-            completedAt,
-            subagentId: subagent.id,
-            origin: "provider_native",
+        yield* emitUpdate([
+          {
+            type: "node.updated",
             driver: MUSE_PROVIDER,
-            providerInstanceId: options.instanceId,
-            childThreadId: subagent.childThreadId,
-            prompt,
-            result,
+            node: {
+              id: base.nodeId,
+              threadId: base.threadId,
+              runId: base.runId,
+              parentNodeId: turn.input.rootNodeId,
+              rootNodeId: turn.input.rootNodeId,
+              kind: "subagent",
+              status,
+              countsForRun: false,
+              providerThreadId: base.providerThreadId,
+              providerTurnId: base.providerTurnId,
+              nativeItemRef: nativeTaskRef,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              startedAt: base.startedAt,
+              completedAt,
+            },
           },
-        });
+          {
+            type: "turn_item.updated",
+            driver: MUSE_PROVIDER,
+            turnItem: {
+              ...base,
+              nativeItemRef: nativeTaskRef,
+              type: "subagent",
+              status,
+              title,
+              completedAt,
+              subagentId: subagent.id,
+              origin: "provider_native",
+              driver: MUSE_PROVIDER,
+              providerInstanceId: options.instanceId,
+              childThreadId: subagent.childThreadId,
+              prompt,
+              result,
+            },
+          },
+        ]);
         if (context) {
           if (context.status !== status) yield* publishChildRoot(context, status, time);
           if (settled && result?.trim() && context.result !== result) {
@@ -744,6 +750,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           return;
         }
         const text = item.text ?? item.summary?.join("\n") ?? item.fallbackText ?? "";
+        const events: Array<ProviderAdapter.ProviderAdapterV2ItemEvent> = [];
         let turnItem: OrchestrationV2TurnItem;
         if (item.kind === "agentMessage") {
           const messageId = idAllocator.derive.messageFromProviderItem({
@@ -764,7 +771,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             createdAt: base.startedAt,
             updatedAt: time,
           };
-          yield* emit({ type: "message.updated", driver: MUSE_PROVIDER, message });
+          events.push({ type: "message.updated", driver: MUSE_PROVIDER, message });
           turnItem = { ...base, type: "assistant_message", messageId, text, streaming };
         } else if (item.kind === "reasoning") {
           turnItem = { ...base, type: "reasoning", text, streaming };
@@ -778,33 +785,36 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         } else {
           turnItem = { ...base, ...museToolPresentation(item, status) };
         }
-        yield* emit({
-          type: "node.updated",
-          driver: MUSE_PROVIDER,
-          node: {
-            id: base.nodeId,
-            threadId: base.threadId,
-            runId: base.runId,
-            parentNodeId: turn.input.rootNodeId,
-            rootNodeId: turn.input.rootNodeId,
-            kind:
-              item.kind === "agentMessage"
-                ? "assistant_message"
-                : item.kind === "reasoning"
-                  ? "reasoning"
-                  : "tool_call",
-            status,
-            countsForRun: false,
-            providerThreadId: base.providerThreadId,
-            providerTurnId: base.providerTurnId,
-            nativeItemRef: base.nativeItemRef,
-            runtimeRequestId: null,
-            checkpointScopeId: null,
-            startedAt: base.startedAt,
-            completedAt: base.completedAt,
+        yield* emitUpdate([
+          ...events,
+          {
+            type: "node.updated",
+            driver: MUSE_PROVIDER,
+            node: {
+              id: base.nodeId,
+              threadId: base.threadId,
+              runId: base.runId,
+              parentNodeId: turn.input.rootNodeId,
+              rootNodeId: turn.input.rootNodeId,
+              kind:
+                item.kind === "agentMessage"
+                  ? "assistant_message"
+                  : item.kind === "reasoning"
+                    ? "reasoning"
+                    : "tool_call",
+              status,
+              countsForRun: false,
+              providerThreadId: base.providerThreadId,
+              providerTurnId: base.providerTurnId,
+              nativeItemRef: base.nativeItemRef,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              startedAt: base.startedAt,
+              completedAt: base.completedAt,
+            },
           },
-        });
-        yield* emit({ type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem });
+          { type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem },
+        ]);
         if (item.kind === "workflow") yield* publishWorkflowAgents(turn, item, base, status);
       });
       const publishWorkflowAgents = Effect.fnUntraced(function* (
@@ -860,47 +870,49 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             updatedAt: time,
           };
           yield* emit({ type: "subagent.updated", driver: MUSE_PROVIDER, subagent });
-          yield* emit({
-            type: "node.updated",
-            driver: MUSE_PROVIDER,
-            node: {
-              id: base.nodeId,
-              threadId: base.threadId,
-              runId: base.runId,
-              parentNodeId: workflow.nodeId,
-              rootNodeId: turn.input.rootNodeId,
-              kind: "subagent",
-              status,
-              countsForRun: false,
-              providerThreadId: base.providerThreadId,
-              providerTurnId: base.providerTurnId,
-              nativeItemRef: subagent.nativeTaskRef,
-              runtimeRequestId: null,
-              checkpointScopeId: null,
-              startedAt: base.startedAt,
-              completedAt: subagent.completedAt,
-            },
-          });
-          yield* emit({
-            type: "turn_item.updated",
-            driver: MUSE_PROVIDER,
-            turnItem: {
-              ...base,
-              nativeItemRef: subagent.nativeTaskRef,
-              parentItemId: workflow.id,
-              type: "subagent",
-              status,
-              title,
-              completedAt: subagent.completedAt,
-              subagentId: subagent.id,
-              origin: "provider_native",
+          yield* emitUpdate([
+            {
+              type: "node.updated",
               driver: MUSE_PROVIDER,
-              providerInstanceId: options.instanceId,
-              childThreadId: null,
-              prompt: title,
-              result,
+              node: {
+                id: base.nodeId,
+                threadId: base.threadId,
+                runId: base.runId,
+                parentNodeId: workflow.nodeId,
+                rootNodeId: turn.input.rootNodeId,
+                kind: "subagent",
+                status,
+                countsForRun: false,
+                providerThreadId: base.providerThreadId,
+                providerTurnId: base.providerTurnId,
+                nativeItemRef: subagent.nativeTaskRef,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: base.startedAt,
+                completedAt: subagent.completedAt,
+              },
             },
-          });
+            {
+              type: "turn_item.updated",
+              driver: MUSE_PROVIDER,
+              turnItem: {
+                ...base,
+                nativeItemRef: subagent.nativeTaskRef,
+                parentItemId: workflow.id,
+                type: "subagent",
+                status,
+                title,
+                completedAt: subagent.completedAt,
+                subagentId: subagent.id,
+                origin: "provider_native",
+                driver: MUSE_PROVIDER,
+                providerInstanceId: options.instanceId,
+                childThreadId: null,
+                prompt: title,
+                result,
+              },
+            },
+          ]);
         }
       });
       const settleObservedChildren = Effect.fnUntraced(function* (
@@ -944,8 +956,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           threadId: input.threadId,
           runtimeRequest: entry.request,
         });
-        yield* emit({ type: "node.updated", driver: MUSE_PROVIDER, node: entry.node });
-        yield* emit({ type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem: entry.item });
+        yield* emitUpdate([
+          { type: "node.updated", driver: MUSE_PROVIDER, node: entry.node },
+          { type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem: entry.item },
+        ]);
       });
       const finish = Effect.fnUntraced(function* (
         turn: ActiveTurn,
@@ -1097,8 +1111,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           threadId: entry.node.threadId,
           runtimeRequest: entry.request,
         });
-        yield* emit({ type: "node.updated", driver: MUSE_PROVIDER, node: entry.node });
-        yield* emit({ type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem: entry.item });
+        yield* emitUpdate([
+          { type: "node.updated", driver: MUSE_PROVIDER, node: entry.node },
+          { type: "turn_item.updated", driver: MUSE_PROVIDER, turnItem: entry.item },
+        ]);
         yield* updateSession("waiting");
       });
       /**
@@ -1584,41 +1600,43 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                 steps,
               },
             });
-            yield* emit({
-              type: "node.updated",
-              driver: MUSE_PROVIDER,
-              node: {
-                id: base.nodeId,
-                threadId: base.threadId,
-                runId: base.runId,
-                parentNodeId: turn.input.rootNodeId,
-                rootNodeId: turn.input.rootNodeId,
-                kind: "todo_list",
-                status: "completed",
-                countsForRun: false,
-                providerThreadId: base.providerThreadId,
-                providerTurnId: base.providerTurnId,
-                nativeItemRef: null,
-                runtimeRequestId: null,
-                checkpointScopeId: null,
-                startedAt: base.startedAt,
-                completedAt: time,
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: MUSE_PROVIDER,
+                node: {
+                  id: base.nodeId,
+                  threadId: base.threadId,
+                  runId: base.runId,
+                  parentNodeId: turn.input.rootNodeId,
+                  rootNodeId: turn.input.rootNodeId,
+                  kind: "todo_list",
+                  status: "completed",
+                  countsForRun: false,
+                  providerThreadId: base.providerThreadId,
+                  providerTurnId: base.providerTurnId,
+                  nativeItemRef: null,
+                  runtimeRequestId: null,
+                  checkpointScopeId: null,
+                  startedAt: base.startedAt,
+                  completedAt: time,
+                },
               },
-            });
-            yield* emit({
-              type: "turn_item.updated",
-              driver: MUSE_PROVIDER,
-              turnItem: {
-                ...base,
-                nativeItemRef: null,
-                type: "todo_list",
-                status: "completed",
-                title: null,
-                completedAt: time,
-                planId,
-                steps,
+              {
+                type: "turn_item.updated",
+                driver: MUSE_PROVIDER,
+                turnItem: {
+                  ...base,
+                  nativeItemRef: null,
+                  type: "todo_list",
+                  status: "completed",
+                  title: null,
+                  completedAt: time,
+                  planId,
+                  steps,
+                },
               },
-            });
+            ]);
             break;
           }
           case "turn/retryScheduled": {
