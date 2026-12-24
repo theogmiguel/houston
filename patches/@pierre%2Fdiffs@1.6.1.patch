@@ -941,6 +941,90 @@ index df1ba637c2..676751bb0e 100644
  			this.#inputElement.focus();
  			this.#inputElement.select();
  		};
+diff --git a/dist/highlighter/highlights-stream.js b/dist/highlighter/highlights-stream.js
+index 2ed46b0ecb555c7677d62c1fa4437721b1dca281..4bcd5d283cec56832beb757fefbcbeb0955ea061 100644
+--- a/dist/highlighter/highlights-stream.js
++++ b/dist/highlighter/highlights-stream.js
+@@ -72,6 +72,35 @@ var HighlightsStreamTokenizer = class HighlightsStreamTokenizer extends BaseStre
+ 			tailLength
+ 		};
+ 	}
++	/** The lexer reads end of input and end of line differently, so add the break and take it back. */
++	peekLineBreak() {
++		this.assertActive();
++		const line = this.#tokenizer.lineCount - 1;
++		const end = {
++			line,
++			character: this.#tokenizer.getLineLength(line)
++		};
++		this.#tokenizer.applyEdits([{
++			range: {
++				start: end,
++				end
++			},
++			newText: "\n"
++		}]);
++		const { tokens } = this.#tokenizer.getLineTokens(line);
++		for (const token of tokens) token.offset += this.stableOffset;
++		this.#tokenizer.applyEdits([{
++			range: {
++				start: end,
++				end: {
++					line: line + 1,
++					character: 0
++				}
++			},
++			newText: ""
++		}]);
++		return tokens;
++	}
+ 	clone() {
+ 		this.assertActive();
+ 		const clone = new HighlightsStreamTokenizer(this.options);
+diff --git a/dist/highlighter/stream-tokenizer.d.ts b/dist/highlighter/stream-tokenizer.d.ts
+index cf6eabf7cb621869cfe4035b3ef4ef99144f7afb..b307180836bec5046cd5560c4549568d9e87dd9d 100644
+--- a/dist/highlighter/stream-tokenizer.d.ts
++++ b/dist/highlighter/stream-tokenizer.d.ts
+@@ -23,6 +23,7 @@ declare abstract class BaseStreamTokenizer implements DiffsStreamTokenizer {
+   };
+   /** Emit one token per line-break character and move past the line. */
+   protected pushLineBreak(stable: ThemedToken[], lineLength: number, lineBreak: string): void;
++  peekLineBreak(): ThemedToken[];
+   close(): {
+     stable: ThemedToken[];
+   };
+diff --git a/dist/highlighter/stream-tokenizer.js b/dist/highlighter/stream-tokenizer.js
+index 275dfa6091bde142a0ecf88feb6c607164189178..0f729879db57342a4363445645da2a4cf17b5978 100644
+--- a/dist/highlighter/stream-tokenizer.js
++++ b/dist/highlighter/stream-tokenizer.js
+@@ -37,6 +37,14 @@ var BaseStreamTokenizer = class {
+ 		});
+ 		this.stableOffset += lineLength + lineBreak.length;
+ 	}
++	/**
++	* The open line's tokens as a following line break would leave them, without
++	* consuming one. A grammar reads each line without its break, so they match.
++	*/
++	peekLineBreak() {
++		this.assertActive();
++		return this.unstable;
++	}
+ 	close() {
+ 		const stable = this.unstable;
+ 		this.dispose();
+diff --git a/dist/highlighter/tokenizer-types.d.ts b/dist/highlighter/tokenizer-types.d.ts
+index 3fbdb0b324797fbe8c929ab06ed897b67cfd97c4..3e18419663a194a2ff11d84375bba067c01d0684 100644
+--- a/dist/highlighter/tokenizer-types.d.ts
++++ b/dist/highlighter/tokenizer-types.d.ts
+@@ -23,6 +23,8 @@ interface DiffsStreamTokenizerEnqueueResult {
+ /** Incremental source chunks with a replaceable final line. */
+ interface DiffsStreamTokenizer {
+   enqueue(chunk: string): DiffsStreamTokenizerEnqueueResult | Promise<DiffsStreamTokenizerEnqueueResult>;
++  /** The open line's tokens as a following line break would leave them. */
++  peekLineBreak(): ThemedToken[];
+   close(): {
+     stable: ThemedToken[];
+   };
 diff --git a/dist/managers/ResizeManager.d.ts b/dist/managers/ResizeManager.d.ts
 index 3efafc4132..9e5b7511f9 100644
 --- a/dist/managers/ResizeManager.d.ts
