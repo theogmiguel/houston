@@ -3410,6 +3410,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
           Queue.offer(events, event).pipe(Effect.asVoid);
+        const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+          Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
         const withModelContextWindow = Effect.fnUntraced(function* (
           sessionId: string,
           usage: ThreadTokenUsageSnapshot,
@@ -4027,8 +4029,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             nativeId: segment.nativeItemId,
             strength: "weak" as const,
           };
+          const events: Array<ProviderAdapter.ProviderAdapterV2ItemEvent> = [];
           if (kind !== "user" && emitsNode) {
-            yield* emitProviderEvent({
+            events.push({
               type: "node.updated",
               driver,
               node: {
@@ -4067,8 +4070,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               createdAt: segment.startedAt,
               updatedAt: now,
             };
-            yield* emitProviderEvent({ type: "message.updated", driver, message });
-            yield* emitProviderEvent(
+            events.push(
+              { type: "message.updated", driver, message },
               kind === "user"
                 ? {
                     type: "turn_item.updated",
@@ -4123,10 +4126,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     },
                   },
             );
+            yield* emitUpdate(events);
             if (completed) yield* rememberSnapshotMessage(message);
             return;
           }
-          yield* emitProviderEvent({
+          events.push({
             type: "turn_item.updated",
             driver,
             turnItem: {
@@ -4149,6 +4153,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               streaming: !completed,
             },
           });
+          yield* emitUpdate(events);
         });
 
         /**
@@ -4373,12 +4378,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ordinal,
             now,
           });
-          yield* emitProviderEvent({ type: "message.updated", driver, message: artifacts.message });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver,
-            turnItem: artifacts.turnItem,
-          });
+          yield* emitUpdate([
+            { type: "message.updated", driver, message: artifacts.message },
+            {
+              type: "turn_item.updated",
+              driver,
+              turnItem: artifacts.turnItem,
+            },
+          ]);
         });
 
         const projectSubagentNotification = Effect.fnUntraced(function* (
@@ -4588,16 +4595,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
               subagent.assistantMessages.set(nativeItemId, entry.text);
               subagent.assistantText = entry.text;
-              yield* emitProviderEvent({
-                type: "message.updated",
-                driver,
-                message: artifacts.message,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "message.updated",
+                  driver,
+                  message: artifacts.message,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               return true;
             }
             case "user_message": {
@@ -4615,16 +4624,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 ordinal,
                 now: entry.createdAt ?? now,
               });
-              yield* emitProviderEvent({
-                type: "message.updated",
-                driver,
-                message: artifacts.message,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "message.updated",
+                  driver,
+                  message: artifacts.message,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               return true;
             }
             case "error": {
@@ -5183,16 +5194,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ordinal: 100,
               now,
             });
-            yield* emitProviderEvent({
-              type: "message.updated",
-              driver,
-              message: promptArtifacts.message,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver,
-              turnItem: promptArtifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "message.updated",
+                driver,
+                message: promptArtifacts.message,
+              },
+              {
+                type: "turn_item.updated",
+                driver,
+                turnItem: promptArtifacts.turnItem,
+              },
+            ]);
           }
 
           const childSessionId = update.childSessionId;
@@ -5278,55 +5291,57 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             },
           });
           yield* emitProviderEvent({ type: "subagent.updated", driver, subagent: subagent.task });
-          yield* emitProviderEvent({
-            type: "node.updated",
-            driver,
-            node: {
-              id: childRootNodeId,
-              threadId: childThreadId,
-              runId: null,
-              parentNodeId: null,
-              rootNodeId: childRootNodeId,
-              kind: "root_turn",
-              status: taskStatus,
-              countsForRun: false,
-              providerThreadId,
-              providerTurnId: null,
-              nativeItemRef,
-              runtimeRequestId: null,
-              checkpointScopeId: null,
-              startedAt: subagent.task.startedAt,
-              completedAt: subagent.task.completedAt,
-            },
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver,
-            turnItem: {
-              id: turnItemId,
-              threadId: context.input.threadId,
-              runId: subagent.task.runId,
-              nodeId,
-              providerThreadId: context.input.providerThread.id,
-              providerTurnId: subagent.providerTurnId,
-              nativeItemRef,
-              parentItemId: null,
-              ordinal: turnItemOrdinal,
-              status: taskStatus,
-              title: subagent.task.title,
-              startedAt: subagent.task.startedAt,
-              completedAt: subagent.task.completedAt,
-              updatedAt: now,
-              type: "subagent",
-              subagentId: subagent.task.id,
-              origin: "provider_native",
+          yield* emitUpdate([
+            {
+              type: "node.updated",
               driver,
-              providerInstanceId: context.input.modelSelection.instanceId,
-              childThreadId,
-              prompt: subagent.task.prompt,
-              result,
+              node: {
+                id: childRootNodeId,
+                threadId: childThreadId,
+                runId: null,
+                parentNodeId: null,
+                rootNodeId: childRootNodeId,
+                kind: "root_turn",
+                status: taskStatus,
+                countsForRun: false,
+                providerThreadId,
+                providerTurnId: null,
+                nativeItemRef,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: subagent.task.startedAt,
+                completedAt: subagent.task.completedAt,
+              },
             },
-          });
+            {
+              type: "turn_item.updated",
+              driver,
+              turnItem: {
+                id: turnItemId,
+                threadId: context.input.threadId,
+                runId: subagent.task.runId,
+                nodeId,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: subagent.providerTurnId,
+                nativeItemRef,
+                parentItemId: null,
+                ordinal: turnItemOrdinal,
+                status: taskStatus,
+                title: subagent.task.title,
+                startedAt: subagent.task.startedAt,
+                completedAt: subagent.task.completedAt,
+                updatedAt: now,
+                type: "subagent",
+                subagentId: subagent.task.id,
+                origin: "provider_native",
+                driver,
+                providerInstanceId: context.input.modelSelection.instanceId,
+                childThreadId,
+                prompt: subagent.task.prompt,
+                result,
+              },
+            },
+          ]);
           if (flavor.subagentsOutlivingPrompt !== undefined) {
             const sessionIdle = idleOutlivingSubagents.get(subagent.rootSessionId);
             if (taskStatus === "idle") {
@@ -5527,16 +5542,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ordinal: resolveSubagentChildOrdinal(subagent, nativeItemId),
                   now,
                 });
-                yield* emitProviderEvent({
-                  type: "message.updated",
-                  driver,
-                  message: artifacts.message,
-                });
-                yield* emitProviderEvent({
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: artifacts.turnItem,
-                });
+                yield* emitUpdate([
+                  {
+                    type: "message.updated",
+                    driver,
+                    message: artifacts.message,
+                  },
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: artifacts.turnItem,
+                  },
+                ]);
               }
             }
           }
@@ -6181,7 +6198,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context.toolStartedAt.set(toolCall.toolCallId, startedAt);
           const completedAt = completedAtForStatus(status, now);
           const title = toolCall.title ?? null;
-          yield* emitProviderEvent({
+          const nodeEvent: ProviderAdapter.ProviderAdapterV2ItemEvent = {
             type: "node.updated",
             driver,
             node: {
@@ -6201,7 +6218,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               startedAt,
               completedAt,
             },
-          });
+          };
 
           const base = {
             id: turnItemId,
@@ -6436,7 +6453,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               input,
               ...(output === undefined ? {} : { output }),
             };
-            yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+            yield* emitUpdate([nodeEvent, { type: "turn_item.updated", driver, turnItem }]);
             yield* rearmDeferredFinalize(context);
             return;
           } else {
@@ -6456,7 +6473,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               inputVariant,
             });
           }
-          yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+          yield* emitUpdate([nodeEvent, { type: "turn_item.updated", driver, turnItem }]);
           if (
             projectedStatus === undefined &&
             flavor.subagentsOutlivingPrompt !== undefined &&
@@ -8226,25 +8243,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     resolvedAt: now,
                   },
                 });
-                yield* emitProviderEvent({
-                  type: "node.updated",
-                  driver,
-                  node: {
-                    ...request.node,
-                    status: "cancelled",
-                    completedAt: now,
+                yield* emitUpdate([
+                  {
+                    type: "node.updated",
+                    driver,
+                    node: {
+                      ...request.node,
+                      status: "cancelled",
+                      completedAt: now,
+                    },
                   },
-                });
-                yield* emitProviderEvent({
-                  type: "turn_item.updated",
-                  driver,
-                  turnItem: {
-                    ...request.turnItem,
-                    status: "cancelled",
-                    completedAt: now,
-                    updatedAt: now,
+                  {
+                    type: "turn_item.updated",
+                    driver,
+                    turnItem: {
+                      ...request.turnItem,
+                      status: "cancelled",
+                      completedAt: now,
+                      updatedAt: now,
+                    },
                   },
-                });
+                ]);
               }),
             { concurrency: 1, discard: true },
           );

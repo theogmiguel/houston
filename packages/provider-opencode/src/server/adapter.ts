@@ -1142,6 +1142,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
           Queue.offer(events, event).pipe(Effect.asVoid);
+        const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+          Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
 
         const logProtocolEvent = makeOpenCodeProtocolLogger({
           nativeEventLogger: options.nativeEventLogger,
@@ -1327,7 +1329,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             nativeItemId: part.id,
           });
           const ordinal = itemOrdinal(turn, part.id);
-          yield* emitProviderEvent({
+          const nodeEvent: ProviderAdapter.ProviderAdapterV2ItemEvent = {
             type: "node.updated",
             driver: OPENCODE_PROVIDER,
             node: {
@@ -1347,7 +1349,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               startedAt,
               completedAt,
             },
-          });
+          };
           if (part.type === "text") {
             const messageId = idAllocator.derive.messageFromProviderItem({
               driver: OPENCODE_PROVIDER,
@@ -1367,12 +1369,43 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               createdAt: startedAt,
               updatedAt: emittedAt,
             };
-            yield* emitProviderEvent({
-              type: "message.updated",
-              driver: OPENCODE_PROVIDER,
-              message,
-            });
-            yield* emitProviderEvent({
+            yield* emitUpdate([
+              nodeEvent,
+              {
+                type: "message.updated",
+                driver: OPENCODE_PROVIDER,
+                message,
+              },
+              {
+                type: "turn_item.updated",
+                driver: OPENCODE_PROVIDER,
+                turnItem: {
+                  id: turnItemId,
+                  threadId: turn.threadId,
+                  runId: turn.runId,
+                  nodeId,
+                  providerThreadId: state.providerThread.id,
+                  providerTurnId: turn.providerTurnId,
+                  nativeItemRef,
+                  parentItemId: null,
+                  ordinal,
+                  status: isCompleted ? "completed" : "running",
+                  title: null,
+                  startedAt,
+                  completedAt,
+                  updatedAt: emittedAt,
+                  type: "assistant_message",
+                  messageId,
+                  text: part.text,
+                  streaming: !isCompleted,
+                },
+              },
+            ]);
+            return;
+          }
+          yield* emitUpdate([
+            nodeEvent,
+            {
               type: "turn_item.updated",
               driver: OPENCODE_PROVIDER,
               turnItem: {
@@ -1390,37 +1423,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 startedAt,
                 completedAt,
                 updatedAt: emittedAt,
-                type: "assistant_message",
-                messageId,
+                type: "reasoning",
                 text: part.text,
                 streaming: !isCompleted,
               },
-            });
-            return;
-          }
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
-            turnItem: {
-              id: turnItemId,
-              threadId: turn.threadId,
-              runId: turn.runId,
-              nodeId,
-              providerThreadId: state.providerThread.id,
-              providerTurnId: turn.providerTurnId,
-              nativeItemRef,
-              parentItemId: null,
-              ordinal,
-              status: isCompleted ? "completed" : "running",
-              title: null,
-              startedAt,
-              completedAt,
-              updatedAt: emittedAt,
-              type: "reasoning",
-              text: part.text,
-              streaming: !isCompleted,
             },
-          });
+          ]);
         });
 
         const emitSubagent = Effect.fnUntraced(function* (
@@ -1737,32 +1745,34 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 completedMetadata:
                   part.state.status === "completed" ? part.state.metadata : undefined,
               });
-          yield* emitProviderEvent({
-            type: "node.updated",
-            driver: OPENCODE_PROVIDER,
-            node: {
-              id: nodeId,
-              threadId: turn.threadId,
-              runId: turn.runId,
-              parentNodeId: turn.rootNodeId,
-              rootNodeId: turn.rootNodeId,
-              kind: "tool_call",
-              status: status.node,
-              countsForRun: false,
-              providerThreadId: state.providerThread.id,
-              providerTurnId: turn.providerTurnId,
-              nativeItemRef,
-              runtimeRequestId: null,
-              checkpointScopeId: null,
-              startedAt,
-              completedAt,
+          yield* emitUpdate([
+            {
+              type: "node.updated",
+              driver: OPENCODE_PROVIDER,
+              node: {
+                id: nodeId,
+                threadId: turn.threadId,
+                runId: turn.runId,
+                parentNodeId: turn.rootNodeId,
+                rootNodeId: turn.rootNodeId,
+                kind: "tool_call",
+                status: status.node,
+                countsForRun: false,
+                providerThreadId: state.providerThread.id,
+                providerTurnId: turn.providerTurnId,
+                nativeItemRef,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt,
+                completedAt,
+              },
             },
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
-            turnItem,
-          });
+            {
+              type: "turn_item.updated",
+              driver: OPENCODE_PROVIDER,
+              turnItem,
+            },
+          ]);
         });
 
         const emitTodo = Effect.fnUntraced(function* (
@@ -2044,37 +2054,39 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               runtimeRequest: resolved,
             });
           }
-          yield* emitProviderEvent({
-            type: "node.updated",
-            driver: OPENCODE_PROVIDER,
-            node: {
-              id: pending.nodeId,
-              threadId: pending.turn.threadId,
-              runId: pending.turn.runId,
-              parentNodeId: pending.parentNodeId,
-              rootNodeId: pending.turn.rootNodeId,
-              kind: pending.question === undefined ? "approval_request" : "user_input_request",
-              status: status === "resolved" ? "completed" : "cancelled",
-              countsForRun: false,
-              providerThreadId: pending.state.providerThread.id,
-              providerTurnId: pending.turn.providerTurnId,
-              nativeItemRef: providerRef(nativeRequestId),
-              runtimeRequestId: pending.requestId,
-              checkpointScopeId: null,
-              startedAt: pending.createdAt,
-              completedAt: now,
+          yield* emitUpdate([
+            {
+              type: "node.updated",
+              driver: OPENCODE_PROVIDER,
+              node: {
+                id: pending.nodeId,
+                threadId: pending.turn.threadId,
+                runId: pending.turn.runId,
+                parentNodeId: pending.parentNodeId,
+                rootNodeId: pending.turn.rootNodeId,
+                kind: pending.question === undefined ? "approval_request" : "user_input_request",
+                status: status === "resolved" ? "completed" : "cancelled",
+                countsForRun: false,
+                providerThreadId: pending.state.providerThread.id,
+                providerTurnId: pending.turn.providerTurnId,
+                nativeItemRef: providerRef(nativeRequestId),
+                runtimeRequestId: pending.requestId,
+                checkpointScopeId: null,
+                startedAt: pending.createdAt,
+                completedAt: now,
+              },
             },
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
-            turnItem: runtimeRequestTurnItem(
-              pending,
-              status === "resolved" ? "completed" : "cancelled",
-              now,
-              now,
-            ),
-          });
+            {
+              type: "turn_item.updated",
+              driver: OPENCODE_PROVIDER,
+              turnItem: runtimeRequestTurnItem(
+                pending,
+                status === "resolved" ? "completed" : "cancelled",
+                now,
+                now,
+              ),
+            },
+          ]);
           pendingRequests.delete(String(pending.requestId));
           pendingRequestsByNativeId.delete(nativeRequestId);
           const hasOtherPending = Array.from(pendingRequests.values()).some(
@@ -2432,38 +2444,40 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             createdAt: turn.startedAt,
             updatedAt: now,
           };
-          yield* emitProviderEvent({
-            type: "message.updated",
-            driver: OPENCODE_PROVIDER,
-            message: projected,
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: OPENCODE_PROVIDER,
-            turnItem: {
-              createdBy: "agent",
-              creationSource: "provider",
-              id: turnItemId,
-              threadId: turn.threadId,
-              runId: null,
-              nodeId: turn.rootNodeId,
-              providerThreadId: state.providerThread.id,
-              providerTurnId: turn.providerTurnId,
-              nativeItemRef: providerRef(part.messageID),
-              parentItemId: null,
-              ordinal: itemOrdinal(turn, part.messageID),
-              status: "completed",
-              title: null,
-              startedAt: projected.createdAt,
-              completedAt: now,
-              updatedAt: now,
-              type: "user_message",
-              messageId,
-              inputIntent: "turn_start",
-              text: part.text,
-              attachments: [],
+          yield* emitUpdate([
+            {
+              type: "message.updated",
+              driver: OPENCODE_PROVIDER,
+              message: projected,
             },
-          });
+            {
+              type: "turn_item.updated",
+              driver: OPENCODE_PROVIDER,
+              turnItem: {
+                createdBy: "agent",
+                creationSource: "provider",
+                id: turnItemId,
+                threadId: turn.threadId,
+                runId: null,
+                nodeId: turn.rootNodeId,
+                providerThreadId: state.providerThread.id,
+                providerTurnId: turn.providerTurnId,
+                nativeItemRef: providerRef(part.messageID),
+                parentItemId: null,
+                ordinal: itemOrdinal(turn, part.messageID),
+                status: "completed",
+                title: null,
+                startedAt: projected.createdAt,
+                completedAt: now,
+                updatedAt: now,
+                type: "user_message",
+                messageId,
+                inputIntent: "turn_start",
+                text: part.text,
+                attachments: [],
+              },
+            },
+          ]);
         });
 
         const emitCompactionItem = Effect.fn("OpenCodeAdapterV2.emitCompactionItem")(function* (

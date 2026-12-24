@@ -5881,6 +5881,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           return Queue.offer(events, event).pipe(Effect.asVoid);
         };
+        const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+          Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
 
         const persistAttachmentBudget = Effect.fnUntraced(function* (nativeThreadId: string) {
           const providerThread = (yield* Ref.get(lastProviderThreadByNativeThread)).get(
@@ -6688,16 +6690,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly node: OrchestrationV2ExecutionNode;
           readonly turnItem: OrchestrationV2TurnItem;
         }) {
-          yield* emitProviderEvent({
-            type: "node.updated",
-            driver: CLAUDE_PROVIDER,
-            node: artifacts.node,
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CLAUDE_PROVIDER,
-            turnItem: artifacts.turnItem,
-          });
+          yield* emitUpdate([
+            {
+              type: "node.updated",
+              driver: CLAUDE_PROVIDER,
+              node: artifacts.node,
+            },
+            {
+              type: "turn_item.updated",
+              driver: CLAUDE_PROVIDER,
+              turnItem: artifacts.turnItem,
+            },
+          ]);
         });
 
         // Resume frames reference the launch call, but task_started names SendMessage; recover the mapping from CLI storage.
@@ -6838,16 +6842,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ordinal: input.ordinal,
             now: input.now,
           });
-          yield* emitProviderEvent({
-            type: "message.updated",
-            driver: CLAUDE_PROVIDER,
-            message: artifacts.message,
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CLAUDE_PROVIDER,
-            turnItem: artifacts.turnItem,
-          });
+          yield* emitUpdate([
+            {
+              type: "message.updated",
+              driver: CLAUDE_PROVIDER,
+              message: artifacts.message,
+            },
+            {
+              type: "turn_item.updated",
+              driver: CLAUDE_PROVIDER,
+              turnItem: artifacts.turnItem,
+            },
+          ]);
         });
 
         const projectClaudeWorkflowMembers = Effect.fnUntraced(function* (input: {
@@ -8458,21 +8464,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 driver: CLAUDE_PROVIDER,
                 runtimeRequest: { ...artifacts.request, status: "cancelled", resolvedAt: now },
               }),
-              emitProviderEvent({
-                type: "node.updated",
-                driver: CLAUDE_PROVIDER,
-                node: { ...artifacts.node, status: "cancelled", completedAt: now },
-              }),
-              emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CLAUDE_PROVIDER,
-                turnItem: {
-                  ...artifacts.turnItem,
-                  status: "cancelled",
-                  completedAt: now,
-                  updatedAt: now,
+              emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CLAUDE_PROVIDER,
+                  node: { ...artifacts.node, status: "cancelled", completedAt: now },
                 },
-              }),
+                {
+                  type: "turn_item.updated",
+                  driver: CLAUDE_PROVIDER,
+                  turnItem: {
+                    ...artifacts.turnItem,
+                    status: "cancelled",
+                    completedAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ]),
             ],
             { concurrency: 1 },
           );
@@ -8590,26 +8598,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return;
               }
               context.assistant.emittedNativeItemIds.add(update.itemId);
-              yield* Effect.all(
-                [
-                  emitProviderEvent({
-                    type: "node.updated",
-                    driver: CLAUDE_PROVIDER,
-                    node: artifacts.node,
-                  }),
-                  emitProviderEvent({
-                    type: "message.updated",
-                    driver: CLAUDE_PROVIDER,
-                    message: artifacts.message,
-                  }),
-                  emitProviderEvent({
-                    type: "turn_item.updated",
-                    driver: CLAUDE_PROVIDER,
-                    turnItem: artifacts.turnItem,
-                  }),
-                ],
-                { concurrency: 1 },
-              );
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CLAUDE_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "message.updated",
+                  driver: CLAUDE_PROVIDER,
+                  message: artifacts.message,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CLAUDE_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
             }),
         });
         const appendAssistantText = Effect.fnUntraced(function* (
@@ -8803,26 +8808,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               startedAt: input.context.startedAt,
               completedAt: input.completedAt,
             });
-            yield* Effect.all(
-              [
-                emitProviderEvent({
-                  type: "node.updated",
-                  driver: CLAUDE_PROVIDER,
-                  node: artifacts.node,
-                }),
-                emitProviderEvent({
-                  type: "message.updated",
-                  driver: CLAUDE_PROVIDER,
-                  message: artifacts.message,
-                }),
-                emitProviderEvent({
-                  type: "turn_item.updated",
-                  driver: CLAUDE_PROVIDER,
-                  turnItem: artifacts.turnItem,
-                }),
-              ],
-              { concurrency: 1 },
-            );
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CLAUDE_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "message.updated",
+                driver: CLAUDE_PROVIDER,
+                message: artifacts.message,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CLAUDE_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
           }
 
           const providerRetry = yield* Ref.modify(providerRetries, (current) => {
@@ -9045,26 +9047,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             startedAt: now,
             completedAt: now,
           });
-          yield* Effect.all(
-            [
-              emitProviderEvent({
-                type: "node.updated",
-                driver: CLAUDE_PROVIDER,
-                node: artifacts.node,
-              }),
-              emitProviderEvent({
-                type: "message.updated",
-                driver: CLAUDE_PROVIDER,
-                message: artifacts.message,
-              }),
-              emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CLAUDE_PROVIDER,
-                turnItem: artifacts.turnItem,
-              }),
-            ],
-            { concurrency: 1 },
-          );
+          yield* emitUpdate([
+            {
+              type: "node.updated",
+              driver: CLAUDE_PROVIDER,
+              node: artifacts.node,
+            },
+            {
+              type: "message.updated",
+              driver: CLAUDE_PROVIDER,
+              message: artifacts.message,
+            },
+            {
+              type: "turn_item.updated",
+              driver: CLAUDE_PROVIDER,
+              turnItem: artifacts.turnItem,
+            },
+          ]);
         });
 
         const endSubagentsOfClosedQuery = Effect.fnUntraced(function* (input: {
@@ -11610,21 +11609,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           if (resolved === "cancel" && callbackOptions.signal.aborted) {
             const now = yield* DateTime.now;
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CLAUDE_PROVIDER,
-              node: { ...artifacts.node, status: "cancelled", completedAt: now },
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CLAUDE_PROVIDER,
-              turnItem: {
-                ...artifacts.turnItem,
-                status: "cancelled",
-                completedAt: now,
-                updatedAt: now,
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CLAUDE_PROVIDER,
+                node: { ...artifacts.node, status: "cancelled", completedAt: now },
               },
-            });
+              {
+                type: "turn_item.updated",
+                driver: CLAUDE_PROVIDER,
+                turnItem: {
+                  ...artifacts.turnItem,
+                  status: "cancelled",
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CLAUDE_PROVIDER,

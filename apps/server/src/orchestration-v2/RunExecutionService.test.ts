@@ -3091,6 +3091,146 @@ it.effect("fails the run when its event stream ends without a root terminal", ()
   }),
 );
 
+const toolCallUpdate = (
+  ids: BackgroundScenarioIds,
+  status: "running" | "completed",
+  over: { readonly node?: object; readonly item?: object } = {},
+) =>
+  ProviderAdapter.asOneProviderUpdate([
+    {
+      type: "node.updated",
+      driver,
+      node: {
+        id: NodeId.make(`node:${ids.itemId}`),
+        threadId: ids.threadId,
+        runId: ids.runId,
+        kind: "tool_call",
+        status,
+        providerThreadId: ids.providerThreadId,
+        ...over.node,
+      } as OrchestrationV2ExecutionNode,
+    },
+    {
+      type: "turn_item.updated",
+      driver,
+      turnItem: {
+        id: ids.itemId,
+        threadId: ids.threadId,
+        runId: ids.runId,
+        providerTurnId: ids.rootProviderTurnId,
+        ordinal: 101,
+        type: "command_execution",
+        status,
+        ...over.item,
+      } as OrchestrationV2TurnItem,
+    },
+  ]);
+
+it.effect("stores one tool call in two writes, one per provider update", () =>
+  Effect.gen(function* () {
+    const writes = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
+    yield* captureRootRunTermination({
+      key: "provider-update:tool-call",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: (ids) =>
+        Stream.fromIterable([
+          ...toolCallUpdate(ids, "running"),
+          ...toolCallUpdate(ids, "completed"),
+          rootTerminalEvent(ids, "completed"),
+        ]),
+      ingestNormalized: ({ precedingEvents = [], event }) =>
+        Ref.update(writes, (current) => [
+          ...current,
+          [...precedingEvents, event].map(({ type }) => type),
+        ]).pipe(Effect.as([])),
+    });
+    assert.deepEqual(yield* Ref.get(writes), [
+      ["node.updated", "turn_item.updated"],
+      ["node.updated", "turn_item.updated"],
+      ["turn.terminal"],
+    ]);
+  }),
+);
+
+it.effect("stores nothing of a provider update its stream cut short, and settles the run", () =>
+  Effect.gen(function* () {
+    const stored = yield* Ref.make<ReadonlyArray<string>>([]);
+    const { observed } = yield* captureRootRunTermination({
+      key: "provider-update:cut-short",
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: (ids) =>
+        Stream.fromIterable([
+          ...toolCallUpdate(ids, "running"),
+          toolCallUpdate(ids, "completed")[0]!,
+        ]).pipe(
+          Stream.concat(
+            Stream.fail(
+              new ProviderAdapter.ProviderAdapterEventStreamError({
+                driver,
+                providerSessionId: ProviderSessionId.make("session:cut-short"),
+                cause: "provider process exited",
+              }),
+            ),
+          ),
+        ),
+      ingestNormalized: ({ precedingEvents = [], event }) =>
+        Ref.update(stored, (current) => [
+          ...current,
+          ...[...precedingEvents, event].map(({ type }) => type),
+        ]).pipe(Effect.as([])),
+    });
+    assert.deepEqual(yield* Ref.get(stored), ["node.updated", "turn_item.updated"]);
+    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+  }),
+);
+
+// How a run stores grouped updates: each entry lists the events of one write.
+const writesOfRun = (
+  key: string,
+  events: (ids: BackgroundScenarioIds) => ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+) =>
+  Effect.gen(function* () {
+    const writes: Array<ReadonlyArray<string>> = [];
+    yield* captureRootRunTermination({
+      key,
+      shouldFinalizeRun: () => Effect.succeed(true),
+      events: (ids) => Stream.fromIterable(events(ids)),
+      ingestNormalized: ({ precedingEvents = [], event }) =>
+        Effect.sync(() => {
+          writes.push([...precedingEvents, event].map(({ type }) => type));
+          return [];
+        }),
+    });
+    return writes;
+  });
+it.effect("stores the half of a provider update that belongs to the run", () =>
+  Effect.gen(function* () {
+    const elsewhere = { runId: RunId.make("run:elsewhere") };
+    const lastRejected = yield* writesOfRun("update-last-rejected", (ids) => [
+      ...toolCallUpdate(ids, "running", { item: elsewhere }),
+      rootTerminalEvent(ids, "completed"),
+    ]);
+    assert.deepEqual(lastRejected, [["node.updated"], ["turn.terminal"]]);
+    const firstRejected = yield* writesOfRun("update-first-rejected", (ids) => [
+      ...toolCallUpdate(ids, "running", { node: elsewhere }),
+      rootTerminalEvent(ids, "completed"),
+    ]);
+    assert.deepEqual(firstRejected, [["turn_item.updated"], ["turn.terminal"]]);
+  }),
+);
+
+it.effect("stores a background tool's end as one update after the root turn ends", () =>
+  Effect.gen(function* () {
+    const writes = yield* writesOfRun("update-after-terminal", (ids) => [
+      ...toolCallUpdate(ids, "running"),
+      rootTerminalEvent(ids, "completed"),
+      ...toolCallUpdate(ids, "completed"),
+    ]);
+    const update = ["node.updated", "turn_item.updated"];
+    assert.deepEqual(writes, [update, ["turn.terminal"], update]);
+  }),
+);
+
 it.effect("leaves the run to restart recovery when shutdown interrupts its event stream", () =>
   Effect.gen(function* () {
     const { written, observed } = yield* captureRootRunTermination({
