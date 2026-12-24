@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes the event loop delay histogram, node:os the load average and node:diagnostics_channel the spawn timings.
+// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes the event loop delay histogram, node:os the load average, node:diagnostics_channel the spawn timings, and a sample must not yield between its readings.
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
 
@@ -64,6 +65,8 @@ export interface EventLoopReadings {
   readonly heapUsedBytes: number;
   /** CPU of the main thread alone in µs, undefined where the runtime cannot read it. */
   readonly threadUsage?: NodeJS.CpuUsage | undefined;
+  /** Time in ms the main thread was ready to run but had no CPU. Linux only. */
+  readonly threadWaitMs?: number | undefined;
   /** Wall time the readings cover. */
   readonly elapsedMs: number;
   /** One-minute load average, undefined on Windows. */
@@ -159,6 +162,24 @@ const readThreadCpuUsage = (): NodeJS.CpuUsage | undefined => {
   }
 };
 
+// Time on CPU, time waiting for one, timeslices; the times in ns.
+const SCHEDSTAT_LINE = /^\d+ (\d+) \d+\s*$/;
+
+/** The run-queue wait in ns from a `schedstat` line. */
+export const parseSchedstatWaitNs = (line: string): number | undefined => {
+  const wait = SCHEDSTAT_LINE.exec(line)?.[1];
+  return wait === undefined ? undefined : Number(wait);
+};
+
+// Linux only. The file covers the main thread alone, and a kernel can be built without it.
+const readThreadWaitNs = (): number | undefined => {
+  try {
+    return parseSchedstatWaitNs(NodeFS.readFileSync("/proc/self/schedstat", "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+
 // Node skips the first gap after a reset, so a stall right at a sample boundary can be missed.
 export const makeNodeSampler = Effect.gen(function* () {
   const histogram = yield* Effect.acquireRelease(
@@ -173,12 +194,14 @@ export const makeNodeSampler = Effect.gen(function* () {
   let elu = NodePerfHooks.performance.eventLoopUtilization();
   let usage = process.resourceUsage();
   let threadUsage = readThreadCpuUsage();
+  let threadWaitNs = readThreadWaitNs();
   let sampledAt = NodePerfHooks.performance.now();
 
   return Effect.sync(() => {
     const nextElu = NodePerfHooks.performance.eventLoopUtilization();
     const nextUsage = process.resourceUsage();
     const nextThreadUsage = readThreadCpuUsage();
+    const nextThreadWaitNs = readThreadWaitNs();
     const nextSampledAt = NodePerfHooks.performance.now();
     const memory = process.memoryUsage();
     const loop = NodePerfHooks.performance.eventLoopUtilization(nextElu, elu);
@@ -201,6 +224,10 @@ export const makeNodeSampler = Effect.gen(function* () {
               user: nextThreadUsage.user - threadUsage.user,
               system: nextThreadUsage.system - threadUsage.system,
             },
+      threadWaitMs:
+        threadWaitNs === undefined || nextThreadWaitNs === undefined
+          ? undefined
+          : (nextThreadWaitNs - threadWaitNs) / 1e6,
       rssBytes: memory.rss,
       heapUsedBytes: memory.heapUsed,
       elapsedMs: nextSampledAt - sampledAt,
@@ -214,6 +241,7 @@ export const makeNodeSampler = Effect.gen(function* () {
     elu = nextElu;
     usage = nextUsage;
     threadUsage = nextThreadUsage;
+    threadWaitNs = nextThreadWaitNs;
     sampledAt = nextSampledAt;
     return readings;
   });
@@ -308,7 +336,8 @@ export const layerWith = (
         yield* recordGauges(readings);
         const delayMaxMs = stallMs(readings);
         if (delayMaxMs === undefined) return;
-        const { utilization, usage, threadUsage, rssBytes, loadAverage, cpuCount } = readings;
+        const { utilization, usage, threadUsage, threadWaitMs, rssBytes, loadAverage, cpuCount } =
+          readings;
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
         if (delayMaxMs >= NOTICEABLE_STALL_MS) {
@@ -336,6 +365,10 @@ export const layerWith = (
                 threadCpuUserMs: Math.round(threadUsage.user / 1000),
                 threadCpuSystemMs: Math.round(threadUsage.system / 1000),
               }),
+          // Active time beyond CPU and this wait is time spent blocked, at least: the wait also
+          // counts late wake-ups from idle, which active time leaves out.
+          activeMs: Math.round(readings.activeMs),
+          ...(threadWaitMs === undefined ? {} : { threadWaitMs: Math.round(threadWaitMs) }),
           majorPageFaults: usage.majorPageFault,
           minorPageFaults: usage.minorPageFault,
           involuntaryContextSwitches: usage.involuntaryContextSwitches,
