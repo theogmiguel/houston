@@ -8,7 +8,7 @@ import {
 } from "@houston-app/client-runtime/thread-pull-requests";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { ThreadDetailsRowButton, ThreadDetailsRowContent } from "../ui/thread-details-row";
-import { useState, type ComponentProps, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, type MouseEvent as ReactMouseEvent } from "react";
 
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
 import { findProjectOnChangeRequestHost } from "@houston-app/client-runtime/change-request-links";
@@ -21,6 +21,24 @@ import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { linkedPullRequestSnapshotStatus, prStatusIndicator } from "../ThreadStatusIndicators";
 
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
+
+export function useStopWatching(threadRef: ScopedThreadRef | null) {
+  const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
+  return (link: ThreadPullRequestLink | null) =>
+    threadRef === null || link?.watch === undefined
+      ? undefined
+      : () =>
+          void watch({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              host: link.host,
+              repository: link.repository,
+              number: link.number,
+              watching: false,
+            },
+          });
+}
 
 function ThreadDetailsPrLinkRow({
   environmentId,
@@ -68,50 +86,35 @@ export function ThreadDetailsPrRows({
   links,
   currentLink,
   onOpenLink,
-  ...row
-}: ComponentProps<typeof ThreadDetailsPrRow> & {
+  onActed,
+}: {
   threadRef: ScopedThreadRef;
   links: ReadonlyArray<ThreadPullRequestLink>;
   currentLink: ThreadPullRequestLink | null;
   onOpenLink: (event: ReactMouseEvent<HTMLElement>, url: string) => void;
+  onActed?: (() => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
-  const stopWatching = (link: ThreadPullRequestLink | null) =>
-    link?.watch === undefined
-      ? undefined
-      : () =>
-          void watch({
-            environmentId: threadRef.environmentId,
-            input: {
-              threadId: threadRef.threadId,
-              host: link.host,
-              repository: link.repository,
-              number: link.number,
-              watching: false,
-            },
-          });
-  const currentRow = <ThreadDetailsPrRow {...row} onStopWatching={stopWatching(currentLink)} />;
+  const stopWatching = useStopWatching(threadRef);
   const rest =
     currentLink === null
       ? []
       : pipe(visibleThreadPullRequests(links), resolveThreadPullRequestChains, pullRequestListLines)
           .map((line) => line.link)
           .filter((link) => threadPullRequestKeyOf(link) !== threadPullRequestKeyOf(currentLink));
-  if (rest.length === 0) return currentRow;
+  if (rest.length === 0) return null;
 
   return (
     <>
-      {currentRow}
       {expanded ? (
         <div data-thread-details-pr-list className="flex flex-col">
           {rest.map((link) => (
             <ThreadDetailsPrLinkRow
               key={threadPullRequestKeyOf(link)}
-              environmentId={row.environmentId}
+              environmentId={threadRef.environmentId}
               link={link}
               onOpen={(event) => onOpenLink(event, link.url)}
-              onActed={row.onActed}
+              onActed={onActed}
               onStopWatching={stopWatching(link)}
             />
           ))}

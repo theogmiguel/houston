@@ -3,6 +3,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@houston-app/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -10,7 +11,7 @@ import "~/index.css";
 
 import { render } from "../../test/render";
 import type { Houston1ImportStatuses } from "./settings/houston1Import.logic";
-import { NoProjectsHero, providerStatusLine } from "./NoProjectsHero";
+import { NoProjectsHero, providerStatusLine, tildePath } from "./NoProjectsHero";
 
 const NO_HOUSTON_1: Houston1ImportStatuses = {
   tasks: { state: "unavailable" },
@@ -40,17 +41,59 @@ vi.mock(import("../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironmentProviders: (() => new Map()) as never,
   usePrimaryEnvironmentId: () => "local" as never,
+  useEnvironments: (() => ({
+    environments: [{ environmentId: "local", label: "Here", connection: { phase: "connected" } }],
+  })) as never,
   useEnvironmentHttpBaseUrl: () => null,
 }));
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
   useAtomValue: (() => state.providers) as never,
 }));
+const folders = vi.hoisted(() => ({
+  pending: false,
+  error: null as string | null,
+  candidates: [] as Array<{ path: string; title: string; lastActiveAt: string | null }>,
+  result: { _tag: "Success" } as { _tag: string },
+  create: vi.fn(),
+  openThread: vi.fn(async () => null),
+  scratch: null as string | null,
+}));
 vi.mock(import("../hooks/useScratchProject"), () => ({
   useScratchProject: (() => ({
-    scratchEnvironmentId: () => null,
+    scratchEnvironmentId: () => folders.scratch,
     startScratchThread: async () => {},
   })) as never,
+}));
+vi.mock(import("../onboarding/useProjectScans"), () => ({
+  useProjectScans: ((ids: ReadonlyArray<string>) =>
+    ids.map((environmentId) => ({
+      environmentId,
+      data: folders.pending || folders.error ? null : { candidates: folders.candidates },
+      error: folders.error,
+      isPending: folders.pending,
+      refresh: () => {},
+    }))) as never,
+}));
+vi.mock(import("../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentsWithScope: ((items: ReadonlyArray<{ environmentId: string }>) =>
+    new Set(items.map((item) => item.environmentId))) as never,
+}));
+vi.mock(import("../state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: (() => async (input: unknown) => {
+    folders.create(input);
+    return folders.result;
+  }) as never,
+}));
+vi.mock(import("../state/entities"), async (original) => ({
+  ...(await original()),
+  waitForProject: (async () => {}) as never,
+}));
+vi.mock(import("../hooks/useHandleNewThread"), async (original) => ({
+  ...(await original()),
+  useNewThreadHandler: (() => folders.openThread) as never,
 }));
 vi.mock(import("./settings/useHouston1Import"), () => ({
   useHouston1Import: (() => ({ ...houston1.value, run: houston1.run })) as never,
@@ -95,6 +138,13 @@ function availableHouston1(workspaceCount: number): void {
 function resetHeroState() {
   resetHouston1();
   addProject.open.mockClear();
+  folders.pending = false;
+  folders.error = null;
+  folders.candidates = [];
+  folders.result = { _tag: "Success" };
+  folders.scratch = null;
+  folders.create.mockClear();
+  folders.openThread.mockClear();
 }
 
 function renderHero() {
@@ -163,36 +213,104 @@ it("describes the status line for every mix of provider states", () => {
   expect(providerStatusLine([missing("opencode")])).toBe("1 not installed");
 });
 
-it("calls folders projects and keeps the local-server fact", async () => {
+const found = (name: string, lastActiveAt: string | null = null) => ({
+  path: `/home/someone/dev/${name}`,
+  title: name,
+  lastActiveAt,
+});
+const rows = () => [...document.querySelectorAll<HTMLElement>("[data-first-run-folder]")];
+
+it("lists the newest folders found on this machine, their home shortened", async () => {
   resetHeroState();
-  state.providers = [provider("claudeAgent")];
+  folders.candidates = [
+    found("old", "2026-01-01T00:00:00.000Z"),
+    found("new", "2026-10-01T00:00:00.000Z"),
+    found("a"),
+    found("b"),
+    found("c"),
+  ];
   await using _screen = await renderHero();
 
-  await expect.element(page.getByText(/Threads run on Houston's local server/)).toBeVisible();
-  const main = document.querySelector<HTMLElement>("main")!;
-  // "Workspace" now names a layout, never a project's folder.
-  expect(main.textContent).toContain("Workspace");
+  await expect.element(page.getByText("Pick a folder to work in")).toBeVisible();
+  expect(rows()).toHaveLength(4);
+  expect(rows()[0]!.textContent).toContain("new~/dev/new");
+  expect(rows()[1]!.textContent).toContain("old");
 });
 
-it("introduces project, thread and workspace between the actions and the status line", async () => {
+it("adds a picked folder and opens a new thread in it", async () => {
   resetHeroState();
-  state.providers = [provider("claudeAgent")];
+  folders.candidates = [found("atlas")];
   await using _screen = await renderHero();
 
-  const terms = [...document.querySelectorAll<HTMLElement>("[data-hero-term]")];
-  expect(terms.map((term) => term.dataset.heroTerm)).toEqual(["Project", "Thread", "Workspace"]);
-  expect(terms.map((term) => term.textContent?.trim())).toEqual([
-    "Project: a folder on this machine.",
-    "Thread: a conversation with one agent, in a project or not.",
-    "Workspace: tabs side by side; any project's threads share one.",
-  ]);
+  await userEvent.click(rows()[0]!);
+  await vi.waitFor(() => expect(folders.openThread).toHaveBeenCalledOnce());
+  expect(folders.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId: "local",
+      input: expect.objectContaining({ title: "atlas", workspaceRoot: "/home/someone/dev/atlas" }),
+    }),
+  );
+});
 
-  const add = page.getByRole("button", { name: "Add folder" }).element();
-  const line = page.getByRole("button", { name: /Claude Code ready/ }).element();
-  for (const term of terms) {
-    expect(term.getBoundingClientRect().top).toBeGreaterThan(add.getBoundingClientRect().bottom);
-    expect(term.getBoundingClientRect().bottom).toBeLessThan(line.getBoundingClientRect().top);
+it("says which folder could not be added", async () => {
+  resetHeroState();
+  folders.candidates = [found("atlas")];
+  folders.result = AsyncResult.fail(new Error("Permission denied.")) as never;
+  await using _screen = await renderHero();
+
+  await userEvent.click(rows()[0]!);
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Could not add /home/someone/dev/atlas. Permission denied.");
+  expect(folders.openThread).not.toHaveBeenCalled();
+});
+
+it("holds the list's place while scanning, and drops it on nothing found or an error", async () => {
+  resetHeroState();
+  folders.pending = true;
+  let placeholderHeight = 0;
+  {
+    await using _screen = await renderHero();
+    const placeholder = page.getByLabelText("Looking for folders");
+    await expect.element(placeholder).toBeVisible();
+    expect(document.querySelectorAll("[data-first-run-skeleton]")).toHaveLength(4);
+    placeholderHeight = placeholder.element().getBoundingClientRect().height;
   }
+  {
+    folders.pending = false;
+    folders.candidates = [1, 2, 3, 4].map((n) => ({
+      path: `/work/p${n}`,
+      title: `p${n}`,
+      lastActiveAt: null,
+    }));
+    await using _screen = await renderHero();
+    const list = page.getByRole("group", { name: "Folders on this machine" });
+    await expect.element(list).toBeVisible();
+    // Nothing moves when the folders arrive.
+    expect(list.element().getBoundingClientRect().height).toBe(placeholderHeight);
+    folders.candidates = [];
+  }
+  for (const error of [null, "The scan failed."]) {
+    folders.pending = false;
+    folders.error = error;
+    await using _screen = await renderHero();
+    await expect.element(page.getByRole("button", { name: "Choose a folder" })).toBeVisible();
+    expect(page.getByLabelText("Looking for folders").query()).toBeNull();
+    expect(rows()).toHaveLength(0);
+  }
+});
+
+it("offers No project only when a scratch folder exists", async () => {
+  resetHeroState();
+  folders.scratch = "local";
+  await using _screen = await renderHero();
+  await expect.element(page.getByRole("button", { name: "No project" })).toBeVisible();
+});
+
+it("shortens only the home directory", () => {
+  expect(tildePath("/Users/x/work/a")).toBe("~/work/a");
+  expect(tildePath("C:\\Users\\x\\work")).toBe("~\\work");
+  expect(tildePath("/srv/home/a")).toBe("/srv/home/a");
 });
 
 it("fits the first screen in a 390px window without sideways scrolling", async () => {
@@ -203,17 +321,16 @@ it("fits the first screen in a 390px window without sideways scrolling", async (
   };
   resetHeroState();
   state.providers = [provider("claudeAgent")];
+  folders.candidates = [found("a-folder-with-a-very-long-name-that-cannot-fit-a-phone")];
   await using _screen = await renderHero();
 
   const main = document.querySelector<HTMLElement>("main")!;
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth + 1);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-  for (const term of document.querySelectorAll<HTMLElement>("[data-hero-term]")) {
-    const box = term.getBoundingClientRect();
-    expect(box.left).toBeGreaterThanOrEqual(0);
+  for (const row of rows()) {
+    const box = row.getBoundingClientRect();
     expect(box.right).toBeLessThanOrEqual(window.innerWidth + 1);
-    // A term may wrap at phone width, so long as it stays inside the window.
-    expect(term.scrollWidth).toBeLessThanOrEqual(term.clientWidth + 1);
+    expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
   }
 });
 
@@ -222,7 +339,7 @@ it("keeps Add folder the dominant action above the status line", async () => {
   state.providers = [provider("claudeAgent"), missing("opencode")];
   await using _screen = await renderHero();
 
-  const add = page.getByRole("button", { name: "Add folder" }).element();
+  const add = page.getByRole("button", { name: "Choose a folder" }).element();
   const line = page.getByRole("button", { name: /Claude Code ready/ }).element();
   expect(add.getBoundingClientRect().bottom).toBeLessThan(line.getBoundingClientRect().top);
   expect(getComputedStyle(add).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
@@ -245,7 +362,7 @@ it("puts the network note and setup behind an info button instead of on the page
   await expect.element(page.getByRole("button", { name: "Set up Houston" })).toBeVisible();
 });
 
-it("leaves one focal action: logo, title, one line, two buttons, status and one secondary link", async () => {
+it("leaves one focal action: logo, title, one line, two buttons and the status line", async () => {
   resetHeroState();
   state.providers = [provider("claudeAgent")];
   await using _screen = await renderHero();
@@ -253,7 +370,6 @@ it("leaves one focal action: logo, title, one line, two buttons, status and one 
   const main = document.querySelector<HTMLElement>("main")!;
   // Add folder, Clone a repository, the status line and the info button; no scratch target here.
   expect(main.querySelectorAll("button")).toHaveLength(4);
-  await expect.element(page.getByText(/Project: a folder on this machine/)).toBeVisible();
 });
 
 it("offers to import Houston 1 projects from the first screen", async () => {
@@ -262,15 +378,19 @@ it("offers to import Houston 1 projects from the first screen", async () => {
   state.providers = [provider("claudeAgent")];
   await using _screen = await renderHero();
 
-  const button = page.getByRole("button", { name: "Import 2 projects from Houston 1" });
+  const button = page.getByRole("button", { name: "Import 2 projects and 3 tasks from Houston 1" });
   await expect.element(button).toBeVisible();
-  await expect.element(page.getByText(/Houston can copy 2 projects and 3 tasks/)).toBeVisible();
+  // The button says what is copied; no sentence repeats it.
+  expect(page.getByText(/Houston can copy/).elements()).toHaveLength(0);
 
   const importButton = button.element();
-  const addFolder = page.getByRole("button", { name: "Add folder" }).element();
-  expect(getComputedStyle(importButton).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  const addFolder = page.getByRole("button", { name: "Choose a folder" }).element();
   expect(getComputedStyle(addFolder).backgroundColor).not.toBe(
     getComputedStyle(importButton).backgroundColor,
+  );
+  // Its own row, under the folder actions.
+  expect(importButton.getBoundingClientRect().top).toBeGreaterThan(
+    addFolder.getBoundingClientRect().bottom,
   );
 
   await userEvent.click(button);
@@ -284,7 +404,7 @@ it("says project in the singular for one Houston 1 project", async () => {
   await using _screen = await renderHero();
 
   await expect
-    .element(page.getByRole("button", { name: "Import 1 project from Houston 1" }))
+    .element(page.getByRole("button", { name: "Import 1 project and 3 tasks from Houston 1" }))
     .toBeVisible();
 });
 
@@ -326,7 +446,7 @@ it("opens the folder and clone flows directly", async () => {
   state.providers = [provider("claudeAgent")];
   await using _screen = await renderHero();
 
-  await userEvent.click(page.getByRole("button", { name: "Add folder" }));
+  await userEvent.click(page.getByRole("button", { name: "Choose a folder" }));
   expect(addProject.open).toHaveBeenLastCalledWith({ action: "open-folder" });
 
   await userEvent.click(page.getByRole("button", { name: "Clone a repository" }));

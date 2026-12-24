@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 import { act, render } from "../../test/render";
 import { configureMotion } from "../motion/registry";
+import { useLayoutBehaviorStore } from "./layoutBehavior";
 import { finishWorkspaceSwitch } from "../motion/workspaceSwitch";
 import { buildLayout } from "./layoutFixtures";
 import { createLayoutState, findLayoutTab, selectFocusedPane } from "./layoutModel";
@@ -82,11 +83,11 @@ describe("one pane", () => {
     expect(rect(frame)).toMatchObject({ left: 8, top: 0, width: 984, height: 592 });
     const bar = frame.querySelector("[data-layout-tab-bar]")!;
     expect(bar.getAttribute("data-layout-tab-bar")).toBe("window");
-    expect(rect(bar).height).toBe(40);
+    expect(rect(bar).height).toBe(44);
     const surface = frame.querySelector("[data-layout-pane-surface]")!;
-    expect(rect(surface).top).toBe(40);
+    expect(rect(surface).top).toBe(44);
     const body = screen.container.querySelector("[data-body='a']")!;
-    expect(rect(body).top).toBeGreaterThanOrEqual(40);
+    expect(rect(body).top).toBeGreaterThanOrEqual(44);
     expect(screen.container.querySelector("[data-body='b']")).toBeNull();
     expect(separators(screen.container, "vertical")).toHaveLength(0);
     expect(separators(screen.container, "horizontal")).toHaveLength(0);
@@ -300,6 +301,28 @@ describe("scrolling strip", () => {
   });
 });
 
+describe("tab strip of a pane", () => {
+  it("shows a pane's active tab when its thread is opened again after its strip was scrolled away", async () => {
+    const names = Array.from({ length: 24 }, (_, index) => `a${index}`);
+    using _layout = openLayout([[[names], [["b"]]]]);
+    const layout = useLayoutStore.getState().layout;
+    layout.workspaces[0]!.columns[0]!.panes[0]!.activeTabId = "a20";
+    useLayoutStore.getState().setLayoutFromServer(layout);
+    await using screen = await render(<Harness width={1400} />, { router: false });
+    const strip = screen.container.querySelector<HTMLElement>("[data-layout-tab-strip]")!;
+    const hidden = () =>
+      rect(screen.container.querySelector("[data-layout-pane-tab='a20']")!).right -
+      rect(strip).right;
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(0));
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new Event("scroll"));
+    await act(() => useLayoutStore.getState().focusTab("b"));
+    expect(hidden()).toBeGreaterThan(0);
+    await act(() => useLayoutStore.getState().focusTab("a20"));
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(0));
+  });
+});
+
 describe("workspaces", () => {
   it("shows the focused workspace and switches to another", async () => {
     using _layout = openLayout([[[["a"]]], [[["b"]]]]);
@@ -357,6 +380,91 @@ describe("resizing", () => {
     );
     expect(document.querySelector("[data-layout-pill]")).toBeNull();
   });
+
+  it("keeps panes where they are when a handle is pressed, and inside the stage while it drags", async () => {
+    using _layout = openLayout([[[["a"]], [["b"]]]]);
+    await using screen = await render(<Harness />, { router: false });
+    const handle = separators(screen.container, "vertical")[0]!;
+    const at = rect(handle);
+    const x = at.left + at.width / 2;
+    const y = at.top + 200;
+    const stage = rect(screen.container.querySelector("[data-layout-stage]")!);
+    const placed = () =>
+      frames(screen.container).map((frame) => [rect(frame).left, rect(frame).width] as const);
+    const before = placed();
+    await act(() => pointer("pointerdown", handle, x, y));
+    await act(() => pointer("pointermove", handle, x, y));
+    await vi.waitFor(() => expect(document.querySelector("[data-layout-pill]")).not.toBeNull());
+    expect(placed()).toEqual(before);
+    await act(() => pointer("pointermove", handle, x - 60, y));
+    const last = rect(frames(screen.container).at(-1)!);
+    expect(last.right).toBeLessThanOrEqual(stage.right + 0.5);
+    await act(() => pointer("pointerup", handle, x - 60, y));
+  });
+
+  it("moves a column edge with the pointer from the first pixel, to the left and to the right", async () => {
+    using _layout = openLayout([[[["a"]], [["b"]], [["c"]]]]);
+    await using screen = await render(<Harness width={1400} />, { router: false });
+    const handle = separators(screen.container, "vertical")[0]!;
+    const at = rect(handle);
+    const x = at.left + at.width / 2;
+    const y = at.top + 200;
+    const first = rect(frameOf(screen.container, "w0c0p0")).width;
+    const edge = () => rect(handle).left + rect(handle).width / 2 - x;
+    await act(() => pointer("pointerdown", handle, x, y));
+    await act(() => pointer("pointermove", handle, x - 1, y));
+    await vi.waitFor(() => expect(edge()).toBeLessThan(0));
+    expect(Math.abs(edge() + 1)).toBeLessThanOrEqual(1.5);
+    await act(() => pointer("pointermove", handle, x + 1, y));
+    await vi.waitFor(() => expect(edge()).toBeGreaterThan(0));
+    // A wider column makes the strip start to scroll, which draws every column about 1% wider.
+    expect(edge() - 1).toBeLessThanOrEqual(first * 0.014);
+    await act(() => pointer("pointerup", handle, x + 1, y));
+  });
+
+  it.each([
+    ["3 equal columns", 1160, [1 / 3, 1 / 3, 1 / 3], 0],
+    ["4 equal columns", 1400, [0.25, 0.25, 0.25, 0.25], 0],
+    ["6 equal columns", 1400, Array.from({ length: 6 }, () => 1 / 6), 1],
+    ["a 10% column", 1400, [0.1, 0.3, 0.3, 0.3], 0],
+  ])(
+    "in Always shrink, leaves %s alone when an edge is pressed and moves it with the pointer",
+    async (_name, width, shares, index) => {
+      const behavior = useLayoutBehaviorStore.getState().behavior;
+      using _restore: Disposable = {
+        [Symbol.dispose]: () => useLayoutBehaviorStore.setState({ behavior }),
+      };
+      useLayoutBehaviorStore.setState({ behavior: { ...behavior, whenNoRoom: "always-shrink" } });
+      using _layout = openLayout([shares.map((_share, column) => [[`t${column}`]])]);
+      const set = useLayoutStore.getState();
+      const loaded = useLayoutStore.getState().layout;
+      set.setLayoutFromServer({
+        ...loaded,
+        workspaces: loaded.workspaces.map((workspace) => ({
+          ...workspace,
+          columns: workspace.columns.map((entry, column) => ({ ...entry, width: shares[column]! })),
+        })),
+      });
+      await using screen = await render(<Harness width={width} />, { router: false });
+      const handle = separators(screen.container, "vertical")[index]!;
+      const at = rect(handle);
+      const x = at.left + at.width / 2;
+      const y = at.top + 200;
+      const edge = () => rect(handle).left + rect(handle).width / 2 - x;
+      const placed = () => frames(screen.container).map((frame) => rect(frame).width);
+      const before = placed();
+      await act(() => pointer("pointerdown", handle, x, y));
+      await act(() => pointer("pointermove", handle, x, y));
+      await vi.waitFor(() => expect(document.querySelector("[data-layout-pill]")).not.toBeNull());
+      expect(placed()).toEqual(before);
+      for (const dx of [1, -1, 12, -12]) {
+        await act(() => pointer("pointermove", handle, x + dx, y));
+        await vi.waitFor(() => expect(Math.abs(edge() - dx)).toBeLessThanOrEqual(1.5));
+      }
+      await act(() => pointer("pointerup", handle, x - 12, y));
+      for (const frame of frames(screen.container)) expect(rect(frame).width).toBeGreaterThan(60);
+    },
+  );
 
   it("paints the resize guide and pill above hosted webviews, on the dragged edge", async () => {
     using _layout = openLayout([[[["a"]], [["b"]]]]);
@@ -504,6 +612,31 @@ describe("resizing", () => {
     const [first, second] = useLayoutStore.getState().layout.workspaces[0]!.columns[0]!.panes;
     expect(first!.size).toBeCloseTo(0.5, 5);
     expect(second!.size).toBeCloseTo(0.5, 5);
+  });
+});
+
+describe("a drag while tabs slide", () => {
+  it("drops the tab between the tabs' resting places", async () => {
+    using _layout = openLayout([[[["a", "b", "c", "d"]]]]);
+    await using screen = await render(<Harness />, { router: false });
+    const tab = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-layout-pane-tab='${id}']`)!;
+    const [first, second] = [rect(tab("a")), rect(tab("b"))];
+    const height = first.top + first.height / 2;
+    await act(() => useLayoutStore.getState().closeTab("a"));
+    // Held at their start, "b" and "c" are still drawn one place further on.
+    for (const animation of screen.container.getAnimations({ subtree: true })) {
+      if (animation instanceof CSSTransition) continue;
+      animation.pause();
+      animation.currentTime = 0;
+    }
+    const grabbed = rect(tab("d"));
+    await act(() => pointer("pointerdown", tab("d"), grabbed.left + 10, height));
+    await act(() => pointer("pointermove", window, second.left + 5, height));
+    await act(() => pointer("pointerup", window, second.left + 5, height));
+    expect(
+      useLayoutStore.getState().layout.workspaces[0]!.columns[0]!.panes[0]!.tabs.map((t) => t.id),
+    ).toEqual(["b", "d", "c"]);
   });
 });
 

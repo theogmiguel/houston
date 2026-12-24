@@ -1,0 +1,127 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
+import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
+
+import {
+  buildReply,
+  chunkReply,
+  parseStreamDirective,
+  REPLY_BYTES,
+  REPLY_END_MARK,
+  streamDirective,
+} from "./measure-app/scenario.ts";
+import {
+  cpuPercentSamples,
+  parseProcStat,
+  summarizeEventTiming,
+  summarizeSamples,
+} from "./measure-app/stats.ts";
+
+NodeTest.test("parseProcStat reads past a process name that holds spaces and parentheses", () => {
+  const fields = ["S", "41", ...Array.from({ length: 9 }, () => "0"), "250", "50", "0"];
+  NodeAssert.deepEqual(parseProcStat(`7 (MainThread (x) y) ${fields.join(" ")}`), {
+    pid: 7,
+    ppid: 41,
+    ticks: 300,
+  });
+  NodeAssert.equal(parseProcStat("not a stat line"), undefined);
+});
+
+NodeTest.test("cpuPercentSamples turns tick deltas into percent of one core per interval", () => {
+  const samples = cpuPercentSamples([
+    { atMs: 1_000, ticks: 100 },
+    { atMs: 2_000, ticks: 150 },
+    { atMs: 4_000, ticks: 450 },
+  ]);
+  NodeAssert.deepEqual(samples, [50, 150]);
+});
+
+NodeTest.test("summarizeSamples interpolates the percentiles and refuses an empty run", () => {
+  const values = Array.from({ length: 21 }, (_, index) => 20 - index);
+  NodeAssert.deepEqual(summarizeSamples(values), { n: 21, median: 10, p95: 19, max: 20 });
+  NodeAssert.throws(() => summarizeSamples([]), /no samples/u);
+});
+
+NodeTest.test("Event Timing percentiles count the keys too fast to be reported", () => {
+  // 90 fast keys and 10 slow ones: over the reported ones alone the median would be 40.
+  const slow = summarizeEventTiming(
+    Array.from({ length: 10 }, () => 40),
+    100,
+  );
+  NodeAssert.equal(slow.median, 16);
+  NodeAssert.equal(slow.p95, 40);
+  NodeAssert.equal(slow.p95AtFloor, false);
+  const fast = summarizeEventTiming([24], 100);
+  NodeAssert.equal(fast.p95, 16);
+  NodeAssert.equal(fast.p95AtFloor, true);
+  NodeAssert.equal(fast.max, 24);
+  NodeAssert.throws(() => summarizeEventTiming([16, 16], 1), /2 of 1 keys/u);
+});
+
+NodeTest.test("the reply is the same 30 KB every time, split into 615 deltas", () => {
+  const reply = buildReply();
+  NodeAssert.equal(Buffer.byteLength(reply), REPLY_BYTES);
+  NodeAssert.equal(reply, buildReply());
+  NodeAssert.ok(reply.trimEnd().endsWith(REPLY_END_MARK));
+  const chunks = chunkReply(reply);
+  NodeAssert.equal(chunks.length, 615);
+  NodeAssert.equal(chunks.join(""), reply);
+});
+
+NodeTest.test("only the stream directive asks the agent for the long reply", () => {
+  NodeAssert.equal(parseStreamDirective(`context\n${streamDirective(3)}`), 3);
+  NodeAssert.equal(parseStreamDirective("Warm up."), undefined);
+  NodeAssert.equal(parseStreamDirective(streamDirective(0)), undefined);
+});
+
+NodeTest.test(
+  "the scripted agent answers over ACP, paces its stream and stops when cancelled",
+  async () => {
+    const marks = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-measure-test-"));
+    const agent = NodeChildProcess.spawn(
+      process.execPath,
+      [NodeURL.fileURLToPath(new URL("./measure-app/agent.ts", import.meta.url)), marks],
+      { stdio: ["pipe", "pipe", "inherit"] },
+    );
+    try {
+      const lines = NodeReadline.createInterface({ input: agent.stdout })[Symbol.asyncIterator]();
+      const next = async () => JSON.parse((await lines.next()).value);
+      const send = (message) =>
+        agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+      const prompt = (id, sessionId, text) =>
+        send({
+          id,
+          method: "session/prompt",
+          params: { sessionId, prompt: [{ type: "text", text }] },
+        });
+
+      send({ id: 1, method: "session/new", params: { cwd: marks } });
+      const { sessionId } = (await next()).result;
+      prompt(2, sessionId, "Warm up.");
+      NodeAssert.equal((await next()).params.update.content.text, "Ready.\n");
+      NodeAssert.equal((await next()).result.stopReason, "end_turn");
+
+      prompt(3, sessionId, streamDirective(1));
+      const chunks = chunkReply(buildReply());
+      for (let index = 0; index < 5; index += 1) {
+        NodeAssert.equal((await next()).params.update.content.text, chunks[index]);
+      }
+      send({ method: "session/cancel", params: { sessionId } });
+      let message = await next();
+      while (message.id !== 3) message = await next();
+      NodeAssert.equal(message.result.stopReason, "cancelled");
+      const mark = JSON.parse(
+        NodeFS.readFileSync(NodePath.join(marks, `stream-${sessionId}.json`), "utf8"),
+      );
+      NodeAssert.equal(mark.endedAt, undefined);
+    } finally {
+      agent.kill();
+      NodeFS.rmSync(marks, { recursive: true, force: true });
+    }
+  },
+);

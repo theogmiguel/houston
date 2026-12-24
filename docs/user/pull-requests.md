@@ -1,8 +1,8 @@
 # Pull requests
 
 Open **Pull requests** from the command palette (**Open pull requests**) or a new tab's
-**Open a page** list. In a thread, `Ctrl+Shift+K` copies the current request number. The page has
-two views: **Requests** and **Merge queue**.
+**Open a page** list. In a thread, `Ctrl+Shift+K` copies the current request number. The page
+lists the requests, and **Merge queue** at its right opens the queue.
 
 ## Issues
 
@@ -52,9 +52,19 @@ those project bindings.
 
 ## Requests
 
-Requests lists the pull requests of the projects in scope. Search by title, branch, author,
-number or `label:bug`; filter by state, involvement and draft; sort the result. A row shows
-its project, checks and review state.
+The page lists the pull requests of the projects in scope, grouped by who has to act:
+
+- **Your turn** — yours that can merge, or whose checks fail, conflict or got changes requested,
+  and others' that ask for your review. The row offers the step: **Merge**, **Fix** or
+  **Review**.
+- **Waiting on others** — waiting for a review, for checks or for their author.
+- **Drafts**, and **Merged and closed** when the state filter shows them.
+
+Search by title, branch, author, number or `label:bug`. State and project have their own menus;
+**Filter** holds involvement, author, label, checks, sorting, saved filters and the refresh. When
+no source can be read, the page gives each host's reason and opens the source control settings.
+
+Involvement narrows the list, and starts at **Everyone**:
 
 - **Mine** — pull requests you authored.
 - **Review requested** — pull requests that ask for your review.
@@ -67,19 +77,23 @@ A project cloned from a fork, with an `upstream` remote beside `origin`, lists e
 request of the `origin` repository and, from the `upstream` repository, only the ones you
 authored or were asked to review.
 
-Open a request to read it in the right panel:
+Open a request to read it in a tab of its own or beside the list. The card with the next step
+(merge, fix, resolve, mark ready) leads a narrow tab and sits at the right of a wide one, with the
+open comments, changed files, reviewers and labels:
 
-- **Summary** — description, branches, reviewers and merge readiness. Where you can edit the
-  description, you can also tick its checkboxes here.
+- **Conversation** — the description, then commits, comments and reviews in the order they
+  happened. A review holds the line comments that came with it, and a resolved conversation folds
+  to one line. Older activity loads 50 items at a time. Where you can edit the description, you
+  can also tick its checkboxes here.
 - **Guide** — appears when review guides are turned on in **Settings ▸ Threads ▸ Commits and merging ▸ Review guides (beta)**.
-- **Timeline** — comments and review activity.
-- **Files** — the diff; each file carries a **Viewed** toggle. A viewed file that changes
-  after a new push reads unviewed and shows **Changed since viewed**.
+- **Files** — the diff; each file carries a **Viewed** toggle. Files start open, except viewed
+  and generated ones and those over 500 changed lines. A viewed file that changes after a new
+  push reads unviewed and shows **Changed since viewed**.
 - **Checks** — checks with their state; a failing check can show its available log.
 - **Queue** — appears when the request is in the merge queue; see below.
 
-The **Filter** menu on the Summary's comments shows or hides **Bot comments** and **Resolved or
-dismissed** items, both hidden by default; the button says how many items are hidden. A comment counts as a bot's when GitHub reports its author as an app. A discussion
+The request's **…** menu shows or hides **Bot comments** (hidden by default) and **Resolved or
+dismissed** items, and lists the conversation **Newest first**. A comment counts as a bot's when GitHub reports its author as an app. A discussion
 counts as a bot's until a person replies.
 
 The merge box offers the methods the repository allows: squash, merge commit or rebase. It

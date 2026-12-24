@@ -5,9 +5,9 @@ tab's **Open a page** list.
 
 ## Views
 
-The Tasks page has three views:
+The menu beside the search picks how tasks are listed, and **Sources** is at the right:
 
-- **Queue** groups work as **Your turn**, **Agents working**, **Stopped**, **Up next** and
+- **By next step** groups work as **Your turn**, **Agents working**, **Stopped**, **Up next** and
   **Backlog**, each row with its next action. Done and archived tasks are folded below the
   list under **Done and archived**.
 - **By project** lists each project's deliveries, their slices, then ungrouped tasks. It
@@ -16,7 +16,7 @@ The Tasks page has three views:
   pages and GitHub, GitLab, Azure DevOps, Forgejo and Linear issues are on the Issues page,
   and a task can be created from an issue.
 
-Search by title or key, and scope the list to one project or **All workspaces**. Select a
+Search by title or key, and scope the list to one project or **All projects**. Select a
 task to open its detail in the right panel; the task's URL carries its key.
 
 ## Task fields

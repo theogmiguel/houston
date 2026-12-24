@@ -32,10 +32,10 @@ describe("pull requests route search", () => {
     expect(matchedSearch("/pull-requests?q=true")?.q).toBeUndefined();
   });
 
-  it("keeps the Agents tab and opens a link to every pull request on Mine", () => {
+  it("keeps the Agents tab and opens a link to every pull request on Everyone", () => {
     expect(matchedSearch("/pull-requests?involvement=linked")?.involvement).toBe("linked");
     expect(matchedSearch("/pull-requests?involvement=reviewing")?.involvement).toBe("reviewing");
-    expect(matchedSearch("/pull-requests?involvement=all")?.involvement).toBe("authored");
+    expect(matchedSearch("/pull-requests?involvement=all")?.involvement).toBe("all");
   });
 
   it("keeps a q that is text, including quoted digits", () => {

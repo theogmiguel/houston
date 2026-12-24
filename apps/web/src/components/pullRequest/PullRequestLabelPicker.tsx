@@ -29,10 +29,12 @@ export function PullRequestLabelPicker({
   environmentId,
   reference,
   allowed,
+  row,
 }: {
   environmentId: EnvironmentId;
   reference: PullRequestRef;
   allowed: boolean;
+  row?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -74,7 +76,8 @@ export function PullRequestLabelPicker({
 
   return (
     <PullRequestCandidatePicker
-      icon={<TagIcon className="size-3.5" />}
+      row={row}
+      icon={<TagIcon className={row === undefined ? "size-3.5" : undefined} />}
       label="Change labels"
       allowed={allowed}
       disabledReason="Changing labels needs triage access on this repository"

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from
 import { createPortal } from "react-dom";
 
 import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
@@ -13,6 +14,7 @@ import { MorphIcon } from "../MorphIcon";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
+import { CODE_BLOCK_FLOATING_ACTIONS_CLS, CODE_BLOCK_GROUP_CLS } from "../ui/work-log-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 
@@ -93,12 +95,14 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
   };
 
   return (
-    <div ref={containerRef} className="chat-markdown-table-container">
+    <div
+      ref={containerRef}
+      className={cn("chat-markdown-table-container relative", CODE_BLOCK_GROUP_CLS)}
+    >
       <TableScroll>
         <table {...props}>{children}</table>
       </TableScroll>
-      {/* Stays within the row's px-1: the chat lane clips sideways overflow. */}
-      <div className="mt-0.5 -mx-1 flex items-center justify-end select-none">
+      <div className={cn("absolute end-0 top-1 flex select-none", CODE_BLOCK_FLOATING_ACTIONS_CLS)}>
         <Menu>
           <Tooltip>
             <TooltipTrigger

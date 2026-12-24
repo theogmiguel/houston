@@ -1134,25 +1134,43 @@ function actionItem(value: string, disabled = false) {
 }
 
 describe("command palette opening groups", () => {
-  it("lists commands, then recent threads, then projects, then actions", () => {
+  it("lists the threads that need the person first, and searches without that group", () => {
+    const groups = buildRootGroups({
+      actionItems: [],
+      projectItems: [],
+      recentThreadItems: [actionItem("thread:two")],
+      needsYouItems: [actionItem("thread:one")],
+    });
+    expect(groups.map((group) => group.label)).toEqual(["Needs you", "Threads"]);
+    const searched = filterCommandPaletteGroups({
+      activeGroups: groups,
+      query: "thread",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: [],
+    });
+    expect(searched.map((group) => group.value)).not.toContain("needs-you");
+  });
+
+  it("lists recent threads, then commands, then projects, then actions", () => {
     const groups = buildRootGroups({
       actionItems: [actionItem("action:settings"), actionItem("action:one")],
       projectItems: [actionItem("project:one")],
       recentThreadItems: [actionItem("thread:one")],
     });
     expect(groups.map((group) => group.value)).toEqual([
-      "commands",
       "recent-threads",
+      "commands",
       "projects",
       "actions",
     ]);
     expect(groups.map((group) => group.label)).toEqual([
+      "Threads",
       "Commands",
-      "Recent threads",
       "Projects",
       "Actions",
     ]);
-    expect(groups[0]?.items.map((item) => item.value)).toEqual(["action:settings"]);
+    expect(groups[1]?.items.map((item) => item.value)).toEqual(["action:settings"]);
     expect(groups[3]?.items.map((item) => item.value)).toEqual(["action:one"]);
   });
 

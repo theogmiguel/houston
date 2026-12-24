@@ -32,6 +32,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -475,7 +476,132 @@ describe("Codex usage history", () => {
   );
 });
 
+/** A service whose reads and replacements of the scan cache file are counted and can fail. */
+const makeWatchedCacheService = (input: { readonly home: string; readonly settings: object }) =>
+  Effect.gen(function* () {
+    const cacheFile = { reads: 0, unreadable: false, unwritable: false, path: "" };
+    const denied = (method: string) =>
+      Effect.fail(
+        PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method }),
+      );
+    const service = yield* UsageService.make.pipe(
+      Effect.updateService(FileSystem.FileSystem, (fileSystem) => ({
+        ...fileSystem,
+        readFileString: (path, encoding) => {
+          if (!path.endsWith(SCAN_CACHE_FILE_NAME))
+            return fileSystem.readFileString(path, encoding);
+          cacheFile.path = path;
+          cacheFile.reads += 1;
+          return cacheFile.unreadable
+            ? denied("readFileString")
+            : fileSystem.readFileString(path, encoding);
+        },
+        rename: (from, to) =>
+          cacheFile.unwritable && to.endsWith(SCAN_CACHE_FILE_NAME)
+            ? denied("rename")
+            : fileSystem.rename(from, to),
+      })),
+      Effect.provide(layerService({ prefix: "usage-idle-release", ...input })),
+    );
+    return { service, cacheFile };
+  });
+
+const removeFile = (path: string) => Effect.promise(() => NodeFSP.rm(path));
+
 describe("UsageService", () => {
+  it.live("releases idle saved usage and reads it back once, without rewriting it", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+      const { service, cacheFile } = yield* makeWatchedCacheService({ home, settings });
+      yield* service.readSummary(WINDOW);
+      yield* service.awaitPersisted;
+      // From here the usage exists only in the saved cache.
+      yield* removeFile(transcript);
+
+      yield* TestClock.adjust("4 minutes");
+      yield* service.readSummary(WINDOW);
+      yield* service.awaitPersisted;
+      assert.strictEqual(cacheFile.reads, 1);
+      const saved = yield* Effect.promise(() => NodeFSP.stat(cacheFile.path));
+
+      yield* TestClock.adjust("5 minutes");
+      const summaries = yield* Effect.all(
+        [service.readSummary(WINDOW), service.readSummary({ ...WINDOW, timeZone: "Etc/GMT-1" })],
+        { concurrency: "unbounded" },
+      );
+      yield* service.awaitPersisted;
+      assert.deepStrictEqual(summaries.map(totalOutputTokens), [5, 5]);
+      assert.strictEqual(cacheFile.reads, 2);
+      const kept = yield* Effect.promise(() => NodeFSP.stat(cacheFile.path));
+      assert.deepStrictEqual([kept.ino, kept.mtimeMs], [saved.ino, saved.mtimeMs]);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "keeps saved usage while a scan that outlasts the idle period is running",
+    () =>
+      Effect.gen(function* () {
+        const { transcript, settings, home } = yield* setup;
+        yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+        const { service, cacheFile } = yield* makeWatchedCacheService({ home, settings });
+        yield* service.readSummary(WINDOW);
+        yield* service.awaitPersisted;
+        yield* removeFile(transcript);
+        const gate = NodePath.join(NodePath.dirname(transcript), "gate.jsonl");
+        yield* makeGate(gate);
+
+        const scan = yield* Effect.forkChild(service.readSummary(WINDOW));
+        // Opening for writing resolves once the scan is reading the gate.
+        const writer = yield* Effect.promise(() => NodeFSP.open(gate, "w"));
+        yield* TestClock.adjust("5 minutes");
+        yield* Effect.promise(() => writer.close());
+        assert.strictEqual(totalOutputTokens(yield* Fiber.join(scan)), 5);
+        yield* service.awaitPersisted;
+        assert.strictEqual(cacheFile.reads, 1);
+
+        yield* removeFile(gate);
+        yield* TestClock.adjust("5 minutes");
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 5);
+        assert.strictEqual(cacheFile.reads, 2);
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.live("keeps usage in memory while it could not be saved", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+      const { service, cacheFile } = yield* makeWatchedCacheService({ home, settings });
+      cacheFile.unwritable = true;
+      yield* service.readSummary(WINDOW);
+      yield* service.awaitPersisted;
+      yield* removeFile(transcript);
+
+      yield* TestClock.adjust("5 minutes");
+      assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 5);
+      assert.strictEqual(cacheFile.reads, 1);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.live("fails a scan rather than dropping released usage it cannot read back", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+      const { service, cacheFile } = yield* makeWatchedCacheService({ home, settings });
+      yield* service.readSummary(WINDOW);
+      yield* service.awaitPersisted;
+      yield* removeFile(transcript);
+
+      yield* TestClock.adjust("5 minutes");
+      cacheFile.unreadable = true;
+      const error = yield* Effect.flip(service.readSummary(WINDOW));
+      assert.strictEqual(error.reason, "scanFailed");
+
+      cacheFile.unreadable = false;
+      assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 5);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
   it.live("counts compressed Codex rollouts across refresh, rewrites, and cache restarts", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;

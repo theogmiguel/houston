@@ -200,15 +200,15 @@ describe("taskDetailAction", () => {
 describe("taskStatusLine", () => {
   it("names missing acceptance items and generic unreadiness", () => {
     expect(taskStatusLine(summary({ id: 1, number: 1, key: "HOU-1" }))).toEqual({
-      tone: "warning",
-      text: "No acceptance items",
+      tone: "muted",
+      text: "No acceptance items yet",
     });
     expect(
       taskStatusLine(summary({ id: 2, number: 2, key: "HOU-2", acceptanceTotal: 2, ready: false })),
-    ).toEqual({ tone: "warning", text: "Not ready" });
+    ).toEqual({ tone: "muted", text: "Not ready" });
   });
 
-  it("shows the branch while an agent works", () => {
+  it("says nothing more about a working agent than its group does", () => {
     expect(
       taskStatusLine(
         summary({
@@ -240,7 +240,7 @@ describe("taskStatusLine", () => {
           },
         }),
       ),
-    ).toEqual({ tone: "default", text: "houston/task/hou-3-slug" });
+    ).toBeNull();
   });
 });
 

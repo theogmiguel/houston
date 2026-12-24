@@ -4,27 +4,19 @@ import { isDesktopHost } from "~/env";
 import { cn } from "~/lib/utils";
 
 import { Skeleton } from "./ui/skeleton";
+import { SurfaceBar } from "./ui/surface-bar";
 
 export type DiffPanelMode = "inline" | "sheet" | "sidebar" | "embedded";
 
-function getDiffPanelHeaderRowClassName(mode: DiffPanelMode) {
-  const shouldUseDragRegion = isDesktopHost && mode !== "sheet" && mode !== "embedded";
-  return cn(
-    // diff-toolbar: the diff panel folds its view controls into a menu in narrow panes.
-    "@container/diff-toolbar flex items-center justify-between gap-2",
-    mode === "embedded" ? "px-2" : "px-4",
-    shouldUseDragRegion
-      ? "drag-region h-[var(--workspace-topbar-height)] border-b border-border wco:pr-(--workspace-native-controls-inset) custom-chrome:pr-(--workspace-native-controls-inset)"
-      : mode === "embedded"
-        ? // On a phone the bar is 44px on the 16px gutter and every control inside has a 44px hit area.
-          "flex h-(--h-pane-head) min-h-(--h-pane-head) shrink-0 items-center gap-2 border-b border-border bg-[var(--pane-head)] px-2 max-phone:h-11 max-phone:min-h-11 max-phone:bg-background max-phone:px-4 max-phone:[&_button]:min-h-11 max-phone:[&_button]:min-w-11"
-        : "flex h-10 min-h-10 shrink-0 items-center border-b border-border/60 bg-background in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent",
-  );
-}
+// diff-toolbar: the diff panel folds its view controls into a menu in narrow panes.
+const DRAG_HEADER_CLASS =
+  "@container/diff-toolbar drag-region flex h-[var(--workspace-topbar-height)] items-center justify-between gap-2 border-b border-border px-4 wco:pr-(--workspace-native-controls-inset) custom-chrome:pr-(--workspace-native-controls-inset)";
 
 export function DiffPanelShell(props: {
   mode: DiffPanelMode;
   header: ReactNode;
+  /** The bar's end: the view controls and Commit. */
+  actions: ReactNode;
   children: ReactNode;
 }) {
   const shouldUseDragRegion = isDesktopHost && props.mode !== "sheet" && props.mode !== "embedded";
@@ -40,13 +32,14 @@ export function DiffPanelShell(props: {
       )}
     >
       {shouldUseDragRegion ? (
-        <div data-drag-region="deep" className={getDiffPanelHeaderRowClassName(props.mode)}>
+        <div data-drag-region="deep" className={DRAG_HEADER_CLASS}>
           {props.header}
+          {props.actions}
         </div>
       ) : (
-        <div className={getDiffPanelHeaderRowClassName(props.mode)} data-surface-subheader>
+        <SurfaceBar className="@container/diff-toolbar" actions={props.actions}>
           {props.header}
-        </div>
+        </SurfaceBar>
       )}
       {props.children}
     </div>

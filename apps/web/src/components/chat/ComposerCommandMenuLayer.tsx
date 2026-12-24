@@ -46,11 +46,10 @@ export function ComposerCommandMenuLayer(props: {
         setPosition(null);
         return;
       }
-      const composerOverlap = rootFontSizePx + 1;
       const next = {
-        bottom: window.innerHeight - rect.top - composerOverlap,
+        bottom: window.innerHeight - rect.top,
         left: rect.left + drawerInset,
-        maxHeight: Math.max(96, rect.top - 24 + composerOverlap),
+        maxHeight: Math.max(96, rect.top - 24),
         width,
       };
       setPosition((current) =>

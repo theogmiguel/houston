@@ -17,7 +17,7 @@ import {
 } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
 import { createLayoutWorkspaceNamed } from "./layoutWorkspaces";
-import { LayoutOverview, overviewCloseHintText } from "./LayoutOverview";
+import { LayoutOverview } from "./LayoutOverview";
 import { OverviewStageOverlay } from "./OverviewStageOverlay";
 import { setOverviewPhase } from "./overviewPhase";
 import { selectOverviewStage } from "./overviewStage";
@@ -52,32 +52,16 @@ function openSession(): Disposable {
   };
 }
 
-describe("overviewCloseHintText", () => {
-  it("names the user's keys when they sit on the arrows", () => {
-    using _session = openSession();
-    expect(overviewCloseHintText("Alt+O", "Alt+Shift+Left")).toBe(
-      "hjkl, arrows or Alt+Shift+arrows to move, Enter to open, Alt+O or Esc to close",
-    );
-  });
-
-  it("leaves a rebinding off the arrows unnamed", () => {
-    using _session = openSession();
-    expect(overviewCloseHintText(null, "Alt+H")).toBe(
-      "hjkl or arrows to move, Enter to open, Esc to close",
-    );
-  });
-});
-
 describe("LayoutOverview", () => {
   it("opens from the store, shows its hint and closes on Escape", async () => {
     using _session = openSession();
     useLayoutStore.setState({ layout: stacked(2) });
     await using _screen = await render(<LayoutOverview />);
     useLayoutStore.getState().setOverviewOpen(true);
-    await expect.element(page.getByText(/to move, Enter to open/)).toBeVisible();
+    await expect.element(page.getByText(/Next that needs you/)).toBeVisible();
     await userEvent.keyboard("{Escape}");
     expect(useLayoutStore.getState().overviewOpen).toBe(false);
-    expect(page.getByText(/to move, Enter to open/).elements()).toHaveLength(0);
+    expect(page.getByText(/Next that needs you/).elements()).toHaveLength(0);
   });
 
   it("moves the selection by keyboard and opens the focused pane on Enter", async () => {
@@ -86,7 +70,7 @@ describe("LayoutOverview", () => {
     const picked = vi.fn();
     await using _screen = await render(<LayoutOverview onPick={picked} />);
     useLayoutStore.getState().setOverviewOpen(true);
-    await expect.element(page.getByText(/to move, Enter to open/)).toBeVisible();
+    await expect.element(page.getByText(/Next that needs you/)).toBeVisible();
     const before = useLayoutStore.getState().layout.focusedWorkspaceId;
     await userEvent.keyboard("j");
     await expect.poll(() => useLayoutStore.getState().layout.focusedWorkspaceId).not.toBe(before);
@@ -97,12 +81,29 @@ describe("LayoutOverview", () => {
     expect(useLayoutStore.getState().overviewOpen).toBe(false);
   });
 
+  it("closes its footer with Esc and the person's own overview key", async () => {
+    using _session = openSession();
+    useLayoutStore.setState({ layout: stacked(2) });
+    await using _screen = await render(<LayoutOverview />);
+    useLayoutStore.getState().setOverviewOpen(true);
+    await expect.element(page.getByText(/Next that needs you/)).toBeVisible();
+    const footer = document.querySelector("[data-overview-close-hint]")!;
+    expect([...footer.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual([
+      "←",
+      "→",
+      "Enter",
+      "N",
+      "Esc",
+      "Ctrl+Alt+O",
+    ]);
+  });
+
   it("opens with an empty workspace and picks its launcher", async () => {
     using _session = openSession();
     const picked = vi.fn();
     await using _screen = await render(<LayoutOverview onPick={picked} />);
     useLayoutStore.getState().setOverviewOpen(true);
-    await expect.element(page.getByText(/to move, Enter to open/)).toBeVisible();
+    await expect.element(page.getByText(/Next that needs you/)).toBeVisible();
     await userEvent.keyboard("{Enter}");
     expect(picked).toHaveBeenCalledWith(
       expect.objectContaining({ content: expect.objectContaining({ kind: "launcher" }) }),
@@ -120,7 +121,7 @@ describe("LayoutOverview", () => {
       </>,
     );
     useLayoutStore.getState().setOverviewOpen(true);
-    await expect.element(page.getByText(/to move, Enter to open/)).toBeVisible();
+    await expect.element(page.getByText(/Next that needs you/)).toBeVisible();
     await userEvent.keyboard("{Escape}");
     expect(useLayoutStore.getState().overviewOpen).toBe(true);
   });
@@ -160,6 +161,23 @@ describe("OverviewStageOverlay", () => {
     expect(useLayoutStore.getState().overviewOpen).toBe(false);
   });
 
+  it("names each row and pane, and counts the tabs a pane hides", async () => {
+    using _session = openSession();
+    let layout = createLayoutState();
+    layout = openLayoutTab(layout, chat("first"));
+    layout = openLayoutTab(layout, chat("second"));
+    layout = normalizeLayout(layout);
+    useLayoutStore.setState({ layout });
+    setOverviewPhase("open");
+    const { ui } = renderOverlay(layout);
+    await using screen = await render(ui);
+    const name = screen.container.querySelector("[data-overview-name]")!;
+    expect(name.textContent).toContain("open");
+    const label = screen.container.querySelector("[data-overview-label]")!;
+    expect(label.textContent).toContain("+1");
+    expect(screen.container.querySelector("[data-overview-ring='focused']")).not.toBeNull();
+  });
+
   it("marks the focused pane and shows an empty workspace as a dashed row", async () => {
     using _session = openSession();
     const layout = createLayoutState();
@@ -188,7 +206,7 @@ describe("overview at a narrow width", () => {
         </>,
       );
       useLayoutStore.getState().setOverviewOpen(true);
-      await expect.element(page.getByText(/to move, Enter to open/)).toBeVisible();
+      await expect.element(page.getByText(/Next that needs you/)).toBeVisible();
       const host = screen.container.querySelector("[data-overview-host]")!.getBoundingClientRect();
       const panes = [...screen.container.querySelectorAll("[data-overview-pane]")];
       expect(panes).toHaveLength(3);
@@ -213,7 +231,7 @@ describe("overview motion", () => {
     configureMotion({ off: true });
     await using _screen = await render(<LayoutOverview />);
     useLayoutStore.getState().setOverviewOpen(true);
-    await expect.element(page.getByText(/to move, Enter to open/)).toBeVisible();
+    await expect.element(page.getByText(/Next that needs you/)).toBeVisible();
     const footer = document.querySelector<HTMLElement>("[data-overview-close-hint]")!;
     expect(footer.style.transitionDuration).toBe("0ms");
   });
