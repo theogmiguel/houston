@@ -22,6 +22,7 @@ import {
   cpuMedianByQuarter,
   cpuPercentSamples,
   parseProcStat,
+  powerSource,
   summarizeEventTiming,
   summarizeSamples,
 } from "./measure-app/stats.ts";
@@ -34,6 +35,52 @@ NodeTest.test("parseProcStat reads past a process name that holds spaces and par
     ticks: 300,
   });
   NodeAssert.equal(parseProcStat("not a stat line"), undefined);
+});
+
+const supply = (type, values = {}) => ({
+  type,
+  online: undefined,
+  status: undefined,
+  scope: undefined,
+  ...values,
+});
+
+NodeTest.test("powerSource tells a laptop on mains from one on battery", () => {
+  const laptop = (online, status) => [supply("Mains", { online }), supply("Battery", { status })];
+  NodeAssert.equal(powerSource(laptop("1", "Charging")), "mains");
+  NodeAssert.equal(powerSource(laptop("0", "Discharging")), "battery");
+  // An adapter too weak for the load is still mains.
+  NodeAssert.equal(powerSource(laptop("1", "Discharging")), "mains");
+});
+
+NodeTest.test("powerSource takes any online adapter of a docked laptop", () => {
+  const docked = (mains, usb) => [
+    supply("Mains", { online: mains }),
+    supply("USB", { online: "0", scope: "System" }),
+    supply("USB", { online: usb }),
+    supply("Battery", { status: "Not charging" }),
+    supply("Battery", { status: "Discharging", scope: "Device" }),
+  ];
+  NodeAssert.equal(powerSource(docked("0", "1")), "mains");
+  NodeAssert.equal(powerSource(docked("0", "2")), "mains");
+  NodeAssert.equal(powerSource(docked("1", "0")), "mains");
+  NodeAssert.equal(powerSource(docked("0", "0")), "battery");
+});
+
+NodeTest.test("powerSource keeps a machine with no battery on mains", () => {
+  NodeAssert.equal(powerSource([]), "mains");
+  const mouse = supply("Battery", { status: "Discharging", scope: "Device" });
+  NodeAssert.equal(powerSource([mouse]), "mains");
+  NodeAssert.equal(powerSource([mouse, supply("USB", { online: "0" })]), "mains");
+});
+
+NodeTest.test("powerSource says null when the supplies cannot be read", () => {
+  NodeAssert.equal(powerSource(undefined), null);
+  NodeAssert.equal(powerSource([supply(undefined), supply(undefined)]), null);
+  NodeAssert.equal(powerSource([supply("Battery")]), null);
+  // With no adapter to ask, the battery's status answers.
+  NodeAssert.equal(powerSource([supply("Battery", { status: "Discharging" })]), "battery");
+  NodeAssert.equal(powerSource([supply("Battery", { status: "Full" })]), "mains");
 });
 
 NodeTest.test("cpuPercentSamples turns tick deltas into percent of one core per interval", () => {
