@@ -46,7 +46,7 @@ function useHostedBrowserWebview(wanted: boolean) {
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- loads the webview's chunk when the first tab appears
   useEffect(() => {
     if (!wanted || loaded) return;
-    // A failed chunk fetch raises vite:preloadError, which reloads the window.
+    // A failed chunk fetch raises vite:preloadError, which reloads the window once.
     void loadHostedBrowserWebview().then((module) =>
       setLoaded({ Webview: module.HostedBrowserWebview }),
     );
