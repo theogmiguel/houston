@@ -6,11 +6,11 @@ import {
   type ProviderOptionSelection,
   type ServerProviderModel,
 } from "@houston-app/contracts";
+import { getComposerReasoningStep } from "./composerProviderState";
 import {
   getComposerProviderState,
-  getComposerReasoningStep,
   withImplicitFastModeDefault,
-} from "./composerProviderState";
+} from "./composerProviderState.logic";
 import { readPromptUltrathink } from "./TraitsPicker";
 
 const PROVIDER: ProviderDriverKind = ProviderDriverKind.make("codex");
