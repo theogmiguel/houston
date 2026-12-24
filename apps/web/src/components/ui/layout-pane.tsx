@@ -647,12 +647,18 @@ export function LayoutStripScroller({
  */
 export function LayoutStage({
   staged = false,
+  stacked = false,
   ref,
   style,
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLDivElement> & { staged?: boolean; ref?: Ref<HTMLDivElement> }) {
+}: HTMLAttributes<HTMLDivElement> & {
+  staged?: boolean;
+  /** A workspace switch has its rows stacked beyond the stage's own box. */
+  stacked?: boolean;
+  ref?: Ref<HTMLDivElement>;
+}) {
   return (
     <div
       ref={ref}
@@ -660,7 +666,11 @@ export function LayoutStage({
       className={cn(
         staged
           ? "fixed top-(--overview-frame-top) left-(--overview-frame-left) z-30 h-(--overview-frame-height) w-(--overview-frame-width)"
-          : "relative isolate h-full overflow-clip",
+          : cn(
+              "relative isolate h-full",
+              // A one-axis overflow clip paints what spills over but takes no clicks on it.
+              stacked ? "[clip-path:inset(-10000%_0)]" : "overflow-clip",
+            ),
         className,
       )}
       style={{ transformOrigin: "top left", ...style }}
