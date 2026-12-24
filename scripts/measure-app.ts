@@ -3,7 +3,8 @@
 /**
  * App-level performance gates on the built app, on a throwaway root with a scripted provider:
  * renderer CPU while a reply streams (p2), typing latency during it (p3), server CPU under
- * four streams (p4) and opening a long thread (p5). See `--help`.
+ * four streams (p4), opening a long thread (p5) and what work in off-screen chats leaves in
+ * memory (p7). See `--help`.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -39,6 +40,8 @@ import {
 import {
   anyMessageShown,
   clearThreadCache,
+  documentCounts,
+  hiddenChatsDrawn,
   keyRecorder,
   openRecorder,
 } from "./measure-app/page.ts";
@@ -56,23 +59,35 @@ import {
   cpuPercentSamples,
   summarizeEventTiming,
   summarizeSamples,
+  parseSmaps,
+  unexplainedNodesPer1000Items,
   type TickReading,
 } from "./measure-app/stats.ts";
 
-const HELP = `usage: node scripts/measure-app.ts <p2|p3|p4|p5> [options]
+const HELP = `usage: node scripts/measure-app.ts <p2|p3|p4|p5|p7> [options]
 
   p2  renderer CPU while one reply streams            (desktop)
   p3  typing latency in the composer while it streams (desktop)
   p4  server CPU with four scripted streams           (server only)
   p5  opening a long thread, click to first paint     (desktop)
+  p7  memory left by agents working in hidden chats   (desktop)
 
   --out FILE     also write the JSON report to FILE
   --replies N    30 KB replies per stream, about 31 s each (p2, p3: 1; p4: 2)
   --items N      one turn of N commands, edits, reasoning and messages at 4 a second, instead
                  of the reply (p2, p3, p4): how agents really work, and it shows whether a
                  long turn gets slower (a long one has over 1,000 items)
+                 p7: the items streamed into each of its five hidden chats (1000)
   --samples N    opens to time, cold and again warm (p5: 15)
   --data-dir DIR where p5's generated database is cached (db-load's default)
+
+p7 opens six chats, leaves five of them drawn in hidden tabs and lets their agents work. It
+forces a collection before each reading. Its headline, unexplainedNodesPer1000Items, is how
+many more DOM nodes are alive but not in the document than before the agents started, for
+each 1,000 items. There is no threshold. A healthy build stays near 0, with nodesAlive about
+level from the first reading to the last hidden one. A leak climbs reading after reading and
+falls back once the chats are shown again: a build whose hidden chats kept redrawing and held
+what they removed read about 1,100.
 
 Needs Linux (/proc) and a build: pnpm build:desktop. The desktop gates open a window on the
 live display and run only under scripts/with-test-keyring.sh.`;
@@ -90,7 +105,7 @@ const { positionals, values } = NodeUtil.parseArgs({
 });
 
 const gate = positionals[0];
-if (values.help || gate === undefined || !["p2", "p3", "p4", "p5"].includes(gate)) {
+if (values.help || gate === undefined || !["p2", "p3", "p4", "p5", "p7"].includes(gate)) {
   console.log(HELP);
   process.exit(values.help ? 0 : 1);
 }
@@ -104,9 +119,14 @@ function positive(name: string, raw: string): number {
   return value;
 }
 const replies = positive("replies", values.replies ?? (gate === "p4" ? "2" : "1"));
-const items = values.items === undefined ? undefined : positive("items", values.items);
+/** One visible chat and these: enough to work in, few enough that all of them stay drawn. */
+const HIDDEN_CHATS = 5;
+const HIDDEN_CHAT_ITEMS = "1000";
+
+const rawItems = values.items ?? (gate === "p7" ? HIDDEN_CHAT_ITEMS : undefined);
+const items = rawItems === undefined ? undefined : positive("items", rawItems);
 if (items !== undefined && (gate === "p5" || values.replies !== undefined)) {
-  console.error("measure-app: --items works with p2, p3 and p4, and replaces --replies");
+  console.error("measure-app: --items works with p2, p3, p4 and p7, and replaces --replies");
   process.exit(1);
 }
 const openSamples = positive("samples", values.samples);
@@ -463,6 +483,123 @@ async function openGate(root: Root) {
   };
 }
 
+async function memoryGate(root: Root) {
+  const desktop = await launchDesktop(root);
+  const { page } = desktop;
+  await waitForRuntime(root);
+  await page.waitForSelector("body", { timeout: 120_000 });
+  await addProject(root);
+  const threads: string[] = [];
+  for (let index = 1; index <= HIDDEN_CHATS + 1; index += 1) {
+    threads.push(await startThread(root, "Warm up.", `Perf chat ${index}`));
+  }
+  const hidden = threads.slice(0, HIDDEN_CHATS);
+  const front = threads[HIDDEN_CHATS]!;
+  const shownTab = "[data-layout-pane-body]:not([inert])";
+  const show = async (threadId: string) => {
+    await page.locator(`[data-thread-key$="${threadId}"]`).first().click({ timeout: 60_000 });
+    await page.waitForSelector(`${shownTab} [data-message-role="assistant"]`, { timeout: 60_000 });
+    await wait(1_500);
+    await dismissLayoutTour(page);
+  };
+  await dismissLayoutTour(page);
+  for (const threadId of threads) {
+    // The front chat goes last, so it is the one left on screen.
+    await show(threadId);
+    // A tab opened by one click is a preview, which the next chat would take over.
+    await page.locator("[data-layout-tab-slot]").last().dblclick({ timeout: 20_000 });
+    await wait(500);
+  }
+  await wait(5_000);
+  const window = await windowState(page);
+  const drawn = async () => {
+    const count = (await page.evaluate(hiddenChatsDrawn)) as number;
+    if (count !== HIDDEN_CHATS) {
+      throw new Error(`${count} hidden chats are drawn, not ${HIDDEN_CHATS}`);
+    }
+  };
+  await drawn();
+
+  const { renderer } = await desktop.pids();
+  const devtools = await page.context().newCDPSession(page);
+  const startedAt = Date.now();
+  const read = async (at: string) => {
+    for (let pass = 0; pass < 3; pass += 1) {
+      await devtools.send("HeapProfiler.collectGarbage");
+      await wait(200);
+    }
+    const counters = await devtools.send("Memory.getDOMCounters");
+    const heap = await devtools.send("Runtime.getHeapUsage");
+    const mappings = parseSmaps(NodeFS.readFileSync(`/proc/${renderer}/smaps`, "utf8"));
+    const inDocument = (await page.evaluate(documentCounts)) as {
+      nodes: number;
+      elements: number;
+    };
+    const megabytes = (bytes: number) => Math.round((bytes / 1024 / 1024) * 10) / 10;
+    const reading = {
+      at,
+      seconds: Math.round((Date.now() - startedAt) / 1000),
+      nodesAlive: counters.nodes as number,
+      nodesInDocument: inDocument.nodes,
+      elementsInDocument: inDocument.elements,
+      listeners: counters.jsEventListeners as number,
+      jsHeapUsedMB: megabytes(heap.usedSize),
+      embedderHeapUsedMB: megabytes(heap.embedderHeapUsedSize),
+      pssAndSwapMB: mappings,
+    };
+    log(
+      `${at}: ${reading.nodesAlive} nodes alive, ${reading.nodesInDocument} in the document, ` +
+        `${mappings.domAndLayout} MB DOM and layout, ${mappings.total} MB in all`,
+    );
+    return reading;
+  };
+
+  const before = await read("hidden, before the agents start");
+  const readings = [before];
+  await Promise.all(hidden.map((id) => sendMessage(root, id, prompt)));
+  await waitFor("the hidden streams", () => marks(root).length === HIDDEN_CHATS, 60_000, 100);
+  const streamStart = Date.now();
+  const ended = () => marks(root).every((stream) => stream.endedAt !== undefined);
+  for (let quarter = 1; quarter < 4; quarter += 1) {
+    const due = streamStart + (quarter * items! * 1000) / ITEMS_PER_SECOND / 4;
+    await wait(Math.max(0, due - Date.now()));
+    if (ended()) break;
+    readings.push(await read(`hidden, ${quarter} of 4 through`));
+  }
+  await waitFor("the hidden streams to end", ended, STREAM_TIMEOUT_MS, 1_000);
+  await wait(5_000);
+  await drawn();
+  const after = await read("hidden, the agents done");
+  readings.push(after);
+  const streams = marks(root);
+
+  // The run counts only if every hidden chat took its whole turn and draws it when shown.
+  for (const threadId of hidden) {
+    const stored = await cli(root, ["thread", "show", threadId, "--messages", "1", "--json"]);
+    if (!stored.includes(REPLY_END_MARK)) {
+      throw new Error(`thread ${threadId} lost the end of its turn`);
+    }
+    await show(threadId);
+    await page
+      .locator(`${shownTab} [data-message-role="assistant"]`, { hasText: REPLY_END_MARK })
+      .first()
+      .waitFor({ timeout: 30_000 });
+  }
+  await show(front);
+  await wait(5_000);
+  readings.push(await read("every chat shown again"));
+
+  const itemsStreamed = streams.reduce((total, stream) => total + stream.items!, 0);
+  return {
+    metric: "DOM nodes alive and not in the document, gained per 1,000 items streamed while hidden",
+    samples: readings.length,
+    unexplainedNodesPer1000Items: unexplainedNodesPer1000Items(before, after, itemsStreamed),
+    readings,
+    inputs: { ...streamInputs, hiddenChats: HIDDEN_CHATS, itemsStreamed, window },
+    stream: achieved(streams),
+  };
+}
+
 const root = createRoot();
 let interrupted = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -481,7 +618,9 @@ try {
       ? await serverGate(root)
       : gate === "p5"
         ? await openGate(root)
-        : await streamGate(root, gate === "p3");
+        : gate === "p7"
+          ? await memoryGate(root)
+          : await streamGate(root, gate === "p3");
   const loadEnd = load();
   const report = {
     gate: gate.toUpperCase(),

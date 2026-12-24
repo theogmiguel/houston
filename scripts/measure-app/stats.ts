@@ -45,6 +45,75 @@ export function parseProcStat(raw: string): ProcStat | undefined {
   return { pid, ppid, ticks };
 }
 
+/** PSS plus swap of a renderer's mappings in MB, by what each one holds. */
+export interface MappingMegabytes {
+  /** `[anon:v8]`: Blink's heap, where the DOM and layout objects live. */
+  readonly domAndLayout: number;
+  /** `[anon:v8-sandbox]`: the JavaScript heap, array buffers and wasm. */
+  readonly javascriptAndBuffers: number;
+  /** `[anon:v8]` that is executable. */
+  readonly compiledCode: number;
+  readonly partitionAlloc: number;
+  readonly files: number;
+  readonly other: number;
+  readonly total: number;
+}
+
+function mappingKind(permissions: string, name: string): keyof MappingMegabytes {
+  if (name === "[anon:v8]") return permissions.includes("x") ? "compiledCode" : "domAndLayout";
+  if (name === "[anon:v8-sandbox]") return "javascriptAndBuffers";
+  if (name === "[anon:partition_alloc]") return "partitionAlloc";
+  return name.startsWith("/") ? "files" : "other";
+}
+
+/** The text of `/proc/<pid>/smaps`. */
+export function parseSmaps(raw: string): MappingMegabytes {
+  const kilobytes = {
+    domAndLayout: 0,
+    javascriptAndBuffers: 0,
+    compiledCode: 0,
+    partitionAlloc: 0,
+    files: 0,
+    other: 0,
+    total: 0,
+  };
+  let kind: keyof MappingMegabytes = "other";
+  for (const line of raw.split("\n")) {
+    const mapping = /^[0-9a-f]+-[0-9a-f]+ (\S+) \S+ \S+ \S+\s*(.*)$/u.exec(line);
+    if (mapping) {
+      kind = mappingKind(mapping[1]!, mapping[2]!);
+      continue;
+    }
+    const counted = /^(?:Pss|SwapPss):\s+(\d+) kB/u.exec(line);
+    if (!counted) continue;
+    kilobytes[kind] += Number(counted[1]);
+    kilobytes.total += Number(counted[1]);
+  }
+  return Object.fromEntries(
+    Object.entries(kilobytes).map(([key, value]) => [key, round(value / 1024)]),
+  ) as unknown as MappingMegabytes;
+}
+
+export interface NodeCounts {
+  /** Every DOM node the renderer process holds, in the document or not. */
+  readonly nodesAlive: number;
+  readonly nodesInDocument: number;
+}
+
+/**
+ * How many more nodes the document does not explain at `after` than at `before`, for each
+ * 1,000 items streamed between them.
+ */
+export function unexplainedNodesPer1000Items(
+  before: NodeCounts,
+  after: NodeCounts,
+  items: number,
+): number {
+  if (items <= 0) throw new Error("no items were streamed");
+  const unexplained = (counts: NodeCounts) => counts.nodesAlive - counts.nodesInDocument;
+  return Math.round(((unexplained(after) - unexplained(before)) * 1000) / items);
+}
+
 export interface TickReading {
   readonly atMs: number;
   readonly ticks: number;
