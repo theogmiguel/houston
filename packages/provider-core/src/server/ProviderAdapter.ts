@@ -274,7 +274,10 @@ export const ProviderAdapterV2Event = Schema.Union([
 ]);
 export type ProviderAdapterV2Event = typeof ProviderAdapterV2Event.Type;
 
-/** The events a provider update can group: a turn item with the node and message it shows. */
+/**
+ * The events a provider update can group: a turn item with the node and message it shows. A
+ * subagent's item comes with the root node of the thread it runs in, so a group can span two threads.
+ */
 export type ProviderAdapterV2ItemEvent = Extract<
   ProviderAdapterV2Event,
   { readonly type: "node.updated" | "message.updated" | "turn_item.updated" }
