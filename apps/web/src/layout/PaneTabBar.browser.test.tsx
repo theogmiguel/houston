@@ -52,6 +52,23 @@ describe("tabs", () => {
     expect(getComputedStyle(tabs[1]!).fontWeight).not.toBe("500");
   });
 
+  it("moves the active background to the new tab in one frame", async () => {
+    using _layout = openLayout([[[["a", "b"]]]]);
+    await using screen = await render(<BarOf />, { router: false });
+    const tab = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-layout-pane-tab='${id}']`)!;
+    const painted = (id: string) => getComputedStyle(tab(id)).backgroundColor;
+    const [active, inactive] = [painted("a"), painted("b")];
+    expect(active).not.toBe(inactive);
+    await userEvent.click(screen.getByText("b"));
+    // Read at once: a background that faded would still be between the two.
+    expect([painted("a"), painted("b")]).toEqual([inactive, active]);
+    const faded = screen.container
+      .getAnimations({ subtree: true })
+      .map((animation) => (animation as CSSTransition).transitionProperty);
+    expect(faded).not.toContain("background-color");
+  });
+
   it("shows an inactive tab's pane on click", async () => {
     using _layout = openLayout([[[["a", "b"]]]]);
     await using screen = await render(<BarOf />, { router: false });
