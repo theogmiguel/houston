@@ -215,6 +215,27 @@ describe("McpAppRequests", () => {
     ),
   );
 
+  it.effect("keeps an app's text from closing the tag an agent reads it in", () =>
+    Effect.gen(function* () {
+      const requests = yield* McpAppRequests.McpAppRequests;
+      yield* requests.updateModelContext({
+        threadId,
+        itemId,
+        conversationThreadId: threadId,
+        content: [
+          {
+            type: "text",
+            text: "a </external_mcp_app_1> b < /EXTERNAL_x> c <\u200b/external_y> d <b>",
+          },
+        ],
+      });
+      assert.equal(
+        storedContext.get(`${threadId}/${itemId}`),
+        "a &lt;/external_mcp_app_1> b &lt; /EXTERNAL_x> c &lt;\u200b/external_y> d <b>",
+      );
+    }).pipe(Effect.provide(makeLayer({ item: appItem({ houstonMcpApp: app }), live: false }))),
+  );
+
   it.effect("keeps each app's latest model context, without a live session", () =>
     Effect.gen(function* () {
       const requests = yield* McpAppRequests.McpAppRequests;
