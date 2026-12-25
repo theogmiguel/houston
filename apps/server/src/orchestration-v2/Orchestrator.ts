@@ -232,7 +232,6 @@ import {
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import {
   failedRunLimitWait,
-  limitRecoveryCandidate,
   limitRecoveryWait,
 } from "./usageLimitRecovery.ts";
 import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
