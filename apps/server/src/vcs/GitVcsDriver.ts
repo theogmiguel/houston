@@ -335,6 +335,9 @@ export interface GitRemoteStatusOptions {
 }
 
 /** Set by background discovery so its Git commands run in their own small lane, not the user's. */
+/** Names the refusal to move a branch off its own commits, so no fallback retries it. */
+export const KEEP_LOCAL_COMMITS_OPERATION = "GitVcsDriver.keepLocalCommits";
+
 export const BackgroundGitWork = Context.Reference<boolean>("houston/vcs/BackgroundGitWork", {
   defaultValue: () => false,
 });
@@ -440,7 +443,7 @@ export class GitVcsDriver extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: CreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
-    /** Force-updates local `branch` to the primary remote's `ref`. */
+    /** Moves local `branch` to the primary remote's `ref`; refuses when that would lose commits. */
     readonly fetchRefIntoBranch: (
       input: GitFetchRefInput & { readonly branch: string },
     ) => Effect.Effect<void, GitCommandError>;

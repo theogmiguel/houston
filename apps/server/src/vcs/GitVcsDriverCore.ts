@@ -5749,27 +5749,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
-  const fetchRefIntoBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRefIntoBranch"] = Effect.fn(
-    "GitVcsDriver.fetchRefIntoBranch",
-  )(function* (input) {
-    const remoteName = yield* resolvePrimaryRemoteName(input.cwd);
-    yield* executeGit(
-      "GitVcsDriver.fetchRefIntoBranch",
-      input.cwd,
-      [
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--",
-        remoteName,
-        `+${input.ref}:refs/heads/${input.branch}`,
-      ],
-      {
-        fallbackErrorDetail: "git fetch ref into branch failed",
-      },
-    );
-  });
-
   const resolveCommit: GitVcsDriver.GitVcsDriver["Service"]["resolveCommit"] = Effect.fn(
     "resolveCommit",
   )(function* (input) {
@@ -5780,6 +5759,42 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ]).pipe(Effect.map((stdout) => stdout.trim()));
 
     return { commitSha };
+  });
+
+  const fetchRefIntoBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRefIntoBranch"] = Effect.fn(
+    "GitVcsDriver.fetchRefIntoBranch",
+  )(function* (input) {
+    const remoteName = yield* resolvePrimaryRemoteName(input.cwd);
+    // A head ref has no tracking branch, so keep what was last fetched for this branch: it tells
+    // a force-pushed head from local commits.
+    const fetchedRef = `refs/houston/fetched-heads/${input.branch.replaceAll("/", "%2F")}`;
+    const upstreamRef = (yield* runGitStdout(
+      "GitVcsDriver.fetchRefIntoBranch.upstream",
+      input.cwd,
+      ["rev-parse", "--symbolic-full-name", `${input.branch}@{upstream}`],
+      true,
+    )).trim();
+    const remoteHeads = [
+      ...(yield* readRemoteHeads(input.cwd, fetchedRef)),
+      ...(upstreamRef.startsWith("refs/remotes/")
+        ? yield* readRemoteHeads(input.cwd, upstreamRef)
+        : []),
+    ];
+    yield* executeGit(
+      "GitVcsDriver.fetchRefIntoBranch",
+      input.cwd,
+      ["fetch", "--quiet", "--no-tags", "--", remoteName, `+${input.ref}:${fetchedRef}`],
+      { fallbackErrorDetail: "git fetch ref into branch failed" },
+    );
+    const { commitSha } = yield* resolveCommit({ cwd: input.cwd, revision: fetchedRef });
+    if (!(yield* branchExists(input.cwd, input.branch))) {
+      return yield* createBranchAt(
+        "GitVcsDriver.fetchRefIntoBranch.materialize",
+        { cwd: input.cwd, branch: input.branch, startPoint: commitSha },
+        "git branch create failed",
+      );
+    }
+    yield* moveBranchToRemoteHead(input.cwd, input.branch, commitSha, remoteHeads);
   });
 
   const fetchRefCommit: GitVcsDriver.GitVcsDriver["Service"]["fetchRefCommit"] = Effect.fn(
@@ -6028,9 +6043,57 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return resolved.exitCode === 0 ? { commitSha: resolved.stdout.trim(), remoteRefName } : null;
     });
 
+  /** The commits `trackingRef` points to and, from its reflog, pointed to before. */
+  const readRemoteHeads = (cwd: string, trackingRef: string) =>
+    Effect.forEach(
+      [
+        ["rev-parse", "--verify", "--quiet", trackingRef],
+        ["log", "--walk-reflogs", "--format=%H", "--max-count=200", trackingRef, "--"],
+      ],
+      (args) => runGitStdout("GitVcsDriver.readRemoteHeads", cwd, args, true),
+    ).pipe(Effect.map((outputs) => outputs.join("\n").split("\n").filter(Boolean)));
+
+  /**
+   * Moves an existing branch to `target` only when nothing is lost: each of its commits is in
+   * `target` or was on the remote. A force-pushed head still refreshes; unpushed work stays.
+   */
+  const moveBranchToRemoteHead = Effect.fn("moveBranchToRemoteHead")(function* (
+    cwd: string,
+    branch: string,
+    target: string,
+    remoteHeads: ReadonlyArray<string>,
+  ) {
+    const onlyLocal = yield* runGitStdout("GitVcsDriver.moveBranchToRemoteHead.unpushed", cwd, [
+      "rev-list",
+      "--max-count=1",
+      "--ignore-missing",
+      `refs/heads/${branch}`,
+      "--not",
+      target,
+      ...new Set(remoteHeads),
+    ]);
+    if (onlyLocal.trim() !== "") {
+      return yield* new GitCommandError({
+        operation: GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION,
+        command: "git branch --force",
+        cwd,
+        detail: `Local branch ${branch} has commits that are not on the remote, so it was left unchanged. Push them or move them to another branch, then try again.`,
+      });
+    }
+    yield* runGit(
+      "GitVcsDriver.moveBranchToRemoteHead",
+      cwd,
+      ["branch", "--force", "--", branch, target],
+      { writesSharedConfig: true },
+    );
+  });
+
   const fetchRemoteBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteBranch"] = Effect.fn(
     "fetchRemoteBranch",
   )(function* (input) {
+    const trackingRef = `refs/remotes/${input.remoteName}/${input.remoteBranch}`;
+    // Read before the fetch too: a repository may keep no reflog.
+    const headsBeforeFetch = yield* readRemoteHeads(input.cwd, trackingRef);
     yield* runGit("GitVcsDriver.fetchRemoteBranch.fetch", input.cwd, [
       "fetch",
       "--quiet",
@@ -6049,12 +6112,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "git branch create failed",
       );
     }
-    yield* runGit(
-      "GitVcsDriver.fetchRemoteBranch.materialize",
-      input.cwd,
-      ["branch", "--force", "--", input.localBranch, targetRef],
-      { writesSharedConfig: true },
-    );
+    yield* moveBranchToRemoteHead(input.cwd, input.localBranch, targetRef, headsBeforeFetch);
   });
 
   const fetchRemoteTrackingBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteTrackingBranch"] =

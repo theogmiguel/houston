@@ -105,6 +105,11 @@ The thread's **Linked pull requests** tab lists requests linked to the thread. *
 links one by URL or number, and **Unlink from thread** removes the association without
 closing the request on the host. Create a new request from the Git menu's create action.
 
+Checking a request out brings a local branch of the same name up to the request's head, also
+after a force-push. A branch holding commits that are not on the remote is left unchanged, and
+the checkout fails with a message naming it: push those commits or move them to another branch,
+then try again.
+
 ## Merge queue
 
 **Merge queue** lists the open pull requests waiting to merge in the selected project, in
