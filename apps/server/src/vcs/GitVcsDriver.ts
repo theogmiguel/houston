@@ -504,8 +504,16 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       message?: string,
     ) => Effect.Effect<VcsPushStashResult, GitCommandError>;
-    readonly popStash: (cwd: string, ref: string) => Effect.Effect<void, GitCommandError>;
-    readonly dropStash: (cwd: string, ref: string) => Effect.Effect<void, GitCommandError>;
+    readonly popStash: (
+      cwd: string,
+      ref: string,
+      commit?: string,
+    ) => Effect.Effect<void, GitCommandError>;
+    readonly dropStash: (
+      cwd: string,
+      ref: string,
+      commit?: string,
+    ) => Effect.Effect<void, GitCommandError>;
     readonly deleteLocalBranch: (
       input: GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;

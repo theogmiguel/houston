@@ -6451,19 +6451,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     runGitStdout("GitVcsDriver.listStashes", cwd, [
       "stash",
       "list",
-      "--format=%gd%x1f%gs%x1f%ct",
+      "--format=%gd%x1f%H%x1f%gs%x1f%ct",
     ]).pipe(
       Effect.map((stdout) => ({
         stashes: stdout
           .split(LINE_BREAK)
           .filter((line) => line.length > 0)
           .flatMap((line) => {
-            const [ref, message, seconds] = line.split("\x1f");
+            const [ref, commit, message, seconds] = line.split("\x1f");
             if (ref === undefined || !STASH_REF_PATTERN.test(ref.trim())) return [];
             const timestamp = Number.parseInt(seconds ?? "", 10);
             return [
               {
                 ref: ref.trim(),
+                ...(commit ? { commit } : {}),
                 message: message ?? "",
                 createdAt: Number.isFinite(timestamp)
                   ? DateTime.formatIso(DateTime.makeUnsafe(timestamp * 1_000))
@@ -6489,20 +6490,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
-  const popStash: GitVcsDriver.GitVcsDriver["Service"]["popStash"] = (cwd, ref) =>
-    assertStashRef("GitVcsDriver.popStash", cwd, ref).pipe(
-      Effect.andThen(
-        executeGit("GitVcsDriver.popStash", cwd, ["stash", "pop", ref], {
+  /** A `stash@{N}` is a position: any push or drop since it was listed moves it. */
+  const currentStashRef = Effect.fn("currentStashRef")(function* (
+    operation: string,
+    cwd: string,
+    ref: string,
+    commit: string | undefined,
+  ) {
+    yield* assertStashRef(operation, cwd, ref);
+    if (commit === undefined) return ref;
+    const entry = (yield* listStashes(cwd)).stashes.find((stash) => stash.commit === commit);
+    if (entry !== undefined) return entry.ref;
+    return yield* new GitCommandError({
+      operation,
+      command: "git stash",
+      cwd,
+      detail: "That stash is no longer there: it was popped or dropped since the list was read.",
+    });
+  });
+
+  const popStash: GitVcsDriver.GitVcsDriver["Service"]["popStash"] = (cwd, ref, commit) =>
+    currentStashRef("GitVcsDriver.popStash", cwd, ref, commit).pipe(
+      Effect.flatMap((current) =>
+        executeGit("GitVcsDriver.popStash", cwd, ["stash", "pop", current], {
           fallbackErrorDetail: "git stash pop failed",
         }),
       ),
       Effect.asVoid,
     );
 
-  const dropStash: GitVcsDriver.GitVcsDriver["Service"]["dropStash"] = (cwd, ref) =>
-    assertStashRef("GitVcsDriver.dropStash", cwd, ref).pipe(
-      Effect.andThen(
-        executeGit("GitVcsDriver.dropStash", cwd, ["stash", "drop", ref], {
+  const dropStash: GitVcsDriver.GitVcsDriver["Service"]["dropStash"] = (cwd, ref, commit) =>
+    currentStashRef("GitVcsDriver.dropStash", cwd, ref, commit).pipe(
+      Effect.flatMap((current) =>
+        executeGit("GitVcsDriver.dropStash", cwd, ["stash", "drop", current], {
           fallbackErrorDetail: "git stash drop failed",
         }),
       ),
@@ -6691,11 +6711,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     pushStash: Effect.fnUntraced(function* (cwd, message) {
       return yield* withListRefsInvalidation(cwd, pushStash(cwd, message));
     }),
-    popStash: Effect.fnUntraced(function* (cwd, ref) {
-      return yield* withListRefsInvalidation(cwd, popStash(cwd, ref));
+    popStash: Effect.fnUntraced(function* (cwd, ref, commit) {
+      return yield* withListRefsInvalidation(cwd, popStash(cwd, ref, commit));
     }),
-    dropStash: Effect.fnUntraced(function* (cwd, ref) {
-      return yield* withListRefsInvalidation(cwd, dropStash(cwd, ref));
+    dropStash: Effect.fnUntraced(function* (cwd, ref, commit) {
+      return yield* withListRefsInvalidation(cwd, dropStash(cwd, ref, commit));
     }),
   });
 });
