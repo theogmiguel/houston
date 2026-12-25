@@ -1,7 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import { ProjectId } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -64,6 +63,7 @@ import * as HookTokens from "../houston/workflows/hookTokens.ts";
 import * as HoustonSecrets from "../houston/secrets/HoustonSecrets.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import type { WorkflowRun, WorkflowRunStatus } from "./WorkflowStore.ts";
+import { databaseFileLayer } from "../testUtils/databaseFile.ts";
 
 const once = { retry: { times: 0 } } as const;
 
@@ -1118,7 +1118,7 @@ const harness = Effect.fnUntraced(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflows-" });
-  const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+  const database = databaseFileLayer(path.join(directory, "state.sqlite"));
   yield* Effect.provide(createWorkflowTables, database);
   const counts = yield* Ref.make<Record<string, number>>({});
   const failures = yield* Ref.make(0);
