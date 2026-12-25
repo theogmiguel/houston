@@ -56,6 +56,10 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  findScheduledTaskMessage,
+  scheduledTaskRunResult,
+} from "../houston/scheduledTaskRunResult.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
@@ -207,6 +211,12 @@ function steerFallbackNote(providerInstanceId: string): string {
   return `Queued behind the running turn: provider ${providerInstanceId} cannot steer an active turn.`;
 }
 
+/**
+ * The stored error of a running task whose prompt was delivered and counted; NULL while it is
+ * still being handed over. Only startup recovery needs to tell the two apart.
+ */
+const DELIVERED = "";
+
 interface ScheduledTaskRow {
   readonly task_id: string;
   readonly title: string;
@@ -227,6 +237,7 @@ interface ScheduledTaskRow {
   readonly updated_at: string;
   readonly next_run_at: string | null;
   readonly last_run_at: string | null;
+  readonly last_run_webhook_delivery_id: string | null;
   readonly last_run_status: string;
   readonly last_run_error: string | null;
   readonly last_run_note: string | null;
@@ -403,7 +414,8 @@ const decodeRow = Effect.fnUntraced(
       nextRunAt: row.next_run_at,
       lastRunAt: row.last_run_at,
       lastRunStatus: row.last_run_status,
-      lastRunError: row.last_run_error,
+      // Stored empty while a delivered run is still going; see markCompleted.
+      lastRunError: row.last_run_error || null,
       lastRunNote: row.last_run_note,
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
@@ -428,7 +440,7 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
   const rows = yield* sql<ScheduledTaskRow>`
     SELECT * FROM scheduled_tasks
     WHERE enabled = 1 AND next_run_at IS NOT NULL
-      AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
+      AND next_run_at <= ${iso(now)}
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
   const tasks: ScheduledTask[] = [];
@@ -497,6 +509,8 @@ export const layer = Layer.effect(
     // Notifications re-emit the full list; slow subscribers need only the newest dirty signal.
     const changesPubSub = yield* PubSub.sliding<void>(1);
     const dueTasks = DueHint.make();
+    // Set while a stored task may still read running, so idle ticks issue no SQL.
+    const following = yield* Ref.make(true);
     const pendingWebhooks = DueHint.make();
     // Every scheduled_tasks write that can change next_run_at, enabled or run state notifies.
     const notifyChanged = dueTasks.invalidate.pipe(
@@ -526,6 +540,7 @@ export const layer = Layer.effect(
         updated_at,
         next_run_at,
         last_run_at,
+        last_run_webhook_delivery_id,
         last_run_status,
         last_run_error,
         last_run_note,
@@ -775,7 +790,7 @@ export const layer = Layer.effect(
       readonly id: ScheduledTaskId;
       readonly completedAtIso: string;
       readonly nextRunAtIso: string | null;
-      readonly status: "succeeded" | "failed";
+      readonly status: "running" | "failed";
       readonly error: string | null;
       readonly note: string | null;
       readonly startedAtIso: string;
@@ -785,7 +800,7 @@ export const layer = Layer.effect(
         SET updated_at = ${input.completedAtIso},
             next_run_at = ${input.nextRunAtIso},
             last_run_status = ${input.status},
-            last_run_error = ${input.error},
+            last_run_error = ${input.status === "running" ? DELIVERED : input.error},
             last_run_note = ${input.note},
             run_count = run_count + 1
         WHERE task_id = ${input.id}
@@ -1037,7 +1052,8 @@ export const layer = Layer.effect(
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
         const completedAt = yield* localNow;
-        const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
+        // A delivered prompt is not a result: followRuns writes that when the run ends.
+        const lastRunStatus = runSucceeded ? ("running" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : errorMessage(result.cause);
         const threadId = runSucceeded ? result.value.threadId : null;
         const lastRunNote = runSucceeded ? result.value.note : null;
@@ -1105,6 +1121,7 @@ export const layer = Layer.effect(
             ),
           );
         if (written) yield* notifyChanged;
+        if (written && runSucceeded) yield* Ref.set(following, true);
         // The stored row can belong to a replacement, so report this dispatch separately.
         return { task: recorded, threadId, dispatchFailed: !runSucceeded };
       }).pipe(
@@ -1138,6 +1155,57 @@ export const layer = Layer.effect(
       );
     });
 
+    const followRun = Effect.fn("ScheduledTaskService.followRun")(function* (
+      row: ScheduledTaskRow,
+    ) {
+      // Still handing the prompt over; its own completion records that.
+      const result = (yield* Ref.get(activeRuns)).has(ScheduledTaskId.make(row.task_id))
+        ? ({ status: "running" } as const)
+        : yield* scheduledTaskRunResult(row, threadManagement);
+      if (result.status === "running") {
+        yield* Ref.set(following, true);
+        return;
+      }
+      const written = yield* sql`
+        UPDATE scheduled_tasks
+        SET last_run_status = ${result.status},
+            last_run_error = ${result.status === "failed" ? result.error : null},
+            updated_at = ${iso(yield* localNow)}
+        WHERE task_id = ${row.task_id} AND last_run_status = 'running'
+          AND last_run_at IS ${row.last_run_at}
+        RETURNING task_id
+      `;
+      if (written.length > 0) yield* notifyChanged;
+    });
+
+    // Runs ahead of the due poll, so a failure here must not stop tasks from firing.
+    const followRuns = Effect.fn("ScheduledTaskService.followRuns")(
+      function* () {
+        if (!(yield* Ref.getAndSet(following, false))) return;
+        const rows = yield* sql<ScheduledTaskRow>`
+        SELECT * FROM scheduled_tasks WHERE last_run_status = 'running'
+      `.pipe(NodeSqliteClient.readOnly);
+        yield* Effect.forEach(
+          rows,
+          (row) =>
+            followRun(row).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not read a scheduled task's run", {
+                  taskId: row.task_id,
+                  cause,
+                }).pipe(Effect.andThen(Ref.set(following, true))),
+              ),
+            ),
+          { concurrency: 1, discard: true },
+        );
+      },
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not read scheduled task runs", { cause }).pipe(
+          Effect.andThen(Ref.set(following, true)),
+        ),
+      ),
+    );
+
     const rescheduleMissedRun = Effect.fn("ScheduledTaskService.rescheduleMissedRun")(function* (
       task: ScheduledTask,
       now: DateTime.DateTime,
@@ -1168,7 +1236,7 @@ export const layer = Layer.effect(
       const readVersion = yield* dueTasks.version;
       const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
-        WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+        WHERE enabled = 1 AND next_run_at IS NOT NULL
       `.pipe(
         NodeSqliteClient.readOnly,
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -1218,6 +1286,28 @@ export const layer = Layer.effect(
         (row) =>
           Effect.gen(function* () {
             const decoded = yield* Effect.result(decodeRow(row));
+            if (row.last_run_error === DELIVERED) return;
+            const redelivers = yield* sql`
+              SELECT 1 FROM scheduled_task_webhook_pending
+              WHERE task_id IS ${row.task_id} AND state = 'running'
+                AND delivery_id IS ${row.last_run_webhook_delivery_id}
+            `;
+            // The server died between delivering the prompt and counting it.
+            if (
+              Result.isSuccess(decoded) &&
+              redelivers.length === 0 &&
+              (yield* findScheduledTaskMessage(row)) !== null
+            ) {
+              yield* sql`
+                UPDATE scheduled_tasks
+                SET last_run_error = ${DELIVERED},
+                    next_run_at = ${nextRunAfterRun(decoded.success, now)},
+                    updated_at = ${iso(now)},
+                    run_count = run_count + 1
+                WHERE task_id IS ${row.task_id} AND last_run_status = 'running'
+              `;
+              return;
+            }
             if (Result.isSuccess(decoded)) {
               yield* sql`
                 UPDATE scheduled_tasks
@@ -1260,7 +1350,7 @@ export const layer = Layer.effect(
       ),
     );
 
-    yield* scheduler.register("scheduled-tasks", runDueTasks());
+    yield* scheduler.register("scheduled-tasks", followRuns().pipe(Effect.andThen(runDueTasks())));
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
       listRows().pipe(

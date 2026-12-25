@@ -116,7 +116,8 @@ it.effect("loads only due tasks and skips corrupt due rows without decoding sett
         status: "never",
         scheduleJson: "broken",
       },
-      { id: "running", next: now, enabled: 1, status: "running", scheduleJson: "broken" },
+      // Its earlier run is still going; the schedule fires again regardless.
+      { id: "running", next: now, enabled: 1, status: "running" },
     ]) {
       yield* insertRow(sql, { ...row, prompt: secret }, now);
     }
@@ -132,7 +133,7 @@ it.effect("loads only due tasks and skips corrupt due rows without decoding sett
     );
     assert.deepEqual(
       tasks.map((task) => task.id),
-      ["due-earlier", "due-now"],
+      ["due-earlier", "due-now", "running"],
     );
     assert.equal(warnings.length, 6);
     const annotations = warnings.map(
@@ -673,7 +674,7 @@ it.effect(
         yield* service.upsert({ ...deliveryTaskInput, delivery: "steer" });
 
         const first = yield* service.runNow({ id: deliveryTaskInput.id });
-        assert.equal(first.task.lastRunStatus, "succeeded");
+        assert.equal(first.task.lastRunStatus, "running");
         assert.equal(first.task.lastRunError, null);
         assert.equal(
           first.task.lastRunNote,
