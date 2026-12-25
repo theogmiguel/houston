@@ -281,6 +281,11 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
                 projectId: project.id,
                 operation: error.operation,
               }).pipe(Effect.as(undefined)),
+            ThreadLaunchNotARepositoryError: (error) =>
+              Effect.logWarning("Failed to launch bootstrap thread", {
+                projectId: project.id,
+                reason: error.message,
+              }).pipe(Effect.as(undefined)),
           }),
         );
       bootstrapProjectId = project.id;

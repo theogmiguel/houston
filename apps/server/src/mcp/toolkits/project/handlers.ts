@@ -180,16 +180,17 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             Effect.flatMap((launches) =>
               launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
             ),
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: `${error.message} No thread was created. Pass a branch, tag, or commit that exists there${
-                    strategy.startFromOrigin === true
-                      ? "; the project has no usable remote to fetch it from."
-                      : ", or set startFromOrigin:true if it exists only on a remote."
-                  }`,
-                }),
+            Effect.mapError((error) =>
+              error._tag === "ThreadLaunchNotARepositoryError"
+                ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+                : new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: `${error.message} No thread was created. Pass a branch, tag, or commit that exists there${
+                      strategy.startFromOrigin === true
+                        ? "; the project has no usable remote to fetch it from."
+                        : ", or set startFromOrigin:true if it exists only on a remote."
+                    }`,
+                  }),
             ),
           );
         // A caller outside a thread has nothing to inherit, so it starts with the
@@ -279,7 +280,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 message: error.message,
               });
             }
-            if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+            if (
+              error._tag === "ThreadManagementProviderInstanceDisabledError" ||
+              error._tag === "ThreadLaunchNotARepositoryError"
+            ) {
               return new OrchestratorMcpFailure({
                 code: "invalid_request",
                 message: error.message,
