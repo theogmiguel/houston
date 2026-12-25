@@ -6,7 +6,6 @@
     "src/cloud/bootService.test.ts > boot service install > install with start=false rewrites files, preserves service.env, and marks a restart pending on linux",
     "src/cloud/bootService.test.ts > boot service install > installs, reports current state, and uninstalls",
     "src/cloud/bootService.test.ts > boot service install > puts the runtime an update installs on the launch agent PATH",
-    "src/cloud/serviceProtection.test.ts > counts memory.min as protection and names the first cgroup that grants none",
     "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > runs command_output_streaming/claudeAgent through OrchestratorV2 using deterministic replay",
     "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > streams a subagent's foreground Bash output live during the root turn",
     "src/process/agentScope.test.ts > AgentScope service > Force stop kills a thread's own scope but never a shared Codex scope (OOM policy false)",
