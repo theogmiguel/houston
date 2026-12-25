@@ -524,6 +524,13 @@ export class GitVcsDriver extends Context.Service<
 >()("@houston-app/cli/vcs/GitVcsDriver") {}
 
 const WORKSPACE_FILES_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+// Windows caps a whole command line at 32k characters.
+const CLEAN_EXCLUSION_ARGUMENT_BUDGET = 16 * 1024;
+// What makes a path mean something else when written as an ignore pattern.
+const IGNORE_SYNTAX = /[\\*?[]/g;
+const TRAILING_SPACE = / (?= *$)/g;
+const FINAL_NEWLINE = /\r?\n$/;
+const TRAILING_SEPARATOR = /\/$/;
 const FLAGGED_INDEX_ENTRIES_MAX_BYTES = 1024 * 1024;
 const CHECKPOINT_RECOVERY_MAX_CANDIDATES = 64;
 const CHECKPOINT_RECOVERY_TIMEOUT = "5 seconds";
@@ -986,6 +993,101 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // core.longpaths is disabled in the user's Git configuration.
   const longPaths = hostPlatform === "win32" ? ["-c", "core.longpaths=true"] : [];
 
+  /**
+   * The ignored paths a restore must leave on disk, as ignore patterns. No checkpoint holds them,
+   * and restoring an older `.gitignore` would otherwise hand them to clean. A path inside a folder
+   * newer than the checkpoint goes with that folder. Ignored folders stay one entry each.
+   */
+  const ignoredPathsToKeep = Effect.fn("GitVcsDriver.checkpoints.ignoredPathsToKeep")(function* (
+    operation: string,
+    cwd: string,
+    commitOid: string,
+  ) {
+    const read = (args: ReadonlyArray<string>) =>
+      execute({
+        operation,
+        cwd,
+        args: [...longPaths, ...args],
+        maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+      }).pipe(Effect.map((result) => result.stdout));
+    const prefix = (yield* read(["rev-parse", "--show-prefix"])).replace(FINAL_NEWLINE, "");
+    const status = yield* read([
+      "--no-optional-locks",
+      "status",
+      "--porcelain",
+      "-z",
+      "--untracked-files=all",
+      "--ignored=matching",
+      "--ignore-submodules=all",
+      "--no-renames",
+      "--",
+      ".",
+    ]);
+    const folders = new Set(
+      (yield* read(["ls-tree", "-r", "-d", "-z", "--full-tree", "--name-only", commitOid])).split(
+        "\0",
+      ),
+    );
+    return status.split("\0").flatMap((entry) => {
+      if (!entry.startsWith("!! ")) return [];
+      const ignored = entry.slice(3);
+      if (!ignored.startsWith(prefix) || ignored === prefix) return [];
+      const name = ignored.replace(TRAILING_SEPARATOR, "");
+      const parent = name.slice(0, name.lastIndexOf("/") + 1);
+      if (parent !== prefix && !folders.has(parent.slice(0, -1))) return [];
+      return [`/${ignored.replace(IGNORE_SYNTAX, "\\$&").replace(TRAILING_SPACE, "\\ ")}`];
+    });
+  });
+
+  /** `git clean` arguments that keep `patterns`, past what a command line holds through a file. */
+  const cleanKeeping = Effect.fn("GitVcsDriver.checkpoints.cleanKeeping")(function* (
+    operation: string,
+    cwd: string,
+    patterns: ReadonlyArray<string>,
+  ) {
+    const exclusions: Array<string> = [];
+    let length = 0;
+    for (const pattern of patterns) {
+      length += pattern.length + 4;
+      if (length > CLEAN_EXCLUSION_ARGUMENT_BUDGET) break;
+      exclusions.push("-e", pattern);
+    }
+    if (exclusions.length === patterns.length * 2) return { config: [], exclusions };
+    // The file replaces the user's global excludes, so it carries them too.
+    const configured = (yield* execute({
+      operation,
+      cwd,
+      args: ["config", "--type=path", "--get", "core.excludesFile"],
+      allowNonZeroExit: true,
+    })).stdout.trim();
+    const globalExcludes =
+      configured ||
+      path.join(
+        process.env.XDG_CONFIG_HOME || path.join(process.env.HOME ?? "", ".config"),
+        "git",
+        "ignore",
+      );
+    const inherited = yield* fileSystem
+      .readFileString(path.resolve(cwd, globalExcludes))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const file = yield* fileSystem.makeTempFileScoped({ prefix: "houston-rewind-keep-" }).pipe(
+      Effect.tap((temp) =>
+        fileSystem.writeFileString(temp, `${inherited}\n${patterns.join("\n")}\n`),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new VcsProcessExitError({
+            operation,
+            command: "git clean",
+            cwd,
+            exitCode: 0,
+            detail: `Could not list the ignored files to keep: ${cause.message}`,
+          }),
+      ),
+    );
+    return { config: ["-c", `core.excludesFile=${file}`], exclusions };
+  });
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
     captureCheckpoint: Effect.fn("GitVcsDriver.checkpoints.captureCheckpoint")(function* (input) {
       const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
@@ -1407,6 +1509,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         cwd: input.cwd,
         args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", "."],
       });
+      // Read before the restore rewrites the ignore rules.
+      const kept = yield* cleanKeeping(
+        operation,
+        input.cwd,
+        yield* ignoredPathsToKeep(operation, input.cwd, commitOid),
+      );
       // An empty index and checkpoint have nothing for git restore's pathspec to match.
       if (tracked.stdout.length > 0) {
         yield* execute({
@@ -1450,7 +1558,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const clean = execute({
         operation,
         cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", "--", "."],
+        args: [...longPaths, ...kept.config, "clean", "-fd", ...kept.exclusions, "--", "."],
         env: { LC_ALL: "C" },
         allowNonZeroExit: true,
       });
@@ -1469,7 +1577,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const remaining = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "clean", "-dn", "--", "."],
+          args: [...longPaths, ...kept.config, "clean", "-dn", ...kept.exclusions, "--", "."],
           env: { LC_ALL: "C" },
         });
         if (WOULD_REMOVE_LINE.test(remaining.stdout)) {
@@ -1506,7 +1614,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       yield* resetIndex;
 
       return true;
-    }),
+    }, Effect.scoped),
 
     diffCheckpoints: Effect.fn("GitVcsDriver.checkpoints.diffCheckpoints")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.diffCheckpoints";

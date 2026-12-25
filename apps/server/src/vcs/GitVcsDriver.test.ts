@@ -1233,6 +1233,66 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("restoring a checkpoint keeps files that were ignored just before", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    for (const nested of [false, true]) {
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-ignored-rewind-" });
+      yield* runGit(root, ["init"]);
+      yield* runGit(root, ["config", "user.email", "test@test.com"]);
+      yield* runGit(root, ["config", "user.name", "Test"]);
+      const cwd = nested ? path.join(root, "nested [1]") : root;
+      yield* fileSystem.makeDirectory(path.join(cwd, "src"), { recursive: true });
+      yield* fileSystem.writeFileString(path.join(cwd, "src", "a.txt"), "a\n");
+      yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "early.txt\n");
+      yield* runGit(root, ["add", "."]);
+      yield* runGit(root, ["commit", "-m", "initial"]);
+      const checkpointRef = CheckpointRef.make("refs/houston/checkpoints/ignored");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      // Past the command line budget, so both ways of passing the list are exercised.
+      const many = Array.from({ length: 200 }, (_, i) => `src/${"long".repeat(25)}-${i}.secret`);
+      const kept = [
+        ".env",
+        "early.txt",
+        "src/.env",
+        "cache/data/model.bin",
+        "#notes.secret",
+        "!bang.secret",
+        "with space [x].secret",
+        "ação.secret",
+        ...many,
+      ];
+      const removed = ["created/inner.secret", "created/plain.txt", "plain.txt"];
+      yield* fileSystem.writeFileString(
+        path.join(cwd, ".gitignore"),
+        "early.txt\n.env\ncache/\n*.secret\n",
+      );
+      for (const name of [...kept, ...removed]) {
+        yield* fileSystem.makeDirectory(path.dirname(path.join(cwd, name)), { recursive: true });
+        yield* fileSystem.writeFileString(path.join(cwd, name), `${name}\n`);
+      }
+
+      assert.isTrue(
+        yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+      );
+
+      for (const name of kept) {
+        assert.isTrue(yield* fileSystem.exists(path.join(cwd, name)), name);
+      }
+      for (const name of removed) {
+        assert.isFalse(yield* fileSystem.exists(path.join(cwd, name)), name);
+      }
+      assert.strictEqual(
+        (yield* fileSystem.readFileString(path.join(cwd, ".gitignore"))).trim(),
+        "early.txt",
+      );
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("restores a checkpoint before the first commit without staging its files", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
