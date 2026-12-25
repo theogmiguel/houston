@@ -13327,7 +13327,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* markStoppedRun({ ...input, thread, run });
       }
       if (run.status !== "queued") continue;
-      if (bufferedMessageIds.has(run.userMessageId)) {
+      if (
+        bufferedMessageIds.has(run.userMessageId) ||
+        (run.queueHeld === true && run.queueHeldReason?.kind === "load")
+      ) {
         yield* dispatchQueuedRunCancel(
           {
             type: "queued-run.cancel",
