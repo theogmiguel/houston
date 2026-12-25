@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
@@ -77,9 +78,10 @@ const normalize = (target: string) => {
   }
   return `/${parts.join("/")}`;
 };
-const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
+// The fake paths above are POSIX; Effect's own Path layer reads them the same on every host.
+const layerWorktreeLocation = (worktreesDir = managedWorktreesDir, layerPath = Path.layer) =>
   Layer.mergeAll(
-    Path.layer,
+    layerPath,
     Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as ServerConfig.ServerConfig["Service"]),
     ServerSettings.layerTest(),
   );
@@ -971,7 +973,11 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
-        layerWorktreeLocation(input.worktreesDir),
+        // A real file system hands out the host's paths, so they need the host's path rules.
+        layerWorktreeLocation(
+          input.worktreesDir,
+          input.fileSystem === undefined ? Path.layer : NodePath.layer,
+        ),
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
           : Layer.succeed(FileSystem.FileSystem, input.fileSystem),

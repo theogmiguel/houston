@@ -33,7 +33,8 @@ describe("thread status glyphs", () => {
     const shapes = KINDS.map((kind) => {
       const glyph = screen.container.querySelector<SVGElement>(`[data-status-kind="${kind}"]`);
       expect(glyph).not.toBeNull();
-      expect(glyph!.getBoundingClientRect().width).toBe(14);
+      // The running glyph turns, so its bounding box is wider at most angles.
+      expect(getComputedStyle(glyph!).width).toBe("14px");
       return kind === "running"
         ? `running:${glyph!.querySelectorAll("[data-streaming-dot]").length}`
         : glyph!.innerHTML;
