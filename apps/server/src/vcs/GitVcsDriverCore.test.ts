@@ -7454,6 +7454,62 @@ describe("working-tree actions", () => {
     ).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("discarding a staged rename brings the old path back, and overwrites nothing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const read = (name: string) => fileSystem.readFileString(path.join(cwd, name));
+        const status = git(cwd, ["status", "--porcelain", "--untracked-files=all"]);
+        const body = "1\n2\n3\n4\n5\n";
+        yield* writeTextFile(cwd, "dir/old [1].txt", body);
+        yield* writeTextFile(cwd, "Case.txt", body.replaceAll("\n", "c\n"));
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "files"]);
+        const rename = git(cwd, ["mv", "dir/old [1].txt", "new.txt"]);
+        const discard = driver.discardFiles(cwd, [{ path: "new.txt", kind: "staged" }]);
+
+        yield* rename;
+        yield* writeTextFile(cwd, "new.txt", `${body}edited\n`);
+        yield* git(cwd, ["add", "new.txt"]);
+        yield* discard;
+        assert.equal(yield* read("dir/old [1].txt"), body);
+        assert.equal(yield* status, "");
+
+        // A new file at the old path, then a file where its folder was.
+        for (const blocker of ["dir/old [1].txt", "dir"]) {
+          yield* rename;
+          yield* fileSystem.remove(path.join(cwd, "dir"), { recursive: true, force: true });
+          yield* writeTextFile(cwd, blocker, "only copy\n");
+          const before = yield* status;
+          const refused = yield* discard.pipe(Effect.flip);
+          assert.include(refused.detail, "would overwrite");
+          assert.equal(yield* read(blocker), "only copy\n");
+          assert.equal(yield* status, before);
+          yield* fileSystem.remove(path.join(cwd, "dir"), { recursive: true, force: true });
+          yield* git(cwd, ["reset", "--hard", "-q"]);
+          yield* fileSystem.remove(path.join(cwd, "new.txt"), { force: true });
+        }
+
+        yield* git(cwd, ["mv", "-f", "Case.txt", "case.txt"]);
+        yield* driver.discardFiles(cwd, [{ path: "case.txt", kind: "staged" }]);
+        assert.equal(yield* status, "");
+
+        // A staged copy leaves its source, and the changes to it, alone.
+        yield* git(cwd, ["config", "diff.renames", "copies"]);
+        yield* writeTextFile(cwd, "copy.txt", body);
+        yield* writeTextFile(cwd, "dir/old [1].txt", `${body}changed\n`);
+        yield* git(cwd, ["add", "."]);
+        yield* driver.discardFiles(cwd, [{ path: "copy.txt", kind: "staged" }]);
+        assert.equal(yield* read("dir/old [1].txt"), `${body}changed\n`);
+        assert.equal(yield* status, 'M  "dir/old [1].txt"');
+      }),
+    ).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("treats pathspec magic in a discarded path as a literal name", () =>
     Effect.scoped(
       Effect.gen(function* () {

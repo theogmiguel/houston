@@ -41,7 +41,9 @@ upstream, or when the branch has no upstream and no remote. A new branch is publ
 its first push.
 
 Discarding a tracked file's changes, or deleting an untracked file, asks for confirmation
-and says it cannot be undone. Untracked files are deleted, not restored.
+and says it cannot be undone. Untracked files are deleted, not restored. Discarding a staged
+rename brings the file back under its old name; if something else now sits at that name,
+nothing changes and you are told.
 
 ## Branches, worktrees and stashes
 
