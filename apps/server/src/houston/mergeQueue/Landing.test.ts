@@ -17,6 +17,7 @@ import { pushWithLease } from "./Landing.ts";
 import {
   entryOf,
   git,
+  githubMerges,
   layerMergeQueueTest,
   makeGitHub,
   makeGitLog,
@@ -365,6 +366,62 @@ describe("a landing reads the host again instead of its cache", () => {
         yield* queue.retry({ projectId, number: 7 });
         const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
         assert.strictEqual(result.outcome, "merged", result.message);
+      }),
+    );
+  });
+
+  it.live("a push does not accept the base a parked request was retargeted to", () => {
+    const github = makeGitHub(makeRepos());
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const reader = yield* HoustonMergeQueueReader;
+        const runner = yield* HoustonMergeQueueRunner;
+        const projectId = yield* queueScenario(github, [7], {
+          mainMoves: false,
+          command: "git --version",
+          mergeWhenVerified: true,
+        });
+        const pass = reader.readProject(projectId).pipe(Effect.andThen(runner.pass));
+        pushBranch(github.repos!, "release", { "release.txt": "release\n" });
+        github.pulls.get(7)!.baseRef = "release";
+        yield* pass;
+        pushBranch(github.repos!, "houston/7", { "more.txt": "more\n" });
+        yield* pass;
+        yield* pass;
+        yield* pass;
+
+        assert.deepEqual(mergesOf(github), []);
+        const parked = entryOf(yield* queue.get({ projectId }), 7);
+        assert.strictEqual(parked.status, "parked");
+        assert.include(parked.reason ?? "", "retargeted from main to release");
+
+        yield* queue.retry({ projectId, number: 7 });
+        yield* pass;
+        yield* pass;
+        assert.strictEqual(mergesOf(github).length, 1);
+      }),
+    );
+  });
+
+  it.live("a request GitHub moved when its base branch was deleted stays in line", () => {
+    const github = makeGitHub(makeRepos());
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const reader = yield* HoustonMergeQueueReader;
+        const projectId = yield* queueScenario(github, [7, 8], {
+          mainMoves: false,
+          bases: { 8: "houston/7" },
+        });
+        githubMerges(github, 7);
+        git(github.repos!.bare, ["update-ref", "-d", "refs/heads/houston/7"]);
+        github.pulls.get(8)!.baseRef = "main";
+        yield* reader.readProject(projectId);
+
+        assert.strictEqual(entryOf(yield* queue.get({ projectId }), 8).status, "ready");
       }),
     );
   });

@@ -134,14 +134,15 @@ mergeability — the whole queue waits and later entries name it as their reason
 
 Only the entry that goes next can be merged from the queue. Its **Merge head** merges the
 exact commit shown, with the repository's allowed method (squash when allowed). Before any
-merge Houston reads the request from GitHub again. If the head moved, the base moved or a
-gate fails, nothing merges; after a base that moved, a second **Merge head** merges onto the
-new one. To merge another queued request, **Dequeue** it first, then merge it from its merge
-box. A queue holds at most 32 entries.
+merge Houston reads the request from GitHub again. If the head moved, the base moved since
+Houston last read it or a gate fails, nothing merges; after a base that moved, a second
+**Merge head** merges onto the new one. To merge another queued request, **Dequeue** it first,
+then merge it from its merge box. A queue holds at most 32 entries.
 
-A request whose base branch is changed after it was queued is **Parked**, and **Retry**
-accepts the new base. A request GitHub already holds, in its merge queue or with
-auto-merge, is GitHub's to land.
+A request whose base branch is changed after it was queued is **Parked**. **Retry** accepts
+the new base; a push does not. A request GitHub moves because its old base branch was deleted
+stays in line. A request GitHub already holds, in its merge queue or with auto-merge, is
+GitHub's to land.
 
 ### Verification and automatic merging
 
