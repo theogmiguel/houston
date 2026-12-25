@@ -445,6 +445,14 @@ The agent CLI keeps its own session files (for example Claude Code's or Codex's 
 their own folders), and deleting a thread does not remove them. Confirmation prompts are
 configurable in **Settings ▸ App ▸ Window ▸ Ask before**.
 
+When the thread is the only one using its worktree, Houston then asks whether to delete the
+worktree too. The question lists what would go with it: changed files (including edits to files
+marked `skip-worktree` or `assume-unchanged`), untracked and ignored files such as `.env`, commits
+that are on no branch, filled submodules, and repositories inside untracked or ignored folders. Only counts and a few
+names are read, never file contents. If Houston cannot check, or does not finish in a few seconds,
+the question says so. A closed or archived thread that uses the worktree counts as using it, so
+there is no question and the worktree stays. Deleting an archived thread does not ask either.
+
 Closing on merge, in **Settings ▸ Threads ▸ Cleanup**, is off by default, so a merged pull request leaves its
 thread open. Set **When the pull request merges** to **Close the thread** to close a thread when its pull request
 merges; Houston says so in a notice whose **Reopen** action returns it. A closed thread whose

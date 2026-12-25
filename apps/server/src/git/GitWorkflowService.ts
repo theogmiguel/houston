@@ -2,10 +2,12 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import type * as PlatformError from "effect/PlatformError";
 
 import {
   GitManagerError,
   GitCommandError,
+  type HoustonWorktreeContents,
   type VcsSwitchRefInput,
   type VcsSwitchRefResult,
   type VcsCreateRefInput,
@@ -44,6 +46,7 @@ import {
   type VcsStatusResult,
 } from "@houston-app/contracts";
 
+import { inspectWorktreeContents } from "../houston/worktrees/WorktreeContents.ts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -164,6 +167,11 @@ export class GitWorkflowService extends Context.Service<
       { readonly commitSha: string; readonly remoteRefName: string } | null,
       GitCommandError
     >;
+    /** What deleting the worktree at `path` would take with it. */
+    readonly worktreeContents: (input: {
+      readonly path: string;
+      readonly repositories: ReadonlyArray<string>;
+    }) => Effect.Effect<HoustonWorktreeContents, GitCommandError | PlatformError.PlatformError>;
     readonly removeWorktree: (
       input: VcsRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
@@ -700,6 +708,9 @@ export const make = Effect.gen(function* () {
           Effect.andThen(git.fetchWorktreeBaseCommit(input)),
         );
       },
+    ),
+    worktreeContents: Effect.fn("GitWorkflowService.worktreeContents")((input) =>
+      inspectWorktreeContents({ execute: git.execute, ...input }),
     ),
     removeWorktree: Effect.fn("GitWorkflowService.removeWorktree")(function (input) {
       return ensureKnownWorkspace("GitWorkflowService.removeWorktree", input.cwd).pipe(
