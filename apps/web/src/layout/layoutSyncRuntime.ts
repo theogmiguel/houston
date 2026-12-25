@@ -12,6 +12,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry, subscribeAtomChanges } from "../rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { isPhoneViewport } from "../mobile/usePhone";
+import { startLayoutDeviceSettingsSync } from "./layoutDeviceSettings";
 import { useLayoutStore } from "./layoutStore";
 import { setEmptyWorkspaceRetention } from "./layoutModel";
 import { setThreadMemberships, useThreadMembershipStore } from "./threadMembership";
@@ -142,9 +143,12 @@ export function startAppLayoutSync(): () => void {
       if (activeSync === sync) activeSync = null;
     };
   };
+  // The settings under Appearance and Behavior reach the live layout only through this.
+  const stopSettings = startLayoutDeviceSettingsSync();
   follow(appAtomRegistry.get(primaryEnvironmentIdAtom));
   const stopWatching = subscribeAtomChanges(primaryEnvironmentIdAtom, follow);
   return () => {
+    stopSettings();
     stopWatching();
     stopCurrent?.();
   };
