@@ -5774,8 +5774,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ["rev-parse", "--symbolic-full-name", `${input.branch}@{upstream}`],
       true,
     )).trim();
+    const recordedHeads = yield* readRemoteHeads(input.cwd, fetchedRef);
     const remoteHeads = [
-      ...(yield* readRemoteHeads(input.cwd, fetchedRef)),
+      ...recordedHeads,
       ...(upstreamRef.startsWith("refs/remotes/")
         ? yield* readRemoteHeads(input.cwd, upstreamRef)
         : []),
@@ -5794,7 +5795,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "git branch create failed",
       );
     }
-    yield* moveBranchToRemoteHead(input.cwd, input.branch, commitSha, remoteHeads);
+    yield* moveBranchToRemoteHead(input.cwd, input.branch, commitSha, remoteHeads).pipe(
+      // The branch stayed where it was, so its record must too: the next try needs it.
+      Effect.tapError(() =>
+        runGit(
+          "GitVcsDriver.fetchRefIntoBranch.restoreRecord",
+          input.cwd,
+          recordedHeads[0] === undefined
+            ? ["update-ref", "-d", fetchedRef]
+            : ["update-ref", fetchedRef, recordedHeads[0]],
+        ).pipe(Effect.ignore),
+      ),
+    );
   });
 
   const fetchRefCommit: GitVcsDriver.GitVcsDriver["Service"]["fetchRefCommit"] = Effect.fn(
@@ -6055,7 +6067,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   /**
    * Moves an existing branch to `target` only when nothing is lost: each of its commits is in
-   * `target` or was on the remote. A force-pushed head still refreshes; unpushed work stays.
+   * `target`, was on the remote or is on another local branch. A force-pushed head still
+   * refreshes; unpushed work stays.
    */
   const moveBranchToRemoteHead = Effect.fn("moveBranchToRemoteHead")(function* (
     cwd: string,
@@ -6069,6 +6082,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "--ignore-missing",
       `refs/heads/${branch}`,
       "--not",
+      `--exclude=${branch}`,
+      "--branches",
       target,
       ...new Set(remoteHeads),
     ]);
@@ -6077,7 +6092,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         operation: GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION,
         command: "git branch --force",
         cwd,
-        detail: `Local branch ${branch} has commits that are not on the remote, so it was left unchanged. Push them or move them to another branch, then try again.`,
+        detail: `Local branch ${branch} has commits that are not on the remote, so it was left unchanged. Push them, keep them on another branch, or delete ${branch} if you do not need them, then try again.`,
       });
     }
     yield* runGit(

@@ -334,10 +334,10 @@ export interface GitRemoteStatusOptions {
   readonly configSnapshot?: GitConfigSnapshot | null;
 }
 
-/** Set by background discovery so its Git commands run in their own small lane, not the user's. */
 /** Names the refusal to move a branch off its own commits, so no fallback retries it. */
 export const KEEP_LOCAL_COMMITS_OPERATION = "GitVcsDriver.keepLocalCommits";
 
+/** Set by background discovery so its Git commands run in their own small lane, not the user's. */
 export const BackgroundGitWork = Context.Reference<boolean>("houston/vcs/BackgroundGitWork", {
   defaultValue: () => false,
 });

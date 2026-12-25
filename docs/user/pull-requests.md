@@ -107,8 +107,8 @@ closing the request on the host. Create a new request from the Git menu's create
 
 Checking a request out brings a local branch of the same name up to the request's head, also
 after a force-push. A branch holding commits that are not on the remote is left unchanged, and
-the checkout fails with a message naming it: push those commits or move them to another branch,
-then try again.
+the checkout fails with a message naming it: push those commits, keep them on another branch, or
+delete the branch if you do not need them, then try again.
 
 ## Merge queue
 

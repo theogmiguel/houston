@@ -6046,6 +6046,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         );
         assert.equal(yield* tip(), unpushed);
 
+        // Commits kept on another branch are not lost with this one.
+        yield* git(cwd, ["branch", "mine", "feature"]);
+        yield* refresh;
+        assert.equal(yield* tip(), published);
+        assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/mine"]), unpushed);
+
         // A force-push with nothing local still refreshes, also after a background fetch has
         // already moved the tracking ref.
         yield* git(cwd, ["branch", "--force", "feature", published]);
@@ -6091,6 +6097,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const refused = yield* refresh.pipe(Effect.flip);
         assert.equal(refused.operation, GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION);
         assert.equal(yield* tip(), unpushed);
+
+        // A refusal must not forget the head the branch came from: with the local commit gone,
+        // the head rewritten in between still refreshes.
+        const latest = yield* publishHead("latest");
+        yield* refresh.pipe(Effect.flip);
+        yield* git(cwd, ["branch", "--force", "pr/1", rewritten]);
+        yield* refresh;
+        assert.equal(yield* tip(), latest);
       }),
     );
 
