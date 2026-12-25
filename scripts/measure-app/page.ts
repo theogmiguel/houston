@@ -71,3 +71,28 @@ export const clearThreadCache = `new Promise((resolve, reject) => {
     transaction.onerror = () => reject(transaction.error);
   };
 })`;
+
+/**
+ * The nodes and elements of the document and its open shadow roots. Walking them forces no
+ * layout, so a reading leaves hidden chats as they were.
+ */
+export const documentCounts = `(() => {
+  let nodes = 0;
+  let elements = 0;
+  const walk = (root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
+    for (let node = walker.currentNode; node; node = walker.nextNode()) {
+      nodes += 1;
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      elements += 1;
+      if (node.shadowRoot) walk(node.shadowRoot);
+    }
+  };
+  walk(document);
+  return { nodes, elements };
+})()`;
+
+/** How many chats are drawn, messages and all, in a tab nobody can see: a hidden body is inert. */
+export const hiddenChatsDrawn = `document.querySelectorAll(
+  "[data-layout-pane-body][inert] [data-layout-chat-tab]:has([data-message-id])",
+).length`;

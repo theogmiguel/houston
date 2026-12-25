@@ -136,6 +136,7 @@ p95. Linux only.
 | P3   | `scripts/with-test-keyring.sh node scripts/measure-app.ts p3` | Event Timing of 20 keys/s typed into the composer during that stream.                    | 1.5 min |
 | P4   | `node scripts/measure-app.ts p4`                              | Server process CPU with four such streams, no window. `--replies 20` runs ten minutes.   | 1.5 min |
 | P5   | `scripts/with-test-keyring.sh node scripts/measure-app.ts p5` | Click to first painted message of a 60-turn thread among 151, after a reload, then warm. | 2.5 min |
+| P7   | `scripts/with-test-keyring.sh node scripts/measure-app.ts p7` | Memory left by agents working in five chats drawn in hidden tabs.                        | 5 min   |
 
 CPU is percent of one core over one-second samples of one process, so P2 excludes the GPU and
 main processes (reported beside it) and P4 excludes the agents and any git child. The server
@@ -149,6 +150,15 @@ grows shows. Every run uses a new temporary root and an environment built from n
 gate at a time: they share the CPU and scan the same ports. A run at a load of 6 or more, or on
 battery at its start or its end, says `directionalOnly` and is not a baseline: on one laptop,
 the gates read 1.3 to 2.3 times worse on battery.
+
+P7 forces a collection before each reading and reports the DOM nodes alive against those in
+the document, listeners, JavaScript and embedder heap, and the renderer's PSS plus swap by
+mapping: `domAndLayout` is Blink's heap, `javascriptAndBuffers` the JavaScript heap with its
+array buffers and wasm. Its headline is the nodes alive and not in the document that were
+gained per 1,000 items streamed while hidden. It has no threshold: a healthy build stays near 0
+and a leak grows with the items, though not in proportion, so compare runs only at the same
+`--items`, which sets how many each hidden chat gets (1000). P7
+prints its readings and headline in place of a median and p95.
 
 ## SQLite load test
 

@@ -2,7 +2,6 @@
 // with Houston, the trackers and the agents replaced, and a test clock that stands still until
 // the test moves it.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -34,6 +33,7 @@ import {
   WorkflowHoustonError,
 } from "./houstonServices.ts";
 import { createWorkflowTables } from "./migration.ts";
+import { databaseFileLayer } from "../../testUtils/databaseFile.ts";
 
 /** Houston's threads, project folders and merge queue, as a test sets them up and reads them. */
 export const fakeHouston = Effect.gen(function* () {
@@ -270,7 +270,7 @@ export const primitivesHarness = Effect.fnUntraced(function* (input: {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-workflows-" });
-  const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+  const database = databaseFileLayer(path.join(directory, "state.sqlite"));
   yield* Effect.provide(createWorkflowTables, database);
   const memory = HoustonSecrets.makeMemory();
   const secretStore = HoustonSecrets.layerMemory(memory);
