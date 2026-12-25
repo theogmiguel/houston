@@ -45,11 +45,6 @@
     "src/vcs/GitVcsDriver.test.ts > restores empty checkpoints without changing paths outside the workspace",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > repository status > commits selected files from a nested project directory",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > review diff previews > keeps untracked filenames with pathspec magic in the review",
-    "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > structured errors > names a refused key among several methods rather than an unreachable remote",
-    "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > structured errors > names a refused key rather than an unreachable remote",
-    "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > structured errors > names a refused keyboard-interactive attempt rather than an unreachable remote",
-    "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > structured errors > names a rejected password rather than an unreachable remote",
-    "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > structured errors > names an untrusted host key rather than an unreachable remote",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > worktree operations > keeps generated worktree folders short without changing long branch names"
   ],
   "flaky": [

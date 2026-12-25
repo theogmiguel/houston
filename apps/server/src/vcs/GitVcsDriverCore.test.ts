@@ -2205,13 +2205,15 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             `#!/bin/sh\necho "${sshMessage}" >&2\nexit 255\n`,
           );
           yield* fileSystem.chmod(fakeSsh, 0o755);
+          // Git runs the command through sh, which would read Windows backslashes as escapes.
+          const fakeSshCommand = fakeSsh.replaceAll("\\", "/");
 
           const error = yield* driver
             .execute({
               operation: "GitVcsDriver.test.sshRefusal",
               cwd,
               args: ["fetch", "origin"],
-              env: { LC_ALL: "C", GIT_SSH_COMMAND: fakeSsh },
+              env: { LC_ALL: "C", GIT_SSH_COMMAND: fakeSshCommand },
             })
             .pipe(Effect.flip);
 
@@ -2237,13 +2239,15 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           '#!/bin/sh\necho "fatal: cannot open backup file: Permission denied (os error 13)" >&2\nexit 255\n',
         );
         yield* fileSystem.chmod(fakeSsh, 0o755);
+        // Git runs the command through sh, which would read Windows backslashes as escapes.
+        const fakeSshCommand = fakeSsh.replaceAll("\\", "/");
 
         const error = yield* driver
           .execute({
             operation: "GitVcsDriver.test.osPermission",
             cwd,
             args: ["fetch", "origin"],
-            env: { LC_ALL: "C", GIT_SSH_COMMAND: fakeSsh },
+            env: { LC_ALL: "C", GIT_SSH_COMMAND: fakeSshCommand },
           })
           .pipe(Effect.flip);
 
