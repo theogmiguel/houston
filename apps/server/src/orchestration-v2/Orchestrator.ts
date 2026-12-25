@@ -1271,7 +1271,7 @@ function usageLimitHoldsQueue(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "providerSessions">,
   providerInstanceId: ModelSelection["instanceId"],
   nowMs: number,
-): boolean {
+): { readonly resetAt: string | null } | null {
   let latestSession: OrchestrationV2ThreadProjection["providerSessions"][number] | undefined;
   for (const session of projection.providerSessions) {
     if (
@@ -1288,14 +1288,14 @@ function usageLimitHoldsQueue(
     latestSession?.lastError ?? null,
     providerInstanceId,
   );
-  if (blocked?.providerInstanceId !== providerInstanceId) return false;
+  if (blocked?.providerInstanceId !== providerInstanceId) return null;
   const failure = latestRootProviderFailure(blocked, projection.turnItems);
-  if (failure?.class !== "usage_limit") return false;
+  if (failure?.class !== "usage_limit") return null;
   // With the setting off the legacy hold still covers an unreported reset. A reset that passed
   // no longer counts as limited, so the queue may start.
-  if (failure.resetAt == null) return true;
+  if (failure.resetAt == null) return { resetAt: null };
   const resetMs = Date.parse(failure.resetAt);
-  return Number.isFinite(resetMs) && resetMs > nowMs;
+  return Number.isFinite(resetMs) && resetMs > nowMs ? { resetAt: failure.resetAt } : null;
 }
 
 function latestStableRun(
@@ -2612,17 +2612,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // A limited provider would fail and consume every waiting message. The per-run hold above
       // covers an automatic run with a reported reset; everything else keeps the whole-queue hold.
-      if (
-        options?.bypassAdmission !== true &&
-        queuedRun.releasedUsageLimitHold !== true &&
-        usageLimitHoldsQueue(projection, queuedRun.providerInstanceId, DateTime.toEpochMillis(now))
-      ) {
+      const limit =
+        options?.bypassAdmission === true || queuedRun.releasedUsageLimitHold === true
+          ? null
+          : usageLimitHoldsQueue(
+              projection,
+              queuedRun.providerInstanceId,
+              DateTime.toEpochMillis(now),
+            );
+      if (limit !== null) {
+        // The reset lets the recovery worker release these, unless limits wait for the user.
+        const releaseAt =
+          settings.snoozeLimitedThreads || settings.autoResumeLimitedThreads ? limit.resetAt : null;
         yield* writeSystemEvents(
           holdQueueEvents({
             threadId,
-            projection,
+            // A run held for another reason, such as Stop, keeps that hold.
+            projection: {
+              ...projection,
+              runs: projection.runs.filter(
+                (run) => run.queueHeld !== true || run.queueHeldReason?.kind === "usage_limit",
+              ),
+            },
             occurredAt: now,
             reason: {
+              ...(releaseAt === null ? {} : { releaseAt }),
               kind: "usage_limit",
               message: `Provider instance ${queuedRun.providerInstanceId} reached its usage limit, so queued run ${queuedRun.id} cannot start. Wait for the limit to reset, retarget the message to the thread's current model, or discard it.`,
               providerInstanceId: queuedRun.providerInstanceId,
@@ -13321,7 +13335,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         continue;
       }
-      if (run.queueHeld === true) continue;
+      // A limit hold is released at the reset; after Stop it waits for the user instead.
+      if (run.queueHeld === true && run.queueHeldReason?.kind !== "usage_limit") continue;
       yield* emitEvent({
         type: "run.updated",
         threadId: thread.id,
@@ -13330,6 +13345,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: input.now,
         payload: { ...withoutQueueHoldReason(run), queueHeld: true },
       });
+      const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
+      if (message?.delivery?.queueHeldReason !== undefined) {
+        yield* emitEvent({
+          type: "message.updated",
+          threadId: thread.id,
+          runId: run.id,
+          occurredAt: input.now,
+          payload: { ...message, delivery: withoutDeliveryHoldReason(message.delivery) },
+        });
+      }
     }
     const pullRequests = thread.pullRequests ?? [];
     if (pullRequests.some((link) => link.watch !== undefined)) {
@@ -16254,7 +16279,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (
           !isRelease &&
           command.type !== "queued-run.start" &&
-          usageLimitHoldsQueue(projection, targetInstanceId, DateTime.toEpochMillis(now))
+          usageLimitHoldsQueue(projection, targetInstanceId, DateTime.toEpochMillis(now)) !== null
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -16286,7 +16311,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runs: releasedRuns,
           messages: projection.messages,
           occurredAt: now,
-          markUsageLimitReleased: threadHoldsReleased || singleUsageLimitRelease,
+          // Past its reset the old limit is over, so a new one must hold these again.
+          markUsageLimitReleased:
+            (threadHoldsReleased || singleUsageLimitRelease) &&
+            !(command.type === "queued-run.release" && command.resetReached === true),
         })) {
           yield* emit(events, command)(event);
         }

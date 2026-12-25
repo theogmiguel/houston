@@ -76,7 +76,8 @@ const makeSweep = Effect.gen(function* () {
     }
     // A reset that passed without auto-resume releasing the queue: start the held automatic
     // work in its queue order instead of leaving it held forever.
-    if (preferences.snoozeLimitedThreads || preferences.holdUnlimitedThreads) {
+    const holdsForReset = preferences.snoozeLimitedThreads || preferences.holdUnlimitedThreads;
+    if (holdsForReset || preferences.autoResumeLimitedThreads) {
       const heldThreadIds = yield* projections.getRecoveryThreadIds("queued-runs");
       for (const threadId of heldThreadIds) {
         const held = yield* projections.getHeldQueuedRuns(threadId);
@@ -96,8 +97,20 @@ const makeSweep = Effect.gen(function* () {
           preferences.autoResumeLimitedThreads &&
           shell.limitRecovery?.autoResume !== false;
         if (autoResumeOwns) continue;
+        // With only auto-resume on, cancelling it for this thread leaves nothing to start.
+        if (
+          !holdsForReset &&
+          shell?.lastErrorClass === "usage_limit" &&
+          shell.limitRecovery?.autoResume === false
+        )
+          continue;
         acted = true;
-        for (const run of due) {
+        // Each release can start its run, so they go out in queue order.
+        for (const run of due.toSorted(
+          (left, right) =>
+            (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
+            left.ordinal - right.ordinal,
+        )) {
           yield* threads
             .dispatch({
               type: "queued-run.release",
@@ -109,6 +122,7 @@ const makeSweep = Effect.gen(function* () {
               }),
               threadId,
               runId: run.id,
+              resetReached: true,
             })
             .pipe(
               Effect.catchCause((cause) =>

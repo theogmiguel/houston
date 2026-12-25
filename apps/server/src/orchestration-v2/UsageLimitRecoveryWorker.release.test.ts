@@ -17,7 +17,11 @@ const nowMs = Date.parse("2026-10-19T12:00:00.000Z");
 const threadId = ThreadId.make("thread:reset-release");
 const runId = RunId.make("run:reset-release");
 
-it.effect("releases a due held start with only the account-wide hold setting on", () =>
+it.effect.each([
+  { name: "the account-wide hold", autoResume: false, holdUnlimited: true, dismissed: false },
+  { name: "auto-resume", autoResume: true, holdUnlimited: false, dismissed: false },
+  { name: "auto-resume, cancelled", autoResume: true, holdUnlimited: false, dismissed: true },
+])("releases due held starts in queue order with only $name", (option) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(nowMs);
     const commands: OrchestrationV2ServerCommand[] = [];
@@ -36,10 +40,13 @@ it.effect("releases a due held start with only the account-wide hold setting on"
             getLimitRecoveryCandidates: () => Effect.succeed([]),
             getRecoveryThreadIds: () => Effect.succeed([threadId]),
             getHeldQueuedRuns: () =>
-              Effect.succeed([
-                {
-                  id: runId,
+              Effect.succeed(
+                // Stored by ordinal; the user moved the later message to the front.
+                [2, 1].map((queuePosition, index) => ({
+                  id: RunId.make(`${runId}:${queuePosition}`),
                   threadId,
+                  ordinal: index + 2,
+                  queuePosition,
                   status: "queued",
                   queueHeld: true,
                   queueHeldReason: {
@@ -49,12 +56,13 @@ it.effect("releases a due held start with only the account-wide hold setting on"
                     releaseAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - 1_000)),
                   },
                   modelSelection: { instanceId: "codex", model: "gpt-5.4" },
-                },
-              ]) as never,
+                })) as never,
+              ),
             getThreadShell: () =>
               Effect.succeed({
-                lastErrorClass: "usage_limit",
-                limitRecovery: { autoResume: false },
+                // The continuation completed, unless auto-resume was cancelled instead.
+                lastErrorClass: option.autoResume && !option.dismissed ? null : "usage_limit",
+                limitRecovery: { autoResume: option.autoResume && !option.dismissed },
                 usageLimitResetAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - 1_000)),
               } as never),
             getLimitRecoveryWakeAt: () => Effect.succeed(null),
@@ -71,9 +79,9 @@ it.effect("releases a due held start with only the account-wide hold setting on"
           }),
           Layer.mock(ServerSettings.ServerSettingsService)({
             getSettings: Effect.succeed({
-              autoResumeLimitedThreads: false,
+              autoResumeLimitedThreads: option.autoResume,
               snoozeLimitedThreads: false,
-              holdUnlimitedThreads: true,
+              holdUnlimitedThreads: option.holdUnlimited,
             } as never),
             streamChanges: Stream.never,
           }),
@@ -83,14 +91,16 @@ it.effect("releases a due held start with only the account-wide hold setting on"
 
     yield* Effect.gen(function* () {
       yield* sweeps.get("usage-limit-recovery")!;
-      assert.lengthOf(commands, 1);
-      assert.equal(commands[0]?.type, "queued-run.release");
-      assert.equal((commands[0] as { runId: RunId }).runId, runId);
+      assert.deepEqual(
+        commands.map((command) => (command as { runId: RunId }).runId),
+        option.dismissed ? [] : [`${runId}:1`, `${runId}:2`],
+      );
+      assert.isTrue(commands.every((command) => command.type === "queued-run.release"));
       // A second sweep is a new command, not a replay of the first receipt.
       yield* TestClock.adjust("1 millis");
       yield* sweeps.get("usage-limit-recovery")!;
-      assert.lengthOf(commands, 2);
-      assert.notEqual(commands[0]?.commandId, commands[1]?.commandId);
+      assert.equal(new Set(commands.map((command) => command.commandId)).size, commands.length);
+      assert.lengthOf(commands, option.dismissed ? 0 : 4);
     }).pipe(Effect.provide(layer));
   }),
 );

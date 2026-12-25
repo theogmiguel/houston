@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { assert, it } from "@effect/vitest";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -85,6 +86,90 @@ const createThread = (threadId: ThreadId) =>
       createdBy: "user",
       creationSource: "web",
     });
+  });
+
+/** A running user turn with two messages typed behind it. */
+const queueBehindTurn = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* createThread(threadId);
+    for (const key of ["active", "first", "second"]) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${key}:${threadId}`),
+        threadId,
+        messageId: MessageId.make(`${key}:${threadId}`),
+        text: key,
+        attachments: [],
+        dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }
+  });
+
+/** Ends the thread's running turn on a usage limit that resets in an hour. */
+const hitLimit = (threadId: ThreadId, attempt: number) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (candidate) => candidate.status === "starting",
+    )!;
+    const now = yield* DateTime.now;
+    const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`error:${attempt}:${threadId}`),
+          type: "turn-item.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`error:${attempt}:${threadId}`),
+            type: "error",
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: attempt * 10,
+            status: "failed",
+            title: "Usage limit",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: "usage_limit",
+              message: "Usage limit reached",
+              code: "usage_limit",
+              retryable: null,
+              resetAt,
+            },
+          },
+        },
+        {
+          id: EventId.make(`failed:${attempt}:${threadId}`),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "failed", completedAt: now },
+        },
+      ],
+    });
+    yield* orchestrator.resumeQueuedRuns;
+    return resetAt;
+  });
+
+const queuedRuns = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    return projection.runs.filter((run) => run.status === "queued");
   });
 
 it.layer(layerTest)("account limit hold", (it) => {
@@ -568,6 +653,60 @@ it.layer(layerTest)("account limit hold", (it) => {
       assert.isTrue(queued.every((run) => run.queueHeld === true));
       assert.isTrue(queued.every((run) => run.queueHeldReason?.kind === "usage_limit"));
       assert.isFalse(after.runs.some((run) => run.status === "starting"));
+    }),
+  );
+
+  it.effect("messages behind a limited turn start at the reset and wait out a second limit", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:limit-queue-release");
+      yield* queueBehindTurn(threadId);
+      const resetAt = yield* hitLimit(threadId, 1);
+      const held = yield* queuedRuns(threadId);
+      assert.deepEqual(
+        held.map((run) => run.queueHeldReason?.releaseAt),
+        [resetAt, resetAt],
+      );
+
+      // What the recovery worker sends once the reset has passed.
+      yield* TestClock.adjust("2 hours");
+      for (const run of held) {
+        yield* orchestrator.dispatch({
+          type: "queued-run.release",
+          commandId: CommandId.make(`release:${run.id}`),
+          threadId,
+          runId: run.id,
+          resetReached: true,
+        });
+      }
+      const nextResetAt = yield* hitLimit(threadId, 2);
+      const [second, ...rest] = yield* queuedRuns(threadId);
+      assert.lengthOf(rest, 0);
+      assert.isTrue(second?.queueHeld);
+      assert.equal(second?.queueHeldReason?.releaseAt, nextResetAt);
+    }),
+  );
+
+  it.effect("Stop leaves limit-held messages for the user", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:limit-queue-stop");
+      yield* queueBehindTurn(threadId);
+      yield* hitLimit(threadId, 1);
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`stop:${threadId}`),
+        threadId,
+        requestedBy: "user",
+      });
+      const held = yield* queuedRuns(threadId);
+      assert.deepEqual(
+        held.map((run) => [run.queueHeld, run.queueHeldReason]),
+        [
+          [true, undefined],
+          [true, undefined],
+        ],
+      );
     }),
   );
 });

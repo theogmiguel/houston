@@ -3745,6 +3745,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     runId: RunId,
     /** Release every held usage-limit item on the thread, not only this run. */
     releaseThreadHolds: Schema.optionalKey(Schema.Boolean),
+    /** The hold's reset has passed, so a later limit holds this run again. */
+    resetReached: Schema.optionalKey(Schema.Boolean),
   }),
   /** A Slack answer, fenced by the server; a client could otherwise send it unfenced. */
   HoustonSlackAnswerCommand,
