@@ -5,7 +5,6 @@
     "src/vcs/GitVcsDriver.test.ts > restores empty checkpoints without changing paths outside the workspace"
   ],
   "flaky": [
-    "src/houston/mergeQueue/Verifier.test.ts > a command past its limit times out and its children are gone > a command past its limit times out and its children are gone",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > worktree operations > creates parallel worktrees in one repository without racing on its config"
   ]
 }
