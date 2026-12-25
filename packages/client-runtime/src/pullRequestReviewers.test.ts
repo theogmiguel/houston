@@ -53,6 +53,13 @@ describe("mergeReviewerCandidates", () => {
       mergeReviewerCandidates(loaded, [reviewer("core")], "core").map((entry) => entry.kind),
     ).toEqual(["team", "user"]);
   });
+
+  it("matches a login typed with a leading @", () => {
+    const loaded = [reviewer("ada"), reviewer("grace")];
+    expect(mergeReviewerCandidates(loaded, [], "@ada").map((entry) => entry.login)).toEqual([
+      "ada",
+    ]);
+  });
 });
 
 describe("reviewerCandidateView", () => {
@@ -127,5 +134,23 @@ describe("reviewerCandidateView", () => {
       searchPending: view.searchPending,
       truncation: view.truncation,
     }).toEqual(expected);
+  });
+
+  it("strips a leading @ from the login search and keeps @me", () => {
+    const input = {
+      loaded: firstPage,
+      searchable: true,
+      query: "@ada",
+      debouncedQuery: "@ada",
+    };
+    const search = {
+      data: { candidates: [reviewer("adalbert")], truncated: false },
+      isPending: false,
+      error: null,
+    };
+    const view = reviewerCandidateView({ ...input, search });
+    expect(hostReviewerQuery(input)).toBe("ada");
+    expect(view.candidates.map((entry) => entry.login)).toEqual(["ada", "adalbert"]);
+    expect(hostReviewerQuery({ ...input, query: "@me", debouncedQuery: "@me" })).toBe("@me");
   });
 });
