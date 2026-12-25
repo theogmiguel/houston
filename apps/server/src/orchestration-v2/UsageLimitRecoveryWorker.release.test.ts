@@ -111,7 +111,13 @@ it.effect.each([
   { name: "Stop", autoResume: false, snooze: false, age: hour, released: ["automatic"] },
   { name: "hold", autoResume: false, snooze: true, age: hour, released: ["automatic", "user"] },
   { name: "resume", autoResume: true, snooze: true, age: hour, released: ["automatic", "user"] },
-  { name: "hold, a day late", autoResume: false, snooze: true, age: 25 * hour, released: ["automatic"] },
+  {
+    name: "hold, a day late",
+    autoResume: false,
+    snooze: true,
+    age: 25 * hour,
+    released: ["automatic"],
+  },
 ])("releases typed messages only while the setting is $name", (option) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(nowMs);
