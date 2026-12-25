@@ -24,6 +24,7 @@ import {
   listLayoutWorkspaces,
   WORKSPACE_NAME_MAX_CHARS,
 } from "../../layout/layoutWorkspaces";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { act, render, type Screen } from "../../../test/render";
 import { SIDEBAR_GROUP_NAME_ON_SCREEN_CLS, SidebarOptionsMenu } from "../ui/sidebar-sections";
 import { SIDEBAR_ROW_SURFACE_CLS } from "../ui/sidebar-rail-recipes";
@@ -261,6 +262,8 @@ function session(): Disposable {
   };
 }
 
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
+
 describe("workspace group", () => {
   it("lists workspaces by name, with no project tree above them", async () => {
     const threads = [thread({ id: "thread-a" }), thread({ id: "thread-b", title: "Second" })];
@@ -272,7 +275,7 @@ describe("workspace group", () => {
     );
 
     expect(screen.getByRole("button", { name: /^v2 rebuild$/ }).element()).toBeVisible();
-    expect(screen.getByRole("button", { name: /^Review empty$/ }).element()).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Review$/ }).element()).toBeVisible();
     expect(screen.container.textContent).not.toContain("Projects");
     expect(screen.container.querySelector("[data-project-key]")).toBeNull();
   });
@@ -310,7 +313,7 @@ describe("workspace group", () => {
     expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ id: "thread-c" }));
   });
 
-  it("shows an empty workspace's name, an empty label and a New thread action", async () => {
+  it("shows an empty workspace's name and a New thread action without an empty label", async () => {
     using _session = session();
     useLayoutStore.setState({ layout: layoutOf([{ name: "Scratch", chats: [] }]) });
     const target = listLayoutWorkspaces(useLayoutStore.getState().layout)[0]!;
@@ -319,7 +322,7 @@ describe("workspace group", () => {
       group(workspace({ workspaceId: target.id, name: "Scratch" }), [], { onCreateThread }),
     );
 
-    expect(screen.getByRole("button", { name: /^Scratch empty$/ }).element()).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Scratch$/ }).element()).toBeVisible();
     expect(screen.container.querySelector("[data-workspace-empty]")?.textContent).toContain(
       "No threads yet",
     );
@@ -582,8 +585,8 @@ describe("workspace group", () => {
     }
     const nameOf = (id: string) =>
       screen.container.querySelector(`[data-workspace-key="${id}"] [data-workspace-name]`)!;
-    expect(nameOf("ws-a").className).toContain(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS);
-    expect(nameOf("ws-b").className).not.toContain(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS);
+    expect(nameOf("ws-a").classList.contains(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS)).toBe(true);
+    expect(nameOf("ws-b").classList.contains(SIDEBAR_GROUP_NAME_ON_SCREEN_CLS)).toBe(false);
   });
 
   it("fills the whole heading row, actions included, while it is hovered", async () => {
@@ -867,7 +870,7 @@ describe("View options", () => {
       await using hidden = await render(group(workspace(), [thread()]), { router: "/" });
       expect(hidden.container.textContent).not.toContain("houston/split-drawer-state");
     } finally {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      __setClientSettingsForTests(FULL_ROW_SETTINGS);
     }
   });
 
@@ -904,7 +907,7 @@ describe("View options", () => {
       await using hidden = await render(group(workspace(), [thread({ pullRequests: [merged] })]));
       expect(hidden.container.querySelector("[data-thread-pull-request]")).toBeNull();
     } finally {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      __setClientSettingsForTests(FULL_ROW_SETTINGS);
     }
   });
 });

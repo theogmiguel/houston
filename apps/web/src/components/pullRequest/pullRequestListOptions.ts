@@ -11,6 +11,7 @@ import {
   Minimize2Icon,
   PenLineIcon,
   UserLockIcon,
+  UsersIcon,
 } from "lucide-react";
 
 import type { PullRequestFilterOption } from "./PullRequestListFilters";
@@ -18,6 +19,7 @@ import type { PullRequestListSort } from "./pullRequestListPreferences";
 import { PullRequestGlyph } from "./pullRequestIcons";
 
 export const INVOLVEMENT_TABS = [
+  { value: "all", label: "Everyone", Icon: UsersIcon },
   { value: "authored", label: "Mine", Icon: PenLineIcon },
   { value: "reviewing", label: "Review requested", Icon: EyeIcon },
   { value: "linked", label: "Agents", Icon: BotIcon },

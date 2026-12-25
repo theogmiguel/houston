@@ -89,4 +89,31 @@ describe("updateMachine check start", () => {
     expect(failed.releaseNotes).toEqual(notes);
     expect(failed.message).toBeNull();
   });
+
+  it("keeps an offered update downloadable when a subsequent check fails", () => {
+    const checking = reduceDesktopUpdateStateOnCheckStart(
+      stateWith({
+        status: "available",
+        availableVersion: "1.1.0",
+        releaseNotes: notes,
+        omittedReleaseCount: 2,
+      }),
+      "2026-03-04T00:00:00.000Z",
+    );
+
+    const failed = reduceDesktopUpdateStateOnCheckFailure(
+      checking,
+      "network unavailable",
+      "2026-03-04T00:00:01.000Z",
+    );
+
+    expect(failed.status).toBe("available");
+    expect(failed.availableVersion).toBe("1.1.0");
+    expect(failed.downloadedVersion).toBeNull();
+    expect(failed.releaseNotes).toEqual(notes);
+    expect(failed.omittedReleaseCount).toBe(2);
+    expect(failed.errorContext).toBeNull();
+    expect(failed.message).toBeNull();
+    expect(failed.canRetry).toBe(true);
+  });
 });

@@ -1,5 +1,5 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { XIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { cn } from "../lib/utils";
@@ -9,10 +9,9 @@ import { useCloseAppModal } from "./sidebar/mainAppLocation";
 import { Button } from "./ui/button";
 import { DialogBackdrop } from "./ui/dialog";
 import { DIALOG_POPUP_CLASS } from "./ui/dialog-styles";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 /**
- * Large card over the dimmed app for the Settings route. Esc, the close button, or a press on
+ * Large card over the dimmed app for the Settings route. Esc, the back button, or a press on
  * the backdrop returns to the page that opened it. `fullscreen` drops the backdrop and frame so
  * the surface reads as a page, as it does on a phone. Keyboard guards that skip dialogs exempt `[data-app-modal]`,
  * because these pages own their shortcuts.
@@ -113,20 +112,15 @@ export function AppRouteModal({
   );
 }
 
-export function AppRouteModalClose() {
+/** The labelled way out of a full-window route modal. */
+export function AppRouteModalBack({ label }: { label: string }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <DialogPrimitive.Close
-            aria-label="Close"
-            render={<Button size="icon-sm" variant="ghost" />}
-          />
-        }
-      >
-        <XIcon />
-      </TooltipTrigger>
-      <TooltipPopup side="bottom">Close (Esc)</TooltipPopup>
-    </Tooltip>
+    <DialogPrimitive.Close
+      aria-label={label}
+      render={<Button size="sm" variant="ghost-muted" className="shrink-0" />}
+    >
+      <ArrowLeftIcon className="size-4" />
+      <span className="max-dock:sr-only">{label}</span>
+    </DialogPrimitive.Close>
   );
 }

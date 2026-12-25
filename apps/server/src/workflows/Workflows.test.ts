@@ -1,7 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import { ProjectId } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -64,6 +63,7 @@ import * as HookTokens from "../houston/workflows/hookTokens.ts";
 import * as HoustonSecrets from "../houston/secrets/HoustonSecrets.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import type { WorkflowRun, WorkflowRunStatus } from "./WorkflowStore.ts";
+import { databaseFileLayer } from "../testUtils/databaseFile.ts";
 
 const once = { retry: { times: 0 } } as const;
 
@@ -1118,7 +1118,7 @@ const harness = Effect.fnUntraced(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflows-" });
-  const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+  const database = databaseFileLayer(path.join(directory, "state.sqlite"));
   yield* Effect.provide(createWorkflowTables, database);
   const counts = yield* Ref.make<Record<string, number>>({});
   const failures = yield* Ref.make(0);
@@ -4212,16 +4212,16 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
           yield* updateWhen("north-1", "signal"),
           yield* updateWhen("asked-1", "answer"),
         ];
-        // A whole list beside 120 runs is twelve times one beside 10, so it cannot pass as one
+        // A whole list beside 60 runs is six times one beside 10, so it cannot pass as one
         // run's update; more runs only make the case slower to set up, past the timeout on Windows.
-        yield* park(10, 120);
+        yield* park(10, 60);
         const manyOthers = [
           yield* updateWhen("north-2", "signal"),
           yield* updateWhen("asked-2", "answer"),
         ];
         for (const [index, few] of fewOthers.entries()) {
           const many = manyOthers[index] ?? 0;
-          assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 120`);
+          assert.isBelow(many, few * 2, `${few} bytes beside 10 runs, ${many} beside 60`);
         }
       }).pipe(Effect.scoped),
     );

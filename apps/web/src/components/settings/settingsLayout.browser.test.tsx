@@ -5,59 +5,21 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { Swap } from "../ui/swap";
 import { render } from "../../../test/render";
-import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
-import { SETTINGS_SECTION_DESCRIPTIONS, SETTINGS_SECTION_LABELS } from "./settingsSearch";
 
-describe("SettingsPageContainer heading", () => {
-  it("opens every settings page with one muted line and no visible repeat of the breadcrumb title", async () => {
+describe("SettingsPageContainer", () => {
+  it("opens an inner screen with a way back to its tab and the screen's title", async () => {
     await page.viewport(1280, 800);
     await using screen = await render(
       <SettingsPageContainer>
         <p>content</p>
       </SettingsPageContainer>,
-      { router: "/settings/appearance" },
+      { router: "/settings/keybindings" },
     );
 
-    const title = screen.getByRole("heading", { level: 1, name: "Appearance" }).element();
-    const titleBox = title.getBoundingClientRect();
-    // The title stays for assistive tech and takes no room on the page.
-    expect(titleBox.width).toBeLessThanOrEqual(1);
-    expect(titleBox.height).toBeLessThanOrEqual(1);
-    const description = screen.getByText(SETTINGS_SECTION_DESCRIPTIONS["/settings/appearance"]);
-    await expect.element(description).toBeVisible();
-    expect(title.compareDocumentPosition(description.element())).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-  });
-
-  it("keeps the title visible on a phone", async () => {
-    await page.viewport(390, 800);
-    await using screen = await render(
-      <SettingsPageContainer>
-        <p>content</p>
-      </SettingsPageContainer>,
-      { router: "/settings/appearance" },
-    );
-
-    const title = screen.getByRole("heading", { level: 1, name: "Appearance" }).element();
-    await expect.element(title).toBeVisible();
-    expect(title.getBoundingClientRect().height).toBeGreaterThan(10);
-  });
-
-  it("titles the open source licenses detail page", async () => {
-    await using screen = await render(
-      <SettingsPageContainer>
-        <p>content</p>
-      </SettingsPageContainer>,
-      { router: "/settings/open-source-licenses" },
-    );
-
-    expect(
-      screen.getByRole("heading", { level: 1, name: "Open source licenses" }).elements(),
-    ).toHaveLength(1);
+    await expect.element(screen.getByRole("link", { name: "App" })).toBeVisible();
     await expect
-      .element(screen.getByText("The third-party software this app includes."))
+      .element(screen.getByRole("heading", { level: 2, name: "Keybindings" }))
       .toBeVisible();
   });
 
@@ -88,37 +50,6 @@ describe("SettingsPageContainer heading", () => {
     );
 
     expect(screen.getByRole("heading").elements()).toHaveLength(0);
-  });
-
-  it("describes every section that has a title in one short line", () => {
-    for (const path of Object.keys(SETTINGS_SECTION_LABELS) as Array<
-      keyof typeof SETTINGS_SECTION_LABELS
-    >) {
-      const description = SETTINGS_SECTION_DESCRIPTIONS[path];
-      expect(description.length, path).toBeGreaterThan(0);
-      expect(description.length, `${path} must fit on one line`).toBeLessThanOrEqual(80);
-    }
-  });
-});
-
-describe("SettingsBreadcrumb", () => {
-  it("shows Settings / <Page> for the current settings page", async () => {
-    await using screen = await render(<SettingsBreadcrumb pathname="/settings/providers" />, {
-      router: "/settings/providers",
-    });
-
-    const crumbs = screen.getByRole("navigation", { name: "Settings breadcrumb" }).element();
-    expect(crumbs.textContent).toBe("Settings/Providers");
-    expect(crumbs.querySelector("[aria-current=page]")?.textContent).toBe("Providers");
-  });
-
-  it("names only Settings for a path without a page label", async () => {
-    await using screen = await render(<SettingsBreadcrumb pathname="/settings" />, {
-      router: "/settings",
-    });
-
-    const crumbs = screen.getByRole("navigation", { name: "Settings breadcrumb" }).element();
-    expect(crumbs.textContent).toBe("Settings");
   });
 });
 

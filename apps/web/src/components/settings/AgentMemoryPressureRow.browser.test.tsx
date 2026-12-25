@@ -55,7 +55,7 @@ vi.mock(import("./useScopedSettings"), async (importOriginal) => ({
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { AgentMemoryPressureRow } from "./SettingsPanels";
+import { AgentMemoryPressureRow } from "./tabs/threads/WhileRunningSection";
 
 const reset = (value: typeof state.value, status: typeof state.status = undefined) => {
   state.value = value;
@@ -64,17 +64,11 @@ const reset = (value: typeof state.value, status: typeof state.status = undefine
 };
 
 describe("AgentMemoryPressureRow", () => {
-  it("shows Off by default and says why the stop ships off", async () => {
+  it("shows Off by default and adds no line under the row", async () => {
     await page.viewport(1100, 400);
     reset("off");
     await using view = await render(<AgentMemoryPressureRow />);
-    expect(view.container.textContent).toContain("Off");
-    expect(view.container.textContent).toContain(
-      "Stops the largest agent when memory pressure stays above 10% for 60 s",
-    );
-    expect(view.container.textContent).toContain(
-      "Ships off until a measurement shows it stops only under synthetic overcommit.",
-    );
+    expect(view.container.textContent).toBe("Stop agents under memory pressureOff");
   });
 
   it("shows On when another client turned it on", async () => {

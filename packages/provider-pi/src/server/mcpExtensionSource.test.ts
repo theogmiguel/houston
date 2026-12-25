@@ -28,6 +28,7 @@ type InputHook = (
 async function loadHooks(
   commands: ReadonlyArray<SkillCommand> = [],
   argv: ReadonlyArray<string> = [],
+  env: Readonly<Record<string, string>> = {},
 ) {
   const handlers = new Map<string, unknown>();
   const source = NodeModule.stripTypeScriptTypes(
@@ -37,7 +38,7 @@ async function loadHooks(
     ),
   );
   await NodeVM.runInNewContext(`${source}\nhoustonMcpExtension(pi)`, {
-    process: { env: {}, argv },
+    process: { env, argv },
     NodeFSP,
     NodePath,
     stripFrontmatter: (content: string) => content,
@@ -77,6 +78,23 @@ describe("Pi orchestration prompt section", () => {
       assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
     }
+  });
+});
+
+describe("Pi folder list", () => {
+  type StartHook = (event: {
+    systemPrompt: string;
+    systemPromptOptions?: { sections: Record<string, string> };
+  }) => { systemPrompt: string } | undefined;
+
+  it("puts the folders in the system prompt, as a section where Pi has them", async () => {
+    const folders = "<workspace_folders>api</workspace_folders>";
+    const handlers = await loadHooks([], [], { HOUSTON_PI_WORKSPACE: folders });
+    const hook = handlers.get("before_agent_start") as StartHook;
+    assert.equal(hook({ systemPrompt: "base" })?.systemPrompt, `base\n\n${folders}`);
+    const sections: Record<string, string> = {};
+    assert.isUndefined(hook({ systemPrompt: "base", systemPromptOptions: { sections } }));
+    assert.deepEqual(sections, { houston_workspace_folders: folders });
   });
 });
 

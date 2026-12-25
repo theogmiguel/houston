@@ -10,7 +10,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@houston-app/client-runtime/state/runtime";
-import { SquareIcon } from "lucide-react";
+import { GlobeIcon, SquareIcon } from "lucide-react";
 import { type MouseEvent, useState } from "react";
 
 import { resolveDiscoveredServerUrl } from "../../browser/browserTargetResolver";
@@ -26,6 +26,7 @@ import { PortForwardingPanel } from "../preview/PortForwardingPanel";
 import { usePortForwards } from "../../state/portForwards";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
+import { DETAILS_PORT_CLS } from "../ui/thread-details-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -107,8 +108,8 @@ export function ThreadServersPanel(props: {
   };
 
   return (
-    <ThreadDetailsSection headingId="thread-details-servers-heading" title={t("Servers")}>
-      <div className="pb-3">
+    <ThreadDetailsSection title={t("Servers")}>
+      <div className="empty:hidden pb-1.5">
         <PortForwardingPanel environmentId={props.environmentId} compact />
       </div>
       <ul className="m-0 list-none p-0">
@@ -131,8 +132,8 @@ export function ThreadServersPanel(props: {
                     }
                   >
                     <ThreadDetailsRowContent
-                      label={`localhost:${server.port}`}
-                      value={
+                      icon={<GlobeIcon aria-hidden />}
+                      label={
                         server.processName ??
                         (server.terminal === null ? t("Agent") : t("Terminal"))
                       }
@@ -142,9 +143,9 @@ export function ThreadServersPanel(props: {
                     Open in the browser panel. {externalClickLabel} for your browser.
                   </TooltipPopup>
                 </Tooltip>
-                <span className="col-start-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className={DETAILS_PORT_CLS}>
                   <span className="size-1.5 rounded-full bg-success" aria-hidden />
-                  Running
+                  <span>{`localhost:${server.port}`}</span>
                   {stoppable ? (
                     <span className="hidden transition-opacity group-hover:flex group-focus-within:flex pointer-coarse:flex">
                       <Tooltip>

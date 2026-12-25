@@ -99,6 +99,7 @@ import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
+import { HoustonHelpToolkit } from "../../houston/help/toolkit/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
 import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
@@ -119,6 +120,10 @@ import * as ProviderEventLoggers from "@houston-app/provider-core/server/Provide
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@houston-app/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
+import {
+  ClaudeConnectorCatalog,
+  claudeConnectorCatalogLayer,
+} from "../../houston/claudeConnectors.ts";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -222,8 +227,12 @@ function makeClaudeTestAppThread(input: {
   readonly now: DateTime.Utc;
   readonly lineage?: OrchestrationV2AppThread["lineage"];
   readonly creationSource?: OrchestrationV2AppThread["creationSource"];
+  readonly delegatedConnectors?: OrchestrationV2AppThread["delegatedConnectors"];
 }): OrchestrationV2AppThread {
   return {
+    ...(input.delegatedConnectors === undefined
+      ? {}
+      : { delegatedConnectors: input.delegatedConnectors }),
     createdBy: "user",
     creationSource: input.creationSource ?? "web",
     id: input.threadId,
@@ -267,6 +276,7 @@ function makeClaudeTestTurnInput(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly lineage?: OrchestrationV2AppThread["lineage"];
   readonly creationSource?: OrchestrationV2AppThread["creationSource"];
+  readonly delegatedConnectors?: OrchestrationV2AppThread["delegatedConnectors"];
 }): ProviderAdapter.ProviderAdapterV2TurnInput {
   return {
     appThread: makeClaudeTestAppThread(input),
@@ -805,6 +815,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       ...Object.values(ProjectToolkit.tools),
       ...Object.values(EnvironmentToolkit.tools),
       ...Object.values(ThemeToolkit.tools),
+      ...Object.values(HoustonHelpToolkit.tools),
       ...Object.values(PreviewControlsToolkit.tools),
       ...Object.values(HtmlToolkit.tools),
     ]
@@ -1522,6 +1533,8 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
     readonly relationshipToParent: "subagent" | null;
     readonly creationSource?: OrchestrationV2AppThread["creationSource"];
     readonly launchArgs?: string;
+    readonly delegatedConnectors?: OrchestrationV2AppThread["delegatedConnectors"];
+    readonly environment?: NodeJS.ProcessEnv;
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
@@ -1532,7 +1545,7 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
         input.launchArgs === undefined
           ? input.settings
           : { ...input.settings, launchArgs: input.launchArgs },
-      environment: {},
+      environment: input.environment ?? {},
       attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({
         prefix: "houston-claude-lean-",
       }),
@@ -1601,6 +1614,9 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
           rootThreadId: ThreadId.make("thread-lean-root"),
         },
         ...(input.creationSource === undefined ? {} : { creationSource: input.creationSource }),
+        ...(input.delegatedConnectors === undefined
+          ? {}
+          : { delegatedConnectors: input.delegatedConnectors }),
       }),
     );
     return opened;
@@ -1691,6 +1707,127 @@ describe("ClaudeAdapterV2 leaner delegated children", () => {
           "Edit",
         ]);
         assert.isUndefined(opened[0]!.extraArgs?.["disallowedTools"]);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  const lean = { ...DEFAULT_CLAUDE_SETTINGS, leanDelegatedChildren: true };
+
+  it.effect("a child with no connector list starts with claude.ai connectors off", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({ settings: lean, relationshipToParent: "subagent" });
+        assert.lengthOf(opened, 1);
+        assert.isTrue(
+          (opened[0]!.settings as { disableClaudeAiConnectors?: unknown })
+            .disableClaudeAiConnectors,
+        );
+        assert.strictEqual(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("connectors off beat an instance environment that turns them on", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          environment: { ENABLE_CLAUDEAI_MCP_SERVERS: "true" },
+        });
+        assert.strictEqual(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("a root thread, a switched-off child and a native subagent keep connectors", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const root = yield* startTurn({ settings: lean, relationshipToParent: null });
+        const switchedOff = yield* startTurn({
+          settings: DEFAULT_CLAUDE_SETTINGS,
+          relationshipToParent: "subagent",
+        });
+        const native = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          creationSource: "provider",
+        });
+        for (const [options] of [root, switchedOff, native]) {
+          const settings = options!.settings as Record<string, unknown> | undefined;
+          assert.isUndefined(settings?.disableClaudeAiConnectors);
+          assert.isUndefined(settings?.deniedMcpServers);
+          assert.isUndefined(options!.env?.ENABLE_CLAUDEAI_MCP_SERVERS);
+        }
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("a child that named connectors denies only the others", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          delegatedConnectors: { keep: ["Slack"], denied: ["claude.ai Notion"] },
+        });
+        const settings = opened[0]!.settings as Record<string, unknown>;
+        assert.deepEqual(settings.deniedMcpServers, [{ serverName: "claude.ai Notion" }]);
+        assert.isUndefined(settings.disableClaudeAiConnectors);
+        assert.isUndefined(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect('a child that named "all" keeps every connector', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          delegatedConnectors: "all",
+        });
+        const settings = opened[0]!.settings as Record<string, unknown> | undefined;
+        assert.isUndefined(settings?.disableClaudeAiConnectors);
+        assert.isUndefined(settings?.deniedMcpServers);
+        assert.isUndefined(opened[0]!.env?.ENABLE_CLAUDEAI_MCP_SERVERS);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("keeps servers the launch arguments already deny beside the connectors it denies", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          launchArgs: `--settings '{"deniedMcpServers":[{"serverName":"filesystem"}]}'`,
+          delegatedConnectors: { keep: ["Slack"], denied: ["claude.ai Notion"] },
+        });
+        const settings = opened[0]!.settings as { deniedMcpServers?: unknown };
+        assert.deepEqual(settings.deniedMcpServers, [
+          { serverName: "filesystem" },
+          { serverName: "claude.ai Notion" },
+        ]);
+      }).pipe(provideTestLayers),
+    ),
+  );
+
+  it.effect("keeps launch-argument MCP restrictions when connectors are switched off", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* startTurn({
+          settings: lean,
+          relationshipToParent: "subagent",
+          launchArgs: `--strict-mcp-config --settings '{"deniedMcpServers":[{"serverName":"filesystem"}]}'`,
+        });
+        const settings = opened[0]!.settings as {
+          deniedMcpServers?: unknown;
+          disableClaudeAiConnectors?: unknown;
+        };
+        assert.deepEqual(settings.deniedMcpServers, [{ serverName: "filesystem" }]);
+        assert.isTrue(settings.disableClaudeAiConnectors);
+        assert.isTrue("strict-mcp-config" in (opened[0]!.extraArgs ?? {}));
       }).pipe(provideTestLayers),
     ),
   );
@@ -2838,6 +2975,7 @@ describe("ClaudeAdapterV2 attachments", () => {
                   driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
                   nativeTurnId: `turn:${attemptId}`,
                 }),
+                requestRuntimeRestart: true,
               });
             }
             yield* deliver;
@@ -2877,7 +3015,11 @@ describe("ClaudeAdapterV2 attachments", () => {
                 '"type":"document"',
               );
               const message = { ...turnInput.message, attachments: [attachment, attachment] };
-              yield* runtime.interruptTurn({ providerThread, providerTurnId });
+              yield* runtime.interruptTurn({
+                providerThread,
+                providerTurnId,
+                requestRuntimeRestart: true,
+              });
               const laterAttemptId = RunAttemptId.make("attempt-claude-attachments-later");
               yield* runtime.startTurn({
                 ...turnInput,
@@ -4104,7 +4246,28 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                   options?.mcp?.reconnectMcpServer ??
                   (() => Effect.die("unexpected MCP reconnect")),
                 stopTask: options?.stopTask ?? (() => Effect.void),
-                interrupt: options?.interrupt ?? Effect.void,
+                // The CLI answers an interrupt with the aborted result that ends the turn.
+                interrupt: (options?.interrupt ?? Effect.void).pipe(
+                  Effect.andThen(
+                    Queue.offer(
+                      processMessages,
+                      makeResultFrame({
+                        uuid: "00000000-0000-4000-8000-00000000ab07",
+                        result: "",
+                        subtype: "error_during_execution",
+                        isError: true,
+                        terminalReason: "aborted_tools",
+                        usage: {
+                          input_tokens: 0,
+                          output_tokens: 0,
+                          cache_creation_input_tokens: 0,
+                          cache_read_input_tokens: 0,
+                        },
+                      }),
+                    ),
+                  ),
+                  Effect.asVoid,
+                ),
                 close: options?.close?.(sdkMessages) ?? Effect.void,
               };
             }),
@@ -4320,6 +4483,59 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ),
           ),
         ),
+    );
+
+    it.effect("a session's init tells the connector catalog which claude.ai connectors exist", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const catalog = yield* ClaudeConnectorCatalog;
+          const harness = yield* makeWakeHarnessWithOptions({
+            mcp: mcpWith([], []),
+          });
+          yield* runTurn(harness, {
+            attempt: "attempt-connector-catalog-1",
+            ordinal: 1,
+            init: initWith(
+              [
+                { name: "claude.ai Slack", status: "connected" },
+                { name: "claude.ai Notion", status: "connected" },
+                { name: "github", status: "connected" },
+              ],
+              "00000000-0000-4000-8000-000000000b01",
+            ),
+            result: makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000000b02",
+              result: "Done.",
+            }),
+          });
+          assert.deepEqual(yield* catalog.servers, ["claude.ai Notion", "claude.ai Slack"]);
+
+          // A child that started with connectors off lists none, which leaves the catalog alone.
+          yield* runTurn(harness, {
+            attempt: "attempt-connector-catalog-2",
+            ordinal: 2,
+            init: initWith(
+              [{ name: "github", status: "connected" }],
+              "00000000-0000-4000-8000-000000000b03",
+            ),
+            result: makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000000b04",
+              result: "Done again.",
+            }),
+          });
+          assert.deepEqual(yield* catalog.servers, ["claude.ai Notion", "claude.ai Slack"]);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              claudeConnectorCatalogLayer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
     );
 
     const AUTH_URL =
@@ -6106,6 +6322,112 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ),
       ),
+  );
+
+  it.effect.each([
+    {
+      name: "a description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "Run the layout tests" },
+      title: "Run the layout tests",
+    },
+    { name: "no description", tool: "Bash", input: { command: "pnpm test" }, title: null },
+    {
+      name: "a blank description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "  \n " },
+      title: null,
+    },
+    {
+      name: "a non-string description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: 7 },
+      title: null,
+    },
+    {
+      name: "a multi-line description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "  Run the tests \r\nthen report" },
+      title: "Run the tests",
+    },
+    {
+      name: "an oversized description",
+      tool: "Bash",
+      input: { command: "pnpm test", description: "a".repeat(200) },
+      title: `${"a".repeat(119)}…`,
+    },
+    {
+      name: "a tool that is not a shell",
+      tool: "WebFetch",
+      input: { url: "https://example.com", description: "Fetch the page" },
+      title: null,
+    },
+  ])("names a shell command from $name", ({ tool, input, title }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("command-title"),
+          text: "Run it",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "command-title-assistant",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "command-title-message",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [{ type: "tool_use", id: "command-title-call", name: tool, input }],
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          uuid: "command-title-result",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "command-title-call", content: "ok" }],
+          },
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "command-title-terminal", result: "Done" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const items = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === "command-title-call"
+          ? [event.turnItem]
+          : [],
+      );
+      assert.isAbove(items.length, 0);
+      const last = items.at(-1)!;
+      if (tool === "Bash") assert.equal(last.title, title);
+      else assert.notEqual(last.title, "Fetch the page");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
@@ -9263,6 +9585,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
           nativeTurnId: `turn:${interruptedInput.attemptId}`,
         }),
+        requestRuntimeRestart: true,
       });
       assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
       const afterInterrupt = harness.events.findLast(
@@ -9331,6 +9654,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
           nativeTurnId: `turn:${interruptedInput.attemptId}`,
         }),
+        requestRuntimeRestart: true,
       });
       assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
       const afterInterrupt = harness.events.findLast(
@@ -13320,6 +13644,110 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
         assert.equal(closes, 1);
         assert.lengthOf(harness.terminalEvents(), 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  const stopPlainly = (options: { readonly interrupt?: Effect.Effect<void> }) =>
+    Effect.gen(function* () {
+      let closes = 0;
+      const interruptStarted = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        ...(options.interrupt === undefined
+          ? {}
+          : {
+              interrupt: Deferred.succeed(interruptStarted, undefined).pipe(
+                Effect.andThen(options.interrupt),
+              ),
+            }),
+        close: (messages) =>
+          Effect.sync(() => {
+            closes++;
+          }).pipe(Effect.andThen(Queue.shutdown(messages))),
+      });
+      const startInput = (attempt: string, ordinal: number) =>
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: DateTime.makeUnsafe(0),
+          attemptId: RunAttemptId.make(attempt),
+          text: "Click through the form",
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+          nativeThreadHasTurns: ordinal > 1,
+        });
+      yield* harness.runtime.startTurn(startInput("plain-stop", 1));
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        ),
+      );
+      const active = harness.events.find(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      if (active?.type !== "provider_turn.updated")
+        return yield* Effect.die("Missing running native turn");
+      return { harness, active, closes: () => closes, interruptStarted, startInput };
+    });
+
+  it.effect(
+    "a plain Stop ends the running call and keeps the Claude process, with its MCP servers, open",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { harness, active, closes, startInput } = yield* stopPlainly({});
+          yield* harness.runtime.interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: active.providerTurn.id,
+          });
+          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+          assert.equal(closes(), 0, "a Stop must not close the query that owns the MCP servers");
+          // The next message continues in the same process.
+          yield* harness.runtime.startTurn(startInput("after-plain-stop", 2));
+          assert.lengthOf(harness.processQueues, 1, "no replacement process was opened");
+          assert.equal(closes(), 0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect("a plain Stop the CLI never acknowledges closes the process once the wait ends", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { harness, active, closes, interruptStarted } = yield* stopPlainly({
+          interrupt: Effect.never,
+        });
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: active.providerTurn.id,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(interruptStarted);
+        assert.equal(closes(), 0);
+        yield* TestClock.adjust("21 seconds");
+        yield* Fiber.join(stop);
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+        assert.equal(closes(), 1);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -21242,6 +21670,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
               nativeTurnId: `turn:${continuationInput.attemptId}`,
             }),
+            requestRuntimeRestart: true,
           });
           yield* Deferred.succeed(releaseDigest, undefined);
           yield* Fiber.join(replay);

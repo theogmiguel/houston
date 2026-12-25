@@ -1,8 +1,4 @@
-import {
-  ProviderDriverKind,
-  ProviderSetupError,
-  type ServerProviderModel,
-} from "@houston-app/contracts";
+import { ProviderSetupError, type ServerProviderModel } from "@houston-app/contracts";
 import { CursorSettings } from "../settings.ts";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -26,7 +22,6 @@ import {
 } from "@houston-app/provider-core/server/driver";
 import { withInstanceIdentity } from "@houston-app/provider-core/server/instanceIdentity";
 import { mergeProviderInstanceEnvironment } from "@houston-app/provider-core/server/instanceEnvironment";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@houston-app/provider-core/server/maintenanceResolver";
 import {
   haveProviderSnapshotSettingsChanged,
   makeProviderSnapshotSettingsSource,
@@ -38,16 +33,13 @@ import * as CursorCredentialStore from "./credentialStore.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
 import * as CursorKeychain from "./CursorKeychain.ts";
+import { CURSOR_DRIVER_KIND, CURSOR_MAINTENANCE_CAPABILITIES } from "./maintenance.ts";
 import * as CursorUsageAccounts from "./CursorUsageAccounts.ts";
 
 const decodeCursorSettings = Schema.decodeSync(CursorSettings);
 const isSdkRunnerError = Schema.is(CursorAgentSdk.CursorAgentSdkRunnerError);
 
-const DRIVER_KIND = ProviderDriverKind.make("cursor");
-const MAINTENANCE_CAPABILITIES = makeManualOnlyProviderMaintenanceCapabilities({
-  provider: DRIVER_KIND,
-  packageName: null,
-});
+const DRIVER_KIND = CURSOR_DRIVER_KIND;
 
 export type CursorDriverEnv =
   | CursorAdapterV2DriverEnv
@@ -263,7 +255,7 @@ export const CursorDriver: ProviderDriver<
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<CursorSettings>>({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE_CAPABILITIES),
+      resolveMaintenance: () => Effect.succeed(CURSOR_MAINTENANCE_CAPABILITIES),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,

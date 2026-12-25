@@ -39,11 +39,10 @@ export const ROW_BACK_DISMISS_CLS = `cursor-pointer rounded-(--r-badge) outline-
  */
 export const ROW_SCROLL_MARGIN_CLS = "scroll-mt-9 scroll-mb-8";
 
-/** A thread row's title: 14px medium on the first line. */
-/** A title that wraps onto as many lines as it needs instead of truncating. */
-export const ROW_TITLE_WRAP_CLS = "min-w-0 flex-1 break-words";
+/** A title that wraps onto a second line, and truncates there. */
+export const ROW_TITLE_WRAP_CLS = "min-w-0 flex-1 break-words line-clamp-2";
 
-export const ROW_TITLE_TEXT_CLS = "text-sm leading-5 font-medium text-foreground";
+export const ROW_TITLE_TEXT_CLS = "text-sm leading-5 font-[450] text-foreground";
 
 /** An icon-only shortcut of the rail's shortcut row: a 16px icon in a 28px-tall button. */
 export const RAIL_SHORTCUT_CLS =
@@ -61,6 +60,6 @@ export const RAIL_SHORTCUT_ICON_REST_CLS = "text-secondary-label";
 export const SIDEBAR_ROW_SURFACE_CLS = {
   selected: "bg-(--row-current)",
   searchHighlight: "bg-(--sidebar-row-active)",
-  active: "bg-(--raised) shadow-[var(--shadow-1)]",
+  active: "bg-(--raised)",
   rest: "hover:bg-(--sidebar-row-hover)",
 } as const;

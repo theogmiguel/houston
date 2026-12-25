@@ -4,6 +4,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import { claudeConnectorCatalogLayer } from "./houston/claudeConnectors.ts";
 import * as RunOutputReactor from "./houston/runOutputReactor.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
 // @effect-diagnostics nodeBuiltinImport:off
@@ -108,6 +109,9 @@ import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import * as ProviderAutoUpdate from "./provider/providerAutoUpdate.ts";
+import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
+import * as ProviderUpdateGate from "./houston/runStart/ProviderUpdateGate.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
@@ -143,6 +147,7 @@ import * as LegacyKeychain from "./houston/secrets/LegacyKeychain.ts";
 import * as SecretStoreImport from "./houston/secrets/SecretStoreImport.ts";
 import * as HoustonTaskIssueWriteback from "./houston/tasks/TaskIssueWriteback.ts";
 import * as SlackConnection from "./houston/slack/Connection.ts";
+import * as HoustonAttention from "./houston/attention.ts";
 import * as HoustonLayoutWorkspaces from "./houston/layoutWorkspaces.ts";
 import * as HoustonThreadMembership from "./houston/threadMembership.ts";
 import { layerSlack } from "./houston/slack/layer.ts";
@@ -189,7 +194,9 @@ import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as McpOAuth from "./auth/McpOAuth.ts";
 import * as McpOAuthHttp from "./auth/mcpOAuthHttp.ts";
 import * as McpOAuthClient from "./houston/mcpOAuth/client.ts";
+import * as McpOAuthRefreshWorker from "./houston/mcpOAuth/McpOAuthRefreshWorker.ts";
 import * as McpOAuthProxy from "./houston/mcpOAuth/proxy.ts";
+import * as Scheduler from "./scheduling/Scheduler.ts";
 import * as McpUpstreamServers from "./houston/mcpOAuth/servers.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentAuthPolicy from "./auth/EnvironmentAuthPolicy.ts";
@@ -688,6 +695,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   DatabaseStorage.layer.pipe(Layer.provide(ProjectionMaintenance.layer)),
   layerThreadPullRequestWorker,
   KeepAwake.layer,
+  // One runner serves the automatic updater and every socket, so their updates share its locks.
+  ProviderAutoUpdate.layer.pipe(
+    Layer.provideMerge(ProviderMaintenanceRunner.layer),
+    // The same layer reference as the orchestrator's, so memoization shares one gate.
+    Layer.provideMerge(ProviderUpdateGate.layer),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* PullRequestSyncReactor.PullRequestSyncReactor;
@@ -738,6 +751,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(HoustonProjectRepositoriesSweep.sweep),
   Layer.effectDiscard(HoustonNativeSessionHistory.startNativeSessionBackfill),
   HoustonLayoutWorkspaces.layer,
+  HoustonAttention.layer,
   // A linked instance re-discovers when what its model server offers changes.
   InferenceGatewayAccess.layerRefreshLinkedInstances,
   // The gateway's own accounting and stops; the queue layers sit with the route below.
@@ -837,6 +851,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
       ResetCreditCoordinator.layer,
       ProviderLatestVersions.layer,
       McpProviderSessions.layer,
+      claudeConnectorCatalogLayer,
     ),
   ),
   Layer.provideMerge(
@@ -894,6 +909,11 @@ const layerMcpOAuth = McpOAuthClient.layer.pipe(
 );
 
 const layerMakeRoutes = Layer.mergeAll(
+  // Keeps sign-ins alive without requests; it needs the shared client above, so it lives here.
+  McpOAuthRefreshWorker.layer.pipe(
+    Layer.provide(McpUpstreamServers.layer),
+    Layer.provide(Scheduler.layer),
+  ),
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
       Layer.provide(AuthHttp.layer),

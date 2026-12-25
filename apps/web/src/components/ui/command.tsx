@@ -14,6 +14,7 @@ import {
 } from "~/components/ui/autocomplete";
 import { COMMAND_INPUT_CLASS, COMMAND_INPUT_FRAME_CLASS } from "~/components/ui/command-dialog";
 import { Button } from "~/components/ui/button";
+import { Kbd, KbdGroup } from "./kbd";
 
 function Command({
   autoHighlight = "always",
@@ -60,10 +61,19 @@ function CommandInput({
   );
 }
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof AutocompleteList>) {
+function CommandList({
+  className,
+  variant = "default",
+  ...props
+}: React.ComponentProps<typeof AutocompleteList> & { variant?: "default" | "menu" }) {
   return (
     <AutocompleteList
-      className={cn("not-empty:scroll-py-2 not-empty:p-2", className)}
+      className={cn(
+        variant === "menu"
+          ? "not-empty:scroll-py-1.5 not-empty:p-1.5"
+          : "not-empty:scroll-py-2 not-empty:p-2",
+        className,
+      )}
       data-slot="command-list"
       {...props}
     />
@@ -110,10 +120,18 @@ function CommandGroup({ className, ...props }: React.ComponentProps<typeof Autoc
 
 function CommandGroupLabel({
   className,
+  variant = "default",
   ...props
-}: React.ComponentProps<typeof AutocompleteGroupLabel>) {
+}: React.ComponentProps<typeof AutocompleteGroupLabel> & { variant?: "default" | "menu" }) {
   return (
-    <AutocompleteGroupLabel className={className} data-slot="command-group-label" {...props} />
+    <AutocompleteGroupLabel
+      className={cn(
+        variant === "menu" && "px-2 py-1 font-normal text-muted-foreground text-xs",
+        className,
+      )}
+      data-slot="command-group-label"
+      {...props}
+    />
   );
 }
 
@@ -143,16 +161,17 @@ function CommandItem({
   );
 }
 
-function CommandShortcut({ className, ...props }: React.ComponentProps<"kbd">) {
+// "Ctrl+Shift+N" and "⌘⇧N" become one key each; a trailing "+" is the plus key itself.
+const SHORTCUT_KEY_SEPARATOR = /\+(?!$)|(?<=[⌃⌥⇧⌘])/;
+
+function CommandShortcut({ className, children, ...props }: React.ComponentProps<"kbd">) {
+  const keys = typeof children === "string" ? children.split(SHORTCUT_KEY_SEPARATOR) : null;
   return (
-    <kbd
-      className={cn(
-        "ms-auto font-medium font-sans text-secondary-label text-xs tracking-widest",
-        className,
-      )}
-      data-slot="command-shortcut"
-      {...props}
-    />
+    <KbdGroup className={cn("ms-auto", className)} data-slot="command-shortcut" {...props}>
+      {keys
+        ? keys.map((key, index) => <Kbd key={index === keys.length - 1 ? "key" : key}>{key}</Kbd>)
+        : children}
+    </KbdGroup>
   );
 }
 

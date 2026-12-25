@@ -53,6 +53,36 @@ const documentVisibleAtom = Atom.writable(
 ).pipe(Atom.withLabel("web-document-visible"));
 
 /**
+ * `source`, held at its last value while `visibleAtom` is false. The source stays mounted:
+ * reading it would publish its updates, and dropping it would let the registry remove it
+ * and close its stream.
+ */
+function readWhileVisible<A>(
+  get: Atom.AtomContext,
+  visibleAtom: Atom.Atom<boolean>,
+  source: Atom.Atom<A>,
+): A {
+  if (!get(visibleAtom)) {
+    const previous = get.self<A>();
+    if (Option.isSome(previous)) {
+      get.mount(source);
+      return previous.value;
+    }
+  }
+  return get(source);
+}
+
+const neverVisibleAtom = Atom.make(false).pipe(Atom.withLabel("web-never-visible"));
+
+/** The value `source` has when this is first read, held for as long as it is read. */
+export function createHeldAtom<A>(source: Atom.Atom<A>): Atom.Atom<A> {
+  return Atom.make((get) => readWhileVisible(get, neverVisibleAtom, source)).pipe(
+    Atom.setIdleTTL(0),
+    Atom.withLabel("web-held"),
+  );
+}
+
+/**
  * Published detail state held while hidden; upstream stays mounted, so events keep
  * applying and show catches up in one pass. Shell state is not held (notifications).
  * Do not drive hidden side effects from detail atoms; use shell or live detail atoms.
@@ -69,19 +99,9 @@ export function createVisibleThreadStateAtom<E>(input: {
 ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentThreadState, E>> {
   const family = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
-    return Atom.make((get) => {
-      if (!get(input.visibleAtom)) {
-        const previous = get.self<AsyncResult.AsyncResult<EnvironmentThreadState, E>>();
-        if (Option.isSome(previous)) {
-          // Reading upstream here would publish its updates; dropping the read alone would
-          // let the registry remove the upstream node and close its stream. Mounting it
-          // keeps the stream applying events while this atom keeps returning the held value.
-          get.mount(input.stateAtom(ref.environmentId, ref.threadId));
-          return previous.value;
-        }
-      }
-      return get(input.stateAtom(ref.environmentId, ref.threadId));
-    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web-environment-thread-visible:${key}`));
+    return Atom.make((get) =>
+      readWhileVisible(get, input.visibleAtom, input.stateAtom(ref.environmentId, ref.threadId)),
+    ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web-environment-thread-visible:${key}`));
   });
   return (environmentId, threadId) => family(threadKey({ environmentId, threadId }));
 }

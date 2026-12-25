@@ -18,12 +18,15 @@ import {
   type LayoutTabContent,
   type LayoutTabDestination,
 } from "./layoutModel";
-import { notePaneDrop } from "../motion/paneDrop";
+import { reorderTabGroup } from "../lib/tabSelection";
+import { restingRect } from "../motion/slide";
+import { forgetTabDrop, noteTabDrop } from "../motion/tabDrop";
 import { useLayoutStore } from "./layoutStore";
 import { useThreadMembershipStore } from "./threadMembership";
 
 export type LayoutDragSource =
-  | { kind: "tab"; tabId: string }
+  /** `tabIds` is the selected group dragged with `tabId`; they move together, in pane order. */
+  | { kind: "tab"; tabId: string; tabIds?: readonly string[] }
   | { kind: "thread"; threadRef: ScopedThreadRef; title?: string }
   /** New content that is not open yet (a launcher from the `+` button): a drop opens it there. */
   | { kind: "content"; content: LayoutTabContent }
@@ -136,10 +139,11 @@ function measure(): { panes: LayoutDragPane[]; strip: LayoutDragRect } | null {
   const panes = [...document.querySelectorAll<HTMLElement>("[data-layout-pane-id]")].flatMap(
     (element) => {
       const paneId = element.dataset.layoutPaneId;
-      const rect = element.getBoundingClientRect();
+      // Resting places: a tab or pane still sliding takes the drop where it will be.
+      const rect = restingRect(element);
       if (!paneId || rect.width === 0 || rect.height === 0) return [];
       const tabs = [...element.querySelectorAll<HTMLElement>("[data-layout-pane-tab]")].map(
-        (tab) => ({ id: tab.dataset.layoutPaneTab!, rect: toRect(tab.getBoundingClientRect()) }),
+        (tab) => ({ id: tab.dataset.layoutPaneTab!, rect: toRect(restingRect(tab)) }),
       );
       return [
         { paneId, rect: toRect(rect), tabs, companion: element.dataset.layoutCompanion != null },
@@ -224,6 +228,13 @@ export function layoutDropDestination(
   return { kind: "column", workspaceId: trailing.id, index: 0 };
 }
 
+/** The tabs a tab drag moves: its selected group, else the dragged tab alone. */
+export function dragSourceTabIds(
+  source: Extract<LayoutDragSource, { kind: "tab" }>,
+): readonly string[] {
+  return source.tabIds !== undefined && source.tabIds.length > 0 ? source.tabIds : [source.tabId];
+}
+
 /**
  * Drops that would leave the layout as it is: a tab dropped on its own pane
  * when it is that pane's only tab, into the pane it already sits in, or out
@@ -238,12 +249,16 @@ export function isLayoutDropUseful(
   if (source.kind !== "tab") return true;
   const location = findLayoutTab(layout, (tab) => tab.id === source.tabId);
   if (!location) return false;
-  const alone = location.pane.tabs.length === 1;
+  const movingIds = new Set(
+    dragSourceTabIds(source).filter((id) => location.pane.tabs.some((tab) => tab.id === id)),
+  );
+  const movingCount = Math.max(1, movingIds.size);
+  const alone = location.pane.tabs.length <= movingCount;
   if (target.kind === "into") {
-    return (
-      target.paneId !== location.pane.id ||
-      (target.index !== undefined && target.index !== location.tabIndex)
-    );
+    if (target.paneId !== location.pane.id) return true;
+    if (target.index === undefined) return false;
+    const reordered = reorderTabGroup(location.pane.tabs, (tab) => tab.id, movingIds, target.index);
+    return reordered.some((tab, index) => tab.id !== location.pane.tabs[index]?.id);
   }
   if (target.kind === "side") return !(alone && target.paneId === location.pane.id);
   const workspace = selectFocusedWorkspace(layout);
@@ -253,7 +268,7 @@ export function isLayoutDropUseful(
       (sum, column) => sum + column.panes.reduce((inner, pane) => inner + pane.tabs.length, 0),
       0,
     );
-    return tabCount > 1;
+    return tabCount > movingCount;
   }
   if (!alone || paneCount > 1) {
     const columns = workspace.columns;
@@ -289,9 +304,8 @@ export function layoutDropLabel(target: LayoutDropTarget): string {
 export function composerTakesDrag(source: LayoutDragSource, composer: HTMLElement): boolean {
   if (source.kind === "thread") return true;
   if (source.kind === "content" || source.kind === "surface") return false;
-  return (
-    composer.closest<HTMLElement>("[data-layout-tab-id]")?.dataset.layoutTabId !== source.tabId
-  );
+  const hostTabId = composer.closest<HTMLElement>("[data-layout-tab-id]")?.dataset.layoutTabId;
+  return hostTabId === undefined || !dragSourceTabIds(source).includes(hostTabId);
 }
 
 /**
@@ -323,6 +337,7 @@ export function moveLayoutDrag(
           .filter((composer) => composerTakesDrag(source, composer))
           .map((composer) => toRect(composer.getBoundingClientRect()));
   const composer = options.composer ? toRect(options.composer.getBoundingClientRect()) : null;
+  const sourceTabIds = new Set(source.kind === "tab" ? dragSourceTabIds(source) : []);
   let raw =
     composer || options.targetless
       ? null
@@ -331,7 +346,7 @@ export function moveLayoutDrag(
     const paneId = raw.paneId;
     const tabs = measured.panes
       .find((pane) => pane.paneId === paneId)
-      ?.tabs?.filter((tab) => source.kind !== "tab" || tab.id !== source.tabId);
+      ?.tabs?.filter((tab) => !sourceTabIds.has(tab.id));
     if (tabs) {
       const before = tabs.findIndex((tab) => point.x < (tab.rect.left + tab.rect.right) / 2);
       raw = { ...raw, index: before === -1 ? tabs.length : before };
@@ -362,7 +377,10 @@ export function moveLayoutDrag(
 
 function sameSource(a: LayoutDragSource, b: LayoutDragSource): boolean {
   if (a.kind === "tab" || b.kind === "tab") {
-    return a.kind === "tab" && b.kind === "tab" && a.tabId === b.tabId;
+    if (a.kind !== "tab" || b.kind !== "tab" || a.tabId !== b.tabId) return false;
+    const aIds = dragSourceTabIds(a);
+    const bIds = dragSourceTabIds(b);
+    return aIds.length === bIds.length && aIds.every((id, index) => id === bIds[index]);
   }
   if (a.kind === "content" || b.kind === "content") {
     return (
@@ -400,9 +418,13 @@ export function dropLayoutDrag(): boolean {
   setDragState(null);
   if (!current?.target) return false;
   const before = useLayoutStore.getState().layout;
-  notePaneDrop(true);
+  // The chip is still on screen: React has not rendered the end of the drag yet.
+  const chip = document.querySelector("[data-layout-drag-ghost]")?.getBoundingClientRect();
+  if (current.source.kind === "tab" && current.target.kind === "into" && chip) {
+    noteTabDrop(current.source.tabId, chip);
+  }
   const committed = commitLayoutDrop(current.source, current.target);
-  if (!committed || useLayoutStore.getState().layout === before) notePaneDrop(false);
+  if (!committed || useLayoutStore.getState().layout === before) forgetTabDrop();
   return committed;
 }
 
@@ -416,7 +438,9 @@ function commitLayoutDrop(source: LayoutDragSource, target: LayoutDropTarget): b
   const destination = layoutDropDestination(store.layout, target);
   if (!destination || !isLayoutDropUseful(store.layout, source, target)) return false;
   if (source.kind === "tab") {
-    store.moveTab(source.tabId, destination);
+    const tabIds = dragSourceTabIds(source);
+    if (tabIds.length > 1) store.moveTabs(tabIds, destination);
+    else store.moveTab(source.tabId, destination);
   } else if (source.kind === "content") {
     store.placeContent(source.content, destination);
   } else if (source.kind === "surface") {

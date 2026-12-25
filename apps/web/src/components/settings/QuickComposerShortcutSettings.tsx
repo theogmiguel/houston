@@ -1,3 +1,4 @@
+import { searchableSetting } from "./settingsSearch";
 import type {
   DesktopQuickComposerShortcutStatus,
   KeybindingShortcut,
@@ -11,7 +12,7 @@ import { Button } from "../ui/button";
 import { Kbd, KbdGroup } from "../ui/kbd";
 import { Switch } from "../ui/switch";
 import { keybindingFromKeyboardEvent } from "./KeybindingsSettings.logic";
-import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { SettingsRow } from "./settingsLayout";
 
 function keyParts(shortcut: KeybindingShortcut): string[] {
   const parts: string[] = [];
@@ -54,7 +55,7 @@ function ShortcutKeys({ shortcut }: { shortcut: KeybindingShortcut }) {
   );
 }
 
-export function QuickComposerShortcutSettings() {
+export function QuickComposerShortcutRow() {
   const bridge = typeof window === "undefined" ? undefined : window.hostBridge;
   const [status, setStatus] = useState<DesktopQuickComposerShortcutStatus | null>(null);
   const [recording, setRecording] = useState(false);
@@ -117,60 +118,52 @@ export function QuickComposerShortcutSettings() {
   };
 
   const shortcut = status?.shortcut ?? null;
-  const registrationStatus =
+  // Only a shortcut that cannot open the composer is worth a line under the row.
+  const problem =
     error ??
     (status === null
-      ? "Reading the current shortcut…"
-      : status.reason !== null
-        ? status.reason
-        : !status.enabled
-          ? "Turned off. The shortcut does not open the quick composer."
-          : status.registered
-            ? "Opens the quick composer from any app."
-            : "Not registered.");
+      ? null
+      : (status.reason ?? (status.enabled && !status.registered ? "Not registered." : null)));
 
   return (
-    <SettingsSection id="quick-composer" title="Quick composer">
-      <SettingsRow
-        title="Global shortcut"
-        description="Open a small composer to start a thread in any project without bringing Houston forward."
-        status={registrationStatus}
-        control={
-          <div className="flex items-center gap-2">
-            {shortcut !== null ? <ShortcutKeys shortcut={shortcut} /> : null}
-            <Button
-              ref={buttonRef}
-              type="button"
-              size="xs"
-              variant={recording ? "secondary" : "outline"}
-              aria-pressed={recording}
-              aria-label={
-                shortcut === null
-                  ? "Set quick composer shortcut"
-                  : `Change quick composer shortcut, currently ${formatShortcutLabel(shortcut)}`
-              }
-              data-keybinding-capture=""
-              onClick={() => {
-                setError(null);
-                setRecording(true);
-                buttonRef.current?.focus();
-              }}
-              onKeyDown={record}
-              onBlur={() => setRecording(false)}
-            >
-              {recording ? "Press shortcut…" : "Change"}
-            </Button>
-            <Switch
-              checked={status?.enabled ?? false}
-              aria-label="Enable quick composer shortcut"
-              onCheckedChange={(checked) => {
-                if (checked) void save(shortcut);
-                else void save(null);
-              }}
-            />
-          </div>
-        }
-      />
-    </SettingsSection>
+    <SettingsRow
+      {...searchableSetting("quick-composer-shortcut")}
+      status={problem}
+      control={
+        <div className="flex items-center gap-2">
+          {shortcut !== null ? <ShortcutKeys shortcut={shortcut} /> : null}
+          <Button
+            ref={buttonRef}
+            type="button"
+            size="xs"
+            variant={recording ? "secondary" : "outline"}
+            aria-pressed={recording}
+            aria-label={
+              shortcut === null
+                ? "Set quick composer shortcut"
+                : `Change quick composer shortcut, currently ${formatShortcutLabel(shortcut)}`
+            }
+            data-keybinding-capture=""
+            onClick={() => {
+              setError(null);
+              setRecording(true);
+              buttonRef.current?.focus();
+            }}
+            onKeyDown={record}
+            onBlur={() => setRecording(false)}
+          >
+            {recording ? "Press shortcut…" : "Change"}
+          </Button>
+          <Switch
+            checked={status?.enabled ?? false}
+            aria-label="Enable quick composer shortcut"
+            onCheckedChange={(checked) => {
+              if (checked) void save(shortcut);
+              else void save(null);
+            }}
+          />
+        </div>
+      }
+    />
   );
 }

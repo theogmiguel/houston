@@ -79,7 +79,7 @@ describe("quick composer shortcut", () => {
       false,
     );
     expect(reason).toContain("Ctrl+Shift+Space");
-    expect(reason).toContain("Settings > Keybindings");
+    expect(reason).toContain("Settings > App > Shortcuts > Keybindings");
   });
 
   it("detects a Wayland session from the environment", () => {

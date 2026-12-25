@@ -123,7 +123,7 @@ const WorkspaceReorderTool = Tool.make("houston_workspace_reorder", {
 const WorkspaceDeleteTool = Tool.make("houston_workspace_delete", {
   ...shared,
   description:
-    "Delete a workspace. Its threads stay: their chat tabs move to the end of the last pane of the first remaining workspace. Its other tabs (surfaces, launchers, pages) close with it. The only workspace cannot be deleted.",
+    "Delete a workspace. Refused while active (non-closed, non-archived) threads still belong to it. Closed and archived threads are preserved and reopening one restores this workspace. Its other tabs (surfaces, launchers, pages) close with it. The only workspace cannot be deleted.",
   parameters: Schema.Struct({ workspaceId }),
   success: Schema.Struct({ deleted: Schema.Boolean }),
 })

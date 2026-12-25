@@ -50,7 +50,7 @@ vi.mock(import("./useScopedSettings"), async (importOriginal) => ({
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { AgentMemoryLimitRow } from "./SettingsPanels";
+import { AgentMemoryLimitRow } from "./tabs/threads/WhileRunningSection";
 
 const reset = (limit: typeof state.limit, status: typeof state.status = undefined) => {
   state.limit = limit;
@@ -59,30 +59,11 @@ const reset = (limit: typeof state.limit, status: typeof state.status = undefine
 };
 
 describe("AgentMemoryLimitRow", () => {
-  it("shows Auto (8 GiB) by default and explains the stop", async () => {
+  it("shows Auto (8 GiB) by default and adds no line under the row", async () => {
     await page.viewport(1100, 400);
     reset("auto");
     await using view = await render(<AgentMemoryLimitRow />);
-    expect(view.container.textContent).toContain("Auto (8 GiB)");
-    expect(view.container.textContent).toContain(
-      "Stops an agent that reaches its own memory limit",
-    );
-    expect(view.container.textContent).toContain("A change applies to the next launch.");
-  });
-
-  it("claims swap is held off only while the limit applies", async () => {
-    await page.viewport(1100, 400);
-    const cases = [
-      ["auto", undefined, true],
-      ["auto", { state: "enforced" }, true],
-      ["off", { state: "enforced" }, false],
-      ["auto", { state: "not-enforced", reason: "windows" }, false],
-    ] as const;
-    for (const [limit, status, shown] of cases) {
-      reset(limit, status);
-      await using view = await render(<AgentMemoryLimitRow />);
-      expect(view.container.textContent?.includes("Agent memory is never swapped.")).toBe(shown);
-    }
+    expect(view.container.textContent).toBe("Agent memory limitAuto (8 GiB)");
   });
 
   it("sends the chosen GiB value through the settings update", async () => {

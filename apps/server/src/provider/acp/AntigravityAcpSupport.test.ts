@@ -14,6 +14,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
+  ANTIGRAVITY_ADDITIONAL_DIRECTORIES,
   applyAntigravityAcpModelSelection,
   antigravityAcceptsHttpMcp,
   antigravityPermissionDisposition,
@@ -92,6 +93,21 @@ describe("antigravityAcceptsHttpMcp", () => {
   });
 });
 
+describe("ANTIGRAVITY_ADDITIONAL_DIRECTORIES", () => {
+  it.each([
+    ["1.5.22", false],
+    ["1.6.0", true],
+    ["agy_acp_server_1.6.0", true],
+    ["1.6.0-rc.1", true],
+    ["1.10.0", true],
+    ["2.0.0", true],
+    ["agy_acp_server_20260818_01_RC01", false],
+    ["unknown", false],
+  ] as const)("%s → %s", (version, included) => {
+    expect(ANTIGRAVITY_ADDITIONAL_DIRECTORIES.includes(version)).toBe(included);
+  });
+});
+
 describe("Antigravity system prompt append", () => {
   it.each([false, true])("advertised append %s", (advertisedAppend) => {
     const initialize = {
@@ -131,6 +147,24 @@ describe("Antigravity Auto", () => {
     expect(antigravityPermissionDisposition({ runtimeMode: "auto", cwd: null }, request)).toBe(
       "ask",
     );
+  });
+
+  it("auto-accepts edits in the project folder and the folders added to it, and asks elsewhere", () => {
+    const policy = {
+      runtimeMode: "auto-accept-edits",
+      cwd: "/houston-test/project",
+      workspace: { extraRoots: ["/houston-test/tracked"] },
+    } as const;
+    const edit = (path: string) =>
+      antigravityPermissionDisposition(policy, {
+        sessionId: "session-1",
+        toolCall: { toolCallId: "call-1", title: "Edit", kind: "edit", locations: [{ path }] },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+    expect(edit("/houston-test/project/api/file.txt")).toBe("allow");
+    expect(edit("/houston-test/tracked/file.txt")).toBe("allow");
+    expect(edit("/houston-test/tracked-other/file.txt")).toBe("ask");
+    expect(edit("/houston-test/file.txt")).toBe("ask");
   });
 
   it.each([{ type: "readOnly" }, { type: "workspaceWrite", writableRoots: [] }])(

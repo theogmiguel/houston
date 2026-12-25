@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { SidebarStatusGlyph } from "../sidebar/SidebarStatusGlyph";
 import { RestartNoteTrigger, StreamingGlyph } from "./TimelineRowParts";
@@ -75,9 +75,8 @@ describe("WorkingTimelineRow", () => {
       { router: false },
     );
     const text = screen.container.textContent ?? "";
-    expect(text).toContain("Running");
+    expect(text).toContain("Working");
     expect(text).toContain("resumed after restart");
-    expect(text).toContain("Esc to interrupt");
   });
 });
 
@@ -115,38 +114,11 @@ async function renderLongRunningRow(width: number) {
 }
 
 describe("WorkingTimelineRow in a narrow pane", () => {
-  it("drops the interrupt hint first at a 370px pane, keeping it in the tooltip and accessible text", async () => {
+  it("fits a 370px pane without overflowing", async () => {
     await using screen = await renderLongRunningRow(370);
     const row = screen.container.querySelector<HTMLElement>("[data-working-row]")!;
-    const hint = [...row.querySelectorAll<HTMLElement>("span")].find(
-      (node) =>
-        node.textContent?.trim().endsWith("Esc to interrupt") === true &&
-        node.children.length <= 1 &&
-        node.matches(".shrink-0"),
-    )!;
-    expect(hint.getBoundingClientRect().width).toBeLessThanOrEqual(1);
     expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
-    expect(row.textContent).toContain("Running");
-    // The row text is a live timer, so a text-derived locator goes stale between ticks.
-    row.dataset.testid = "working-row";
-    // The restart note inside the row has its own tooltip, so hover the row's leading edge.
-    await userEvent.hover(page.getByTestId("working-row"), { position: { x: 2, y: 2 } });
-    await vi.waitFor(() =>
-      expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(
-        "Esc to interrupt",
-      ),
-    );
-  });
-
-  it("shows the interrupt hint when the pane is wide", async () => {
-    await using screen = await renderLongRunningRow(640);
-    const hint = [...screen.container.querySelectorAll<HTMLElement>("span")].find(
-      (node) =>
-        node.textContent?.trim().endsWith("Esc to interrupt") === true &&
-        node.children.length <= 1 &&
-        node.matches(".shrink-0"),
-    )!;
-    expect(hint.getBoundingClientRect().width).toBeGreaterThan(40);
+    expect(row.textContent).toContain("Working");
   });
 });
 

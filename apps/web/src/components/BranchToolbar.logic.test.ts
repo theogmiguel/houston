@@ -11,6 +11,7 @@ import {
   resolveLocalCheckoutBranchMismatch,
   sanitizeNewRefName,
   shouldIncludeBranchPickerItem,
+  shouldShowComposerContextStrip,
 } from "./BranchToolbar.logic";
 
 describe("resolveDraftEnvModeAfterBranchChange", () => {
@@ -32,6 +33,25 @@ describe("resolveDraftEnvModeAfterBranchChange", () => {
         effectiveEnvMode: "local",
       }),
     ).toBe("worktree");
+  });
+});
+
+describe("shouldShowComposerContextStrip", () => {
+  const started = {
+    isDraftHeroState: false,
+    persistInActiveThreads: false,
+    hasActiveProject: true,
+    isGitRepo: true,
+    showEnvironmentIndicator: false,
+  };
+
+  it("leaves a started thread's composer without the strip unless the user keeps it", () => {
+    expect(shouldShowComposerContextStrip(started)).toBe(false);
+    expect(shouldShowComposerContextStrip({ ...started, persistInActiveThreads: true })).toBe(true);
+  });
+
+  it("shows it while a created thread can still pick where it runs", () => {
+    expect(shouldShowComposerContextStrip({ ...started, canChooseRunContext: true })).toBe(true);
   });
 });
 

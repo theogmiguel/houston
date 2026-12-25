@@ -78,7 +78,7 @@ function defaultSelection(servers: ReadonlyArray<InferenceDiscoveredServer>): Se
 /**
  * Finds model servers on one environment and makes one of its models the default for new threads:
  * register the server, link an agent to it, then pick the model the agent lists for it. Every
- * change is a normal Settings entry, reversible from Settings → Inference and Settings → Providers.
+ * change is a normal Settings entry, reversible from Settings → Connections → Inference servers and Settings → Connections → Agents.
  */
 export function UseLocalModelDialog({
   environmentId,
@@ -292,8 +292,8 @@ export function UseLocalModelDialog({
                 ))}
               </ul>
               <Text as="p" variant="caption" tone="muted">
-                These are saved in Settings → Inference and Settings → Providers, where each can be
-                changed or turned off.
+                These are saved in Settings → Connections → Inference servers and Settings →
+                Connections → Agents, where each can be changed or turned off.
               </Text>
             </div>
           ) : progress.step === "connecting" ? (
@@ -505,8 +505,8 @@ function DiscoveredServerOption({
         </div>
         {server.status === "needs-key" ? (
           <Text as="p" variant="caption" tone="muted">
-            It answered, but lists its models only with a key. Add it in Settings, Inference, with
-            its key.
+            It answered, but lists its models only with a key. Add it in Settings, Connections,
+            Inference servers, with its key.
           </Text>
         ) : (
           server.models.map((model) => (

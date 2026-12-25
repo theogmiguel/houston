@@ -88,7 +88,9 @@ export function PortForwardingPanel(props: {
       )}
       {enabled || !available ? null : (
         <DiscoveryHint>
-          {t("Port forwarding is off. Turn it on in Settings → Connections → Port forwarding.")}
+          {t(
+            "Port forwarding is off. Turn it on in Settings → Connections → Machines → Port forwarding.",
+          )}
         </DiscoveryHint>
       )}
       {available && forwards.length > 0 ? (

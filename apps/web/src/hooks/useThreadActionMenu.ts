@@ -77,8 +77,6 @@ export function useThreadActionMenu(input: {
   /** A surface that navigates after a reopen or wake supplies it, so the menu matches its button. */
   readonly onReopenThread?: (() => void) | undefined;
   readonly onWakeThread?: (() => void) | undefined;
-  /** False where the menu stays short and another control carries Auto-close behavior. */
-  readonly showAutoSettle?: boolean;
   /** The rail's project filter for this thread's project; absent hides Filter by project. */
   readonly projectFilter?:
     | (() => {
@@ -151,7 +149,6 @@ export function useThreadActionMenu(input: {
       canFind: thread !== null && onFind !== undefined,
       canStartBranchThread: handleNewThread !== undefined,
       canFork: thread?.latestRun != null,
-      showAutoSettle: input.showAutoSettle ?? true,
       branch: thread?.branch ?? null,
       projectFilter:
         projectFilter == null

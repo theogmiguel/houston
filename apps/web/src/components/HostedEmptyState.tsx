@@ -38,7 +38,7 @@ export function HostedEmptyState() {
           </EmptyHeader>
           <EmptyContent>
             {localEnvironmentOff ? (
-              <Button render={<Link to="/settings/connections" />} size="sm">
+              <Button render={<Link to="/settings/machines" />} size="sm">
                 Open Environments
               </Button>
             ) : (
@@ -60,7 +60,7 @@ function PairingSteps() {
         <RunOnComputer command="houston pair" />
       </SetupStep>
       <SetupStep number={2}>
-        <Button render={<Link to="/settings/connections" />} size="sm">
+        <Button render={<Link to="/settings/machines" />} size="sm">
           Add pairing link
         </Button>
       </SetupStep>

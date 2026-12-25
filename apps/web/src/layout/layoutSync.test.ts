@@ -195,15 +195,47 @@ describe("layout sync", () => {
     stop();
   });
 
-  it("recreates a workspace another client deleted", async () => {
-    const server = fakeServer([record("a", 0, "ta")]);
+  it("does not recreate a workspace another client deleted", async () => {
+    const server = fakeServer([record("a", 0, "ta"), record("b", 1, "tb")]);
     const stop = start(server);
     server.records.delete("a");
-    store.getState().openKeptTab(chat("tb"));
+    store.getState().openKeptTab(chat("tc"));
     await settle();
-    expect(server.calls).toEqual(["put:a@1", "put:a@0"]);
-    expect(server.records.has("a")).toBe(true);
+    expect(server.calls).toEqual(["put:a@1"]);
+    expect(server.records.has("a")).toBe(false);
+    expect(store.getState().layout.workspaces.map((w) => w.id)).not.toContain("a");
+    expect(store.getState().layout.workspaces.map((w) => w.id)).toContain("b");
+    expect(reports.join("\n")).toContain("was deleted on the server");
     stop();
+  });
+
+  it("still deletes a removed workspace when an unrelated workspace fails to save", async () => {
+    const server = fakeServer([record("a", 0, "ta"), record("b", 1, "tb")]);
+    const basePut = server.put;
+    const stop = startLayoutSync({
+      store,
+      watchServer: server.watch,
+      put: async (input) => {
+        if (input.workspace.id === "a") throw new Error("server busy");
+        return basePut(input);
+      },
+      reorder: server.reorder,
+      delete: server.delete,
+      now: () => NOW,
+      report: (message) => reports.push(message),
+    });
+    try {
+      store.getState().openKeptTab(chat("tc"));
+      const next = store.getState().layout;
+      store.setState({
+        layout: { ...next, workspaces: next.workspaces.filter((w) => w.id !== "b") },
+      });
+      await settle();
+      expect(server.calls).toContain("delete:b");
+      expect(server.records.has("b")).toBe(false);
+    } finally {
+      stop();
+    }
   });
 
   it("gives up after repeated conflicts, names the workspace and shows the server's copy", async () => {
@@ -404,6 +436,60 @@ describe("layout sync", () => {
     store.getState().openKeptTab(chat("tc"));
     await stop.flush();
     expect(server.calls).toEqual(["put:a@1"]);
+    stop();
+  });
+
+  it("does not revert workspace order when a partial reorder stream snapshot arrives with stale revisions", async () => {
+    const a = record("a", 0, "ta");
+    const b = record("b", 1, "tb");
+    const server = fakeServer([a, b]);
+    const listeners = server.listeners;
+    const stop = startLayoutSync({
+      store,
+      watchServer: server.watch,
+      put: server.put,
+      reorder: async (ids) => {
+        server.calls.push(`reorder:${ids.join(",")}`);
+        return ids.map((id, position) => {
+          const current = server.records.get(id)!;
+          const next = { ...current, position, revision: current.revision + 1 };
+          server.records.set(id, next);
+          return next;
+        });
+      },
+      delete: server.delete,
+      now: () => NOW,
+      report: (message) => reports.push(message),
+    });
+
+    // Move workspace b before a locally and flush the reorder RPC.
+    const layout = store.getState().layout;
+    store.setState({
+      layout: {
+        ...layout,
+        workspaces: [layout.workspaces[1]!, layout.workspaces[0]!, ...layout.workspaces.slice(2)],
+      },
+    });
+    await stop.flush();
+    expect(server.calls).toEqual(["reorder:b,a"]);
+    expect(
+      store
+        .getState()
+        .layout.workspaces.slice(0, 2)
+        .map((w) => w.id),
+    ).toEqual(["b", "a"]);
+
+    // Simulate the first of two per-workspace upserted stream events arriving after reorder:
+    // b already has position=0 (rev 2), while a still has its old position=0 (rev 1).
+    const partial = [a, { ...b, position: 0, revision: 2 }];
+    for (const listener of listeners) listener({ workspaces: partial, loaded: true });
+
+    expect(
+      store
+        .getState()
+        .layout.workspaces.slice(0, 2)
+        .map((w) => w.id),
+    ).toEqual(["b", "a"]);
     stop();
   });
 });

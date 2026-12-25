@@ -18,11 +18,9 @@ export class DiffWorkerError extends Schema.TaggedError<DiffWorkerError>()("Diff
 }
 
 const DIFF_WORKER_IDLE_TTL_MS = 30_000;
-function resolveDiffWorkerPoolSize() {
-  const cores =
-    typeof navigator === "undefined" ? 4 : Math.max(1, navigator.hardwareConcurrency || 4);
-  return Math.max(2, Math.min(6, Math.floor(cores / 2)));
-}
+// The virtualized viewer asks for few files at once, so more workers only add memory and startup
+// time; the second keeps one huge file from holding up the rest.
+const DIFF_WORKER_POOL_SIZE = 2;
 let sharedWorkerPool:
   | {
       readonly pool: WorkerPoolManager;
@@ -49,7 +47,7 @@ function applyDiffWorkerTheme(pool: WorkerPoolManager) {
 
 // The pool follows the rendered appearance for as long as it lives, so it never depends on a
 // mounted provider to carry a theme change across.
-function createDiffWorkerPool(poolSize: number) {
+function createDiffWorkerPool() {
   const themeName = resolveDiffThemeName(getRenderedAppearance());
   const pool = new WorkerPoolManager(
     {
@@ -60,7 +58,7 @@ function createDiffWorkerPool(poolSize: number) {
           throw new DiffWorkerError({ operation: "create-worker", themeName, cause });
         }
       },
-      poolSize,
+      poolSize: DIFF_WORKER_POOL_SIZE,
       totalASTLRUCacheSize: 240,
     },
     {
@@ -78,8 +76,8 @@ function createDiffWorkerPool(poolSize: number) {
   };
 }
 
-function acquireDiffWorkerPool(poolSize: number) {
-  const entry = (sharedWorkerPool ??= createDiffWorkerPool(poolSize));
+function acquireDiffWorkerPool() {
+  const entry = (sharedWorkerPool ??= createDiffWorkerPool());
   clearTimeout(entry.idleTimer);
   entry.idleTimer = undefined;
   entry.consumers += 1;
@@ -124,7 +122,7 @@ function DiffWorkerReady({ children }: { children?: ReactNode }) {
 // the shared pool on every render.
 function subscribeSharedWorkerPool(onStoreChange: () => void) {
   if (typeof window === "undefined") return () => {};
-  const entry = acquireDiffWorkerPool(resolveDiffWorkerPoolSize());
+  const entry = acquireDiffWorkerPool();
   onStoreChange();
   return () => {
     entry.consumers -= 1;

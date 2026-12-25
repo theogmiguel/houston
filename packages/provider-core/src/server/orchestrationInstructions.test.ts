@@ -3,11 +3,14 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   HOUSTON_DEVICE_TOOL_INSTRUCTIONS,
   HOUSTON_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+  HOUSTON_LEAN_ORCHESTRATION_INSTRUCTIONS,
   HOUSTON_ORCHESTRATION_INSTRUCTIONS,
+  HOUSTON_ORCHESTRATION_SECTIONS,
   houstonAcpPromptWithInstructions,
   houstonOrchestrationPrompt,
   houstonOrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
+import { LEAN_MCP_TOOL_NAMES } from "./mcpToolProfile.ts";
 
 // Long-running work and a cold child both pay for a full context re-read.
 const ORCHESTRATION_RULES = [
@@ -56,6 +59,43 @@ describe("Houston orchestration instructions", () => {
         text,
         "A delegate waiting for a usage-limit reset resumes itself; do not cancel or relaunch it.",
       );
+    }
+  });
+});
+
+describe("Houston question instructions", () => {
+  it("tell every provider to ask through its question tool, not in plain text", () => {
+    const deliveries = {
+      "system prompt": houstonOrchestrationSystemPrompt(true, false) ?? "",
+      "first prompt": houstonOrchestrationPrompt({
+        prompt: "Pick a name.",
+        hasHoustonMcp: true,
+        hasDeviceTools: false,
+        orchestrationDelivered: false,
+        deviceInstructionsDelivered: false,
+      }),
+      "ACP prompt": houstonAcpPromptWithInstructions({
+        prompt: "Pick a name.",
+        state: { interactionMode: "default", hasHoustonMcp: true, hasDeviceTools: false },
+      }),
+      "lean instructions": HOUSTON_LEAN_ORCHESTRATION_INSTRUCTIONS,
+    };
+    for (const [delivery, text] of Object.entries(deliveries)) {
+      assert.include(text, "ask through the question tool your provider offers", delivery);
+      assert.include(text, "instead of ending your turn with a plain-text question", delivery);
+    }
+  });
+
+  it("send questions about Houston itself to the help tool, in the lean profile too", () => {
+    const rule = "call `houston_help_search` and give the path it returns, not one from memory.";
+    assert.include(HOUSTON_ORCHESTRATION_INSTRUCTIONS, rule);
+    assert.include(HOUSTON_LEAN_ORCHESTRATION_INSTRUCTIONS, rule);
+    assert.include(LEAN_MCP_TOOL_NAMES, "houston_help_search");
+  });
+
+  it("keep every section under the 4,000-byte limit Codex truncates at", () => {
+    for (const section of HOUSTON_ORCHESTRATION_SECTIONS) {
+      assert.isBelow(Buffer.byteLength(section), 4000, section.slice(0, 40));
     }
   });
 });

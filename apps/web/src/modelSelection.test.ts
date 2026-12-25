@@ -15,7 +15,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { createModelSelection } from "@houston-app/shared/model";
 import { deriveEffectiveComposerModelState } from "./composerDraftStore";
-import { getComposerProviderState } from "./components/chat/composerProviderState";
+import { getComposerProviderState } from "./components/chat/composerProviderState.logic";
 import { resolveComposerProviderSelection } from "./components/ChatView.logic";
 import {
   deriveProviderInstanceEntries,

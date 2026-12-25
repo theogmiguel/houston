@@ -492,7 +492,7 @@ function toolGroupActionLabel(action: ToolGroupAction, count: number): string {
     case "read":
       return `Read ${count} ${count === 1 ? "file" : "files"}`;
     case "edit":
-      return `Changed ${count} ${count === 1 ? "file" : "files"}`;
+      return `Edited ${count} ${count === 1 ? "file" : "files"}`;
     case "command":
       return `Ran ${count} ${count === 1 ? "command" : "commands"}`;
     case "thread-create":

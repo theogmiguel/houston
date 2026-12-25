@@ -350,8 +350,9 @@ export const HoustonLayoutThreadReorderInput = Schema.Struct({
 export type HoustonLayoutThreadReorderInput = typeof HoustonLayoutThreadReorderInput.Type;
 
 /**
- * Deleting a workspace is refused while a live thread belongs to it; the caller deletes those
- * threads first. Chat tabs of other content move to the first remaining workspace.
+ * Deleting a workspace is refused while an active (non-closed, non-archived) thread belongs to it;
+ * the caller deletes those threads first. Closed and archived threads stay preserved and keep
+ * their membership so reopening one restores the workspace.
  */
 export const HoustonLayoutWorkspaceDeleteInput = Schema.Struct({ workspaceId: Id });
 export type HoustonLayoutWorkspaceDeleteInput = typeof HoustonLayoutWorkspaceDeleteInput.Type;

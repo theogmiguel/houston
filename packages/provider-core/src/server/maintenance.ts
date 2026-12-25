@@ -21,6 +21,8 @@ export interface ProviderMaintenanceCapabilities {
   readonly installPath?: string;
   /** Displayed for manual updates; never executed by Houston. */
   readonly manualCommand?: string;
+  /** Why Houston runs no update for this provider, worded to sit inside "auto-update unsupported: <provider> (...)". */
+  readonly manualReason?: string;
   /** Updates a runtime Houston installed itself, used when there is no `update` command. */
   readonly managedUpdate?: ProviderMaintenanceManagedAction;
 }

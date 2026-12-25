@@ -4,8 +4,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   getFileViewedRange,
   isFileDiffCollapsed,
+  isFileDiffFoldedByDefault,
   isLineInFileDiff,
-  toggleFileDiffFoldForViewed,
+  PULL_REQUEST_LARGE_FILE_LINES,
+  setFileDiffFold,
 } from "./pullRequestDiff.logic";
 
 function fileWithHunks(
@@ -41,18 +43,36 @@ describe("isLineInFileDiff", () => {
 });
 
 describe("isFileDiffCollapsed", () => {
-  // regression: #9174 diffs now expand by default; a reader's fold must survive new slices
+  // regression: #9174 a reader's fold must survive new slices
   it("keeps a file the reader folded closed as the next slice arrives", () => {
-    const toggled = new Set(["b.ts"]);
-    expect(isFileDiffCollapsed("b.ts", null, toggled)).toBe(true);
-    expect(isFileDiffCollapsed("c.ts", null, toggled)).toBe(false);
+    const choices = new Map([["b.ts", true]]);
+    expect(isFileDiffCollapsed("b.ts", null, choices, false)).toBe(true);
+    expect(isFileDiffCollapsed("c.ts", null, choices, false)).toBe(false);
+  });
+
+  it("lets the toolbar override a file's default and the reader override the toolbar", () => {
+    expect(isFileDiffCollapsed("a.ts", "expanded", new Map(), true)).toBe(false);
+    expect(isFileDiffCollapsed("a.ts", "folded", new Map(), false)).toBe(true);
+    expect(isFileDiffCollapsed("a.ts", "folded", new Map([["a.ts", false]]), false)).toBe(false);
   });
 });
 
-describe("toggleFileDiffFoldForViewed", () => {
-  it("moves against whatever the toolbar last asked for", () => {
-    expect([...toggleFileDiffFoldForViewed("a.ts", true, "expanded", new Set())]).toEqual(["a.ts"]);
-    expect(toggleFileDiffFoldForViewed("a.ts", false, "expanded", new Set()).size).toBe(0);
+describe("isFileDiffFoldedByDefault", () => {
+  it("opens ordinary files and folds viewed, generated and very large ones", () => {
+    expect(isFileDiffFoldedByDefault("src/a.ts", 20, false)).toBe(false);
+    expect(isFileDiffFoldedByDefault("src/a.ts", 20, true)).toBe(true);
+    expect(isFileDiffFoldedByDefault("pnpm-lock.yaml", 20, false)).toBe(true);
+    expect(isFileDiffFoldedByDefault("src/a.ts", PULL_REQUEST_LARGE_FILE_LINES + 1, false)).toBe(
+      true,
+    );
+  });
+});
+
+describe("setFileDiffFold", () => {
+  it("returns the same map when the choice is unchanged", () => {
+    const choices = new Map([["a.ts", true]]);
+    expect(setFileDiffFold("a.ts", true, choices)).toBe(choices);
+    expect(setFileDiffFold("a.ts", false, choices).get("a.ts")).toBe(false);
   });
 });
 

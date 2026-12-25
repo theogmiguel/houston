@@ -52,6 +52,10 @@ const state = vi.hoisted(() => ({
   tasksLoaded: true,
   secondary: false,
   noEnvironments: false,
+  steerDelivery: false,
+  lastRunNote: undefined as string | undefined,
+  hiddenByScope: false,
+  upserts: 0,
 }));
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
@@ -61,6 +65,10 @@ function setup() {
   state.tasksLoaded = true;
   state.secondary = false;
   state.noEnvironments = false;
+  state.steerDelivery = false;
+  state.lastRunNote = undefined;
+  state.hiddenByScope = false;
+  state.upserts = 0;
   permissions.clear();
   permissions.set(environmentId, Atom.make(true));
   permissions.set(secondaryId, Atom.make(true));
@@ -77,7 +85,17 @@ function environment() {
     label: "Laptop",
     connection: { phase: state.connected ? "connected" : "disconnected" },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? {
+          environment: {
+            platform: "linux",
+            capabilities: {
+              oneTimeSchedules: true,
+              ...(state.steerDelivery
+                ? { scheduledTaskThreadModes: true, scheduledTaskDelivery: true }
+                : {}),
+            },
+          },
+        }
       : null,
   };
 }
@@ -91,7 +109,12 @@ vi.mock(import("./SettingsScopeContext"), async (original) => {
         ? [entry, secondaryEnvironment()]
         : [entry];
     return {
-      scope: { kind: "all", label: "All", members: [], environmentIds: [environmentId] },
+      scope: {
+        kind: state.hiddenByScope ? "project" : "all",
+        label: "All",
+        members: [],
+        environmentIds: [environmentId],
+      },
       environments,
       connectedEnvironments: state.connected
         ? environments.filter((candidate) => candidate.connection.phase === "connected")
@@ -120,6 +143,12 @@ vi.mock(import("../../state/server"), async (original) => {
     },
   };
 });
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: (() => async () => {
+    state.upserts += 1;
+    return { _tag: "Success" };
+  }) as never,
+}));
 vi.mock(import("../../state/threads"), async (original) => {
   const actual = await original();
   return {
@@ -134,7 +163,16 @@ vi.mock(import("../../state/query"), async (original) => ({
     data:
       request === null || request === threadFamilyRead
         ? request
-        : { tasks: state.tasksLoaded ? [task] : [] },
+        : {
+            tasks:
+              state.tasksLoaded || state.hiddenByScope
+                ? [
+                    state.lastRunNote === undefined
+                      ? task
+                      : { ...task, lastRunNote: state.lastRunNote },
+                  ]
+                : [],
+          },
     error: null,
     isPending: false,
     refresh: vi.fn(),
@@ -225,6 +263,41 @@ describe("ScheduledTasksSection", () => {
     await expect.element(name).toHaveValue("My draft");
   });
 
+  it("offers steer delivery only for a task that continues one conversation", async () => {
+    setup();
+    state.steerDelivery = true;
+    await using _screen = await render(<ScheduledTasksSection taskId={task.id} />);
+    const dialog = page.getByRole("dialog");
+    const delivery = dialog.getByLabelText("When the thread is busy");
+    await expect.element(delivery).toHaveTextContent("Wait for the turn to finish");
+    await userEvent.click(delivery);
+    await userEvent.click(page.getByRole("option", { name: "Steer into the running turn" }));
+    await expect.element(delivery).toHaveTextContent("Steer into the running turn");
+
+    await userEvent.click(dialog.getByLabelText("Destination"));
+    await userEvent.click(page.getByRole("option", { name: "One thread, fresh session each run" }));
+    await expect.element(dialog.getByLabelText("When the thread is busy")).not.toBeInTheDocument();
+  });
+
+  it("hides delivery on a server that predates it", async () => {
+    setup();
+    await using _screen = await render(<ScheduledTasksSection taskId={task.id} />);
+    await expect.element(page.getByRole("dialog").getByLabelText("Name")).toBeVisible();
+    await expect
+      .element(page.getByRole("dialog").getByLabelText("When the thread is busy"))
+      .not.toBeInTheDocument();
+  });
+
+  it("shows what the last run did beside its status", async () => {
+    setup();
+    state.lastRunNote =
+      "Queued behind the running turn: provider opencode_main cannot steer an active turn.";
+    await using screen = await render(<ScheduledTasksSection />);
+    await expect
+      .element(screen.getByText(/provider opencode_main cannot steer an active turn/))
+      .toBeVisible();
+  });
+
   it("shows the page empty state when no environment is available", async () => {
     setup();
     state.noEnvironments = true;
@@ -235,13 +308,42 @@ describe("ScheduledTasksSection", () => {
       .toBeVisible();
   });
 
-  it("shows the empty state when the environment has no scheduled tasks", async () => {
+  it("explains a scheduled task when the environment has none", async () => {
     setup();
     state.tasksLoaded = false;
     await using screen = await render(<ScheduledTasksSection />);
-    await expect.element(screen.getByText("No scheduled tasks")).toBeVisible();
+    await expect.element(screen.getByText("No scheduled tasks yet")).toBeVisible();
+    await expect.element(screen.getByText(/A task runs a prompt on a schedule/)).toBeVisible();
+    await expect.element(screen.getByText("Start from an example")).toBeVisible();
+  });
+
+  it("keeps the filter message, without starters, when the selection hides every task", async () => {
+    setup();
+    state.hiddenByScope = true;
+    await using screen = await render(<ScheduledTasksSection />);
     await expect
       .element(screen.getByText("No tasks match this environment and project selection."))
       .toBeVisible();
+    expect(screen.container.textContent).not.toContain("Start from an example");
+  });
+
+  it("opens the editor prefilled from a starter without creating the task", async () => {
+    setup();
+    state.tasksLoaded = false;
+    await using screen = await render(<ScheduledTasksSection />);
+    const tile = screen.getByText("Watch flaky tests").element().closest("div");
+    if (tile === null) throw new Error("expected the flaky-test starter tile");
+    const useTemplate = tile.querySelector("button");
+    if (useTemplate === null) throw new Error("expected a Use template button");
+    await userEvent.click(useTemplate);
+
+    const dialog = page.getByRole("dialog");
+    await expect
+      .element(dialog.getByRole("textbox", { name: "Name" }))
+      .toHaveValue("Watch flaky tests");
+    await expect
+      .element(dialog.getByRole("textbox", { name: "Prompt" }))
+      .toHaveValue(expect.stringContaining("Rerun the test suite"));
+    expect(state.upserts).toBe(0);
   });
 });

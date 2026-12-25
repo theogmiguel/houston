@@ -91,18 +91,19 @@ function composerBoxes() {
   return { overlay, pane, card, stack };
 }
 
-// A draft in a pane tab shows its composer alone, anchored to the bottom of the pane: the tab
-// carries the title and the project context, so no hero heading or project card is drawn.
+// A thread started from anywhere shows the new-tab screen: chips, the composer, what else opens.
 it.each([1440, 800])(
-  "anchors the new-thread composer on the pane's centre line, inside the pane, at %ipx",
+  "centres the new-thread composer between its project chips and the openers at %ipx",
   async (width) => {
     using _environment = installFakeEnvironment(PROJECT_THREADS);
     await using _viewport = await viewport(width);
     await using _app = await openNewThread();
 
     const { pane, card, stack } = composerBoxes();
-    expect(document.querySelector("[data-draft-project-context]")).toBeNull();
-    expect(page.getByRole("heading", { name: /What should we build/ }).elements()).toHaveLength(0);
+    const chips = document.querySelector<HTMLElement>("[data-layout-launcher-chip]")!;
+    const rows = document.querySelector<HTMLElement>("[data-layout-launcher-row]")!;
+    expect(chips.getBoundingClientRect().bottom).toBeLessThanOrEqual(card.top);
+    expect(rows.getBoundingClientRect().top).toBeGreaterThanOrEqual(card.bottom);
 
     expect(Math.abs(card.left + card.width / 2 - (pane.left + pane.width / 2))).toBeLessThan(2);
     expect(card.left).toBeGreaterThanOrEqual(pane.left);
@@ -126,7 +127,7 @@ it.each([1440, 800])(
 );
 
 it(
-  "opens the model picker inside the pane, rising from the bottom-anchored composer",
+  "opens the model picker of a centred new-thread composer inside the pane",
   async () => {
     using _environment = installFakeEnvironment(PROJECT_THREADS);
     await using _viewport = await viewport(1440);
@@ -142,10 +143,8 @@ it(
     });
     const { card, pane } = composerBoxes();
     const box = () => popup.getBoundingClientRect();
-    // The popup grows upward into the pane: its bottom stays at the composer's footer and its top
-    // clears the top of the pane, so no option is cut off.
+    // Whichever way it opens from the middle of the pane, no option is cut off.
     await expect.poll(() => box().top).toBeGreaterThanOrEqual(pane.top);
-    expect(box().top).toBeLessThan(card.top);
     expect(box().bottom).toBeLessThanOrEqual(pane.bottom);
     expect(box().bottom).toBeLessThanOrEqual(window.innerHeight);
     expect(box().right).toBeLessThanOrEqual(card.right + 1);
@@ -161,12 +160,12 @@ it(
     await using _app = await openNewThread();
     const main = document.querySelector<HTMLElement>("[data-chat-composer-main-surface]")!;
     const style = getComputedStyle(main);
-    // A draft in a pane tab uses the composer's own fill and lift; the edge separates it from the canvas.
-    expect(style.backgroundColor).toBe(resolveColor("var(--composer)"));
+    // A new thread's composer is the raised one; the edge separates it from the canvas.
+    expect(style.backgroundColor).toBe(resolveColor("var(--surface-raised)"));
     expect(style.borderTopWidth).toBe("1px");
     expect(style.borderTopColor).not.toBe(canvasColor());
     const probe = document.createElement("div");
-    probe.style.boxShadow = "var(--shadow-composer)";
+    probe.style.boxShadow = "var(--shadow-1)";
     document.body.append(probe);
     const lift = getComputedStyle(probe).boxShadow;
     probe.remove();

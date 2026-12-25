@@ -66,6 +66,11 @@ export function seedPreparedCache(prepared: string, active: string, runtime: str
   }
 }
 
+// A seeded server skips its startup flush. Windows force-kills it on quit, so it keeps
+// flushing there, or modules the shipped cache lacks would recompile at every launch.
+export const skipsStartupFlush = (seeded: boolean, platform: NodeJS.Platform) =>
+  seeded && platform !== "win32";
+
 export interface PreparedServerCacheLayout {
   readonly kind: "asar" | "unpacked";
   /** Directory holding the `app`/`server.asar` entry and the prepared cache sibling. */
@@ -74,7 +79,7 @@ export interface PreparedServerCacheLayout {
 
 /**
  * Matches packaged server entries: Windows `server.asar`/`app.asar` archives and the
- * unpacked `app/apps/server/dist` layout Linux (and macOS) ship with `asar: false`.
+ * unpacked `app/apps/server/dist` layout Linux and macOS ship with `asar: false`.
  * Dev entries (`<repo>/apps/server/dist`) match neither shape. Separator-agnostic so
  * the pure matching is testable for every layout on any host.
  */
@@ -120,14 +125,15 @@ export function enablePreparedServerCache(entry: string, cacheRoot: string): boo
     const active = NodeModule.getCompileCacheDir();
     if (result.status !== NodeModule.constants.compileCacheStatus.ENABLED || !active) return false;
     const seeded = seedPreparedCache(prepared, active, runtimeIdentity());
-    if (seeded) Reflect.set(globalThis, Symbol.for("houston.preparedServerCache"), true);
+    if (skipsStartupFlush(seeded, process.platform))
+      Reflect.set(globalThis, Symbol.for("houston.preparedServerCache"), true);
     return true;
   } catch {
     return false;
   }
 }
 
-// Shipping the generated cache adds about 11 MB to the package; accepted for the faster
+// Shipping the generated cache adds about 11 MB to the installed app; accepted for the faster
 // first server start after an install or update (exception recorded in its pull request).
 export async function generatePreparedServerCache(resourcesInput: string): Promise<void> {
   const resources = NodeFS.realpathSync(resourcesInput);

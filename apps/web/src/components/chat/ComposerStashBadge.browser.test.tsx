@@ -18,7 +18,7 @@ it("keeps the composer clean while nothing is stashed", async () => {
   expect(screen.container.querySelector('[data-prompt-stash-badge="true"]')).toBeNull();
 });
 
-it("labels the pill with its count and toggles the stash", async () => {
+it("names the pill and its count and toggles the stash", async () => {
   function Harness() {
     const [open, setOpen] = useState(false);
     return (
@@ -36,8 +36,8 @@ it("labels the pill with its count and toggles the stash", async () => {
   await using _screen = await render(<Harness />, { router: false });
 
   await expect.element(badge()).toHaveAttribute("aria-expanded", "false");
-  expect(badge().element().textContent).toBe("Stash3");
-  expect(badge().element().getBoundingClientRect().height).toBe(24);
+  expect(badge().element().textContent).toBe("3");
+  expect(badge().element().getBoundingClientRect().height).toBe(28);
 
   await badge().click();
   await expect.element(page.getByRole("status")).toHaveTextContent("Stash open");

@@ -65,10 +65,15 @@ function useRunningDuration(startedAt: string): string | null {
   return Number.isNaN(startedMs) ? null : formatWorkingDurationLabel(nowMs - startedMs);
 }
 
-/** How long a running row has been going, after its word: " 7m". */
-function RunningElapsed({ startedAt }: { startedAt: string }) {
+/** How long a row has been running: "7m", after its word where it has one. */
+function RunningElapsed({ startedAt, lead }: { startedAt: string; lead: string }) {
   const duration = useRunningDuration(startedAt);
-  return duration === null ? null : <> {duration}</>;
+  return duration === null ? null : (
+    <>
+      {lead}
+      {duration}
+    </>
+  );
 }
 
 /**
@@ -112,8 +117,8 @@ export function threadHasStatus(thread: EnvironmentThreadShell, state: ThreadRow
 }
 
 /**
- * The status at the title line's end, in the age's place: glyph, word and, for a running row, how
- * long it has been going ("Running 7m"). Attention states take the hue of their glyph.
+ * A row's status, in the age's place: glyph and word, except that a plain run shows only how long
+ * it has been going beside its glyph. Attention states take the hue of their glyph.
  */
 export function ThreadStatusWord({
   thread,
@@ -136,7 +141,8 @@ export function ThreadStatusWord({
     );
   }
   const startedAt = resolveThreadWorkingStartedAt(thread);
-  const word = t(threadStatusWord(thread, state) ?? "Idle");
+  // The spinner already says "running"; its accessible name keeps the word.
+  const word = kind === "running" ? null : t(threadStatusWord(thread, state) ?? "Idle");
   return (
     <span
       data-thread-status=""
@@ -146,7 +152,7 @@ export function ThreadStatusWord({
       <span>
         {word}
         {state === "running" && startedAt !== null ? (
-          <RunningElapsed startedAt={startedAt} />
+          <RunningElapsed startedAt={startedAt} lead={word === null ? "" : " "} />
         ) : null}
       </span>
     </span>

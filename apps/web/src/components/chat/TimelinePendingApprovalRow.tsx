@@ -15,7 +15,7 @@ import { useT } from "~/i18n/useT";
 
 const APPROVAL_PRESENTATION = {
   command: { icon: "terminal", label: "Command approval", detailLabel: "Command" },
-  "file-change": { icon: "square-pen", label: "File change approval", detailLabel: "File change" },
+  "file-change": { icon: "pencil", label: "File change approval", detailLabel: "File change" },
   "file-read": { icon: "eye", label: "File read approval", detailLabel: "File to read" },
   permission: {
     icon: "wrench",

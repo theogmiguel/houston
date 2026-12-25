@@ -1,6 +1,8 @@
 import {
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
   type UsageBucket,
   type UsageProviderKind,
   type UsageSource,
@@ -41,6 +43,22 @@ export interface ModelTotals {
 /** When every record lacks rates, costUsd is unknown and must not be displayed as a dollar figure. */
 export function isModelCostUnknown(model: ModelTotals): boolean {
   return model.records > 0 && model.unpricedRecords >= model.records;
+}
+
+/**
+ * One thread's usage per provider and model. Thread and project ids repeat across environments,
+ * so they identify something only together with `environmentId`. All three are null on the
+ * remainder that matches no thread.
+ */
+export interface ThreadTotals {
+  readonly environmentId: EnvironmentId | null;
+  readonly threadId: ThreadId | null;
+  readonly projectId: ProjectId | null;
+  readonly provider: UsageProviderKind;
+  readonly model: string;
+  readonly tokens: UsageTokenTotals;
+  readonly costUsd: number;
+  readonly cacheSavingsUsd: number;
 }
 
 export interface DailyTotals {
@@ -100,6 +118,8 @@ export interface MergedUsage {
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
+  /** Empty unless some environment sent a thread breakdown. */
+  readonly threads: readonly ThreadTotals[];
   readonly costQuality: CostQuality;
   readonly categoryCost: CategoryCost;
   readonly speedCost: SpeedCost;
@@ -227,7 +247,9 @@ function ownedContribution(
 ): {
   readonly buckets: readonly UsageBucket[];
   readonly sessionsByProvider: ReadonlyMap<UsageProviderKind, number>;
+  readonly ownedSourceKeys: ReadonlySet<number>;
 } {
+  const ownedSourceKeys = new Set<number>();
   const ownedProviders = new Set<UsageProviderKind>();
   const ownedSources = new Set<string>();
   const sessionsByProvider = new Map<UsageProviderKind, number>();
@@ -237,6 +259,7 @@ function ownedContribution(
     if (ownerByFingerprint.get(key) === environment.environmentId) {
       const provider = source.fingerprint.provider;
       ownedProviders.add(provider);
+      if (source.breakdownKey !== undefined) ownedSourceKeys.add(source.breakdownKey);
       ownedSources.add(`${provider}\u0000${source.fingerprint.resolvedHomePath}`);
       // Count distinct sessions per directory; bucket sums overcount sessions spanning days/models.
       sessionsByProvider.set(
@@ -255,6 +278,76 @@ function ownedContribution(
           : ownedSources.has(`${bucket.provider}\u0000${bucket.sourcePath}`)),
     ),
     sessionsByProvider,
+    ownedSourceKeys,
+  };
+}
+
+type ThreadUsage = Omit<ThreadTotals, "tokens"> & { readonly totals: UsageTokenTotals };
+
+/**
+ * Buckets no row describes join the remainder: all of them for a server that sends no breakdown,
+ * and the cells recovered from another environment's partial scan of a shared source.
+ */
+function mergeThreadRows(
+  contributions: ReadonlyArray<{
+    readonly environment: EnvironmentUsage;
+    readonly buckets: readonly UsageBucket[];
+    readonly ownedSourceKeys: ReadonlySet<number>;
+    readonly supplementalBuckets: ReadonlySet<UsageBucket>;
+  }>,
+): readonly ThreadTotals[] {
+  if (!contributions.some(({ environment }) => environment.summary.threadRows !== undefined)) {
+    return [];
+  }
+  const merged = new Map<string, ThreadTotals>();
+  const add = ({ totals, ...usage }: ThreadUsage) => {
+    const key = JSON.stringify([usage.environmentId, usage.threadId, usage.provider, usage.model]);
+    const sum = merged.get(key);
+    merged.set(
+      key,
+      sum === undefined
+        ? { ...usage, tokens: totals }
+        : {
+            ...sum,
+            tokens: addTokens(sum.tokens, totals),
+            costUsd: sum.costUsd + usage.costUsd,
+            cacheSavingsUsd: sum.cacheSavingsUsd + usage.cacheSavingsUsd,
+          },
+    );
+  };
+  const unattributed = { environmentId: null, threadId: null, projectId: null };
+
+  for (const { environment, buckets, ownedSourceKeys, supplementalBuckets } of contributions) {
+    const rows = environment.summary.threadRows;
+    for (const row of rows ?? []) {
+      if (!ownedSourceKeys.has(row.sourceKey)) continue;
+      const { sourceKey: _sourceKey, ...usage } = row;
+      add({
+        ...usage,
+        environmentId: row.threadId === null ? null : environment.environmentId,
+      });
+    }
+    for (const bucket of rows === undefined ? buckets : supplementalBuckets) {
+      add({
+        ...unattributed,
+        provider: bucket.provider,
+        model: bucket.model,
+        totals: bucket.totals,
+        costUsd: bucket.costUsd,
+        cacheSavingsUsd: bucket.cacheSavingsUsd,
+      });
+    }
+  }
+  return [...merged.values()].sort((a, b) => b.costUsd - a.costUsd);
+}
+
+function addTokens(a: UsageTokenTotals, b: UsageTokenTotals): UsageTokenTotals {
+  return {
+    uncachedInputTokens: a.uncachedInputTokens + b.uncachedInputTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    cacheCreationTokens: a.cacheCreationTokens + b.cacheCreationTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    reasoningTokens: a.reasoningTokens + b.reasoningTokens,
   };
 }
 
@@ -286,6 +379,7 @@ const EMPTY_MERGED: MergedUsage = {
   models: [],
   daily: [],
   hourly: [],
+  threads: [],
   costQuality: {
     providerReportedShare: 0,
     modelPricedShare: 0,
@@ -381,13 +475,18 @@ export function mergeUsage(
   >();
   const contributingEnvironments: EnvironmentId[] = [];
 
+  const threadContributions: Array<Parameters<typeof mergeThreadRows>[0][number]> = [];
+
   for (const environment of current) {
-    const { buckets, sessionsByProvider } = ownedContribution(
+    const supplementalBuckets =
+      supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set<UsageBucket>();
+    const { buckets, sessionsByProvider, ownedSourceKeys } = ownedContribution(
       environment,
       ownerByFingerprint,
-      supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
+      supplementalBuckets,
       sessionsByFingerprint,
     );
+    threadContributions.push({ environment, buckets, ownedSourceKeys, supplementalBuckets });
     if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
@@ -455,13 +554,7 @@ export function mergeUsage(
       };
       model.costUsd += bucket.costUsd;
       model.totalTokens += tokens;
-      model.tokens = {
-        uncachedInputTokens: model.tokens.uncachedInputTokens + bucket.totals.uncachedInputTokens,
-        cachedInputTokens: model.tokens.cachedInputTokens + bucket.totals.cachedInputTokens,
-        cacheCreationTokens: model.tokens.cacheCreationTokens + bucket.totals.cacheCreationTokens,
-        outputTokens: model.tokens.outputTokens + bucket.totals.outputTokens,
-        reasoningTokens: model.tokens.reasoningTokens + bucket.totals.reasoningTokens,
-      };
+      model.tokens = addTokens(model.tokens, bucket.totals);
       model.records += bucket.records;
       model.unpricedRecords += bucket.unpricedRecords;
       if (bucket.records > 0) {
@@ -560,6 +653,7 @@ export function mergeUsage(
     models,
     daily,
     hourly,
+    threads: mergeThreadRows(threadContributions),
     costQuality: {
       providerReportedShare: records === 0 ? 0 : providerReportedRecords / records,
       unpricedShare: records === 0 ? 0 : unpricedRecords / records,

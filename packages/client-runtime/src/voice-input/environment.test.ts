@@ -257,7 +257,7 @@ it.effect("reports a provider failure by its message, without the provider's bod
     ).pipe(provideFetch(fetch), Effect.flip);
     expect(failure).toMatchObject({ code: "transcription-failed" });
     expect(failure.message).toBe(
-      "xAI rejected this API key. Check its permissions and billing in Settings → Voice.",
+      "xAI rejected this API key. Check its permissions and billing in Settings → App → Writing → Dictation.",
     );
   }),
 );

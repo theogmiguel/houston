@@ -1,8 +1,8 @@
 import { useNavigate, type AnyRouter } from "@tanstack/react-router";
 
-/** Settings open as a modal over the last main-app view. */
+/** Settings and Usage open as a modal over the last main-app view. */
 export function isAppModalPage(pathname: string) {
-  return pathname === "/settings" || pathname.startsWith("/settings/");
+  return pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/usage";
 }
 
 // Pages the root route always renders without the app shell, so they are never

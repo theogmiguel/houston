@@ -40,6 +40,8 @@ import {
   settlePullRequestOverrides,
   clusterPullRequestStacks,
   pullRequestStackLayerRank,
+  pullRequestTurn,
+  pullRequestWaitingOn,
   withDiffStat,
 } from "./pullRequestList.logic";
 import { INVOLVEMENT_TABS } from "./pullRequestListOptions";
@@ -364,14 +366,14 @@ describe("remembered pull request list controls", () => {
     };
   };
 
-  it("opens a remembered every-pull-request tab on Mine, and keeps the Agents tab", () => {
+  it("keeps a remembered Everyone choice, and the Agents tab", () => {
     const storage = makeStorage();
     storage.setItem(
       "houston.pullRequests.preferences",
       JSON.stringify({ involvement: "all", state: "merged" }),
     );
     expect(readPullRequestListPreferences(storage)).toEqual({
-      involvement: "authored",
+      involvement: "all",
       state: "merged",
     });
     writePullRequestListPreferences({ involvement: "linked", state: "open" }, storage);
@@ -386,7 +388,7 @@ describe("remembered pull request list controls", () => {
     const storage = makeStorage();
     storage.setItem("houston.pullRequests.preferences", "{not json");
     expect(readPullRequestListPreferences(storage)).toEqual({
-      involvement: "authored",
+      involvement: "all",
       state: "open",
     });
   });
@@ -401,11 +403,11 @@ describe("remembered pull request list controls", () => {
       },
     };
     expect(readPullRequestListPreferences(denied)).toEqual({
-      involvement: "authored",
+      involvement: "all",
       state: "open",
     });
     expect(() =>
-      writePullRequestListPreferences({ involvement: "authored", state: "open" }, denied),
+      writePullRequestListPreferences({ involvement: "all", state: "open" }, denied),
     ).not.toThrow();
   });
 });
@@ -938,9 +940,40 @@ describe("stacked pull request grouping", () => {
   });
 });
 
+describe("pullRequestWaitingOn", () => {
+  it("names the first blocker that applies", () => {
+    expect(pullRequestWaitingOn(entry({ number: 1, state: "merged" }))).toBe("merged");
+    expect(pullRequestWaitingOn(entry({ number: 2, isDraft: true, checksState: "failing" }))).toBe(
+      "draft",
+    );
+    expect(
+      pullRequestWaitingOn(
+        entry({ number: 3, checksState: "failing", mergeability: "conflicting" }),
+      ),
+    ).toBe("checks-failing");
+    expect(pullRequestWaitingOn(entry({ number: 4, mergeability: "conflicting" }))).toBe(
+      "conflicts",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 5, reviewDecision: "changes-requested" }))).toBe(
+      "changes-requested",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 6, checksState: "pending" }))).toBe(
+      "checks-running",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 7, viewerReviewRequested: true }))).toBe(
+      "review-requested",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 8, reviewDecision: "review-required" }))).toBe(
+      "review-required",
+    );
+    expect(pullRequestWaitingOn(entry({ number: 9, checksState: "passing" }))).toBe("ready");
+  });
+});
+
 describe("involvement tabs", () => {
-  it("offers Mine, Review requested and the pull requests agents' threads link", () => {
+  it("offers Everyone, Mine, Review requested and the pull requests agents' threads link", () => {
     expect(INVOLVEMENT_TABS.map(({ value, label }) => [value, label])).toEqual([
+      ["all", "Everyone"],
       ["authored", "Mine"],
       ["reviewing", "Review requested"],
       ["linked", "Agents"],
@@ -970,5 +1003,35 @@ describe("merging line counts into a row", () => {
     const measured = entry({ number: 2, additions: 5, deletions: 1 });
     expect(withDiffStat(measured, countsFor(12, 3))).toBe(measured);
     expect(withDiffStat(unmeasured, new Map())).toBe(unmeasured);
+  });
+});
+
+describe("who has to act", () => {
+  const open = {
+    state: "open",
+    isDraft: false,
+    mergeability: "mergeable",
+    checksState: "passing",
+    viewerReviewRequested: false,
+  } as const;
+  const turn = (patch: object, mine: boolean, queued = false) =>
+    pullRequestTurn({ ...open, ...patch }, { mine, queued });
+
+  it("gives the viewer's pull requests a step only when one is theirs to take", () => {
+    expect(turn({}, true)).toEqual({ turn: "yourTurn", step: "merge" });
+    expect(turn({}, true, true)).toEqual({ turn: "waiting", step: null });
+    expect(turn({ checksState: "failing" }, true)).toEqual({ turn: "yourTurn", step: "fix" });
+    expect(turn({ mergeability: "conflicting" }, true)).toEqual({ turn: "yourTurn", step: "fix" });
+    expect(turn({ checksState: "pending" }, true)).toEqual({ turn: "waiting", step: null });
+    expect(turn({ isDraft: true }, true)).toEqual({ turn: "drafts", step: null });
+    expect(turn({ state: "merged" }, true)).toEqual({ turn: "done", step: null });
+  });
+
+  it("asks the viewer to review another person's pull request only when requested", () => {
+    expect(turn({ viewerReviewRequested: true }, false)).toEqual({
+      turn: "yourTurn",
+      step: "review",
+    });
+    expect(turn({}, false)).toEqual({ turn: "waiting", step: null });
   });
 });

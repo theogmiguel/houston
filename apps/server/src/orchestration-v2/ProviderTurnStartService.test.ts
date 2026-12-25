@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
@@ -77,9 +78,10 @@ const normalize = (target: string) => {
   }
   return `/${parts.join("/")}`;
 };
-const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
+// The fake paths above are POSIX; Effect's own Path layer reads them the same on every host.
+const layerWorktreeLocation = (worktreesDir = managedWorktreesDir, layerPath = Path.layer) =>
   Layer.mergeAll(
-    Path.layer,
+    layerPath,
     Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as ServerConfig.ServerConfig["Service"]),
     ServerSettings.layerTest(),
   );
@@ -971,7 +973,11 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
-        layerWorktreeLocation(input.worktreesDir),
+        // A real file system hands out the host's paths, so they need the host's path rules.
+        layerWorktreeLocation(
+          input.worktreesDir,
+          input.fileSystem === undefined ? Path.layer : NodePath.layer,
+        ),
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
           : Layer.succeed(FileSystem.FileSystem, input.fileSystem),
@@ -1000,6 +1006,7 @@ function makeLocalCommandHarness(input: {
                   (m.text.trim().toLowerCase() !== "/compact" || m.attachments.length > 0),
               ),
             }),
+          getTurnStartRunHistory: () => Effect.sync(() => projection),
           getTurnStartHistory: () =>
             input.sideChat !== undefined
               ? Effect.succeed([])
@@ -1882,6 +1889,37 @@ effectIt.effect("fails the run instead of replacing a native thread another clie
       },
     ]);
   }),
+);
+
+effectIt.effect(
+  "fails the run and keeps the native thread when a read-only resume is refused",
+  () =>
+    Effect.gen(function* () {
+      const detail = "The read-only Codex thread was not started.";
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        resumeFailure: new ProviderAdapter.ProviderAdapterResumeThreadError({
+          driver: ProviderDriverKind.make("codex"),
+          providerSessionId: ProviderSessionId.make("provider-session-refused"),
+          providerThreadId: ProviderThreadId.make("new-provider-thread"),
+          cause: new ProviderSetupError({
+            instanceId: ProviderInstanceId.make("codex"),
+            operation: "readOnlyThread",
+            detail,
+          }),
+        }),
+      });
+
+      yield* Effect.exit(harness.start);
+
+      expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+      const projection = harness.projection();
+      expect(projection.providerThreads.at(-1)?.nativeThreadRef?.nativeId).toBe(
+        "native-resume-thread",
+      );
+      expect(projection.runs.at(-1)).toMatchObject({ status: "failed" });
+      expect(projection.turnItems).toMatchObject([{ type: "error", failure: { message: detail } }]);
+    }),
 );
 
 effectIt.effect("does not mistake a failed state read for a superseded run", () =>
