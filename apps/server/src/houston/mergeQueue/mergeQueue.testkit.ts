@@ -18,6 +18,7 @@ import {
   type PullRequestCheckStatus,
   type PullRequestChecks,
   type PullRequestDetail,
+  type PullRequestInvalidateInput,
   type PullRequestRef,
   type PullRequestReportStateInput,
   type ThreadPullRequestKey,
@@ -210,6 +211,11 @@ export interface FakeGitHub {
   readonly reported: Array<PullRequestReportStateInput>;
   defaultBranch: string;
   mergeMethods: { merge: boolean; squash: boolean; rebase: boolean };
+  /**
+   * Holds each detail, activity and checks answer until it is invalidated, as upstream's read
+   * cache does; keyed by read and number.
+   */
+  cache: Map<string, unknown> | null;
   /** When set, every read fails with this message. */
   readFailure: string | null;
   /** Overrides the answer to a merge request; null answers as GitHub would. */
@@ -239,6 +245,7 @@ export const makeGitHub = (repos: Repos | null = null): FakeGitHub => ({
   reported: [],
   defaultBranch: "main",
   mergeMethods: { merge: true, squash: true, rebase: true },
+  cache: null,
   readFailure: null,
   mergeAnswer: null,
   mergeQueueBases: new Set(),
@@ -429,6 +436,10 @@ const answerFacts = (github: FakeGitHub, query: string, variables: Record<string
                 reviewDecision: pull.reviewDecision,
                 isDraft: pull.isDraft,
                 headRefOid: headOf(github, pull),
+                baseRef:
+                  github.repos === null
+                    ? null
+                    : { target: { oid: remoteHead(github.repos, pull.baseRef) ?? "" } },
                 ...(handOff ? handOffFields(pull) : {}),
               },
       },
@@ -594,60 +605,93 @@ export const layerPullRequestFake = (fakes: Fakes) =>
           url: null,
           required: check.required ?? false,
         }));
+      /** The cached answer while `cache` is set, else what GitHub holds now. */
+      const served = <A>(
+        operation: string,
+        ref: { readonly repository: string; readonly number: number },
+        read: Effect.Effect<A, PullRequestOperationError>,
+      ) =>
+        Effect.suspend(() => {
+          const cache = route(fakes, ref.repository).cache;
+          const key = `${operation}/${ref.number}`;
+          const held = cache?.get(key);
+          return held !== undefined
+            ? Effect.succeed(held as A)
+            : read.pipe(Effect.tap((value) => Effect.sync(() => cache?.set(key, value))));
+        });
       return PullRequestService.PullRequestService.of({
         detail: (ref: PullRequestRef) =>
-          lookup("detail", ref).pipe(
-            Effect.map(
-              ({ pull, github }) =>
-                ({
-                  provider: "github",
-                  projectId: ref.projectId,
-                  repository: pull.repository,
-                  number: pull.number,
-                  title: pull.title,
-                  body: "",
-                  url: pullUrl(pull.number, pull.repository),
-                  state: pull.state,
-                  isDraft: pull.isDraft,
-                  mergeability: pull.mergeability,
-                  headBranch: pull.headRef,
-                  headRepositoryNameWithOwner: pull.headRepository,
-                  headSha: headOf(github, pull),
-                  baseBranch: pull.baseRef,
-                  checks: checksOf(pull),
-                  mergeCapabilities: { ...github.mergeMethods },
-                }) as unknown as PullRequestDetail,
+          served(
+            "detail",
+            ref,
+            lookup("detail", ref).pipe(
+              Effect.map(
+                ({ pull, github }) =>
+                  ({
+                    provider: "github",
+                    projectId: ref.projectId,
+                    repository: pull.repository,
+                    number: pull.number,
+                    title: pull.title,
+                    body: "",
+                    url: pullUrl(pull.number, pull.repository),
+                    state: pull.state,
+                    isDraft: pull.isDraft,
+                    mergeability: pull.mergeability,
+                    headBranch: pull.headRef,
+                    headRepositoryNameWithOwner: pull.headRepository,
+                    headSha: headOf(github, pull),
+                    baseBranch: pull.baseRef,
+                    checks: checksOf(pull),
+                    mergeCapabilities: { ...github.mergeMethods },
+                  }) as unknown as PullRequestDetail,
+              ),
             ),
           ),
         activity: (ref: PullRequestRef) =>
-          lookup("activity", ref).pipe(
-            Effect.map(
-              ({ pull }) =>
-                ({
-                  comments: [],
-                  commentCount: 0,
-                  commentsTruncated: false,
-                  reviewThreadsTruncated: pull.threadsTruncated,
-                  reviewThreads: Array.from({ length: pull.unresolvedThreads }, (_, index) => ({
-                    id: `thread-${index}`,
-                    path: "a.txt",
-                    line: 1,
-                    side: "right",
-                    isResolved: false,
-                    isOutdated: false,
+          served(
+            "activity",
+            ref,
+            lookup("activity", ref).pipe(
+              Effect.map(
+                ({ pull }) =>
+                  ({
                     comments: [],
-                  })),
-                  commits: [],
-                }) as unknown as PullRequestActivity,
+                    commentCount: 0,
+                    commentsTruncated: false,
+                    reviewThreadsTruncated: pull.threadsTruncated,
+                    reviewThreads: Array.from({ length: pull.unresolvedThreads }, (_, index) => ({
+                      id: `thread-${index}`,
+                      path: "a.txt",
+                      line: 1,
+                      side: "right",
+                      isResolved: false,
+                      isOutdated: false,
+                      comments: [],
+                    })),
+                    commits: [],
+                  }) as unknown as PullRequestActivity,
+              ),
             ),
           ),
         checks: (ref: PullRequestRef) =>
-          lookup("checks", ref).pipe(
-            Effect.map(
-              ({ pull }) =>
-                ({ state: pull.state, checks: checksOf(pull) }) as unknown as PullRequestChecks,
+          served(
+            "checks",
+            ref,
+            lookup("checks", ref).pipe(
+              Effect.map(
+                ({ pull }) =>
+                  ({ state: pull.state, checks: checksOf(pull) }) as unknown as PullRequestChecks,
+              ),
             ),
           ),
+        invalidate: (input: PullRequestInvalidateInput) =>
+          Effect.sync(() => {
+            const reference = input.reference!;
+            for (const operation of ["detail", "activity", "checks"]) {
+              route(fakes, reference.repository).cache?.delete(`${operation}/${reference.number}`);
+            }
+          }),
         runAction: (input: PullRequestActionInput) =>
           lookup("runAction", input).pipe(
             Effect.flatMap(({ github }) => {

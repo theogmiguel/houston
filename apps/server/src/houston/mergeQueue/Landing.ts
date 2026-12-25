@@ -26,6 +26,7 @@ import { HoustonMergeQueueReader } from "./Reader.ts";
 import {
   baseOnly,
   failingChecks,
+  failureHolds,
   handOffMode,
   mergeRefusal,
   nextUp,
@@ -191,6 +192,8 @@ const make = Effect.gen(function* () {
             : Effect.succeed({ row: view.rows[index]!, entry: view.entries[index]! });
         };
         let { row, entry } = yield* find();
+        // What the queue last showed of this entry, before any read below replaces it.
+        const shown = row.facts;
         // The user's Merge of an entry ahead of the next one reads it again: it may have cleared.
         const next = nextUp(view.entries);
         if (
@@ -334,7 +337,8 @@ const make = Effect.gen(function* () {
 
         // GitHub must report the commit as the head before its gates are read on it.
         for (let reads = 1; ; reads += 1) {
-          const { read, error } = yield* reader.readEntry(target, row);
+          // Nothing cached decides a merge: a thread, a review or a check may be seconds old.
+          const { read, error } = yield* reader.readEntry(target, row, { fresh: true });
           if (read === null) {
             return yield* refuse(
               "remote",
@@ -349,7 +353,26 @@ const make = Effect.gen(function* () {
               `PR #${number} is ${read.facts.state} on GitHub; it left the merge queue`,
             );
           }
-          if (read.facts.headSha === commit) break;
+          if (read.facts.headSha === commit) {
+            // With a command the verification holds the base; without one only this does.
+            const { baseSha } = read.facts;
+            if (
+              !commandSet &&
+              !unattended &&
+              retarget === null &&
+              shown?.baseRef === read.facts.baseRef &&
+              shown.baseSha != null &&
+              baseSha != null &&
+              shown.baseSha !== baseSha
+            ) {
+              return yield* refuse(
+                "conflict",
+                OPERATION,
+                `${read.facts.baseRef} moved from ${shortSha(shown.baseSha)} to ${shortSha(baseSha)} since PR #${number} was shown; nothing merged. Merge it again to merge onto the new ${read.facts.baseRef}`,
+              );
+            }
+            break;
+          }
           if (!pushed) {
             return yield* refuse(
               "conflict",
@@ -392,6 +415,10 @@ const make = Effect.gen(function* () {
             OPERATION,
             `GitHub's checks failed on the verified commit of PR #${number}; it left the line`,
           );
+        }
+        const parked = failureHolds(row);
+        if (parked !== null) {
+          return yield* refuse("refused", OPERATION, parked.message);
         }
         const reported = row.facts?.checks.length ?? 0;
         const awaited = unreportedChecks(row);

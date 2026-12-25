@@ -7,10 +7,11 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { HoustonMergeQueueGitHub, type PullRead } from "./GitHubQueueClient.ts";
+import { HoustonMergeQueueGitHub, type PullRead, type ReadOptions } from "./GitHubQueueClient.ts";
 import { HoustonMergeQueueProject, type ProjectTarget } from "./Project.ts";
 import { HoustonMergeQueueOutcomes } from "./Outcomes.ts";
 import {
+  failureHolds,
   handOffMode,
   sameAnswer,
   targetBase,
@@ -29,6 +30,7 @@ export class HoustonMergeQueueReader extends Context.Service<
     readonly readEntry: (
       target: ProjectTarget,
       row: QueueRow,
+      options?: ReadOptions,
     ) => Effect.Effect<{ readonly read: PullRead | null; readonly error: string | null }>;
     readonly readProject: (projectId: ProjectId) => Effect.Effect<void>;
     readonly readAll: Effect.Effect<void>;
@@ -45,6 +47,7 @@ export const failedFacts = (error: string, readAt: string, row: QueueRow): Facts
   headSha: row.headSha,
   headRef: row.headRef,
   baseRef: row.baseRef,
+  baseSha: row.facts?.baseSha ?? null,
   title: row.title,
   url: row.url,
   checks: [],
@@ -58,6 +61,7 @@ export const failedFacts = (error: string, readAt: string, row: QueueRow): Facts
   handOff: null,
   // The pull request's node id does not change; a hold is taken back with it after a failed read.
   nodeId: row.facts?.nodeId ?? null,
+  ...(row.facts?.retargetedFrom === undefined ? {} : { retargetedFrom: row.facts.retargetedFrom }),
 });
 
 export const makeReader = Effect.fn("HoustonMergeQueueReader.make")(function* (options: {
@@ -86,10 +90,71 @@ export const makeReader = Effect.fn("HoustonMergeQueueReader.make")(function* (o
     yield* verifier.forget(target.workspaceRoot, target.remote, row.headRef);
   });
 
+  /**
+   * Parks a request whose base branch changed under the queue, until Retry; a push does not accept
+   * the new one. The queue's own stack retarget and GitHub's after a deleted base park nothing,
+   * and one GitHub holds is GitHub's to land. Returns the facts to store.
+   */
+  const parkRetargeted = Effect.fn("HoustonMergeQueueReader.parkRetargeted")(function* (
+    target: ProjectTarget,
+    number: number,
+    facts: Facts,
+  ) {
+    // Read again: a dependency that left earlier in this pass has changed the row.
+    const rows = yield* store.rows(target.projectId);
+    const row = rows.find((candidate) => candidate.number === number);
+    if (row === undefined || row.github !== null) return facts;
+    const { baseRef } = facts;
+    const held = row.failure === null ? undefined : row.facts?.retargetedFrom;
+    const from = held ?? row.baseRef;
+    if (from === null || baseRef === null || baseRef === from) return facts;
+    const parked: Facts = { ...facts, retargetedFrom: from };
+    if (held === undefined) {
+      if (baseRef === targetBase(row)) return facts;
+      const dependency = rows.find((candidate) => candidate.number === row.dependsOn);
+      if (dependency?.headRef === from && dependency.baseRef === baseRef) return facts;
+      // A remote that cannot be listed parks: Retry is cheaper than a merge into the wrong branch.
+      const kept = yield* verifier
+        .hasBranch(target.workspaceRoot, target.remote, from)
+        .pipe(Effect.orElseSucceed(() => true));
+      if (!kept) return facts;
+    } else if (failureHolds(row) !== null && row.baseRef === baseRef) {
+      return parked;
+    }
+    const message = `PR #${number} was retargeted from ${from} to ${baseRef} after it was queued; nothing merged. Retry to merge it into ${baseRef}`;
+    const at = yield* nowIso;
+    yield* store.setFailure(target.projectId, number, {
+      kind: "refused",
+      message,
+      headSha: facts.headSha,
+      baseSha: null,
+      files: [],
+      outputTail: null,
+      notifiedThreadId: null,
+      at,
+    });
+    yield* store.appendLog(target.projectId, {
+      kind: "park",
+      number,
+      repository: row.repository,
+      url: row.url,
+      title: row.title,
+      refName: row.headRef,
+      oldSha: null,
+      newSha: null,
+      headSha: facts.headSha,
+      forkSha: null,
+      method: null,
+      detail: message,
+      unattended: true,
+    });
+    return parked;
+  });
+
   const readEntry: HoustonMergeQueueReader["Service"]["readEntry"] = Effect.fn(
     "HoustonMergeQueueReader.readEntry",
-  )(function* (target, row) {
-    const read = yield* Effect.result(github.read(target, row.number));
+  )(function* (target, row, options) {
+    const read = yield* Effect.result(github.read(target, row.number, options));
     if (read._tag === "Failure") {
       const facts = failedFacts(read.failure, yield* nowIso, row);
       yield* store.setFacts(target.projectId, row.number, facts, !sameAnswer(row.facts, facts));
@@ -117,7 +182,8 @@ export const makeReader = Effect.fn("HoustonMergeQueueReader.make")(function* (o
       yield* leave(target, row, facts.state === "merged");
       return { read: read.success, error: null };
     }
-    yield* store.setFacts(target.projectId, row.number, facts, !sameAnswer(row.facts, facts));
+    const stored = yield* parkRetargeted(target, row.number, facts);
+    yield* store.setFacts(target.projectId, row.number, stored, !sameAnswer(row.facts, stored));
     return { read: read.success, error: null };
   });
 

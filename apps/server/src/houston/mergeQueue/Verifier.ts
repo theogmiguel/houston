@@ -189,6 +189,12 @@ export class HoustonMergeVerifier extends Context.Service<
       remote: string,
       branch: string,
     ) => Effect.Effect<string, string>;
+    /** Whether the remote has the branch now. */
+    readonly hasBranch: (
+      repo: string,
+      remote: string,
+      branch: string,
+    ) => Effect.Effect<boolean, string>;
     /** Drops a branch's private ref once its entry leaves the queue. */
     readonly forget: (repo: string, remote: string, branch: string) => Effect.Effect<void>;
   }
@@ -233,6 +239,14 @@ const make = Effect.gen(function* () {
     withVcs(
       gitOk(repo, ["rev-parse", "--verify", "--quiet", `${queueRef(remote, branch)}^{commit}`]),
     ).pipe(Effect.mapError(() => `${remote}/${branch} does not name a commit after the fetch`));
+
+  const hasBranch: HoustonMergeVerifier["Service"]["hasBranch"] = (repo, remote, branch) =>
+    withVcs(
+      gitOk(repo, ["ls-remote", remote, `refs/heads/${branch}`], GIT_NETWORK_TIMEOUT_MS),
+    ).pipe(
+      Effect.map((listed) => listed.length > 0),
+      Effect.mapError((error) => `listing ${branch} on ${remote} failed: ${error}`),
+    );
 
   const forget: HoustonMergeVerifier["Service"]["forget"] = (repo, remote, branch) =>
     withVcs(git(repo, ["update-ref", "-d", queueRef(remote, branch)])).pipe(Effect.ignore);
@@ -411,7 +425,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  return HoustonMergeVerifier.of({ scratchPath, verify, fetch, remoteSha, forget });
+  return HoustonMergeVerifier.of({ scratchPath, verify, fetch, remoteSha, hasBranch, forget });
 });
 
 export const layer = Layer.effect(HoustonMergeVerifier, make);
